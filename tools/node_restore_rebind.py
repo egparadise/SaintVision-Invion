@@ -440,13 +440,22 @@ def migration_only_profile(conn, profile, operator):
     return earlier_profile(profile)
 
 
+# What removing the renewal extension leaves: the clear guard of device_withdrawal.sql and the whole profile.
+WITHOUT_RENEWAL = {
+    "0090": ("ebe3da49cb2c3aa7abf3d74d48ae2f8dc6220855014a3239ac36cc0e2e16a73f",
+             "7b17f2f5d63df8710d1625b1855d61c3862f2ccda4992478a44410fabd89efa0"),
+    "0091": ("d5b24a172a69ab1433395d6feb36d2ca0be3e5ae89004d176d3b8699cdf5b46b",
+             "73a1e8eea98fb06b18ed77ec84d43efd51ebb63dcfec650798bd812b5f1f473a"),
+}
+
+
 def earlier_profile(profile):
     import copy
     base = copy.deepcopy(profile)
+    clear, expected = WITHOUT_RENEWAL["0091" if "baseGrants" in base else "0090"]
     del base["source"]["sqlSHA256"]["0090_renewal_departures.sql"]
     del base["source"]["sqlSHA256"]["withdrawal_clear_verified_survivors.sql"]
-    base["functions"]["sv_transition.check_withdrawal_clear(uuid, bigint)"]["definitionSHA256"] = (
-        "ebe3da49cb2c3aa7abf3d74d48ae2f8dc6220855014a3239ac36cc0e2e16a73f")
+    base["functions"]["sv_transition.check_withdrawal_clear(uuid, bigint)"]["definitionSHA256"] = clear
     base["functions"]["sv_transition.overlap_attempt_fence()"]["definitionSHA256"] = (
         "4bfcc4511cdddae4cc49f859f8f9ba4218cfa61f400cee285a0f231b1a05b399")
     for name in ("departureGuard","departureReader"):
@@ -456,8 +465,10 @@ def earlier_profile(profile):
     acl = base["functions"]["sv_transition.withdrawal_now()"]["acl"]
     acl.remove(dict(grantee="@role:departureGuard",grantor="@owner",privilege="EXECUTE",grantable=False))
     base["triggerBindings"] = [b for b in base["triggerBindings"] if b["function"] != GUARD]
+    if "baseGrants" in base:
+        base["baseGrants"]["inv.single_use_proof(uuid, text, text)"].remove("@role:departureReader")
     raw = json.dumps(base,sort_keys=True,separators=(",",":")).encode()
-    require(hashlib.sha256(raw).hexdigest() == "7b17f2f5d63df8710d1625b1855d61c3862f2ccda4992478a44410fabd89efa0",
+    require(hashlib.sha256(raw).hexdigest() == expected,
             "migration-only transition profile differs")
     return base
 
@@ -490,6 +501,17 @@ def rebind_filling_new_tables(conn, operator, confirmed):
 REV75 = "0075_long_running_executions"
 REV89 = "0089_project_authority"
 REV90 = "0090_renewal_survivors"
+REV91 = "0091_single_operator_approval"
+RENEWAL = (REV90, REV91)
+
+
+def policy_archive(revision):
+    """Which released policy judges this revision; 0075 is compared with its own pins on top."""
+    return None if revision == REV91 else REV89 if revision == REV89 else REV90
+
+
+def profile_for(revision):
+    return profile_audit.load_profile() if revision == REV91 else profile_audit.archived_profile()
 
 
 def catalogue_hash(value):
@@ -529,13 +551,13 @@ def verify_0075(conn, findings):
             "0075 catalogue differs")
 
 
-def archive_revision(conn, restore_0089):
+def archive_revision(conn, expected=None):
     rows = conn.execute("SELECT version_num FROM public.alembic_version").fetchall()
     require(len(rows) == 1, "expected one restored migration revision")
     revision = rows[0][0]
-    if restore_0089:
-        require(revision == REV89, "expected revision 0089")
-    if revision not in (REV75, REV89, REV90):
+    if expected:
+        require(revision == expected, "unexpected archive revision")
+    if revision not in (REV75, REV89, *RENEWAL):
         number = revision[:4]
         if number in {f"{i:04}" for i in range(76, 89)}:
             raise ValueError(f"unsupported restore revision {number}")
@@ -544,12 +566,12 @@ def archive_revision(conn, restore_0089):
                           "to_regclass('inv.renewal_departure_closures') IS NOT NULL").fetchone()
     routines = conn.execute("SELECT to_regprocedure(%s) IS NOT NULL,to_regprocedure(%s) IS NOT NULL",
                             (READ, GUARD)).fetchone()
-    if revision != REV90:
+    if revision not in RENEWAL:
         require(tables == routines == (False, False), "unexpected 0090 objects before migration")
     else:
         require(all(tables), "missing 0090 tables")
         require(routines[0] == routines[1], "incomplete renewal extension")
-    if not restore_0089 and revision in (REV75, REV89):
+    if not expected and revision in (REV75, REV89):
         # Pinned from PG16 migrations with the three transition columns. Dropped attribute numbers change on pg_restore.
         with conn.cursor(row_factory=dict_row) as cur:
             columns = cur.execute("""
@@ -571,9 +593,9 @@ def audit_rebound(conn, operator):
         conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         conn.execute("SET LOCAL search_path=pg_catalog")
         closed_target(conn)
-        revision, routines = archive_revision(conn, False)
-        profile = profile_audit.load_profile()
-        if revision != REV90:
+        revision, routines = archive_revision(conn)
+        profile = profile_for(revision)
+        if revision not in RENEWAL:
             mode = "pre-0090"
             profile = earlier_profile(profile)
         elif not any(routines):
@@ -581,10 +603,9 @@ def audit_rebound(conn, operator):
             profile = migration_only_profile(conn, profile, operator)
         else:
             mode = "extended"
-            from install_renewal_departures import ready
-            ready(conn)
+            extension_ready(conn, revision)
         findings = profile_audit.audit_declared(conn, "transition", operator, profile,
-                                                restore_0089=revision == REV89)
+                                                archive=policy_archive(revision))
         if revision == REV75:
             verify_0075(conn, findings)
             # The independent 0075 policy has verified every finding or raised.
@@ -593,7 +614,14 @@ def audit_rebound(conn, operator):
         return findings, {"restoreRevision": revision, "renewalProfile": mode}
 
 
-def _rebind(conn, operator, *, restore_0089=False, public_restore=False, confirmed=None,
+def extension_ready(conn, revision):
+    # The 0090 release's own extension is judged by its archived profile; ready() pins the current text.
+    if revision == REV91:
+        from install_renewal_departures import ready
+        ready(conn)
+
+
+def _rebind(conn, operator, *, expected=None, public_restore=False, confirmed=None,
             preview=False, created=None, kept=False):
     require(conn.info.transaction_status == TransactionStatus.IDLE, "fresh DBA connection required")
     with conn.transaction() as outer, recording(created):
@@ -619,11 +647,10 @@ def _rebind(conn, operator, *, restore_0089=False, public_restore=False, confirm
             conn.execute("SELECT to_regclass('inv.execution_sessions') IS NOT NULL").fetchone()[0],
             "restored application schema is older than 0075; this release cannot rebind it",
         )
-        revision, present = archive_revision(conn, restore_0089)
-        if not public_restore:
-            # The independent verifier declares an exact revision before the transaction.
-            require(revision == (REV89 if restore_0089 else REV90), "unexpected archive revision")
-        profile = profile_audit.load_profile()
+        # The independent verifier declares an exact revision before the transaction.
+        require(public_restore or expected, "archive revision required")
+        revision, present = archive_revision(conn, None if public_restore else expected)
+        profile = profile_for(revision)
         require(profile["status"] == "pinned", "restore profile must be pinned")
         with conn.cursor(row_factory=dict_row) as cur:
             procs = cur.execute(
@@ -638,7 +665,7 @@ def _rebind(conn, operator, *, restore_0089=False, public_restore=False, confirm
                 "restored overlap installation needs its pinned transition profile",
             )
             owners.update(OVERLAP_FUNCTION_OWNERS)
-            if revision != REV90:
+            if revision not in RENEWAL:
                 profile = earlier_profile(profile)
                 prefixes = PREFIXES + OVERLAP_PREFIXES
             elif present == (False,False):
@@ -787,10 +814,9 @@ def _rebind(conn, operator, *, restore_0089=False, public_restore=False, confirm
         validate_roles(conn, after)
         assert_access(conn, after)
         if prefixes == ALL_PREFIXES:
-            from install_renewal_departures import ready
-            ready(conn)
+            extension_ready(conn, revision)
         findings = profile_audit.audit_declared(conn, "transition", operator=operator, profile=profile,
-                                                restore_0089=revision == REV89)
+                                                archive=policy_archive(revision))
         if revision == REV75:
             verify_0075(conn, findings)
         else:

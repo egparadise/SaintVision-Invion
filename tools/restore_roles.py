@@ -24,6 +24,7 @@ INTRODUCED = {
     "inv_model_lineage_owner": 86,
     "inv_business_fleet_owner": 87,
     "inv_project_authority_owner": 89,
+    "inv_single_approval_owner": 91,
 }
 # A pilot login may own ACLs. It is represented by an inert role only.
 PILOT = "inv_lan_runtime"

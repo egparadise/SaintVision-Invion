@@ -1,0 +1,861 @@
+{
+  "version": 1,
+  "profile": "sv_transition",
+  "status": "pinned",
+  "note": "Pinned from pg_get_functiondef on a PostgreSQL 16 installation of the exact source files below (tools/install_transition_guards.py). Any byte change in those files or in a routine fails until re-pinned and re-reviewed. Not yet wired into the restore or landing checks.",
+  "source": {
+    "installer": "tools/install_transition_guards.py",
+    "sqlSHA256": {
+      "withdrawal_clear_verified_survivors.sql": "14f5b445f78833e0d78cd74389fefaa9f5abd9e42572af0d1664c3a3d75dda3f",
+      "approved_kill.sql": "02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2",
+      "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
+      "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
+      "ledger.sql": "4c06fe62bd5df7ebf13b91706acab6228e1b6467eb3733c2fa130566e13ecabf",
+      "registration_guard.sql": "5cd44824d0d2bcb80413323bbd443bf58af673e3b95e5bdb1652b5ecd466efdb",
+      "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
+      "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
+      "resume_guard_privileges.sql": "f056370a9f875a1a8d00cf1e50f4246df20bc52bb705e24c4ed292bdf0dfdb48",
+      "0090_renewal_departures.sql": "25172b54c6f141d230da6755a67f269341b956c4a8336f78c9f0d41df72185bb"
+    }
+  },
+  "installationMarker": {
+    "schema": "sv_transition",
+    "relation": "installation_authority"
+  },
+  "schemaOwner": {
+    "sameAsOwnerOf": "inv",
+    "superuser": true,
+    "noOtherNonSuperuserCreate": true
+  },
+  "functionOwners": {
+    "registrationReader": {
+      "role": "sv_transition_registration_reader",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": []
+    },
+    "withdrawalGuard": {
+      "role": "sv_withdrawal_guard_owner",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "inv.project_nodes(enabled):UPDATE",
+        "sv_transition.withdrawal_clock_us:UPDATE",
+        "sv_transition.withdrawal_releases(used_by):UPDATE"
+      ],
+      "note": "Cluster-wide NOLOGIN NOINHERIT role created or reused by install_withdrawal. UPDATE(enabled) unlinks a withdrawn node, UPDATE(used_by) consumes a release proof once, sequence UPDATE advances the monotonic withdrawal clock. No other write."
+    },
+    "killProof": {
+      "roleTemplate": "sv_kill_proof_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "inv.tenant_controls(updated_at):UPDATE"
+      ],
+      "note": "Per-database NOLOGIN NOINHERIT owner created by install_kill_reader. PostgreSQL requires one UPDATE column for FOR SHARE; the pinned body never writes."
+    },
+    "overlapClock": {
+      "roleTemplate": "sv_overlap_clock_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "sv_transition.overlap_clock_us:UPDATE"
+      ],
+      "note": "Only the monotonic sequence can advance. The fence and recovery login have EXECUTE, never direct sequence rights."
+    },
+    "overlapFence": {
+      "roleTemplate": "sv_overlap_fence_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "sv_transition.overlap_attempts(attempt_id):UPDATE",
+        "sv_transition.overlap_withdrawal_closures:INSERT",
+        "inv.tenant_controls(updated_at):UPDATE",
+        "inv.node_channels(lock_sentinel):UPDATE"
+      ],
+      "note": "Locks attempts, the tenant gate and the removed node's channel and appends terminal withdrawal links. A row lock needs one UPDATE column: updated_at on the gate, lock_sentinel on the channel. The pinned body changes neither."
+    },
+    "overlapFleet": {
+      "roleTemplate": "sv_overlap_fleet_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "inv.control_epoch(singleton):UPDATE",
+        "inv.tenant_controls(tenant_id):UPDATE",
+        "inv.nodes(node_id):UPDATE",
+        "inv.node_channels(lock_sentinel):UPDATE"
+      ],
+      "note": "One column per locked relation for its row lock; the pinned bodies change none. Tenant advisory lock excludes inserts into the immutable withdrawal chain. EXECUTE on approved_kill and column SELECTs prove the stop and the idle device."
+    },
+    "departureReader": {
+      "roleTemplate": "sv_overlap_departure_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [],
+      "note": "Read one signed revocation for the exact committed batch without direct recovery login table access."
+    },
+    "departureGuard": {
+      "roleTemplate": "sv_overlap_departure_guard_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": false,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "inv.control_epoch(singleton):UPDATE",
+        "inv.nodes(node_id):UPDATE",
+        "inv.node_channels(lock_sentinel):UPDATE"
+      ],
+      "note": "Serialize withdrawal and regular departure, timestamp immutable approvals and lock current channels."
+    }
+  },
+  "accessRoles": {
+    "overlapOperator": {
+      "roleTemplate": "sv_overlap_operator_{databaseOid}",
+      "attributes": {
+        "rolcanlogin": true,
+        "rolsuper": false,
+        "rolinherit": false,
+        "rolcreaterole": false,
+        "rolcreatedb": false,
+        "rolreplication": false,
+        "rolbypassrls": false
+      },
+      "noWriteSchemas": [
+        "inv",
+        "sv_transition"
+      ],
+      "allowedWrites": [
+        "sv_transition.overlap_attempts(archive_sha):UPDATE",
+        "sv_transition.overlap_attempts(superseded_by):UPDATE",
+        "sv_transition.overlap_attempts:INSERT"
+      ],
+      "note": "Per-database recovery login created by the installer without a password. It records one attempt and its terminal link; the overlap_attempt_history trigger refuses every other change. No write on inv, on withdrawals, closures or the clock sequence."
+    }
+  },
+  "functions": {
+    "sv_transition.lock_close_publication()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": "88ad170530cf508189834cbb7a65ffa0922755c99141535ddc4883ea279ac295",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Kept as definer (node owner decision). The closed_node_steps INSERT path reads the operation scope from sv_transition.operations, and the node_channels path takes the device lock through resume_device_lock. Channel writers get no ledger read and no EXECUTE on the lock routine; one lock formula serves both paths.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.bind_resume_request()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": "dc7ca8cd54ee0eb16fcdeea86ff8f20a1c7517818149ed992575e2890d9a5679",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Application roles that insert containment approvals must bind the current device close without reading the transition ledger or node certificate columns themselves.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.verify_resume_vote()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": "48fe5330f97b5c52d640bc74c6505fa022d9a11bb9bc0b95b36d3b580e4e1dd2",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Voters must be refused when the device close changed, and they have no read access to the ledger.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.guard_registration()": {
+      "kind": "trigger",
+      "group": "registrationGuard",
+      "definitionSHA256": "fbb4acf301da763500311f8e4e07eb34ac5e67456f04f79a5ef652b1baa473c9",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "inv.nodes writers must be frozen by operations, reservations, membership and closure rows that they are not allowed to read.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.guard_truncate()": {
+      "kind": "trigger",
+      "group": "registrationGuard",
+      "definitionSHA256": "d08ba155bf6a3f8d05c50e799a9548f20723f3691304a67707de08dcd072e344",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "A truncating role is refused while a transition is unfinished, whether or not it can read sv_transition.operations.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.preserve_unlinked()": {
+      "kind": "trigger",
+      "group": null,
+      "definitionSHA256": "6c1e88c8e4d887e84294e294ea24248e2b7892dd6db7459d13e617b383a39ca6",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Writers of nine registration tables are refused for preserved identities that they cannot read.",
+      "owner": "registrationReader"
+    },
+    "sv_transition.approved_kill(uuid, uuid)": {
+      "kind": "kill-proof",
+      "owner": "killProof",
+      "group": null,
+      "definitionSHA256": "bf6c5d8cfe82fdcf82e2ea753f0b4ece841745dbce82fd00dc641b50a270610d",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@operator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapFleet",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "The transition operator, and the owner of overlap_require_idle for its caller, proves an approved kill (two distinct approving votes, consumed request, gate version) without column access to containment approvals, requests or votes. Reads only; FOR SHARE locks the tenant gate row."
+    },
+    "sv_transition.withdrawal_now()": {
+      "kind": "withdrawal-clock",
+      "owner": "withdrawalGuard",
+      "group": null,
+      "definitionSHA256": "13e82073c79b4d84b340707ea177998e866ee31f256f2d5d9df324ac11bc17b9",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@operator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:departureGuard",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "The operator records withdrawal time from one monotonic database clock without UPDATE on the clock sequence; refuses a clock that moved backwards."
+    },
+    "sv_transition.check_withdrawal_clear(uuid, bigint)": {
+      "kind": "withdrawal-guard",
+      "owner": "withdrawalGuard",
+      "group": null,
+      "definitionSHA256": "15736975331baa9f494e0707860860ff17dd5285cec00c222f9c37f42b5b616e",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Called only from withdrawal_guard when the kill switch clears: reads the confirmed withdrawal, its single-use release proof and the closed node steps, and consumes the proof (UPDATE used_by)."
+    },
+    "sv_transition.withdrawal_guard()": {
+      "kind": "trigger",
+      "owner": "withdrawalGuard",
+      "group": null,
+      "definitionSHA256": "db84d6faf3081b8168e617f8a5b90142d392e398b6dcfba374579405c16a5f1c",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Fences writes for withdrawn nodes on application tables whose writers cannot read the withdrawal ledger, and unlinks the node (UPDATE enabled) when a withdrawal is recorded."
+    },
+    "sv_transition.withdrawn_command_guard()": {
+      "kind": "trigger",
+      "owner": "withdrawalGuard",
+      "group": null,
+      "definitionSHA256": "dc9a5a21e66413e6d84b8b02059a8562b19d37dc4c2d871e5cc026267ab06722",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Refuses stop receipts and result records for commands of withdrawn nodes; writers cannot read the withdrawal ledger."
+    },
+    "sv_transition.overlap_now()": {
+      "kind": "overlap-clock",
+      "owner": "overlapClock",
+      "group": null,
+      "definitionSHA256": "ea69c00e22a222c7d687996189a8a09afd9e446edfa99fa2ff0353b5ba2a3b3e",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapOperator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapFence",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Only the monotonic sequence can advance. The fence and recovery login have EXECUTE, never direct sequence rights."
+    },
+    "sv_transition.overlap_attempt_fence()": {
+      "kind": "trigger",
+      "owner": "overlapFence",
+      "group": null,
+      "definitionSHA256": "27c4f9c2b496ec54f8758d4304ee478db4f7b49479483cde2dd5ebb435f89e80",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Locks attempts, the tenant gate and the removed node's channel and appends terminal withdrawal links. A row lock needs one UPDATE column: updated_at on the gate, lock_sentinel on the channel. The pinned body changes neither. While an attempt is unsettled the tenant gate cannot be opened or deleted."
+    },
+    "sv_transition.overlap_lock_fleet(uuid, uuid)": {
+      "kind": "overlap-fleet-lock",
+      "owner": "overlapFleet",
+      "group": null,
+      "definitionSHA256": "11cacfeff3daac0bea6580161d5df5391a41e22468f4d3bd1657b2bc531045e9",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapOperator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "One column per locked relation for FOR SHARE. Tenant advisory lock excludes inserts into the immutable withdrawal chain."
+    },
+    "sv_transition.overlap_require_idle(uuid, uuid, text)": {
+      "kind": "overlap-idle-proof",
+      "owner": "overlapFleet",
+      "group": null,
+      "definitionSHA256": "a510d54222f882c6794ae7f41343019ee239411970154ed853b2b89bdd1ceeb3",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapOperator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Before a live publication the recovery login proves an approved closed gate and that the device holds no lease, delivery, unfinished claim or running session, without reading those tables itself. Keeps the gate, epoch and device rows locked until the transaction ends; changes nothing."
+    },
+    "sv_transition.renewal_departure_read(uuid, uuid, text)": {
+      "kind": "departure",
+      "owner": "departureReader",
+      "group": null,
+      "definitionSHA256": "37039c4fca05dea316db1f76b29092f3f5f3c40b1533a2ec75c013324819a808",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "@role:overlapOperator",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Read one signed revocation for the exact committed batch without direct recovery login table access."
+    },
+    "sv_transition.renewal_departure_guard()": {
+      "kind": "departure_guard",
+      "owner": "departureGuard",
+      "group": null,
+      "definitionSHA256": "cc1ef7b9e204d1f918ae2b67f6b1b12135a0cea542aa75f639344350a8971400",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "definerReason": "Serialize withdrawal and regular departure, timestamp immutable approvals and lock current channels."
+    }
+  },
+  "callees": {
+    "sv_transition.resume_device_lock(uuid, text)": {
+      "kind": "invoker-callee",
+      "owner": "@schemaOwner",
+      "definitionSHA256": "bb4c7cff43bf067b7253e433ba13245fbc675f24026698193948dd0537900b20",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@schemaOwner",
+          "grantor": "@schemaOwner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        },
+        {
+          "grantee": "sv_transition_registration_reader",
+          "grantor": "@schemaOwner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "reason": "Executed with the definer owner's rights from lock_close_publication and from current_resume_close inside the definer triggers."
+    },
+    "sv_transition.current_resume_close(uuid, text, uuid)": {
+      "kind": "invoker-callee",
+      "owner": "registrationReader",
+      "definitionSHA256": "0d413070f913c586504c01f64cd4231bd4ca21bcd3b173c8885451505b48928e",
+      "config": [
+        "search_path=pg_catalog, pg_temp"
+      ],
+      "acl": [
+        {
+          "grantee": "@owner",
+          "grantor": "@owner",
+          "privilege": "EXECUTE",
+          "grantable": false
+        }
+      ],
+      "reason": "SECURITY INVOKER since 650068dc. Called only from bind_resume_request and verify_resume_vote, definers owned by the same role, so it runs with that role's rights; only the owner may EXECUTE it."
+    }
+  },
+  "retirableGroups": {
+    "registrationGuard": {
+      "retiredBy": "deploy/lan/transition/uninstall.sql",
+      "triggers": [
+        [
+          "inv.nodes",
+          "transition_guard_registration"
+        ],
+        [
+          "inv.nodes",
+          "transition_guard_truncate"
+        ]
+      ]
+    }
+  },
+  "triggerBindings": [
+    {
+      "relation": "inv.node_channels",
+      "trigger": "bind_channel_close",
+      "function": "sv_transition.lock_close_publication()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.closed_node_steps",
+      "trigger": "bind_signed_close",
+      "function": "sv_transition.lock_close_publication()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.containment_approvals",
+      "trigger": "bind_resume_request",
+      "function": "sv_transition.bind_resume_request()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.containment_votes",
+      "trigger": "verify_r3_resume_vote",
+      "function": "sv_transition.verify_resume_vote()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "transition_guard_registration",
+      "function": "sv_transition.guard_registration()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "transition_guard_truncate",
+      "function": "sv_transition.guard_truncate()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channels",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channel_audit",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.resources",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.tool_claims",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.execution_deliveries",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.project_nodes",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_resource_snapshots",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.reservations",
+      "trigger": "preserve_unlinked_row",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "preserve_unlinked_nodes_truncate",
+      "function": "sv_transition.preserve_unlinked()",
+      "type": "BEFORE TRUNCATE FOR EACH STATEMENT"
+    },
+    {
+      "relation": "sv_transition.membership_withdrawals",
+      "trigger": "withdrawal_unlink",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "AFTER INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.project_nodes",
+      "trigger": "withdrawal_fence",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.nodes",
+      "trigger": "withdrawal_fence",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_channels",
+      "trigger": "withdrawal_fence",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.resources",
+      "trigger": "withdrawal_fence",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.resource_leases",
+      "trigger": "withdrawal_fence",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.execution_deliveries",
+      "trigger": "withdrawal_fence",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.tenant_controls",
+      "trigger": "withdrawal_clear",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE UPDATE FOR EACH ROW",
+      "columns": [
+        "kill_switch"
+      ]
+    },
+    {
+      "relation": "inv.tool_claims",
+      "trigger": "withdrawal_claim",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_resource_snapshots",
+      "trigger": "withdrawal_snapshot",
+      "function": "sv_transition.withdrawal_guard()",
+      "type": "BEFORE INSERT OR UPDATE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.node_stop_receipts",
+      "trigger": "withdrawal_stop",
+      "function": "sv_transition.withdrawn_command_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.result_commitments",
+      "trigger": "withdrawal_result",
+      "function": "sv_transition.withdrawn_command_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.result_completions",
+      "trigger": "withdrawal_completion",
+      "function": "sv_transition.withdrawn_command_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.overlap_attempts",
+      "trigger": "overlap_attempt_history",
+      "function": "sv_transition.overlap_attempt_fence()",
+      "type": "BEFORE INSERT OR UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "inv.tenant_controls",
+      "trigger": "overlap_clear_fence",
+      "function": "sv_transition.overlap_attempt_fence()",
+      "type": "BEFORE UPDATE OR DELETE FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.membership_withdrawals",
+      "trigger": "unresolved_overlap",
+      "function": "sv_transition.overlap_attempt_fence()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.membership_withdrawals",
+      "trigger": "interrupted_channel_fenced",
+      "function": "sv_transition.overlap_attempt_fence()",
+      "type": "AFTER INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.renewal_departures",
+      "trigger": "renewal_admit",
+      "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "inv.renewal_departure_closures",
+      "trigger": "renewal_close",
+      "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    },
+    {
+      "relation": "sv_transition.membership_withdrawals",
+      "trigger": "renewal_exclusion",
+      "function": "sv_transition.renewal_departure_guard()",
+      "type": "BEFORE INSERT FOR EACH ROW"
+    }
+  ]
+}

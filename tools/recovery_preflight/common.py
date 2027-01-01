@@ -22,7 +22,7 @@ API_SOURCE = "96afd799d49717fd40e4ddabd538d82accbe1958"
 # 0077 to 0079 retain the columns read by preflight: operator quarantine, stop proof, fixed function paths.
 # 0080 adds one insert-only role with its own policies; the reading login must not hold it.
 # 0081 adds one table no query reads; 0083 and 0084 add three each and 0085 one; 0082, 0086, 0087 and 0088 change no column these queries read.
-SCHEMA = "0090_renewal_survivors"
+SCHEMA = "0091_single_operator_approval"
 
 
 class Hold(ValueError):

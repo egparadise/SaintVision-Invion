@@ -31,7 +31,8 @@ from install_transition_guards import READER, WITHDRAWAL_OWNER
 from restore_roles import UnknownRoles, inspect_schema, policy, prepare
 
 
-REVISIONS = ("0074_device_withdrawal", "0089_project_authority", "0090_renewal_survivors")
+REVISIONS = ("0074_device_withdrawal", "0089_project_authority", "0090_renewal_survivors",
+             "0091_single_operator_approval")
 MARGIN = 512 * 1024**2
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -99,7 +100,7 @@ def security(archive):
 def role_plan(revision, oid, operator, names, *, expected=None):
     require(revision in REVISIONS and 0 < oid < 2**32, "revision")
     names = set(names)
-    if revision == REVISIONS[2]:
+    if revision in REVISIONS[2:]:
         require((operator and expected in ("migration-only", "extended"))
                 or (not operator and expected == "no-ledger"), "0090 transition and expectation required")
     else:
@@ -112,7 +113,7 @@ def role_plan(revision, oid, operator, names, *, expected=None):
         owners = set(rebind.role_names(oid, rebind.EXTRA_PREFIXES))
         require(bool(names & owners) == (expected == "extended"), "renewal profile mismatch")
         if names & owners:
-            require(revision == REVISIONS[2] and owners <= names, "incomplete renewal owners")
+            require(revision in REVISIONS[2:] and owners <= names, "incomplete renewal owners")
             prefixes += rebind.EXTRA_PREFIXES
         extra = {READER, WITHDRAWAL_OWNER, *rebind.role_names(oid, prefixes)}
         require(operator not in extra, "operator")
@@ -295,7 +296,7 @@ def backup(args):
             AND r.rolname NOT IN ('postgres','pg_database_owner')""", (oid,)))
         roles = role_plan(args.revision, oid, args.ledger_owner if transition else None, source_roles, expected=args.expect_renewal)
         if args.expect_renewal:
-            check_renewal(conn, args.ledger_owner, args.expect_renewal)
+            check_renewal(conn, args.ledger_owner, args.expect_renewal, args.revision)
         acl = db_acl(conn)
         add_db_operator(roles, args.ledger_owner, acl)
         acl_plan(acl, roles, args.ledger_owner)
@@ -388,11 +389,11 @@ def restore_acl(conn, acl):
     require(sorted(db_acl(conn)) == sorted(acl), "acl mismatch")
 
 
-def check_base_renewal(conn):
+def check_base_renewal(conn, revision=REVISIONS[-1]):
     """A pre-ledger backup has no writer, transition schema, approvals or closures."""
     require(conn.execute("SELECT to_regnamespace('sv_transition') IS NULL").fetchone() == (True,),
             "unexpected transition schema")
-    findings = rebind.profile_audit.audit_declared(conn, "base")
+    findings = rebind.profile_audit.audit_declared(conn, "base", archive=rebind.policy_archive(revision))
     require(not any(item["problems"] for item in findings), "base profile mismatch")
     require(conn.execute("""SELECT p.prosrc,p.proconfig FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang
         WHERE p.oid=to_regprocedure('inv.renewal_departure_immutable()') AND NOT p.prosecdef
@@ -412,25 +413,25 @@ def check_base_renewal(conn):
                       AND polcmd='*' AND polroles='{0}' AND polpermissive
                       AND pg_get_expr(polqual,c.oid)=pg_get_expr(polwithcheck,c.oid)
                       AND pg_get_expr(polqual,c.oid)=%s)
-            AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)=1
+            AND (SELECT count(*) FROM pg_trigger WHERE tgrelid=c.oid AND NOT tgisinternal)=%s
             AND EXISTS (SELECT FROM pg_trigger WHERE tgrelid=c.oid AND tgname='immutable'
                         AND tgtype=58 AND tgenabled='O' AND tgqual IS NULL AND tgattr=''::int2vector
                         AND tgfoid='inv.renewal_departure_immutable()'::regprocedure)
             FROM pg_class c WHERE c.oid=to_regclass(%s)""",
-            ("(tenant = (NULLIF(current_setting('inv.tenant_id'::text, true), ''::text))::uuid)",table)
+            ("(tenant = (NULLIF(current_setting('inv.tenant_id'::text, true), ''::text))::uuid)",
+             2 if revision == rebind.REV91 and table == "inv.renewal_departures" else 1, table)
             ).fetchone() == (True,), "pre-ledger protections differ")
         require(conn.execute("SELECT 1 FROM " + table + " LIMIT 1").fetchone() is None, "unexpected renewal evidence")
 
 
-def check_renewal(conn, operator, expected):
+def check_renewal(conn, operator, expected, revision=REVISIONS[-1]):
     if expected == "no-ledger":
-        return check_base_renewal(conn)
-    profile = rebind.profile_audit.load_profile()
+        return check_base_renewal(conn, revision)
+    profile = rebind.profile_for(revision)
     if expected == "migration-only":
         return rebind.migration_only_profile(conn, profile, operator)
     require(expected == "extended", "0090 expectation required")
-    from install_renewal_departures import ready
-    ready(conn)
+    rebind.extension_ready(conn, revision)
     return profile
 
 
@@ -440,13 +441,14 @@ def verify_transition(c, operator, manifest):
     revision = manifest["revision"]
     require(revision in REVISIONS[1:] and c.autocommit, "transition revision")
     legacy = revision == "0089_project_authority"
-    rebind._rebind(c, operator, restore_0089=legacy)
+    rebind._rebind(c, operator, expected=revision)
     with c.transaction():
         require(c.execute("SELECT version_num FROM public.alembic_version").fetchall()
                 == [(revision,)], "rebound revision mismatch")
-        profile = (rebind.earlier_profile(audit.load_profile()) if legacy else
-                   check_renewal(c, operator, manifest.get("renewalProfile")))
-        findings = audit.audit_declared(c, "transition", operator=operator, profile=profile, restore_0089=legacy)
+        profile = (rebind.earlier_profile(audit.archived_profile()) if legacy else
+                   check_renewal(c, operator, manifest.get("renewalProfile"), revision))
+        findings = audit.audit_declared(c, "transition", operator=operator, profile=profile,
+                                       archive=rebind.policy_archive(revision))
         require(not any(item["problems"] for item in findings), "rebound profile mismatch")
         require(inventory(c) == manifest["inventory"], "rebound data mismatch")
         require(content_digest(c, manifest["inventory"]) == manifest["contentSha256"], "rebound content mismatch")
@@ -500,7 +502,7 @@ def restore(args):
                 with c.transaction():
                     restore_acl(c, m["databaseACL"])
                     if args.expect_renewal == "no-ledger":
-                        check_base_renewal(c)
+                        check_base_renewal(c, m["revision"])
                 require(inventory(c) == m["inventory"], "data mismatch")
                 with c.transaction():
                     require(content_digest(c, m["inventory"]) == m["contentSha256"], "content mismatch")

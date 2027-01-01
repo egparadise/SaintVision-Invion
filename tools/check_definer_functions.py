@@ -30,6 +30,12 @@ import os
 from pathlib import Path
 
 POLICY_PATH = Path(__file__).with_name("definer-policy.json")
+# The policy released with 0090, for archives taken before 0091. Its digest per archive revision.
+ARCHIVE_PATH = Path(__file__).with_name("definer-policy-0090.json")
+ARCHIVES = {
+    "0089_project_authority": "8673498797f3681f3da0681c2c54d16f29cb4d2800451d8082346949992981da",
+    "0090_renewal_survivors": "4ac3232b2c46b1a02b57e23a7f9fe8f523ad968a88097a3b20b65a4832f4480d",
+}
 RUNTIME_ROLES = ("inv_app", "inv_kernel")
 FIXED_SEARCH_PATH = "search_path=pg_catalog, pg_temp"
 PATH_PROBLEM = "search_path_not_fixed"
@@ -143,6 +149,15 @@ def _policy() -> dict:
     return value
 
 
+def archived_policy(revision: str) -> dict:
+    """The exact policy of an earlier release. Only an archive check names one; nothing infers it."""
+    policy = dict(json.loads(ARCHIVE_PATH.read_text(encoding="utf-8")), revision=revision)
+    raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(raw).hexdigest() != ARCHIVES.get(revision):
+        raise ValueError(f"{revision[:4]} archive policy differs")
+    return policy
+
+
 @contextmanager
 def catalog_cursor(database):
     """Read one catalog snapshot, including uncommitted changes made by a restore DBA."""
@@ -164,15 +179,9 @@ def catalog_cursor(database):
         yield conn
 
 
-def audit(dsn, *, restore_0089=False) -> list[dict]:
+def audit(dsn, *, archive=None) -> list[dict]:
     """Never execute audited functions; all observations share a snapshot."""
-    policy = _policy()
-    if restore_0089:
-        # Only the independent archive verifier selects this exact historical policy.
-        policy = dict(policy, revision="0089_project_authority")
-        raw = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
-        if hashlib.sha256(raw).hexdigest() != "8673498797f3681f3da0681c2c54d16f29cb4d2800451d8082346949992981da":
-            raise ValueError("0089 archive policy differs")
+    policy = archived_policy(archive) if archive else _policy()
     expected = policy["functions"]
     findings = []
     with catalog_cursor(dsn) as conn:

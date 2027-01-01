@@ -57,6 +57,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_definer_functions as full_audit  # noqa: E402
 
 PROFILE_PATH = Path(__file__).with_name("definer-policy-transition.json")
+ARCHIVE_PATH = Path(__file__).with_name("definer-policy-transition-0090.json")
+ARCHIVE_SHA256 = "7ea556d4f087356c7ba38a540d65a72c6f0fb2d2b1cbcc69f937248db7df6a4c"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UNRECOGNIZED = "unrecognized_privileged_function"
 GRANTS = "execute_grants_differ_from_policy"
@@ -227,6 +229,14 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
         raise ValueError("Transition definer profile requires the trusted schema owner")
     if any(not isinstance(b.get("type"), str) for b in value.get("triggerBindings", [])):
         raise ValueError("Transition trigger bindings require a type")
+    return value
+
+
+def archived_profile() -> dict:
+    """The ledger installation released with 0090, for archives taken before 0091."""
+    value = load_profile(ARCHIVE_PATH)
+    if hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != ARCHIVE_SHA256:
+        raise ValueError("archived transition profile differs")
     return value
 
 
@@ -474,9 +484,9 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
     return findings
 
 
-def audit(dsn: str, profile: dict | None = None, operator: str | None = None, *, restore_0089=False) -> list[dict]:
+def audit(dsn: str, profile: dict | None = None, operator: str | None = None, *, archive=None) -> list[dict]:
     profile = profile or load_profile()
-    full = full_audit.audit(dsn, restore_0089=True) if restore_0089 else full_audit.audit(dsn)
+    full = full_audit.audit(dsn, archive=archive) if archive else full_audit.audit(dsn)
     seen = observe(dsn, profile)
     findings = evaluate(full, seen, profile, operator)
     if seen["state"]["schema_present"] and seen["state"]["marker_present"]:
@@ -524,7 +534,7 @@ def transition_state(dsn: str, profile: dict) -> tuple[bool, bool]:
     return (row["schema_present"], row["marker_present"])
 
 
-def audit_declared(dsn: str, declared: str, operator: str | None = None, profile: dict | None = None, *, restore_0089=False) -> list[dict]:
+def audit_declared(dsn: str, declared: str, operator: str | None = None, profile: dict | None = None, *, archive=None) -> list[dict]:
     """Audit against exactly the declared profile; the database must be in that profile's state.
 
     "base": no transition ledger schema, and only ``definer-policy.json`` applies (the full audit).
@@ -536,10 +546,11 @@ def audit_declared(dsn: str, declared: str, operator: str | None = None, profile
     profile = profile or load_profile()
     expected = (False, False) if declared == "base" else (True, True)
     before = transition_state(dsn, profile)
-    if restore_0089:
-        if declared != "transition":
+    if archive:
+        if declared == "base" and archive == "0089_project_authority":
             raise ValueError("historical transition restore only")
-        findings = audit(dsn, profile, operator, restore_0089=True)
+        findings = (full_audit.audit(dsn, archive=archive) if declared == "base"
+                    else audit(dsn, profile, operator, archive=archive))
     else:
         findings = full_audit.audit(dsn) if declared == "base" else audit(dsn, profile, operator)
     after = transition_state(dsn, profile)
