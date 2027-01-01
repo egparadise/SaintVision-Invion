@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from ipaddress import IPv4Address
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import socket
 import sys
 from uuid import uuid4
@@ -66,6 +66,56 @@ def save(path, raw):
         append(path, raw)
 
 
+def observed_layout(raw):
+    argv = json.loads(raw)
+    require(isinstance(argv, list) and all(isinstance(x, str) for x in argv), "container command required")
+
+    def path(flag):
+        require(
+            argv.count(flag) == 1 and not any(x.startswith(flag + "=") for x in argv), "ambiguous deployment"
+        )
+        value = argv[argv.index(flag) + 1]
+        require(str(PurePosixPath(value)) == value, "noncanonical deployment")
+        return PurePosixPath(value)
+
+    ca, leaf, policy = map(path, ("--client-ca", "--tls-cert", "--peer-policy"))
+    layout = dict(
+        directory=str(ca.parent),
+        ca=ca.name,
+        leaf=leaf.name,
+        policyDirectory=str(policy.parent),
+        policy=policy.name,
+    )
+    require(
+        layout == LAYOUT and leaf.parent == ca.parent and path("--tls-key") == ca.parent / "node-key.pem",
+        "unsupported deployment",
+    )
+    return layout
+
+
+def bundle(public, slot):
+    names = [slot + ".csr", slot + ".json"]
+    if slot == "CP":
+        names.append("signer.pub")
+    else:
+        names.append(slot + ".argv.json")
+    extras = {
+        "node2": ["root.pub", "issuer.pub"],
+        "node3": ["CP.json", "CP.csr", "signer.pub"],
+        "node5": ["bootstrap.pub", "transfer.pub"],
+    }
+    return digest(canonical({n: digest(read(public / n)) for n in names + extras.get(slot, [])}))
+
+
+def confirm(public):
+    require(sys.stdin.isatty(), "operator terminal required")
+    values = {}
+    for slot in sorted(SLOTS):
+        values[slot] = input("Confirm " + slot + " SHA256: ").strip()
+        require(values[slot] == bundle(public, slot), "independent confirmation differs")
+    return values
+
+
 def local_identity(args):
     ip = IPv4Address(args.ip)
     require(not (ip.is_loopback or ip.is_multicast or ip.is_unspecified), "invalid interface")
@@ -78,8 +128,46 @@ def local_identity(args):
     if not server:
         require(0 < args.port <= 65535, "invalid port")
         doc["port"] = args.port
+        argv = read(args.layout)
+        doc["layout"] = observed_layout(argv)
+        # Retain only the measured path arguments, never publish arbitrary process arguments.
+        args_list = json.loads(argv)
+        selected = []
+        for flag in ("--client-ca", "--tls-cert", "--tls-key", "--peer-policy"):
+            selected.extend((flag, args_list[args_list.index(flag) + 1]))
+        doc["commandDigest"] = digest(argv)
+        require(bool(args.local) == (slot in ("node2", "node3", "node5")), "local role directory required")
     state = folder(args.out)
     public = folder(state / "public")
+
+    if not server:
+        append(public / (slot + ".argv.json"), canonical(selected))
+        if slot == "node3":
+            for name_ in ("CP.json", "CP.csr", "signer.pub"):
+                raw = read(args.local / name_)
+                if name_ == "CP.csr":
+                    csr_public_key(raw, "control-plane")
+                    require(
+                        x509.load_pem_x509_csr(raw).public_bytes(ser.Encoding.PEM) == raw,
+                        "unexpected CSR bytes",
+                    )
+                if name_ == "CP.json":
+                    require(set(parse(raw)) == {"id", "ip", "executable"}, "unexpected observation")
+                if name_ == "signer.pub":
+                    Ed25519PublicKey.from_public_bytes(raw)
+                append(public / name_, raw)
+        for role in {"node2": ["root", "issuer"], "node5": ["bootstrap", "transfer"]}.get(slot, []):
+            source = args.local / role if slot == "node2" else args.local
+            raw = read(source / (role + ".pub"))
+            key = ser.load_pem_public_key(raw)
+            require(
+                raw == key.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo),
+                "invalid public file",
+            )
+            pin = bootstrap.pin(key)
+            require(read(source / (role + ".spki-sha256")).decode().strip() == pin, "wrong local pin")
+            append(public / (role + ".pub"), raw)
+            append(public / (role + ".spki-sha256"), pin.encode())
 
     def create(role):
         key = Ed25519PrivateKey.generate()
@@ -100,16 +188,51 @@ def local_identity(args):
     csr_public_key(raw, name)
     append(public / (slot + ".csr"), raw)
     append(public / (slot + ".json"), canonical(doc))
+    print("Review", slot, bundle(public, slot))
 
 
 def load_json(path):
     return json.loads(read(path, 8 << 20), object_pairs_hook=unique)
 
 
-def evidence(args):
-    manifest = load_json(args.backup / "manifest.json")
-    archive = read(args.backup / "snapshot.dump", 256 << 20)
-    receipt = load_json(args.restore)
+def restore(args):
+    # Only a successful live rehearsal can publish this separate, local witness.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from rehearse_independent_restore import rehearse
+
+    out = folder(args.out)
+    manifest = read(args.backup / "manifest.json", 8 << 20)
+    archive_hash = digest(read(args.backup / "snapshot.dump", 256 << 20))
+    report = rehearse(args.backup, archive_hash, args.image)
+    require(
+        read(args.backup / "manifest.json", 8 << 20) == manifest and report["status"] == "passed",
+        "snapshot changed during restore",
+    )
+    raw = canonical(report)
+    append(out / "result.json", raw)
+    append(
+        out / "witness.json",
+        canonical(
+            dict(backup=str(args.backup), manifest=digest(manifest), archive=archive_hash, result=digest(raw))
+        ),
+    )
+
+
+def verified_restore(directory):
+    witness = parse(read(directory / "witness.json"))
+    backup = Path(witness["backup"])
+    manifest_raw = read(backup / "manifest.json", 8 << 20)
+    archive = read(backup / "snapshot.dump", 256 << 20)
+    raw = read(directory / "result.json", 8 << 20)
+    require(
+        witness
+        == dict(
+            backup=str(backup), manifest=digest(manifest_raw), archive=digest(archive), result=digest(raw)
+        ),
+        "independent restore record differs",
+    )
+    manifest = json.loads(manifest_raw, object_pairs_hook=unique)
+    receipt = json.loads(raw, object_pairs_hook=unique)
     require(
         manifest["scope"] == "local-pilot-database-snapshot"
         and manifest["sourceInventory"]
@@ -128,6 +251,9 @@ def evidence(args):
         and all(
             receipt[k] is True
             for k in (
+                "independentClusterRestore",
+                "securitySchemaMatched",
+                "restoreExactRows",
                 "oldColumnRowsPreserved",
                 "replayExactRows",
                 "permissionGroupsSafe",
@@ -145,10 +271,16 @@ def evidence(args):
     scope = dict(tenant=manifest["tenantId"], epoch=manifest["recoveryEpoch"])
     for value in scope.values():
         uuid_text(value)
+    return scope, manifest, receipt, witness
+
+
+def evidence(args):
+    scope, manifest, receipt, witness = verified_restore(args.restore)
     report = read(args.search)
     require(report.strip() and args.confirm_not_found == digest(report), "search conclusion not confirmed")
     report.decode("utf-8")
     out = folder(args.out)
+    append(out / "sources.json", canonical(dict(restore=str(args.restore), legacy=str(args.legacy))))
     append(out / "search.md", report)
     append(
         out / "search.json",
@@ -159,9 +291,10 @@ def evidence(args):
         canonical(
             dict(
                 scope,
-                archiveSha256=digest(archive),
-                archiveBytes=len(archive),
-                manifestDigest=digest(canonical(manifest)),
+                archiveSha256=witness["archive"],
+                archiveBytes=manifest["archiveBytes"],
+                manifestDigest=witness["manifest"],
+                resultDigest=witness["result"],
             )
         ),
     )
@@ -185,12 +318,23 @@ def collect(public):
         row = observations[slot] = parse(read(public / (slot + ".json")))
         cp = slot == "CP"
         require(
-            set(row) == ({"id", "ip", "executable"} if cp else {"id", "ip", "port", "executable"})
+            set(row)
+            == (
+                {"id", "ip", "executable"}
+                if cp
+                else {"id", "ip", "port", "executable", "layout", "commandDigest"}
+            )
             and (row["id"] == "control-plane" if cp else NODE.fullmatch(row["id"]))
             and gate.HEX.fullmatch(row["executable"])
             and str(IPv4Address(row["ip"])) == row["ip"],
             "invalid observation",
         )
+        if not cp:
+            require(
+                row["layout"] == observed_layout(read(public / (slot + ".argv.json")))
+                and gate.HEX.fullmatch(row["commandDigest"]),
+                "layout differs",
+            )
         csr = read(public / (slot + ".csr"))
         role = dict(csr=digest(csr), spki=bootstrap.pin(csr_public_key(csr, row["id"])))
         if cp:
@@ -205,6 +349,20 @@ def collect(public):
 
 def evidence_pins(evidence_dir, scope):
     backup = parse(read(evidence_dir / "backup.json"))
+    source = parse(read(evidence_dir / "sources.json"))
+    recorded, manifest, result, witness = verified_restore(Path(source["restore"]))
+    require(
+        backup
+        == dict(
+            recorded,
+            archiveSha256=witness["archive"],
+            archiveBytes=manifest["archiveBytes"],
+            manifestDigest=witness["manifest"],
+            resultDigest=witness["result"],
+        )
+        and read(evidence_dir / "restore.json", 8 << 20) == canonical(result),
+        "restore evidence differs",
+    )
     search = parse(read(evidence_dir / "search.json"))
     restore = load_json(evidence_dir / "restore.json")
     provenance = parse(read(evidence_dir / "provenance.json"))
@@ -245,8 +403,31 @@ def installation(public, scope, evidence_dir, now):
     )
     backup = parse(read(evidence_dir / "backup.json"))
     require(all(backup[k] == scope[k] for k in ("tenant", "epoch")), "wrong backup")
+    evidence_hashes = evidence_pins(evidence_dir, scope)
+    source = parse(read(evidence_dir / "sources.json"))
+    originals = Path(source["legacy"])
+    original_pins = {}
+    for source_name, target in (
+        ("ca.pem", "old-chain.pem"),
+        ("signer.pub", "old-signer.pub"),
+        ("devices.pem", "old-devices.pem"),
+    ):
+        raw = read(originals / source_name, 1 << 20)
+        require(
+            raw == read(public / target, 1 << 20) and not (originals / source_name).samefile(public / target),
+            "original legacy material differs",
+        )
+        original_pins[source_name] = digest(raw)
+    confirmed = parse(read(evidence_dir / "confirmed.json"))
+    require(confirmed == {slot: bundle(public, slot) for slot in sorted(SLOTS)}, "collected material changed")
     inventory = canonical(
-        dict(roles=roles, observations=observations, evidence=evidence_pins(evidence_dir, scope))
+        dict(
+            roles=roles,
+            observations=observations,
+            evidence=evidence_hashes,
+            confirmations=confirmed,
+            legacySources=original_pins,
+        )
     )
     return (
         dict(
@@ -444,7 +625,7 @@ def assemble(
             leaf=pin,
             policy=digest(policy),
             executable=executable,
-            layout=previous["members"][slot]["layout"] if previous else LAYOUT,
+            layout=observations[slot]["layout"],
         )
     if previous:
         require(
@@ -498,6 +679,8 @@ def database(args, conn):
             and conn.execute("SELECT to_regclass('inv.bootstrap_closures')").fetchone() == (None,),
             "installation already present or migrated",
         )
+        legacy_keys(public, rows)
+        save(args.evidence / "confirmed.json", canonical(confirm(public)))
         grant, inventory = installation(public, scope, args.evidence, now)
         out = folder(args.out)
         append(out / "inventory.json", inventory)
@@ -633,7 +816,7 @@ def database(args, conn):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("server", "node", "evidence", "installation", "history", "plan", "assemble"):
+    for name in ("server", "node", "restore", "evidence", "installation", "history", "plan", "assemble"):
         sub = commands.add_parser(name)
         sub.add_argument("--out", type=Path, required=True)
         if name in ("server", "node"):
@@ -641,9 +824,14 @@ def main():
             sub.add_argument("--executable", type=Path, required=True)
             if name == "node":
                 sub.add_argument("--slot", choices=sorted(SLOTS), required=True)
-                sub.add_argument("--port", type=int, required=True)
+                sub.add_argument("--port", type=int, default=18443)
+                sub.add_argument("--local", type=Path)
+                sub.add_argument("--layout", type=Path, required=True)
+        elif name == "restore":
+            sub.add_argument("--backup", type=Path, required=True)
+            sub.add_argument("--image", default="postgres:16")
         elif name == "evidence":
-            for field in ("search", "backup", "restore"):
+            for field in ("search", "legacy", "restore"):
                 sub.add_argument("--" + field, type=Path, required=True)
             sub.add_argument("--confirm-not-found", required=True, help="reviewed search report SHA256")
         elif name == "history":
@@ -660,6 +848,8 @@ def main():
     require(os.name == "posix" or args.command == "node", "Linux required")
     if args.command in ("node", "server"):
         local_identity(args)
+    elif args.command == "restore":
+        restore(args)
     elif args.command == "evidence":
         evidence(args)
     elif args.command == "history":
@@ -689,10 +879,11 @@ def main():
         {
             "server": "PC1-PC5: "
             + tool
-            + "node --slot <nodeN> --ip <local-ip> --port <port> --executable <binary> --out <new>",
-            "node": "After five nodes, PC3: "
+            + "node --slot <nodeN> --ip <local-ip> --layout <argv> [--local <role-dir>] --executable <binary> --out <new>",
+            "node": "After five nodes, PC3: " + tool + "restore --backup <directory> --out <new>",
+            "restore": "PC3: "
             + tool
-            + "evidence --backup <directory> --restore <report> --search <report.md> --confirm-not-found <reviewed-sha256> --out <new>",
+            + "evidence --legacy <originals> --restore <witness-directory> --search <report.md> --confirm-not-found <reviewed-sha256> --out <new>",
             "evidence": "PC3: " + tool + "installation " + shared,
             "installation": "PC5: "
             + sign
