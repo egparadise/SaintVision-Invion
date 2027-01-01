@@ -11,6 +11,8 @@ def test_toggle(env,tmp_path,business_login):
     volume=docker("volume","create","trial-api-config")
     docker("run","--rm","-i","--network","none","--user","0:0","--mount",f"type=volume,source={volume},target=/config",
         "trial-control-plane","python","-c",PREPARE,data=json.dumps({"files":{"api.json":config,"jwks.json":identity.bundle},"workspace":False,"case":"healthy"}))
+    for volume_name in ('trial-data','trial-db-data','trial-worker','trial-worker-observer'):
+        docker('volume','create',volume_name)
     role,password=business_login
     settings=dict(INV_RUNTIME_DSN=make_conninfo(env.runtime,host='trial-db',port=5432),
         INV_RECOVERY_EPOCH=env.epoch,SAINTVISION_DEV_CERT_DIR='/etc/ssl/certs',INV_CONFIG_VOLUME=volume,INV_BUSINESS_DSN=URL.create('postgresql+psycopg',username=role,password=password,
