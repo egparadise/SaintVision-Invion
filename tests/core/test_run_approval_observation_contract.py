@@ -47,6 +47,8 @@ def test_shared_page_fixtures_match_runtime_and_generated_contracts(filename, co
         # The wire provider uses datetime.isoformat() (+00:00); Pydantic's JSON
         # serializer canonicalizes the same UTC instant as Z.
         serialized["items"][0]["expiresAt"] = payload["items"][0]["expiresAt"]
+    else:
+        serialized["items"][0]["createdAt"] = payload["items"][0]["createdAt"]
     assert serialized == payload
 
 
@@ -76,24 +78,24 @@ class _Rows:
 
 
 class _Connection:
-    def __init__(self, rows):
-        self.rows = rows
+    def __init__(self, rows, lineage=()):
+        self.rows, self.lineage = rows, list(lineage)
 
-    def execute(self, *_args, **_kwargs):
-        return _Rows(self.rows)
+    def execute(self, sql, *_args, **_kwargs):
+        return _Rows(self.lineage if "model_retry_lineage" in sql else self.rows)
 
 
 class _Database:
-    def __init__(self, rows):
-        self.connection = _Connection(rows)
+    def __init__(self, rows, lineage=()):
+        self.connection = _Connection(rows, lineage)
 
     @contextmanager
     def transaction(self, _tenant_id):
         yield self.connection
 
 
-def _control_with_rows(monkeypatch, rows):
-    control = Control(_Database(rows))
+def _control_with_rows(monkeypatch, rows, lineage=()):
+    control = Control(_Database(rows, lineage))
     monkeypatch.setattr(control, "grant", lambda *_args, **_kwargs: None)
     return control
 
@@ -108,11 +110,15 @@ def test_run_listing_provider_returns_the_shared_control_page_fixture(monkeypatc
         "state": run["state"],
         "version": run["version"],
         "attempt": run["attempt"],
+        "created_at": datetime.fromisoformat(run["createdAt"]),
     }
-    result = _control_with_rows(monkeypatch, [row]).list_runs(
-        SimpleNamespace(tenant_id=uuid.UUID(run["tenantId"])), run["projectId"]
-    )
+    principal = SimpleNamespace(tenant_id=uuid.UUID(run["tenantId"]))
+    lineage = [{"child_run_id": run["runId"], "parent_run_id": run["retryOfRunId"]}]
+    result = _control_with_rows(monkeypatch, [row], lineage).list_runs(principal, run["projectId"])
     assert result == expected
+    # Without a lineage row it says so, rather than leaving the field out.
+    result = _control_with_rows(monkeypatch, [row]).list_runs(principal, run["projectId"])
+    assert result["items"] == [{**run, "retryOfRunId": None}]
 
 
 def test_control_run_view_fixture_is_the_single_run_contract():
@@ -124,7 +130,8 @@ def test_control_run_view_fixture_is_the_single_run_contract():
 def test_control_run_detail_fixture_matches_the_get_response_contract():
     payload = fixture("control-run-detail-response.json")
     validate_contract("ControlRunDetail", payload)
-    assert ControlRunDetail.model_validate(payload).model_dump(mode="json") == payload
+    dumped = ControlRunDetail.model_validate(payload).model_dump(mode="json")
+    assert dumped == {**payload, "createdAt": dumped["createdAt"]}
 
 
 def test_control_run_detail_rejects_missing_release_hint():
@@ -144,12 +151,15 @@ def test_single_run_anchor_rejects_an_invalid_state(monkeypatch):
         "state": "not-a-run-state",
         "version": expected["version"],
         "attempt": expected["attempt"],
+        "created_at": datetime.fromisoformat(expected["createdAt"]),
     }
 
     class _GetConnection(_Connection):
         def execute(self, sql, *_args, **_kwargs):
             if "SELECT * FROM inv.runs" in sql:
                 return _Rows([row])
+            if "model_retry_lineage" in sql:
+                return _Rows([])
             return _Rows([{"n": 0}])
 
     class _GetDatabase(_Database):
@@ -330,6 +340,7 @@ def test_listing_serving_path_rejects_invalid_response_before_return(
             "state": expected["state"],
             "version": expected["version"],
             "attempt": expected["attempt"],
+            "created_at": datetime.fromisoformat(expected["createdAt"]),
         }
         principal = SimpleNamespace(tenant_id=uuid.UUID(expected["tenantId"]))
         project = expected["projectId"]

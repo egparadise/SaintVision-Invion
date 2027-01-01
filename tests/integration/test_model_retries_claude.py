@@ -24,6 +24,7 @@ connection so it sees only committed state.
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,8 @@ from fastapi.testclient import TestClient
 from inv.app import create_app
 from inv.approvals import Principal
 from inv.contracts import validate_contract
+from inv.control import Control
+from inv.ids import new_id
 from inv.model_retry import ModelRetryStore
 from test_model_retry import fail_unstarted
 # The real-PG fixture chain: each module's fixture must be importable here for pytest to resolve it.
@@ -241,3 +244,70 @@ def test_other_tenant_is_refused_403_and_never_creates_a_child(runtime):
         assert not c.execute("SELECT 1 FROM inv.model_retry_lineage").fetchone()
     payload = _problem(response, 403, "AUTH-0030")
     assert payload["retryable"] is False
+
+
+# --- 8. which Run a retry came from, on the Run list and the Run detail ---------------
+
+
+def _get(client, a, token, path=""):
+    return client.get(f"/v1/projects/{a.e.project}/runs{path}", headers={"Authorization": f"Bearer {token}"})
+
+
+def test_run_list_and_detail_name_the_retried_run_and_when_it_was_created(runtime):
+    a = runtime
+    fail_unstarted(a)
+    people = a.approval.people
+    with _client(a, {"requester": a.principal, "alice": people["alice"]}) as client:
+        before = _get(client, a, "requester").json()
+        assert [r["retryOfRunId"] for r in before["items"]] == [None] * len(before["items"])
+        child = _post(client, a).json()["run"]["runId"]
+        with psycopg.connect(a.e.owner) as c:
+            created = dict(c.execute("SELECT run_id,created_at FROM inv.runs WHERE project_id=%s", (a.e.project,)))
+        # Also for a member who may approve but not request.
+        for token in ("requester", "alice"):
+            page = _get(client, a, token).json()
+            validate_contract("ControlRunPage", page)
+            assert {r["runId"]: r["retryOfRunId"] for r in page["items"]} == {
+                **{r["runId"]: None for r in before["items"]}, child: a.target
+            }
+            assert {r["runId"]: datetime.fromisoformat(r["createdAt"]) for r in page["items"]} == created
+            for run_id, parent in ((child, a.target), (a.target, None)):
+                detail = _get(client, a, token, f"/{run_id}").json()
+                validate_contract("ControlRunDetail", detail)
+                assert detail["retryOfRunId"] == parent
+                assert datetime.fromisoformat(detail["createdAt"]) == created[run_id]
+
+
+def test_retried_run_is_not_shown_outside_its_project_or_tenant(runtime):
+    a = runtime
+    fail_unstarted(a)
+    elsewhere = Principal(a.e.other, "requester")
+    project = new_id("prj")
+    with psycopg.connect(a.e.owner) as c:
+        # The same person has a project of their own in this tenant, and a namesake in another one.
+        c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (a.e.tenant, project))
+        c.execute(
+            "INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,%s,true)",
+            (a.e.tenant, project, a.approval.people["outsider"].subject_id),
+        )
+    tokens = {"requester": a.principal, "outsider": a.approval.people["outsider"], "elsewhere": elsewhere}
+    with _client(a, tokens) as client:
+        child = _post(client, a).json()["run"]["runId"]
+        headers = {"Authorization": "Bearer outsider"}
+        for token in ("outsider", "elsewhere"):
+            for path in ("", f"/{child}"):
+                refused = _get(client, a, token, path)
+                _problem(refused, 403, "AUTH-0030")
+                assert a.target not in refused.text and child not in refused.text
+        # Asked for through a project they may read, the retry is not found there.
+        own = client.get(f"/v1/projects/{project}/runs", headers=headers)
+        assert own.status_code == 200 and own.json()["items"] == []
+        missing = client.get(f"/v1/projects/{project}/runs/{child}", headers=headers)
+        _problem(missing, 404, "RES-0004")
+        assert a.target not in missing.text
+    # The lineage itself is read inside the caller's tenant and project only.
+    rows = [{"run_id": child, "tenant_id": a.e.tenant, "project_id": a.e.project, "state": "planned",
+             "version": 1, "attempt": 0, "created_at": datetime.now(timezone.utc)}]
+    for tenant, where, parent in ((a.e.tenant, a.e.project, a.target), (a.e.tenant, project, None), (a.e.other, a.e.project, None)):
+        with a.e.db.transaction(tenant) as conn:
+            assert Control._listed(conn, where, rows)[0]["retryOfRunId"] == parent

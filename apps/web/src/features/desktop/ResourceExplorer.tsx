@@ -331,6 +331,8 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   const setPoolMessage = (message: string) => addPoolAnswer(selectedPoolId, { message });
   const chosenPoolRef = useRef(selectedPoolId);
   chosenPoolRef.current = selectedPoolId;
+  /** The newest preview asked for in each pool. */
+  const previewRequestsRef = useRef(new Map<string, number>());
 
   // ---------------------------------------------------------------------------
   // 3. Nodes Telemetry & Liveness State
@@ -707,11 +709,15 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
   };
 
   const handlePlacementPreview = async () => {
+    const request = (previewRequestsRef.current.get(selectedPoolId) ?? 0) + 1;
+    previewRequestsRef.current.set(selectedPoolId, request);
     try {
       const res = await getPoolPlacementPreview(selectedPoolId, placementReq);
+      if (request !== previewRequestsRef.current.get(selectedPoolId)) return;
       addPoolAnswer(selectedPoolId, { preview: res });
       setPoolMessage(`✔ 배치 미리보기 완료 (적격 노드: ${res.candidateCount}대)`);
     } catch (err: any) {
+      if (request !== previewRequestsRef.current.get(selectedPoolId)) return;
       const msg = err?.problem?.detail || err?.detail || err?.message || '배치 미리보기 조회 실패';
       setPoolMessage(`❌ 배치 미리보기 실패: ${msg}`);
     }

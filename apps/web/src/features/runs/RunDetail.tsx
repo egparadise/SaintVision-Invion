@@ -7,7 +7,7 @@ import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 import { apiClient, ApiError, getAuthToken } from '@/shared/api/client';
 import { saveBlob } from '@/shared/utils/saveBlob';
-import { cancelKernelRun } from '@/shared/api/kernelMutations';
+import { cancelKernelRun, cancelProblem } from '@/shared/api/kernelMutations';
 import { fetchShardObservationIfSplit, shardRows, shardRefreshNotice } from '@/shared/api/shardObservation';
 import { fetchRunLogs } from '@/shared/api/runLogObservation';
 import { downloadAndVerifyArtifact, fetchRunArtifacts } from '@/shared/api/runArtifactObservation';
@@ -24,10 +24,12 @@ import { beforeExecutionReason } from './beforeExecution';
 import { endedByTimeLimit, evaluateLongRunReconnect, isLongRunObservationComplete, LongRunNotice } from './longRunObservation';
 import {
   createWorkspaceResumeOperation,
+  currentResumption,
   submitWorkspaceResume,
   isSameResume,
   type WorkspaceResumeOperation,
 } from '@/shared/api/workspaceResume';
+import { answerRun, beginRunTask, endRunTask, openRun, runKey, useRunTask, type RunAnswer } from './runAnswers';
 
 export interface RunDetailProps {
   run: RunItem;
@@ -53,6 +55,21 @@ const LIFECYCLE_STEPS: RunState[] = [
   'succeeded',
 ];
 
+/** What a waiting answer still says, by what the server holds now; null when the server shows otherwise. */
+async function answerNow(projectId: string, runId: string, answer: RunAnswer): Promise<RunAnswer | null> {
+  const run = `/v1/projects/${encodeURIComponent(projectId)}/runs`;
+  if (answer.kind === 'resume' && answer.resumeId) {
+    const held = await currentResumption(projectId, runId).then((now) => now.preparedResumeId === answer.resumeId, () => null);
+    // Unread: say what the server answered at the time; the resume state below says it could not be read.
+    return held === null || held !== answer.failed ? answer : null;
+  }
+  if (answer.kind === 'cancel-failed' || answer.kind === 'shard-cancel-failed') {
+    const state = await apiClient<RunResultView>(`${run}/${encodeURIComponent(runId)}/result`).then((now) => now?.state, () => null);
+    return state === 'cancelled' ? null : answer;
+  }
+  return answer;
+}
+
 export const RunDetail: React.FC<RunDetailProps> = ({
   run: listedRun,
   nodes,
@@ -67,27 +84,22 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'timeline' | 'logs' | 'artifacts' | 'explain' | 'shards' | 'attempts' | 'seal'>('timeline');
   const [showCancelModal, setShowCancelModal] = useState(false);
-  const [isCancelling, setIsCancelling] = useState(false);
+  const cancelModalOpen = useRef(false);
+  cancelModalOpen.current = showCancelModal;
   const [shards, setShards] = useState<ShardExecutionItem[]>([]);
   const [shardObservation, setShardObservation] = useState<ShardObservation | null>(null);
   const [isLoadingShards, setIsLoadingShards] = useState(false);
   /** The server confirmed that this Run was never split into shards. */
   const [isUnsplitRun, setIsUnsplitRun] = useState(false);
-  const [isReclaiming, setIsReclaiming] = useState(false);
-  const [isBulkCancelling, setIsBulkCancelling] = useState(false);
   const [reclaimNotice, setReclaimNotice] = useState<{ type: 'success' | 'info' | 'error'; message: string } | null>(null);
-  // This screen stays when another Run is opened, but the server goes on with what was asked for the
-  // earlier one. A request is kept under its own Run: it is busy there only, and its answer waits there.
-  const identity = `${listedRun.projectId}:${listedRun.id}`;
+  // The key an answer belongs to; the Run shown can change, and this detail can be closed, before it comes.
+  const identity = runKey(listedRun.projectId, listedRun.id);
   const runIdentity = useRef('');
   runIdentity.current = identity;
-  const [busy, setBusy] = useState<Record<string, string | undefined>>({});
-  const answersRef = useRef(new Map<string, Array<() => void>>());
-  const answerFor = (owner: string, showAnswer: () => void) => {
-    if (runIdentity.current === owner) return showAnswer();
-    answersRef.current.set(owner, [...(answersRef.current.get(owner) ?? []), showAnswer]);
-  };
-  const isPreparingResume = busy[`resume:${identity}`] !== undefined;
+  const isReclaiming = useRunTask(identity, 'reclaim') !== undefined;
+  const isBulkCancelling = useRunTask(identity, 'cancel-shards') !== undefined;
+  const isPreparingResume = useRunTask(identity, 'resume') !== undefined;
+  const isCancelling = useRunTask(identity, 'cancel') !== undefined;
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [resumeNotice, setResumeNotice] = useState<string | null>(null);
   const [selectedReceipt, setSelectedReceipt] = useState<NodeStopReceiptView | null>(null);
@@ -109,7 +121,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [artifactList, setArtifactList] = useState<RunArtifactList | null>(null);
   const [isLoadingArtifacts, setIsLoadingArtifacts] = useState(false);
   const [artifactError, setArtifactError] = useState<string | null>(null);
-  const downloadingPath = busy[`download:${identity}`] ?? null;
+  const downloadingPath = useRunTask(identity, 'download') ?? null;
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [runResult, setRunResult] = useState<RunResultView | null>(null);
   // The result is read more often than the list. A finished Run never changes state again,
@@ -133,8 +145,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   const downloadArtifact = async (path: string) => {
-    const task = `download:${identity}`;
-    setBusy((now) => ({ ...now, [task]: path }));
+    const request = beginRunTask(identity, 'download', path);
     setDownloadError(null);
     try {
       const received = await downloadAndVerifyArtifact(run.projectId, run.id, path, undefined, getAuthToken());
@@ -145,9 +156,9 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       }
       saveBlob(received.blob, path.split('/').pop() || received.fileName);
     } catch (error) {
-      answerFor(identity, () => setDownloadError(`${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}`));
+      answerRun(request, { kind: 'download-failed', message: `${path}: ${error instanceof Error ? error.message : '내려받지 못했습니다.'}` });
     } finally {
-      setBusy((now) => ({ ...now, [task]: undefined }));
+      endRunTask(request);
     }
   };
 
@@ -156,8 +167,8 @@ export const RunDetail: React.FC<RunDetailProps> = ({
       setResumeNotice('❌ 재개 준비 실패: 프로젝트·Run version·복원 attempt를 확인하지 못했습니다.');
       return;
     }
-    const task = `resume:${identity}`;
-    setBusy((now) => ({ ...now, [task]: 'preparing' }));
+    const request = beginRunTask(identity, 'resume', 'preparing');
+    let resumeId: string | undefined;
     try {
       const input = {
         projectId: run.projectId, runId: run.id,
@@ -168,16 +179,18 @@ export const RunDetail: React.FC<RunDetailProps> = ({
         operation = await createWorkspaceResumeOperation(input);
         if (runIdentity.current === identity) resumeOperationRef.current = operation;
       }
+      resumeId = operation.resumeId;
       const prepared = await submitWorkspaceResume(operation);
-      answerFor(identity, () => setResumeNotice(
-        `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`
-      ));
+      answerRun(request, {
+        kind: 'resume', failed: false, resumeId,
+        message: `✓ Workspace 복원·checkout·재개 준비 완료: 승인 ${prepared.approval.approvalId}. 두 사람의 승인 후 재개 상태에서 실행하세요.`,
+      });
       onRefreshRun?.();
     } catch (err: any) {
       const msg = err?.problem?.detail || err?.detail || err?.message || '재개 준비 요청 실패';
-      answerFor(identity, () => setResumeNotice(`❌ 재개 준비 실패: ${workspaceProblem(err, msg)}`));
+      answerRun(request, { kind: 'resume', failed: true, resumeId, message: `❌ 재개 준비 실패: ${workspaceProblem(err, msg)}` });
     } finally {
-      setBusy((now) => ({ ...now, [task]: undefined }));
+      endRunTask(request);
     }
   };
 
@@ -239,7 +252,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setReconnectNotice(null);
     setCanRequest(null);
     setCancelRequested(false);
-    setIsCancelling(false);
     setLogView(null);
     setLogError(null);
     setArtifactList(null);
@@ -251,13 +263,33 @@ export const RunDetail: React.FC<RunDetailProps> = ({
     setShardObservation(null);
     resumeOperationRef.current = null;
     setResumeNotice(null);
+    setActionNotice(null);
     setShowCancelModal(false);
-    // What ended for this Run while another one was open.
-    const owner = `${run.projectId}:${run.id}`;
-    const waiting = answersRef.current.get(owner) ?? [];
-    answersRef.current.delete(owner);
-    waiting.forEach((showAnswer) => showAnswer());
+    setCancelError(null);
   }, [run.id, run.projectId]);
+
+  const showAnswer = (answer: RunAnswer) => {
+    if (answer.kind === 'resume') setResumeNotice(answer.message);
+    else if (answer.kind === 'download-failed') setDownloadError(answer.message);
+    else if (answer.kind === 'cancel-sent') {
+      setCancelRequested(true);
+      setShowCancelModal(false);
+      setActionNotice({ type: 'success', message: `✓ Run (${run.id}) 취소 요청이 전달되었습니다. 장비 정지는 결과 상태로 확인합니다.` });
+    } else if (answer.kind === 'cancel-failed') {
+      if (answer.denied) setCanRequest(false);
+      if (!cancelModalOpen.current) setActionNotice({ type: 'error', message: `❌ ${answer.message}` });
+      if (answer.denied) setShowCancelModal(false);
+      setCancelError(answer.detail);
+    } else setActionNotice({ type: 'error', message: answer.message });
+  };
+  const showAnswerRef = useRef(showAnswer);
+  showAnswerRef.current = showAnswer;
+
+  // Runs after the resets above.
+  useEffect(() => openRun(identity, {
+    recheck: (answer) => answerNow(run.projectId, run.id, answer),
+    show: (answer) => showAnswerRef.current(answer),
+  }), [identity, run.id, run.projectId]);
 
   useEffect(() => {
     if (!run.projectId) return;
@@ -448,7 +480,6 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   }, [activeTab, run.id, run.projectId]);
 
   const refreshShardState = async () => {
-    const identity = `${run.projectId}:${run.id}`;
     const result = await fetchShardObservationIfSplit(run.projectId, run.id);
     if (runIdentity.current !== identity) return;
     setIsUnsplitRun(result === null);
@@ -463,27 +494,29 @@ export const RunDetail: React.FC<RunDetailProps> = ({
   };
 
   const handleBulkCancelShards = async () => {
-    setIsBulkCancelling(true);
+    const request = beginRunTask(identity, 'cancel-shards', 'cancelling');
     try {
       await cancelKernelRun(run.projectId, run.id);
       await refreshShardState();
       onRefreshRun?.();
     } catch (e: any) {
-      setActionNotice({ type: 'error', message: `❌ 샤드 취소 또는 상태 확인 실패: ${e.message || '서버 응답 오류'}` });
+      answerRun(request, { kind: 'shard-cancel-failed', message: `❌ 샤드 취소 또는 상태 확인 실패: ${e.message || '서버 응답 오류'}` });
     } finally {
-      setIsBulkCancelling(false);
+      endRunTask(request);
     }
   };
 
   const handleReclaimResources = async () => {
-    setIsReclaiming(true);
+    const request = beginRunTask(identity, 'reclaim', 'reading');
     try {
       await refreshShardState();
       await onRefreshRun?.();
     } catch {
+      // Only a reading: the Run opened since reads its own shards, and this one is read again when opened.
+      if (runIdentity.current !== identity) return;
       setReclaimNotice({ type: 'error', message: '샤드 상태 새로고침에 실패했습니다. 마지막 확인 상태를 표시합니다.' });
     } finally {
-      setIsReclaiming(false);
+      endRunTask(request);
     }
   };
 
@@ -525,25 +558,18 @@ export const RunDetail: React.FC<RunDetailProps> = ({
 
   const handleCancelSubmit = async () => {
     if (!onCancelRun) return;
-    const requestIdentity = `${run.projectId}:${run.id}`;
-    const requestedRunId = run.id;
-    setIsCancelling(true);
+    const request = beginRunTask(identity, 'cancel', 'cancelling');
     setCancelError(null);
     try {
-      await onCancelRun(requestedRunId);
-      if (runIdentity.current !== requestIdentity) return;
-      setCancelRequested(true);
-      setShowCancelModal(false);
-      setActionNotice({ type: 'success', message: `✓ Run (${requestedRunId}) 취소 요청이 전달되었습니다. 장비 정지는 결과 상태로 확인합니다.` });
+      await onCancelRun(run.id);
+      answerRun(request, { kind: 'cancel-sent' });
     } catch (e: any) {
-      if (runIdentity.current !== requestIdentity) return;
-      if (e instanceof ApiError && e.problem.status === 403) {
-        setCanRequest(false);
-        setShowCancelModal(false);
-      }
-      setCancelError(e.message || '취소 실패');
+      answerRun(request, {
+        kind: 'cancel-failed', message: cancelProblem(e), detail: e.message || '취소 실패',
+        denied: e instanceof ApiError && e.problem.status === 403,
+      });
     } finally {
-      if (runIdentity.current === requestIdentity) setIsCancelling(false);
+      endRunTask(request);
     }
   };
 
@@ -665,6 +691,7 @@ export const RunDetail: React.FC<RunDetailProps> = ({
               <span data-testid="run-detail-created-at">
                 생성: {run.createdAt ? new Date(run.createdAt).toLocaleString('ko-KR') : '미관측 (CreatedAt Absent)'}
               </span>
+              {run.retryOfRunId && <span data-testid="run-detail-retry-of">재시도 (원래 실행: {run.retryOfRunId})</span>}
               {(run.stateUpdatedAt || runResult?.stateUpdatedAt || run.updatedAt) && (
                 <span data-testid="run-state-updated-at" style={{ color: 'var(--color-brand-hover)' }}>
                   실행 상태 갱신: {new Date(run.stateUpdatedAt || runResult?.stateUpdatedAt || run.updatedAt!).toLocaleString('ko-KR')}

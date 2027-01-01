@@ -862,6 +862,8 @@ export interface ControlRunView {
   state: RunState;
   version: number;
   attempt: number;
+  createdAt?: Timestamp;
+  retryOfRunId?: (RunId | null);
 }
 
 export interface ControlRunPage {
@@ -876,6 +878,8 @@ export interface ControlRunDetail {
   state: RunState;
   version: number;
   attempt: number;
+  createdAt?: Timestamp;
+  retryOfRunId?: (RunId | null);
   resourceReleasePending: boolean;
 }
 

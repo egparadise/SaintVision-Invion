@@ -40,8 +40,22 @@ describe('run and approval observation response contract fixtures', () => {
     api.mockResolvedValue(fixture);
     const projectId = fixture.items[0].projectId;
     const result = await fetchObservedRuns(projectId);
-    expect(result).toEqual([{ id: 'run_01ARZ3NDEKTSV4RRFFQ69G5FAV', projectId: 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV', state: 'awaiting_approval', version: 3, attempt: 1 }]);
+    expect(result).toEqual([{ id: 'run_01ARZ3NDEKTSV4RRFFQ69G5FAV', projectId: 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV', state: 'awaiting_approval', version: 3, attempt: 1, createdAt: '2026-09-21T03:04:05+00:00', retryOfRunId: 'run_01ARZ3NDEKTSV4RRFFQ69G5FAA' }]);
     expect(api).toHaveBeenCalledWith(`/v1/projects/${projectId}/runs`);
+  });
+
+  it('takes a Run without them as neither a retry nor dated, and rejects malformed ones', async () => {
+    const page = readFixture('control-run-page-response.json');
+    const { createdAt, retryOfRunId, ...plain } = page.items[0];
+    const read = async (extra: object) => {
+      api.mockResolvedValue({ ...page, items: [{ ...plain, ...extra }] });
+      const [run] = await fetchObservedRuns(plain.projectId);
+      return [run!.createdAt, run!.retryOfRunId];
+    };
+    expect(await read({})).toEqual([undefined, undefined]);
+    expect(await read({ createdAt, retryOfRunId: null })).toEqual([createdAt, undefined]);
+    await expect(read({ retryOfRunId: 7 })).rejects.toThrow('Run 관측 계약 불일치');
+    await expect(read({ createdAt: 'yesterday' })).rejects.toThrow('Run 관측 계약 불일치');
   });
 
   it.each([

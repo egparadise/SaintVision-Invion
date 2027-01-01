@@ -95,9 +95,29 @@ class Control:
                 (run_id=%s OR run_id IN (SELECT s.run_id FROM inv.shard_commands s JOIN inv.shard_parents p USING(tenant_id,project_id,plan_id) WHERE p.run_id=%s))""",
                 (run_id, run_id),
             ).fetchone()["n"]
-            result = {**public(row), "resourceReleasePending": bool(active)}
+            result = {
+                **self._listed(conn, project, [row])[0],
+                "resourceReleasePending": bool(active),
+            }
             validate_contract("ControlRunDetail", result)
             return result
+
+    @staticmethod
+    def _listed(conn, project, rows):
+        """Runs with when they were created and which Run they retry; the caller holds the project grant."""
+        lineage = conn.execute(
+            "SELECT child_run_id,parent_run_id FROM inv.model_retry_lineage WHERE project_id=%s AND child_run_id=ANY(%s)",
+            (project, [r["run_id"] for r in rows]),
+        ).fetchall()
+        retried = {r["child_run_id"]: r["parent_run_id"] for r in lineage}
+        return [
+            {
+                **public(r),
+                "createdAt": r["created_at"].isoformat(),
+                "retryOfRunId": retried.get(r["run_id"]),
+            }
+            for r in rows
+        ]
 
     def list_runs(self, principal, project, *, after=None, limit=50):
         if after:
@@ -111,7 +131,7 @@ class Control:
                 (project, after, after, limit + 1),
             ).fetchall()
             result = {
-                "items": [public(r) for r in rows[:limit]],
+                "items": self._listed(conn, project, rows[:limit]),
                 "nextCursor": rows[limit - 1]["run_id"] if len(rows) > limit else None,
             }
             validate_contract("ControlRunPage", result)

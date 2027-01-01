@@ -71,9 +71,14 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
   const [refresh, setRefresh] = useState(0);
   const [catalogueSyncedSeq, setCatalogueSyncedSeq] = useState(0);
   const request = useRef<AbortController | null>(null);
+  const listRequestRef = useRef(0);
   const detailRequestRef = useRef(0);
   const checkoutRequestRef = useRef(0);
+  /** What was chosen when the file being recorded was sent. */
+  const submittedAtRef = useRef<number | null>(null);
   const scopedProjectId = projectId?.trim() || '';
+  const shownRef = useRef({ project: scopedProjectId, kind: kindFilter });
+  shownRef.current = { project: scopedProjectId, kind: kindFilter };
 
   const begin = useCallback(() => {
     request.current?.abort();
@@ -100,6 +105,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
 
   useEffect(() => {
     const controller = begin();
+    const list = ++listRequestRef.current;
     detailRequestRef.current++;
     setItems([]);
     setCursor(null);
@@ -107,14 +113,14 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     setFoundUserFile(null);
     fetchCataloguePage(undefined, controller.signal)
       .then((page) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && list === listRequestRef.current) {
           setItems(page.items);
           setCursor(page.nextCursor);
           setCatalogueSyncedSeq((n) => n + 1);
         }
       })
       .catch((err) => {
-        if (!controller.signal.aborted) {
+        if (!controller.signal.aborted && list === listRequestRef.current) {
           setError(
             `저장소 조회에 실패했습니다. (${formatStorageProblemMessage(
               err,
@@ -238,21 +244,30 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
     }
   }, [detail, fetchReplicaStatusForLocation]);
 
+  // A file is recorded while other things can be chosen, so the list and the kind are the ones shown
+  // when the answer comes, and the address and detail change only if nothing was chosen since.
   const refreshCatalogueAfterCommit = useCallback(
-    async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
+    async (created: ProjectDataLocation, chosenSince = false): Promise<{ refreshError?: string }> => {
+      if (shownRef.current.project !== scopedProjectId) return {};
+      const { kind } = shownRef.current;
+      const list = listRequestRef.current;
       try {
         const page = await api.projectLocations(scopedProjectId, {
-          kind: kindFilter === 'all' ? undefined : kindFilter,
+          kind: kind === 'all' ? undefined : kind,
         });
-        const merged = page.items.some((item) => item.locationId === created.locationId)
-          ? page.items
-          : [created, ...page.items];
-        setItems(merged);
+        // The list of a kind chosen since is read by itself and reports its own failure.
+        if (list !== listRequestRef.current) return {};
+        // This list knows the recorded file; one asked for earlier must not replace it.
+        listRequestRef.current++;
+        const missing = (kind === 'all' || kind === created.kind)
+          && !page.items.some((item) => item.locationId === created.locationId);
+        setItems(missing ? [created, ...page.items] : page.items);
         setCursor(page.nextCursor);
-        setError('');
+        if (!chosenSince) setError('');
         setCatalogueSyncedSeq((n) => n + 1);
         return {};
       } catch (err) {
+        if (list !== listRequestRef.current) return {};
         return {
           refreshError: formatStorageProblemMessage(
             err,
@@ -261,14 +276,23 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
         };
       }
     },
-    [scopedProjectId, kindFilter]
+    [scopedProjectId]
   );
+
+  const handleSubmitting = useCallback(() => { submittedAtRef.current = detailRequestRef.current; }, []);
 
   const handleCatalogued = useCallback(
     async (created: ProjectDataLocation): Promise<{ refreshError?: string }> => {
-      const shown = ++detailRequestRef.current;
+      const chosenSince = submittedAtRef.current !== null && submittedAtRef.current !== detailRequestRef.current;
+      submittedAtRef.current = null;
+      if (shownRef.current.project !== scopedProjectId) return {};
+      const { kind } = shownRef.current;
       // Immediately retain the confirmed 201 location in the visible list even if refresh fails
-      setItems((prev) => [created, ...prev.filter((item) => item.locationId !== created.locationId)]);
+      if (kind === 'all' || kind === created.kind) {
+        setItems((prev) => [created, ...prev.filter((item) => item.locationId !== created.locationId)]);
+      }
+      if (chosenSince) return refreshCatalogueAfterCommit(created, true);
+      const shown = ++detailRequestRef.current;
       setUri(created.uri);
       setError('');
 
@@ -613,6 +637,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
             maxLength={2048}
             onChange={(event) => {
               request.current?.abort();
+              detailRequestRef.current++;
               setLoading(false);
               setDetail(null);
               setFoundUserFile(null);
@@ -927,6 +952,7 @@ export const InvFileExplorer: React.FC<InvFileExplorerProps> = ({
           projectId={scopedProjectId}
           defaultRunId={runId}
           catalogueSyncedSeq={catalogueSyncedSeq}
+          onSubmitting={handleSubmitting}
           onCatalogued={handleCatalogued}
           onRetryCatalogueRefresh={refreshCatalogueAfterCommit}
         />
