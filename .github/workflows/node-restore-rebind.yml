@@ -8,6 +8,8 @@ on:
       - tools/restore_roles.py
       - tools/rehearse_independent_restore.py
       - tests/pg_independent_restore_roles.py
+      - tools/pc3_restore.py
+      - tests/pg_pc3_restore.py
       - tools/node_restore_rebind.py
       - tools/node_first_record_install.py
       - tools/install_transition_guards.py
@@ -114,3 +116,25 @@ jobs:
       - run: python -m pytest -q -rp tests/test_independent_restore.py
         env:
           PYTHONPATH: src:services/control-plane/src:tools
+
+      # Each phase has its own source cluster. The two jobs share the six phases.
+      - name: Back up and restore the PC3 profiles of this revision
+        env:
+          PHASES: ${{ matrix.revision == '0074_device_withdrawal' && '0074 0089 no-ledger' || 'transition migration-only extended' }}
+          PYTHONPATH: src:services/control-plane/src:tools
+          PGPASSWORD: fixture
+          INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          RESTORE_IMAGE=$(docker image inspect --format '{{.Id}}' postgres:16)
+          export RESTORE_IMAGE
+          cases=()
+          for phase in $PHASES; do cases+=("tests/pg_pc3_restore.py::test_case[$phase]"); done
+          python -m pytest -q -rp --assert=plain --tb=short --durations=6 --junitxml="$RUNNER_TEMP/pc3-restore.xml" "${cases[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc3-restore-${{ matrix.revision }}
+          path: ${{ runner.temp }}/pc3-restore.xml
+          if-no-files-found: error

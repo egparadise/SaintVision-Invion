@@ -1,4 +1,9 @@
-"""Run only in a disposable GitHub Ubuntu job with a fresh PG16 source."""
+"""Run only in a disposable GitHub Ubuntu job with a fresh PG16 source.
+
+    python -m pytest tests/pg_pc3_restore.py             every phase, each on its own source cluster
+    python tests/pg_pc3_restore.py <phase>               one phase on a source that already listens
+"""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,8 +15,11 @@ import time
 from uuid import uuid4
 
 import psycopg
+import pytest
 
 from inv.ids import new_id
+
+PHASES = ("0074", "0089", "no-ledger", "transition", "migration-only", "extended")
 
 
 def call(*args, expected=0):
@@ -221,7 +229,8 @@ def test_case(root, phase):
     print("PASS", phase, flush=True)
 
 
-if __name__ == "__main__":
+@contextmanager
+def private_root():
     assert os.environ["GITHUB_ACTIONS"] == "true"
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as tmp:
@@ -230,6 +239,43 @@ if __name__ == "__main__":
         service.write_text("[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=postgres\n")
         os.environ.update(PGSERVICE="fixture", PGSERVICEFILE=str(service))
         try:
-            test_case(root, sys.argv[1])
+            yield root
         finally:
+            for name in ("PGSERVICE", "PGSERVICEFILE"):
+                del os.environ[name]
             assert_clean()
+
+
+@pytest.fixture(params=PHASES)
+def phase(request):
+    """A new source cluster: every phase creates cluster-wide roles."""
+    from node_transition_approval import TRUST
+
+    assert os.environ["GITHUB_ACTIONS"] == "true" and not TRUST.exists()
+    source = subprocess.check_output(
+        ["docker", "run", "--pull=never", "-d", "-p", "127.0.0.1:5432:5432", "-e", "POSTGRES_PASSWORD",
+         os.environ["RESTORE_IMAGE"]], env=os.environ | {"POSTGRES_PASSWORD": os.environ["PGPASSWORD"]}, text=True).strip()
+    try:
+        # The server that initdb starts for its own use does not listen on TCP.
+        for _ in range(60):
+            if not subprocess.run(["pg_isready", "-h", "127.0.0.1", "-p", "5432"], stdout=subprocess.DEVNULL).returncode:
+                break
+            time.sleep(1)
+        else:
+            raise AssertionError("source startup")
+        yield request.param
+    finally:
+        subprocess.run(["docker", "rm", "-fv", source], check=True, stdout=subprocess.DEVNULL)
+        if TRUST.exists():  # created by this phase
+            subprocess.run(["sudo", "rm", "-r", str(TRUST)], check=True)
+
+
+@pytest.fixture
+def root(phase):
+    with private_root() as path:
+        yield path
+
+
+if __name__ == "__main__":
+    with private_root() as directory:
+        test_case(directory, sys.argv[1])

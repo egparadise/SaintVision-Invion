@@ -633,11 +633,25 @@
     },
     {
      "name": "independent-restore (0074_device_withdrawal)",
-     "minimumPassed": 17
+     "minimumPassed": 20
     },
     {
      "name": "independent-restore (0090_renewal_survivors)",
-     "minimumPassed": 17
+     "minimumPassed": 20
+    }
+   ],
+   "junit": [
+    {
+     "file": "pc3-restore\\.xml",
+     "job": "independent-restore (0074_device_withdrawal)",
+     "artifact": "pc3-restore-0074_device_withdrawal",
+     "minimumPassed": 3
+    },
+    {
+     "file": "pc3-restore\\.xml",
+     "job": "independent-restore (0090_renewal_survivors)",
+     "artifact": "pc3-restore-0090_renewal_survivors",
+     "minimumPassed": 3
     }
    ]
   },
