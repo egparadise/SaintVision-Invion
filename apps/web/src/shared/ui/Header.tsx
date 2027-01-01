@@ -150,6 +150,7 @@ export const Header: React.FC<HeaderProps> = ({
 
   return (
     <header
+      className="portal-header"
       style={{
         display: 'flex',
         flexWrap: 'wrap',
@@ -164,8 +165,6 @@ export const Header: React.FC<HeaderProps> = ({
         boxSizing: 'border-box',
         backgroundColor: 'var(--color-bg-surface)',
         borderBottom: '1px solid var(--color-border-subtle)',
-        position: 'sticky',
-        top: 0,
         zIndex: 50,
       }}
     >
