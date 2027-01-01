@@ -142,3 +142,110 @@ jobs:
           name: pc3-restore-${{ matrix.revision }}
           path: ${{ runner.temp }}/pc3-restore.xml
           if-no-files-found: error
+
+  # These two files run the separate PC4 tools only when PC4_TOOLS names the image, and pass
+  # without it. This job gives it the image and requires the lines that only the PC4 path prints.
+  pc4-restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python3 tools/ci_images.py postgres:16
+      - name: Build the offline tool from the checked PG16 image
+        run: APPROVED_SHA="$GITHUB_SHA" python tools/build_pc4_restore.py
+      - run: python -m pip install -q -r requirements-test.txt
+      - name: Copy, restore apart from the source and clean up
+        env:
+          PYTHONPATH: src:services/control-plane/src:tools
+          PGPASSWORD: fixture
+          INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@127.0.0.1:5432/postgres
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg="$(python -c 'from tools.ci_images import fetch; print(fetch("postgres@sha256:1a6ab3f5345eb6dbe04a1349529caabdb0ab09293a09590fad07b2246bfa4b54"))')"
+          RESTORE_IMAGE="$(docker image inspect --format '{{.Id}}' "$pg")"
+          PC4_TOOLS="$(docker image inspect --format '{{.Id}}' pc4-check)"
+          export RESTORE_IMAGE PC4_TOOLS
+          docker tag "$RESTORE_IMAGE" postgres:16
+          python tests/pg_independent_restore_roles.py 0091_single_operator_approval | tee "$RUNNER_TEMP/pc4-founding.log"
+          grep -F 'S3 verified_restore and copy cleanup PASS' "$RUNNER_TEMP/pc4-founding.log"
+          python -m pytest -s -q --tb=short --assert=plain --junitxml="$RUNNER_TEMP/pc4-restore.xml" \
+            'tests/pg_pc3_restore.py::test_case[0074]' 'tests/pg_pc3_restore.py::test_case[extended]' \
+            'tests/pg_pc3_restore.py::test_case[no-ledger]' | tee "$RUNNER_TEMP/pc4-restore.log"
+          for phase in 0074 extended no-ledger; do grep -F "PC4 verified $phase" "$RUNNER_TEMP/pc4-restore.log"; done
+          test "$(grep -cF 'PC4 copy removed, source retained' "$RUNNER_TEMP/pc4-restore.log")" = 3
+      - name: Require that no disposable resource remains
+        if: always()
+        run: |
+          set -eu
+          ! docker ps -a --format '{{.Names}}' | grep -E '^(pc4-verify-|pc3-restore-|sv-independent-restore-)' || exit 1
+          ! docker volume ls -q | grep -E '^pc3-restore-' || exit 1
+          test -z "$(find /tmp -maxdepth 1 -name 'pc4-verify-*' -print)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pc4-restore
+          path: ${{ runner.temp }}/pc4-restore.xml
+          if-no-files-found: error
+
+  # The snapshot is taken from a synthetic 0074 source that stays at 0074, and is rehearsed apart.
+  founding-snapshot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONPATH: .:src:services/control-plane/src:tools
+      SOURCE: host=127.0.0.1 port=55432 user=postgres dbname=saintvision password=fixture
+      INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@127.0.0.1:55432/saintvision
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -q -r requirements-test.txt
+      - run: python3 tools/ci_images.py postgres:16
+      - name: Prepare a synthetic source at 0074
+        run: |
+          set -eu
+          docker run -d --name snapshot-source -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=saintvision -p 127.0.0.1:55432:5432 postgres:16
+          python - <<'PY'
+          import os
+          import subprocess
+          import sys
+          import time
+          from uuid import uuid4
+          import psycopg
+          for _ in range(120):
+              try:
+                  with psycopg.connect(os.environ["SOURCE"]):
+                      break
+              except psycopg.OperationalError:
+                  time.sleep(0.5)
+          subprocess.run([sys.executable, "-m", "alembic", "upgrade", "0074_device_withdrawal"], check=True)
+          tenant, epoch = str(uuid4()), str(uuid4())
+          with psycopg.connect(os.environ["SOURCE"]) as db:
+              db.execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES (true,%s) "
+                         "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch", (epoch,))
+              db.execute("INSERT INTO inv.tenants VALUES (%s,'synthetic')", (tenant,))
+              db.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES (%s,%s,'offline',%s)",
+                         (tenant, "nod_" + "8" * 26, epoch))
+          PY
+      - name: Capture, interrupt, clean up and rehearse the snapshot
+        run: |
+          set -euo pipefail
+          sudo --preserve-env=GITHUB_ACTIONS,PYTHONPATH,PYTHONDONTWRITEBYTECODE env GIT_CONFIG_COUNT=1 \
+            GIT_CONFIG_KEY_0=safe.directory "GIT_CONFIG_VALUE_0=$GITHUB_WORKSPACE" "PATH=/usr/lib/postgresql/16/bin:$PATH" \
+            python -B tests/pg_founding_snapshot.py | tee "$RUNNER_TEMP/snapshot.log"
+          grep -F 'no source DB or role changes' "$RUNNER_TEMP/snapshot.log"
+          grep -F 'independent restore verified' "$RUNNER_TEMP/snapshot.log"

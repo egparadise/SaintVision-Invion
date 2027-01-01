@@ -1,0 +1,20 @@
+# Use tools/build_pc4_restore.py to supply a tracked, shallow tree (no credentials).
+FROM postgres:16
+COPY requirements-core.txt /opt/
+RUN apt-get update && apt-get install -y --no-install-recommends python3-venv ca-certificates git \
+    && python3 -m venv /opt/verify \
+    && /opt/verify/bin/pip install --no-cache-dir --only-binary=:all: -r /opt/requirements-core.txt \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+ARG SOURCE
+RUN --mount=type=bind,source=tree.pack,target=/tree.pack \
+    git init -q && git index-pack --stdin </tree.pack && echo "$SOURCE" >.git/shallow \
+    && git checkout -q --detach "$SOURCE" && test "$(git rev-parse HEAD)" = "$SOURCE" \
+    && test -z "$(git status --porcelain)" && cp tools/pc4_target_client.py /opt/verify/bin/docker \
+    && chmod 0555 /opt/verify/bin/docker
+ENV PATH="/opt/verify/bin:/usr/lib/postgresql/16/bin:${PATH}" PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONPATH="/app/tools:/app/services/control-plane/src:/app/src" GIT_OPTIONAL_LOCKS=0
+RUN pg_dump --version && pg_restore --version && python tools/pc3_restore.py restore --help >/dev/null \
+    && python -c "import founding_prepare, rehearse_independent_restore"
+USER 65532:65532
+ENTRYPOINT ["/opt/verify/bin/python", "/app/tools/pc3_restore.py", "restore"]

@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import node_finalization_release as release
+from node_first_release_signing import RemoteSigner, SignatureTimeout
 from node_fixed_backup import CONFIRM, PURPOSE as BACKUP, signed_document, retained_backups
 from node_signed_layout import PURPOSE as LAYOUT
 from node_transition_approval import TRUST, digest, require, secure, unique
@@ -97,7 +98,7 @@ def measure(pilot, conn, args, scope):
         body = dict(archive)
         signature = bytes.fromhex(body.pop("controlSignature"))
         x509.load_pem_x509_certificate(control).public_key().verify(signature, DOMAIN+pilot._canonical_json(body))
-    previous, recovery_nodes, history = lineage(conn,scope,sorted(bundles),verify_closure)
+    previous, recovery_nodes, history = lineage(conn,scope,sorted(bundles),verify_closure,bundles)
     journal = pilot._load_batch_journal(args.state)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.batch)
     members = sorted(bundles)
@@ -300,7 +301,8 @@ def issue(args):
     require(scope["node"] == layout["node"], "signed layout is for another node")
     inventory_pin = secure(TRUST / "first-release-inventories" / (scope["operation"] + ".sha256"))
     require(inventory_pin.read_text("ascii").strip() == digest(inventory_raw), "wrong backup inventory")
-    require(args.operator_key_password_file is not None,"encrypted approval key required")
+    exchange = getattr(args,"sign_exchange",None)
+    require(exchange is not None or args.operator_key_password_file is not None,"encrypted approval key required")
     home = private_dir(HISTORY)
     slot = digest(release.canonical([scope["operation"],scope["node"]]))
     with (home / (slot + ".lock")).open("a+b") as lock:
@@ -325,10 +327,12 @@ def issue(args):
             class Signer:
                 def sign(self,payload):
                     return signing_key(args.operator_key,args.operator_key_password_file).sign(payload)
+            signer = Signer() if exchange is None else RemoteSigner(
+                exchange,directory=private_dir,publish=publish,check=secure)
             release.distinct_authorities(values["control_certificate"])
             raw,sig = release.issue(scope,confirmation=args.confirm,backup=backup,recovery_identity=args.age_identity,
                                     checkpoint=checkpoint,expected_checkpoint=first["checkpoint"],commit=commit,
-                                    restore_evidence=None,signer=Signer(),before_sign=lambda:custody(contents=True),
+                                    restore_evidence=None,signer=signer,before_sign=lambda:custody(contents=True),
                                     isolation=isolation, deadline=datetime.fromisoformat(layout["expires"].replace("Z","+00:00")))
             release.verify_node(raw,sig,**values)
             require(approved(args.layout,args.layout_signature,LAYOUT) == layout, "signed layout changed")
@@ -355,16 +359,24 @@ def main():
         cp.add_argument("--"+name,type=Path,required=True)
     custodian = sub.add_parser("issue")
     for name in ("layout","layout-signature","inventory","inventory-signature","backup-directory",
-                 "age-identity","operator-key","output-root"):
+                 "age-identity","output-root"):
         custodian.add_argument("--"+name,type=Path,required=True)
     for name in ("cp-host","cp-user","operation","node","confirm","batch-digest"):
         custodian.add_argument("--"+name,required=True)
     custodian.add_argument("--isolated-receipt", help="ID of the operator quarantine receipt reviewed for this release")
+    signing = custodian.add_mutually_exclusive_group(required=True)
+    signing.add_argument("--operator-key",type=Path)
+    signing.add_argument("--sign-exchange",type=Path,
+                         help="wait here for node_first_release_signing.py on the operator's PC")
     custodian.add_argument("--operator-key-password-file", type=Path)
     custodian.add_argument("--cp-port",type=int,default=22)
     args = parser.parse_args()
     try:
         (serve if args.command == "serve" else issue)(args)
+    except SignatureTimeout:
+        print("No operator signature arrived before the permit deadline. Nothing was issued; run issue again.",
+              file=sys.stderr)
+        return 1
     except Exception:
         print("First finalization release refused; check installed trust, custody and committed stage.",file=sys.stderr)
         return 1

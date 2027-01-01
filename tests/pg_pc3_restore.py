@@ -158,6 +158,28 @@ def test_case(root, phase):
                  "--directory",root/"mismatch",expected=2)
             assert not (root/"mismatch").exists()
     run = call(*backup, "--directory", dest)
+    if os.environ.get("PC4_TOOLS") and phase in ("0074", "extended", "no-ledger"):
+        import shutil
+        copy = root / "pc4-copy"
+        shutil.copytree(dest, copy)
+        command = [sys.executable, "-I", "tools/pc4_restore.py", "--tools", os.environ["PC4_TOOLS"],
+                   "--postgres", os.environ["RESTORE_IMAGE"], "--copy", str(copy),
+                   "--profile", phase, "--ledger-owner", operator, "--pin", run["transferSha256"]]
+        assert subprocess.run(command[:-1]+["0"*64], capture_output=True).returncode != 0
+        try:
+            result = json.loads(subprocess.check_output(command))
+            assert all(result[k] is True for k in ("pinConfirmed", "contentMatched", "rowCountsMatched",
+                       "ownerAclMatched", "sequencesMatched", "removed", "databasePropertiesMatched"))
+            assert result["network"] == "none" and result["rebind"] == transition
+            assert result["manifestSha256"] == run["transferSha256"]
+            print("PC4 verified", phase, flush=True)
+        finally:
+            for f in ("manifest.json", "snapshot.dump"):
+                (copy / f).unlink()
+            copy.rmdir()
+            assert not copy.exists() and (dest / "snapshot.dump").is_file()
+            assert_clean()
+            print("PC4 copy removed, source retained", flush=True)
     assert not run["pinConfirmed"] and "manifestSha256" not in run and "archiveSha256" not in run
     if phase == "0089":
         assert run["archiveBytes"] > 256 * 1024**2

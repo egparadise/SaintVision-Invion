@@ -1251,13 +1251,14 @@
     },
     {
      "file": "web-container-tests\\.xml",
-     "minimumPassed": 9,
+     "minimumPassed": 10,
      "tests": {
       "tests.integration.test_web_container": [
        "test_built_studio_page_uses_mounted_config_without_caching_credentials",
        "test_callback_secrets_are_absent_from_http_and_https_access_logs",
        "test_canonical_run_events_are_not_buffered",
        "test_install_manifest_and_service_worker_are_served_as_files",
+       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read",
        "test_portal_check_before_login_accepts_the_built_page_over_verified_tls_only",
        "test_proxy_fails_closed_and_reconnects_after_upstream_restart",
        "test_real_proxy_preserves_authorization_errors_and_readiness",
@@ -1715,6 +1716,13 @@
     {
      "name": "independent-restore (0090_renewal_survivors)",
      "minimumPassed": 20
+    },
+    {
+     "name": "pc4-restore",
+     "minimumPassed": 3
+    },
+    {
+     "name": "founding-snapshot"
     }
    ],
    "junit": [
@@ -1741,6 +1749,19 @@
        "test_case[extended]",
        "test_case[migration-only]",
        "test_case[transition]"
+      ]
+     }
+    },
+    {
+     "file": "pc4\\-restore\\.xml",
+     "job": "pc4-restore",
+     "artifact": "pc4-restore",
+     "minimumPassed": 3,
+     "tests": {
+      "tests.pg_pc3_restore": [
+       "test_case[0074]",
+       "test_case[extended]",
+       "test_case[no-ledger]"
       ]
      }
     }
@@ -3302,6 +3323,26 @@
     {
      "name": "upload-tls",
      "minimumPassed": 3
+    },
+    {
+     "name": "founding (fleet)",
+     "minimumPassed": 2
+    },
+    {
+     "name": "founding (enroll)",
+     "minimumPassed": 7
+    },
+    {
+     "name": "founding (crash)",
+     "minimumPassed": 3
+    },
+    {
+     "name": "windows-files",
+     "minimumPassed": 2
+    },
+    {
+     "name": "founding-backup",
+     "minimumPassed": 2
     }
    ],
    "reports": [
@@ -3396,6 +3437,74 @@
        "test_enabled_upload_tls",
        "test_snapshot_through_internal_tls[16777217]",
        "test_snapshot_through_internal_tls[67108864]"
+      ]
+     }
+    },
+    {
+     "file": "founding\\-fleet\\.xml",
+     "job": "founding (fleet)",
+     "artifact": "lane-only-founding-fleet",
+     "minimumPassed": 2,
+     "tests": {
+      "tests.pg_fleet_founding": [
+       "test_found_disposable",
+       "test_single_consumption_and_receipt"
+      ]
+     }
+    },
+    {
+     "file": "founding\\-enroll\\.xml",
+     "job": "founding (enroll)",
+     "artifact": "lane-only-founding-enroll",
+     "minimumPassed": 7,
+     "tests": {
+      "tests.pg_founding_enroll": [
+       "test_enrollment_to_regular_close[False-False]",
+       "test_enrollment_to_regular_close[False-True]",
+       "test_enrollment_to_regular_close[True-False]",
+       "test_first_renewal_without_a_previous_batch",
+       "test_recorded_mode_binding[independent-two-0]",
+       "test_recorded_mode_binding[independent-two-2]",
+       "test_recorded_mode_binding[single-operator-1]"
+      ]
+     }
+    },
+    {
+     "file": "founding\\-crash\\.xml",
+     "job": "founding (crash)",
+     "artifact": "lane-only-founding-crash",
+     "minimumPassed": 3,
+     "tests": {
+      "tests.pg_founding_crash": [
+       "test_crash[False-False]",
+       "test_crash[False-True]",
+       "test_crash[True-False]"
+      ]
+     }
+    },
+    {
+     "file": "windows\\-files\\.xml",
+     "job": "windows-files",
+     "artifact": "lane-only-windows-files",
+     "minimumPassed": 2,
+     "tests": {
+      "tests.test_node_writer_evidence": [
+       "test_pc5_operator_rejects_additional_system_read"
+      ],
+      "tests.test_single_founding_issuance": [
+       "test_pc5_real_acl_rejects_another_reader"
+      ]
+     }
+    },
+    {
+     "file": "founding\\-backup\\.xml",
+     "job": "founding-backup",
+     "artifact": "lane-only-founding-backup",
+     "minimumPassed": 2,
+     "tests": {
+      "tests.test_node_founding_backup": [
+       "test_bad_transfer",
+       "test_closed_founding"
       ]
      }
     }
@@ -8205,6 +8314,2030 @@
   {
    "test": "tests\\.integration\\.test_field_probe_backup::test_backup_preflight\\[future\\]",
    "reason": "사전 점검이 실제 PostgreSQL의 백업 기록을 읽어 보관 기간과 시각을 바르게 판단해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_factory_registers_exact_surface\\[independent\\-two\\-founding\\-succeed\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_factory_registers_exact_surface\\[single\\-operator\\-founding\\-cancel\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_factory_registers_exact_surface\\[single\\-operator\\-founding\\-succeed\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_factory_registers_exact_surface\\[single\\-operator\\-leaf\\-issuance\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[complete\\-founding\\-succeed\\-True\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[prepared\\-founding\\-begin\\-False\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[prepared\\-founding\\-cancel\\-True\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[prepared\\-leaf\\-issuance\\-False\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[prepared\\-node\\-departure\\-False\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[prepared\\-node\\-withdrawal\\-False\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[superseded\\-founding\\-cancel\\-False\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_other_operations_never_open\\[switched\\-founding\\-succeed\\-False\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[approvalModeVersion\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[epoch\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[kill\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[operation\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[planDigest\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[predecessor\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[purpose\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_approval_only::test_pinned_digest_alone_does_not_authorize_wrong_document\\[tenant\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_server_config_volume::test_dedicated_approval_settings_and_distinct_receipt_key",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_completed_git_requires_same_operation_and_mode\\[approval_mode_version\\-2\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_completed_git_requires_same_operation_and_mode\\[digest\\-other\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_completed_git_requires_same_operation_and_mode\\[use_ref\\-other\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_contribution_denial_only_maps_known_database_states\\[SA084\\-403\\-AUTH\\-0033\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_contribution_denial_only_maps_known_database_states\\[SA085\\-503\\-AUTH\\-0031\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr0\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr1\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr2\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr3\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr4\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr5\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_login_without_two_exact_methods_cannot_write\\[amr6\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_measurement_separate_from_business_login",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_nonce_and_mode_are_bound_before_decision",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_policy_field_alone_cannot_reduce_quorum",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_receipt_requires_consumed_committed_plan_and_pinned_key",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_token_is_not_portal_identity",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_unbound_login_is_rejected\\[claims0\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_unbound_login_is_rejected\\[claims1\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_unbound_login_is_rejected\\[claims2\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_unbound_login_is_rejected\\[claims3\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_single_operator_server::test_unbound_login_is_rejected\\[claims4\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_a_missing_or_disabled_document_trigger_fails\\[inv\\.renewal_departures\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_a_missing_or_disabled_document_trigger_fails\\[sv_transition\\.fleet_foundings\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_a_missing_or_disabled_document_trigger_fails\\[sv_transition\\.membership_withdrawals\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_base_grants_and_document_triggers_match_the_installer_and_the_sql",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_base_grants_are_exact\\[base_only\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_base_grants_are_exact\\[extra\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_base_grants_are_exact\\[grantable\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_base_grants_are_exact\\[missing\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.core\\.test_transition_definer_profile::test_base_grants_excuse_nothing_else",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_login_postgres::test_login_measurement_isolated_in_default_mode",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_login_postgres::test_old_request_does_not_turn_into_a_two_person_request",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_login_postgres::test_operator_approval_is_bound_to_one_review_and_dispatch",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_login_postgres::test_protective_decision_is_not_a_suggestion_or_a_resume",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_login_postgres::test_single_operator_may_reject_without_login_and_old_mode_cannot_approve",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_key_with_another_duty_cannot_switch_the_mode\\[bootstrap\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_key_with_another_duty_cannot_switch_the_mode\\[product\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_key_with_another_duty_cannot_switch_the_mode\\[transfer\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_missing_or_wrong_pin_of_another_duty_refuses\\[pub\\-bootstrap\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_missing_or_wrong_pin_of_another_duty_refuses\\[pub\\-product\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_missing_or_wrong_pin_of_another_duty_refuses\\[pub\\-transfer\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_missing_or_wrong_pin_of_another_duty_refuses\\[spki\\-sha256\\-bootstrap\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_missing_or_wrong_pin_of_another_duty_refuses\\[spki\\-sha256\\-product\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_a_missing_or_wrong_pin_of_another_duty_refuses\\[spki\\-sha256\\-transfer\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_an_open_mode_change_makes_the_command_give_up_quickly",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_closing_admission_is_for_the_broken_or_single_mode_only",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_closing_the_first_certificate_path_runs_in_this_commands_transaction",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_enable_restore_and_every_change_stays_visible",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_only_the_installer_writes",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_only_the_owners_exact_signed_document_is_accepted",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_signing_shows_the_document_and_never_overwrites",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_the_real_closure_compares_this_database_before_it_writes",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_mode_command::test_two_other_duties_sharing_a_key_refuse_too",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_only_postgres::test_only_pinned_successor_can_be_reviewed_and_decided\\[False\\-False\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_only_postgres::test_only_pinned_successor_can_be_reviewed_and_decided\\[True\\-False\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_approval_only_postgres::test_only_pinned_successor_can_be_reviewed_and_decided\\[True\\-True\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_definer_audit::test_definition_grants_roles_and_revision_changes_fail_closed\\[UPDATE\\ public\\.alembic_version\\ SET\\ version_num='unknown'\\-UPDATE\\ public\\.alembic_version\\ SET\\ version_num='0091_single_operator_approval'\\-migration_revision_mismatch\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_failure_evidence_real_pg::test_downgrade_keeps_every_envelope_and_reupgrade_adopts_the_links\\[0091_single_operator_approval\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_failure_evidence_real_pg::test_upgrade_stops_on_duplicate_links_and_keeps_every_row\\[0091_single_operator_approval\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_migration_roles_real_pg::test_the_single_operator_revision_upgrades_with_the_check_on",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_migration_step_rollback_real_pg::test_one_revision_back_leaves_what_it_found\\[0091_single_operator_approval\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_operator_grants::test_warnings_follow_the_single_operator_rule_while_it_is_on",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_renewal_departure_install::test_archives_of_the_0090_release_stay_restorable\\[0090_renewal_survivors\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_broken_history_refuses_new_approvals_and_keeps_the_block",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_document_is_approved_used_once_and_tied_to_its_work",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_late_activation_after_the_caller_gave_up_meets_the_new_mode",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_login_measurement_works_in_the_default_mode_and_approves_nothing",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_mode_change_and_a_use_take_turns\\[change\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_mode_change_and_a_use_take_turns\\[use\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_mode_change_and_an_activation_take_turns\\[activate\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_mode_change_and_an_activation_take_turns\\[change\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_mode_change_makes_an_unused_two_person_approval_unusable",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_permission_taken_back_after_approval_stops_the_run\\[UPDATE\\ inv\\.operator_grants\\ SET\\ enabled=false\\ WHERE\\ subject_id='owner'\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_permission_taken_back_after_approval_stops_the_run\\[UPDATE\\ inv\\.project_grants\\ SET\\ can_approve=false\\ WHERE\\ subject_id='owner'\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_permission_taken_back_after_approval_stops_the_run\\[UPDATE\\ inv\\.project_grants\\ SET\\ enabled=false\\ WHERE\\ subject_id='owner'\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_run_is_approved_once_by_its_own_login_and_used_once",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_a_tenant_without_an_execution_kernel_still_offers_and_activates",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_an_automated_suggestion_changes_nothing",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_an_issuance_plan_is_used_without_a_work_row_but_only_once",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_an_open_but_expired_challenge_or_request_is_refused",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_another_tenant_sees_and_decides_nothing",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_close_admission_only_closes_and_only_outside_the_healthy_default",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_enabling_needs_every_precondition",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_existing_rows_keep_two_people_and_new_rows_take_the_current_mode",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_git_needs_both_permissions_and_keeps_its_result_after_a_mode_change",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_offering_a_folder_needs_two_people_but_reading_and_withdrawing_do_not",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_one_login_cannot_approve_another_request_and_old_logins_do_not_count",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_protection_applies_at_once_without_a_new_login\\[drain\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_protection_applies_at_once_without_a_new_login\\[kill\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_protection_applies_at_once_without_a_new_login\\[quarantine\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_reopening_waits_ten_minutes_and_cannot_pass_as_protection\\[clear\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_reopening_waits_ten_minutes_and_cannot_pass_as_protection\\[resume\\]",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_the_product_role_cannot_change_the_mode_or_write_any_record",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_two_person_departure_documents_work_only_in_the_default_mode",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_two_simultaneous_decisions_or_uses_count_once",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_operator_db::test_votes_and_single_decisions_never_mix",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_renewal_departure::test_single_departure_four_survivors_and_withdrawal\\[False\\-head\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_single_renewal_departure::test_single_departure_four_survivors_and_withdrawal\\[True\\-head\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_transition_ledger_round_trip_real_pg::test_taking_0091_back_and_applying_it_again_changes_no_right",
+   "reason": "실제 PostgreSQL에서 0091의 승인 방식과 권한, 내렸다 올린 뒤의 권한을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_all_five_reservations_even_for_initial_cp",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_cannot_republish_a_used_control_leaf",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_cli_rechecks_the_ledger_after_key_prompt",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_initial_control_then_same_authority_after_expiry",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[changed\\-plan\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[changed\\-vote\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[duplicate\\-json\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[missing\\-mode\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[missing\\-request\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[one\\-person\\-mode\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[replaced\\-authority\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_installed_approval_cannot_be_replayed\\[stale\\-use\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_new_operation_requires_new_evidence_after_expiry",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_plans_are_not_interchangeable",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[duplicate\\-csr\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[duplicate\\-host\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[duplicate\\-id\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[duplicate\\-spki\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[expired\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[four\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[missing\\-ledger\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[no\\-window\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-ca\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-control\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-id\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-issuer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-node\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-root\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[old\\-signer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[omitted\\-history\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[one\\-vote\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[same\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[same\\-person\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[self\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[self\\-vote\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[six\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[too\\-long\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-chain\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-csr\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-epoch\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-purpose\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-spki\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-tenant\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-use\\-ca\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-use\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_issuance::test_refuse_before_signing\\[wrong\\-use\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_evidence_fails_closed\\[archive\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_evidence_fails_closed\\[failed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_evidence_fails_closed\\[incomplete\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_evidence_fails_closed\\[missing\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_evidence_fails_closed\\[other\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_evidence_fails_closed\\[search\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_folder_inherits_only_on_windows_and_rechecks_before_use\\[nt\\-options0\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_folder_inherits_only_on_windows_and_rechecks_before_use\\[posix\\-options1\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_founding_gate_does_not_shadow_r3",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_prepare_until_begin",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_restore_cleanup_must_finish_before_publishing\\[confirmed\\-removed\\-False\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_prepare::test_restore_cleanup_must_finish_before_publishing\\[remove\\-error\\-True\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_founding_resume_material::test_resume_material_without_database",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_gateway_access_log::test_real_approval_callback_keeps_its_code_out_of_both_logs_and_the_next_referer",
+   "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
+  },
+  {
+   "test": "tests\\.test_intranet_portal_deploy::test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server",
+   "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
+  },
+  {
+   "test": "tests\\.test_intranet_portal_deploy::test_every_nginx_server_that_answers_the_login_callback_answers_the_approval_callback",
+   "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_force_exit\\[before\\-start\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_force_exit\\[created\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_force_exit\\[running\\]",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_lost_start_publication",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_no_overlap",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_restarted",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_reuse",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_server::test_wrong_image",
+   "reason": "승인 전용 서버가 허용된 기능만 열고 나머지를 거절해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fleet_preflight::test_catalog_failure_precedes_measurement",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fleet_preflight::test_cold_probe_validates_catalog_before_timing",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fleet_preflight::test_probe_retains_real_latency_and_skew_limit\\[0\\-\\-3\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fleet_preflight::test_probe_retains_real_latency_and_skew_limit\\[0\\-3\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_fleet_preflight::test_probe_retains_real_latency_and_skew_limit\\[2\\.05\\-0\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[changed\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[changed\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[changed\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[duplicate\\-member\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[duplicate\\-member\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[duplicate\\-member\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[expired\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[expired\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[expired\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[extra\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[extra\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[extra\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[no\\-request\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[no\\-request\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[no\\-request\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[one\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[one\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[one\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[requester\\-key\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[requester\\-key\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[requester\\-key\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[same\\-key\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[same\\-key\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[same\\-key\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[same\\-person\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[same\\-person\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[same\\-person\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[solo\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[solo\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[solo\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[valid\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[valid\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[valid\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[wrong\\-purpose\\-begin\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[wrong\\-purpose\\-cancel\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_exact_authority\\[wrong\\-purpose\\-succeed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[bool\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[clientFingerprints\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[expiresAt\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[extra\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[layout\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[nodeId\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[recoveryEpoch\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[report\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[tenantId\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[version\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_signed_but_inconsistent_pre_retirement_material\\[wrong\\-hash\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_approval::test_unreviewed_or_noncanonical_document_is_rejected",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_common_open_and_strict_end",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_early_control_opens_all_five",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_exact_utc_cohort",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_installed_authority_in_both_renewal_packages",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_invalid_overlap\\[21601\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_invalid_overlap\\[870\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_invalid_overlap\\[871\\.0\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_founding_enroll::test_invalid_overlap\\[True\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_auxiliary_active_or_unreadable",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_limited_server_history",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_missing_observer_needs_independent_inventory",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_pc5_encrypted_key_and_exact_signature",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[created\\-control\\-plane\\-approval\\-only\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[created\\-saintvision\\-control\\-plane\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[created\\-saintvision\\-observer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[created\\-saintvision\\-worker\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[paused\\-control\\-plane\\-approval\\-only\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[paused\\-saintvision\\-control\\-plane\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[paused\\-saintvision\\-observer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[paused\\-saintvision\\-worker\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[restarting\\-control\\-plane\\-approval\\-only\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[restarting\\-saintvision\\-control\\-plane\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[restarting\\-saintvision\\-observer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[restarting\\-saintvision\\-worker\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[running\\-control\\-plane\\-approval\\-only\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[running\\-saintvision\\-control\\-plane\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[running\\-saintvision\\-observer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_evidence::test_refuse_any_live_writer\\[running\\-saintvision\\-worker\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_writer_window::test_prepared_after_capture_survives_client_disconnect",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_confirmation_wait_and_single_use",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_exact_replay_and_no_relabel",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_independent_two",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_interrupted_spent",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_publication_requires_unexpired_request_and_both_generations",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[chain\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[csr\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[duration\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[early\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[expired\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[generation\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[missing\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[mode\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[pin\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[purpose\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[serial\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[signature\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_refuse_before_unlock\\[version\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_offline_renewal::test_reserved_serial_blocks_whole_request",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_create_timeout_preserves_unknown_objects\\[False\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_create_timeout_preserves_unknown_objects\\[True\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_names_reused_after_cleanup",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_other_volume_is_not_removed",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_replaced_id_or_label\\[id\\-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_replaced_id_or_label\\[label\\-other\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_unlinked_volume_is_not_removed",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_history_and_protection_do_not_require_new_authority\\[check\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_history_and_protection_do_not_require_new_authority\\[rollback\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_owner_activation_while_independent_mode_locked\\[0\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_owner_activation_while_independent_mode_locked\\[2\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_owner_timeout_ends_mode_lock_and_does_not_retry",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_refusal_before_enrollment_or_owner_call\\[None\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_refusal_before_enrollment_or_owner_call\\[row0\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_refusal_before_enrollment_or_owner_call\\[row1\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_refusal_before_enrollment_or_owner_call\\[row2\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_contribution_mode::test_refusal_before_enrollment_or_owner_call\\[row4\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_draft_binds_active_mode_only\\[independent\\-two\\-0\\-expected0\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_draft_binds_active_mode_only\\[independent\\-two\\-4\\-expected1\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_draft_binds_active_mode_only\\[single\\-operator\\-0\\-None\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_draft_binds_active_mode_only\\[single\\-operator\\-3\\-expected2\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_draft_binds_active_mode_only\\[unknown\\-1\\-None\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[boolean\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[boolean\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[expired\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[expired\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[missing\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[missing\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[none\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[none\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[partial\\-mode\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[partial\\-mode\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[rejected\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[rejected\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[signature\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[signature\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[wrong\\-bytes\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[wrong\\-bytes\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[wrong\\-use\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[wrong\\-use\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[wrong\\-version\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_historical_use_is_specific_to_document\\[wrong\\-version\\-node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_legacy_document_still_uses_detached_approvals\\[node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_legacy_document_still_uses_detached_approvals\\[node\\-withdrawal\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[apply\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[detached\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[insert\\-error\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[old\\-use\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[preview\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[restore\\-two\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[unapproved\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_departure::test_new_departure_consumes_only_with_ledger\\[wrong\\-version\\-node\\-departure\\]",
+   "reason": "정기 갱신의 승인 분리와 오프라인 전달, 마감을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_abrupt_exit_after_use_is_not_a_missing_certificate_retry",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_maximum_and_no_node",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[aborted\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[another\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[count\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[duplicate\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[expired\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[lost\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[mismatch\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[plan\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[role\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_bootstrap_reject\\[target\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_changed_certificate_on_both_copies",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_close_and_retry_after_failed_db_commit_or_restore",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[epoch\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[expires\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[nonce\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[number\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[operation\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[planSha256\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[previous\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[slot\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[spki\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_confirmation_binds_every_field\\[tenant\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_control_grant_changed_while_waiting",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_first_close_requires_current_locked_epoch\\[autocommit\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_first_close_requires_current_locked_epoch\\[different\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_first_close_requires_current_locked_epoch\\[missing\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_interrupted_close_only_resumes_same_close",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_interrupted_temporary_counts_and_missing_mirror",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[delete\\-0\\.ack\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[delete\\-0\\.request\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[delete\\-1\\.result\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[delete\\-1\\.used\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[delete\\-2\\.ack\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[delete\\-2\\.request\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[replace\\-0\\.ack\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[replace\\-0\\.request\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[replace\\-1\\.result\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[replace\\-1\\.used\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[replace\\-2\\.ack\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_issuance_rechecks_every_record_after_consent\\[replace\\-2\\.request\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_key_files_require_terminal_and_encryption",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_linux_record_loss_stops_next_reservation\\[0\\.ack\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_linux_record_loss_stops_next_reservation\\[0\\.request\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_linux_record_loss_stops_next_reservation\\[0\\.result\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_linux_record_loss_stops_next_reservation\\[0\\.used\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[bootstrap\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[ca\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[changed\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[collision\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[expired\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[future\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[mode\\-version\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[node\\-key\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[productSignature\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[transferSignature\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_refuse_single\\[unknown\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[approvalModeVersion\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[approvalMode\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[epoch\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[items\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[operation\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[planSha256\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[purpose\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_resigned_wrong_receipt\\[tenant\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_retransmit_and_reject_old_witness",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_signing_paths_and_full_after_temporary",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_six_distinct_slots_and_burn_on_failure",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_termination_requires_both_confirmations\\[issuer\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_termination_requires_both_confirmations\\[witness\\]",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_witness_ack_loss_is_not_recreated",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_single_founding_issuance::test_witness_timeout_before_signing",
+   "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_faults_on_the_copy_are_never_operational_backup_results\\[copy\\-as\\-archive\\]",
+   "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_faults_on_the_copy_are_never_operational_backup_results\\[fault\\-on\\-operational\\]",
+   "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_faults_on_the_copy_are_never_operational_backup_results\\[no\\-fault\\-place\\]",
+   "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_faults_on_the_copy_are_never_operational_backup_results\\[old\\-names\\]",
+   "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_ac11_field_input::test_faults_on_the_copy_are_never_operational_backup_results\\[one\\-old\\-name\\]",
+   "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_aggregate_ac11_evidence::test_v2_replay_requires_the_entire_source_tuple",
+   "reason": "AC-11 현장 기록의 거절과 재현 조건을 확인해야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[unknown\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[floor\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[duplicate\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[oversize\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[target\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[nonce\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_request\\[action\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[nonce\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[attempt\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[expiresAt\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[node\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[batch\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_closed_response\\[publication\\]",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_first_failure_stops_fleet",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_renewal_relay::test_pinned_ssh",
+   "reason": "정지 허가 중계가 고정된 상대와 시간 제한 안에서만 이어져야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[starting\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[0\\.0\\.0\\.0\\|5432\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[127\\.0\\.0\\.1\\|5433\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc4_restore::test_founding_readiness\\[docker\\-error\\]",
+   "reason": "PC4의 별도 복원 도구가 원본을 바꾸지 않고 복사본만 정리해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_relay::test_separate_custodian_and_signer",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[missing\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[multiple\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[prepared\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[other\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[invalid\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[live\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[changed_plan\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[expired_new\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[two\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_refuse_before_publication\\[used\\]",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_approval_target::test_target_failure_is_generic",
+   "reason": "승인 전용 서버의 대상 파일은 유일한 만료 창설에서만 읽기 전용으로 만들어야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_measure_requires_exact_committed_peer_policy",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_lost_response_recovers_same_permit",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expired_permit_reissued_only_for_same_evidence",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[operation\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[node\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[epoch\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[tenant\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[generation\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[batch\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[inventory\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[checkpoint\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[controlCommit\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_expiry_does_not_reset_binding\\[restoreEvidence\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_incomplete_oversized_or_ambiguous_measurement_rejected\\[duplicate\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_incomplete_oversized_or_ambiguous_measurement_rejected\\[truncated\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_incomplete_oversized_or_ambiguous_measurement_rejected\\[oversized\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_measurement_round_trip",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_encrypted_signing_key_stays_encrypted",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_takes_exactly_one_way_to_sign",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[False\\-False\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[False\\-True\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[True\\-False\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_issue_with_slow_backup_reads\\[True\\-True\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_signed_elsewhere_gives_the_same_permit_as_a_local_key",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_measurement_changed_while_the_operator_signed",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_a_restarted_issue_cannot_use_the_earlier_answer",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_operator_signs_a_request_once",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_interrupted_signature_leaves_the_request_spent",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_wrong_passphrase_or_refusal_does_not_spend_the_request",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_changed_request_is_not_signed",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_partly_copied_answer_is_not_judged_early",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_forged_answer_is_refused",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_signing::test_no_signature_before_the_deadline",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_signed_founding\\[None\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_signed_founding\\[two\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[vote\\-two\\ canonical\\ signatures\\ required\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[missing\\-founding\\ identities\\ differ\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[late\\-not\\ the\\ first\\ founding\\ renewal\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[channel\\-first\\ rotation\\ does\\ not\\ continue\\ founding\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[epoch\\-first\\ rotation\\ does\\ not\\ continue\\ founding\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[mode\\-stored\\ operation\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[archive\\-founding\\ archive\\ digest\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[signature\\-None\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[backup\\-stored\\ operation\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[busy\\-founding\\ writer\\ busy\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[use\\-document\\ use\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[None\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[parent\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[origin\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[identity\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[child\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
   }
  ],
  "exceptions": [

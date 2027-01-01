@@ -204,11 +204,12 @@ def test_callback_secrets_are_absent_from_http_and_https_access_logs(web):
     assert marker not in docker('logs', web.container)
 
 
-def test_approval_code_is_in_no_log_even_when_the_page_cannot_be_read(web):
+@pytest.mark.parametrize('path', ['/callback', '/approval-callback'])
+def test_login_code_is_in_no_log_even_when_the_page_cannot_be_read(web, path):
     marker, page = 'synthetic-never-log-' + uuid4().hex, '/usr/share/nginx/html/index.html'
     docker('exec', web.container, 'chmod', '000', page)
     try:
-        failed = web.client.get('/approval-callback?code=' + marker)
+        failed = web.client.get(path + '?code=' + marker)
         assert web.client.get('/index.html').status_code == 403
     finally:
         docker('exec', web.container, 'chmod', '644', page)

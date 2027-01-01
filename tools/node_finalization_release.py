@@ -108,6 +108,25 @@ def validate_isolation(value,scope):
         value["mode"]=="quarantine-before-revoke" and isolated<revoked), "isolation and revocation order differs")
 
 
+def check_terms(grant,scope):
+    """The permit's own fields and times. Needs no key, certificate or trust folder."""
+    fields=FIELDS
+    if grant["purpose"]==ISOLATED_PURPOSE:
+        validate_isolation(grant["isolation"],scope)
+        fields=FIELDS | {"isolation"}
+    require(grant["purpose"] in (PURPOSE,ISOLATED_PURPOSE),"unknown release purpose")
+    require(set(grant)==fields and all(grant[k]==v for k,v in scope.items()),"finalization release binding differs")
+    issued=datetime.fromisoformat(grant["verifiedAt"])
+    end=datetime.fromisoformat(grant["expires"])
+    now=datetime.now(timezone.utc)
+    require(issued.tzinfo==timezone.utc and issued<=now<end and end-issued<=MAX_AGE,"invalid release time")
+    require(str(UUID(grant["nonce"]))==grant["nonce"] and UUID(grant["nonce"]).version==4
+            and all(HEX.fullmatch(grant[k]) for k in ("inventory","checkpoint","controlCommit"))
+            and (grant["restoreEvidence"] is None or HEX.fullmatch(grant["restoreEvidence"])),
+            "invalid finalization release evidence")
+    return now
+
+
 def distinct_authorities(control_certificate, trust=TRUST):
     cert=x509.load_pem_x509_certificate(control_certificate)
     public=cert.public_key().public_bytes(serialization.Encoding.DER,serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -124,22 +143,11 @@ def verify_node(raw,signature,*,scope,commit,expected_commit,control_certificate
     purpose=json.loads(raw,object_pairs_hook=unique)["purpose"]
     require(purpose in (PURPOSE,ISOLATED_PURPOSE),"unknown release purpose")
     grant=signed_document(raw,signature,purpose,trust)
-    fields=FIELDS
+    now=check_terms(grant,scope)
     if purpose==ISOLATED_PURPOSE:
-        validate_isolation(grant["isolation"],scope)
         witness = grant["isolation"]
         require(batch_nodes is not None and sorted(batch_nodes) == sorted([*witness["survivors"], witness["device"]]),
                 "isolated release and signed batch members differ")
-        fields=FIELDS | {"isolation"}
-    require(set(grant)==fields and all(grant[k]==v for k,v in scope.items()),"finalization release binding differs")
-    issued=datetime.fromisoformat(grant["verifiedAt"])
-    end=datetime.fromisoformat(grant["expires"])
-    now=datetime.now(timezone.utc)
-    require(issued.tzinfo==timezone.utc and issued<=now<end and end-issued<=MAX_AGE,"invalid release time")
-    require(str(UUID(grant["nonce"]))==grant["nonce"] and UUID(grant["nonce"]).version==4
-            and all(HEX.fullmatch(grant[k]) for k in ("inventory","checkpoint","controlCommit"))
-            and (grant["restoreEvidence"] is None or HEX.fullmatch(grant["restoreEvidence"])),
-            "invalid finalization release evidence")
     require(grant["controlCommit"]==digest(commit),"control commit digest differs")
     receipt=json.loads(commit,object_pairs_hook=unique)
     cp_signature=bytes.fromhex(receipt.pop("controlSignature"))
