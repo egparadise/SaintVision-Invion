@@ -85,6 +85,10 @@ beforeEach(() => {
     const body = init.body instanceof URLSearchParams ? Object.fromEntries(init.body) : init.body ? JSON.parse(init.body) : undefined;
     const call = { method: init.method ?? 'GET', path: String(url), auth: headers.get('Authorization'), body, key: headers.get('Idempotency-Key') };
     calls.push(call);
+    // The server refuses these before it looks at anything else; tests/server-write-routes.test.ts reads which they are.
+    if (call.method === 'POST' && !call.key && /^\/v1\/operations\/(containment-approvals(\/[^/]+\/decision)?|kill-switch(\/clear)?)$|^\/v1\/nodes\/[^/]+\/(drain|resume|quarantine)$/.test(call.path)) {
+      return new Response(JSON.stringify({ ...problem(422, 'VAL-0003'), detail: 'Idempotency-Key required' }), { status: 422, headers: { 'content-type': 'application/json' } });
+    }
     const known = answers[`${call.method} ${call.path}`];
     const answer = typeof known === 'function' ? known(call) : Array.isArray(known) ? (known.length > 1 ? known.shift()! : known[0]) : known;
     if (!answer) return new Response(JSON.stringify(problem(404, 'RES-0004')), { status: 404, headers: { 'content-type': 'application/json' } });
@@ -477,6 +481,7 @@ describe('stopping and starting again by one operator', () => {
   });
   it('keeps "noted down" apart from "applied" when the stop did not go through', async () => {
     stop();
+    answers['GET /v1/operations/kill-switch'] = { body: control() };
     answers['POST /v1/operations/kill-switch'] = { status: 409, body: problem(409, 'GRAPH-0003') };
     answers[`GET ${base}/${uuid}`] = { body: containment({ status: 'approved', operatorDecision: decision({ decision: 'protective' }) }) };
     await panel();
@@ -490,6 +495,160 @@ describe('stopping and starting again by one operator', () => {
     await panel(); await click(q('containment-propose'));
     expect(q('containment-status')?.textContent).not.toContain('차단됨 ');
     expect(q('containment-status')?.textContent).toContain('상태가 다시 바뀌었습니다');
+  });
+  describe('when a stop does not go through', () => {
+    const second = '33333333-3333-4333-8333-333333333333';
+    /** What the server keeps, so that a repeated or a lost request does what it would really do. */
+    let server: { stopped: boolean; version: number; requests: Map<string, any>; proposals: Map<string, string>; uses: Map<string, any>; applied: number };
+    /** What goes wrong next: refused or unreachable before the server acts, or the answer lost after it did. */
+    let trouble: { at: 'request' | 'decision' | 'use' | 'read'; how: 'refused' | 'before' | 'after' } | null;
+    const view = () => control({ killSwitchActive: server.stopped, version: server.version });
+    const step = (at: string, work: () => Answer): Answer => {
+      const now = trouble?.at === at ? trouble.how : null;
+      if (now === 'refused') return { status: 409, body: { ...problem(409, 'GRAPH-0003'), detail: '상태가 달라졌습니다' } };
+      if (now === 'before') return { fail: true };
+      const answer = work();
+      return now === 'after' ? { fail: true } : answer;
+    };
+    const failed = () => q('containment-stop-failed');
+    const posts = (path: string) => sent('POST', path);
+    const decisionOf = (id: string) => `${base}/${id}/decision`;
+    beforeEach(async () => {
+      server = { stopped: false, version: 1, requests: new Map(), proposals: new Map(), uses: new Map(), applied: 0 }; trouble = null;
+      answers['GET /v1/operations/kill-switch'] = () => step('read', () => ({ body: view() }));
+      answers[`POST ${base}`] = (call) => step('request', () => {
+        const id = server.proposals.get(call.key!) ?? [uuid, second][server.proposals.size];
+        server.proposals.set(call.key!, id);
+        if (!server.requests.has(id)) server.requests.set(id, containment({ approvalId: id, expectedVersion: server.version, gateVersion: server.version }));
+        return { status: 201, body: server.requests.get(id) };
+      });
+      for (const id of [uuid, second]) {
+        answers[`GET ${base}/${id}`] = () => step('read', () => ({ body: server.requests.get(id) }));
+        answers[`POST ${decisionOf(id)}`] = () => step('decision', () => {
+          if (server.requests.get(id).status !== 'pending') return { status: 403, body: problem(403, 'AUTH-0063') };
+          server.requests.set(id, { ...server.requests.get(id), status: 'approved', operatorDecision: decision({ decision: 'protective' }) });
+          return { body: server.requests.get(id) };
+        });
+      }
+      answers['POST /v1/operations/kill-switch'] = (call) => step('use', () => {
+        const { approvalId: id, expectedVersion } = call.body;
+        if (!server.uses.has(call.key!)) {
+          if (expectedVersion !== server.version || server.requests.get(id).status !== 'approved') return { status: 409, body: problem(409, 'GRAPH-0003') };
+          server.stopped = true; server.version += 1; server.applied += 1;
+          server.requests.set(id, { ...server.requests.get(id), status: 'consumed' });
+          server.uses.set(call.key!, result({ approvalId: id, control: view() }));
+        }
+        return { status: 202, body: server.uses.get(call.key!) };
+      });
+    });
+
+    it.each(['request', 'decision', 'use'] as const)('says that nothing was stopped, and why, when the %s is refused', async (at) => {
+      trouble = { at, how: 'refused' };
+      const onResult = await panel();
+      await click(q('containment-propose'));
+      expect(failed()!.getAttribute('role')).toBe('alert');
+      expect(q('containment-stop-failed-title')!.textContent).toBe('차단되지 않았습니다');
+      expect(q('containment-stop-failed-reason')!.textContent).toContain('상태가 달라졌습니다 (GRAPH-0003)');
+      expect(text()).not.toContain('차단됨'); expect(onResult).not.toHaveBeenCalled();
+      trouble = null;
+      await click(q('containment-stop-retry'));
+      expect(failed()).toBeNull(); expect(q('containment-status')!.textContent).toBe(`차단됨 · ${MODE}`);
+      expect(server).toMatchObject({ stopped: true, applied: 1 }); expect(server.requests.size).toBe(1);
+    });
+
+    it.each([['request', 'before'], ['request', 'after'], ['decision', 'before'], ['use', 'before'], ['use', 'after']] as const)(
+      'stops once when the %s is lost %s the server acted and the button is pressed again', async (at, how) => {
+        trouble = { at, how };
+        await panel();
+        await click(q('containment-propose'));
+        const unsure = at === 'use';
+        expect(failed()!.dataset.uncertain).toBe(String(unsure)); expect(text()).not.toContain('차단됨');
+        if (how === 'before') {
+          expect(q('containment-stop-failed-title')!.textContent).toBe(unsure ? '차단됐는지 확인하지 못했습니다' : '차단되지 않았습니다');
+        }
+        expect(q('containment-stop-failed-reason')!.textContent).toBe('이유: 서버의 답을 받지 못했습니다.');
+        trouble = null;
+        await click(q(at === 'use' ? 'containment-stop-retry' : 'containment-propose'));
+        expect(failed()).toBeNull(); expect(q('containment-status')!.textContent).toBe(`차단됨 · ${MODE}`);
+        expect(server.applied).toBe(1); expect(server.requests.size).toBe(1);
+        for (const path of [base, decisionOf(uuid), '/v1/operations/kill-switch']) expect(new Set(posts(path).map((call) => call.key)).size, path).toBe(1);
+      });
+
+    it('goes on by itself when only the answer about the decision was lost', async () => {
+      trouble = { at: 'decision', how: 'after' };
+      await panel();
+      await click(q('containment-propose'));
+      expect(q('containment-status')!.textContent).toBe(`차단됨 · ${MODE}`); expect(failed()).toBeNull();
+      expect(posts(decisionOf(uuid))).toHaveLength(1); expect(server.applied).toBe(1);
+    });
+
+    it('uses a new key for a new press, and never shows the earlier stop as its result', async () => {
+      await panel();
+      await click(q('containment-propose'));
+      expect(q('containment-status')!.textContent).toContain('차단됨');
+      Object.assign(server, { stopped: false, version: 3 });
+      trouble = { at: 'request', how: 'refused' };
+      await click(q('containment-propose'));
+      expect(text()).not.toContain('차단됨'); expect(q('containment-stop-failed-title')!.textContent).toBe('차단되지 않았습니다');
+      trouble = null;
+      await click(q('containment-stop-retry'));
+      const keys = [uuid, second].map((id) => posts(decisionOf(id)).map((call) => call.key));
+      expect(keys).toEqual([[`containment_protect_${uuid}`], [`containment_protect_${second}`]]);
+      expect(new Set(posts('/v1/operations/kill-switch').map((call) => call.key)).size).toBe(2); expect(server.applied).toBe(2);
+    });
+
+    it('makes a new request when the one it had can no longer be used', async () => {
+      trouble = { at: 'decision', how: 'refused' };
+      await panel();
+      await click(q('containment-propose'));
+      trouble = null; server.version = 5;
+      await click(q('containment-stop-retry'));
+      expect(server.requests.size).toBe(2); expect(server.applied).toBe(1);
+      expect(q('containment-approval-id')!.textContent).toBe(second); expect(q('containment-status')!.textContent).toContain('차단됨');
+    });
+
+    it('keeps the outcome open while it cannot be read', async () => {
+      trouble = { at: 'use', how: 'after' };
+      await panel();
+      await click(q('containment-propose'));
+      expect(q('containment-status')!.textContent).toContain('적용됐는지 확인하지 못했습니다'); expect(q('containment-apply-now')).toBeNull();
+      expect(q('containment-stop-already')!.textContent).toContain('지금은 차단 상태');
+      trouble = { at: 'read', how: 'before' };
+      await click(q('containment-stop-retry'));
+      expect(failed()!.dataset.uncertain).toBe('true'); expect(q('containment-stop-failed-title')!.textContent).toBe('차단됐는지 확인하지 못했습니다');
+    });
+
+    it('does not call the devices free when an earlier stop still holds', async () => {
+      server.stopped = true; trouble = { at: 'decision', how: 'refused' };
+      await panel();
+      await click(q('containment-propose'));
+      expect(q('containment-stop-failed-title')!.textContent).toBe('이번 요청은 적용되지 않았습니다');
+      expect(q('containment-stop-already')).not.toBeNull();
+    });
+
+    it('says that it is not applied yet while it waits for the server', async () => {
+      let answer: () => void = () => undefined;
+      const real = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
+        if (String(url).endsWith('/decision')) await new Promise<void>((done) => { answer = done; });
+        return real(url, init);
+      });
+      await panel();
+      await click(q('containment-propose'));
+      expect(q('containment-stopping')!.textContent).toContain('아직 적용되지 않았습니다'); expect(text()).not.toContain('차단됨');
+      await act(async () => answer()); await settle();
+      expect(q('containment-stopping')).toBeNull(); expect(q('containment-status')!.textContent).toContain('차단됨');
+    });
+
+    it('sends a key when a request is turned down', async () => {
+      trouble = { at: 'decision', how: 'refused' };
+      await panel();
+      await click(q('containment-propose'));
+      answers[`POST ${decisionOf(uuid)}`] = { body: containment({ status: 'rejected', operatorDecision: decision({ decision: 'reject' }) }) };
+      await click(q('containment-single-reject'));
+      expect(posts(decisionOf(uuid)).at(-1)).toMatchObject({ key: `single_refuse_${uuid}`, body: { decision: 'reject', contentDigest: digest } });
+      expect(q('containment-status')!.textContent).toContain('거절됨');
+    });
   });
   it('makes starting again wait, and never applies it from the request', async () => {
     answers['GET /v1/operations/kill-switch'] = { body: control({ killSwitchActive: true }) };
