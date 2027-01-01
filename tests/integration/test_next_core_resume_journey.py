@@ -989,10 +989,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         grant_op("requester", "users.manage")
         grant_op("requester", "resources.manage")
         grant_op("requester", "can_contain", str(uuid4()))
+        grant_op("requester", "can_resume")
         grant_op("requester", "can_git")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
-        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 6})
+        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 7})
 
         # CLI 4: Upload limits + initial upload maintenance
         ul_chk = json.loads(run_cli(
@@ -1137,6 +1138,35 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             add_finding("check4_sim_hidden", "UI_BUG", "운영 빌드에서 모의 화면 텍스트가 노출됨", json.dumps(hidden_sim, ensure_ascii=False))
                         record_check("check4_prod_sim_hidden", "PASS" if all(v == 0 for v in hidden_sim.values()) else "FAIL",
                                      {"hiddenCounts": hidden_sim}, take_shot(req_page, "01_login_prod_hidden.png"))
+
+                        def control(actor, path, body=None):
+                            h = {
+                                "Authorization": "Bearer " + jwt_fix.token(actor),
+                                "Idempotency-Key": uuid4().hex,
+                            }
+                            url = origin + "/v1/operations/" + path
+                            resp = (
+                                httpx.get(url, headers=h)
+                                if body is None
+                                else httpx.post(url, json=body, headers=h)
+                            )
+                            assert resp.is_success, (path, resp.status_code, resp.text[:350])
+                            return resp.json()
+
+                        gate = control("requester", "kill-switch")
+                        assert gate["killSwitchActive"]
+                        args = {"expectedVersion": gate["version"], "reasonCode": "maintenance"}
+                        path = "containment-approvals"
+                        v = control("requester", path, dict(args, operation="clear", nodeId=None))
+                        path += "/" + v["approvalId"]
+                        for who in ["approver1", "approver2"]:
+                            challenge = control(who, path + "/challenge", {})
+                            vote = control(who, path + "/decision", dict(challenge, decision="approve"))
+                        assert vote["status"] == "approved"
+                        assert not control(
+                            "requester", "kill-switch/clear", dict(args, approvalId=v["approvalId"])
+                        )["control"]["killSwitchActive"]
+                        print("CONTROL two approvals and clear", flush=True)
 
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
