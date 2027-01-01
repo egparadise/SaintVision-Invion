@@ -20,6 +20,7 @@ if [ "$1" = init ]; then
     adduser --quiet --disabled-password --gecos '' trial-owner
     echo 'trial-owner ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/trial-owner
     chmod 440 /etc/sudoers.d/trial-owner
+    if test -f /etc/sudoers.d/runner; then chmod 440 /etc/sudoers.d/runner; fi
     install -m440 "$D/access/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay
     mkdir /home/sv-relay/.ssh
     chown -R root:root /home/sv-relay
