@@ -26,6 +26,7 @@ from sqlalchemy.engine import make_url
 
 from common import PRIVATE, PY, REPO, Site, note, run
 from jwt_support import jwt_fixture
+from login_keys import LoginServer
 import test_model_deployment_real_pg as deployment
 from test_model_deployment_real_pg import kernel_dsn  # noqa: F401
 from test_model_release_real_pg import _seed
@@ -166,7 +167,9 @@ def test_storage(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, 
 
 def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path, database_url, monkeypatch):  # noqa: F811
     tenant, epoch = str(two_tenants[0]), str(__import__("uuid").uuid4())
-    jwt = jwt_fixture(tmp_path, tenant)
+    login = LoginServer(PRIVATE / "login-server", [])
+    jwt = jwt_fixture(tmp_path, tenant, issuer=login.issuer)
+    login.keys = json.loads(Path(jwt.path).read_bytes())["keys"]
     monkeypatch.setattr(deployment, "_subject", jwt.subject)
     with owner_engine.begin() as c:
         seed = _seed(c, tenant_id=two_tenants[0], now=frozen_now, project_code="uploads")
@@ -277,6 +280,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         at, cert, ca = re.search(r"STORAGE_CERT_READY (\S+) CERT_SHA256=([0-9a-f]{64}) CA_SHA256=([0-9a-f]{64})", out).groups()
         return dict(cert=at + "/fullchain.pem", ca=at + "/ca.pem", certsum=cert, casum=ca)
     with Site(pc3=True, hide=hide) as t:
+        login.pinned(t)
         # 1. The writing account and the bucket.
         t.no("gateway before the account", "NB-188c", gate("check", "/none"), "GAP 서버가 저장소 관리자 계정을 씀", 3)
         t.no("nothing to undo", "NB-188a", account("undo"), "이 블록이 만든 기록이 없습니다", 3)
