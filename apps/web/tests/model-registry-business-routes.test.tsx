@@ -27,7 +27,7 @@ async function acceptNoRun(container: HTMLElement) {
 
 /** These cases count writes; what the screen reads beforehand (evidence lists, conditions) fails here and blocks nothing. */
 const failingEvidenceReads = (write: typeof globalThis.fetch) =>
-  ((url: string, init?: RequestInit) => /\/(eval\/runs|git|dataset-versions)\?|\/(lineage|commitment)$/.test(url)
+  ((url: string, init?: RequestInit) => /\/(eval\/runs|git|dataset-versions)\?|\/(lineage|commitment|files)$/.test(url)
     ? Promise.reject(new Error('evidence is not read in this case'))
     : write(url, init)) as typeof globalThis.fetch;
 
@@ -524,6 +524,9 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(versionInput, '2.0.0');
       setInputValue(shaInput, '00001111222233334444555566667777aaaabbbbccccddddeeeeffff01234567');
     });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
+    });
     await acceptNoRun(container);
 
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
@@ -898,6 +901,9 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
       setInputValue(versionInput, '3.0.0');
       setInputValue(shaInput, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
+    });
     await acceptNoRun(container);
 
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
@@ -941,6 +947,9 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     const modelInput = container.querySelector('[data-testid="input-model-id"]') as HTMLInputElement;
     await act(async () => {
       setInputValue(modelInput, 'mdl_NEWMODEL00000000000000001');
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
     });
     await acceptNoRun(container);
 
@@ -997,7 +1006,7 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     const byteInput = container.querySelector('[data-testid="input-register-bytesize"]') as HTMLInputElement;
     const submitBtn = container.querySelector('[data-testid="btn-register-version"]') as HTMLButtonElement;
 
-    // Fill valid version and sha first so submit is enabled
+    // A bad size disables the button and a direct form submit must also fail.
     await act(async () => {
       setInputValue(versionInput, '1.0.0-rc1');
       setInputValue(shaInput, '11112222333344445555666677778888aaaabbbbccccddddeeeeffff00001111');
@@ -1005,14 +1014,15 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     });
     await acceptNoRun(container);
 
-    expect(submitBtn.disabled).toBe(false);
+    expect(submitBtn.disabled).toBe(true);
 
     await act(async () => {
-      submitBtn.click();
+      expect(submitBtn.disabled).toBe(true);
+      submitBtn.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
 
     expect(fetchCalled).toBe(false);
-    expect(container.textContent).toContain('byteSize는 0 이상의 정수여야 합니다');
+    expect(container.textContent).toContain('모델 파일의 실제 바이트 크기를 양의 정수로 입력하세요');
 
     // Test negative byteSize
     await act(async () => {
@@ -1020,11 +1030,12 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     });
 
     await act(async () => {
-      submitBtn.click();
+      expect(submitBtn.disabled).toBe(true);
+      submitBtn.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
 
     expect(fetchCalled).toBe(false);
-    expect(container.textContent).toContain('byteSize는 0 이상의 정수여야 합니다');
+    expect(container.textContent).toContain('모델 파일의 실제 바이트 크기를 양의 정수로 입력하세요');
   });
 
   // 15. ProblemDetails Status Binding Fail-Closed (Codex F5)
@@ -1176,6 +1187,9 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     await act(async () => {
       setInputValue(versionInput, '4.0.0');
       setInputValue(shaInput, '2222333344445555666677778888aaaabbbbccccddddeeeeffff000011112222');
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
     });
     await acceptNoRun(container);
 
@@ -1369,6 +1383,9 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     await act(async () => {
       setInputValue(versionInput, '2.0.0-rc1');
       setInputValue(shaInput, '00001111222233334444555566667777aaaabbbbccccddddeeeeffff01234567');
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
     });
     await acceptNoRun(container);
 
@@ -1867,6 +1884,9 @@ describe('G-05 Model Registry & Lineage Business Routes (Card 94)', () => {
     await act(async () => {
       setInputValue(vInput, '1.0.1');
       setInputValue(sInput, 'a'.repeat(64));
+    });
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="input-register-bytesize"]')!, '42');
     });
     await acceptNoRun(container);
 

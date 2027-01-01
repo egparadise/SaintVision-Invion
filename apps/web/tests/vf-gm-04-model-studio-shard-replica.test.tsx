@@ -2,6 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as commitments from '../src/shared/api/modelCommitmentObservation';
 import { ModelStudioView } from '../src/features/desktop/ModelStudioView';
 import {
   computeBinarySha256Hex,
@@ -194,6 +195,20 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
   let root: Root;
   let originalFetch: typeof globalThis.fetch;
 
+  async function enterUnconfirmedRelease(license: string) {
+    const input = container.querySelector<HTMLInputElement>('[data-testid="release-license-input"]')!;
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(input.value).toBe('');
+    const classification = container.querySelector<HTMLSelectElement>('[data-testid="release-classification-select"]')!;
+    expect(classification.value).toBe('');
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.disabled).toBe(true);
+    await act(async () => {
+      setInputValue(input, license);
+      classification.value = 'restricted';
+      classification.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+
   beforeEach(() => {
     (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     container = document.createElement('div');
@@ -209,6 +224,30 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     });
     container.remove();
     vi.restoreAllMocks();
+  });
+
+  it('shows only the storage declaration for this exact version and clears it on change', async () => {
+    const read = vi.spyOn(commitments, 'fetchModelCommitment').mockResolvedValueOnce({
+      licensePolicy: 'Apache-2.0', classification: 'internal',
+    } as Awaited<ReturnType<typeof commitments.fetchModelCommitment>>);
+    await act(async () => { root.render(<ModelStudioView projectId={PROJECT_ID} clusterNodes={CLUSTER_NODES} />); });
+    await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="workbench-tab-registry"]')!.click(); });
+    const version = container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-version-input"]')!;
+    await act(async () => {
+      setInputValue(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-model-id-input"]')!, MODEL_ID);
+      setInputValue(version, MODEL_VERSION);
+    });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+    expect(read).toHaveBeenCalledWith(PROJECT_ID, MODEL_ID, MODEL_VERSION, expect.anything());
+    const license = container.querySelector<HTMLInputElement>('[data-testid="release-license-input"]')!;
+    const classification = container.querySelector<HTMLSelectElement>('[data-testid="release-classification-select"]')!;
+    expect(license.value).toBe('Apache-2.0');
+    expect(classification.value).toBe('internal');
+    expect(license.readOnly && classification.disabled).toBe(true);
+    await act(async () => { setInputValue(version, '2.1.1'); });
+    expect(license.value).toBe('');
+    expect(classification.value).toBe('');
+    expect(container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.disabled).toBe(true);
   });
 
   it('rejects fail-closed contract violations for execution manifest and replica repair plan', () => {
@@ -568,6 +607,7 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     );
 
     // Step D: Release
+    await enterUnconfirmedRelease('internal-medical-v1');
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.click();
     });
@@ -844,6 +884,7 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="pin-model-btn"]')!.click();
     });
+    await enterUnconfirmedRelease('internal-medical-v1');
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.click();
     });
@@ -942,9 +983,8 @@ describe('VF-GM-04 Model Studio Shard/Replica & Import/Repair/Run Workbench', ()
     await act(async () => {
       setInputValue(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-model-id-input"]')!, MODEL_ID);
       setInputValue(container.querySelector<HTMLInputElement>('[data-testid="vf-cl-03-version-input"]')!, MODEL_VERSION);
-      // Keep classification='restricted' (correct), change ONLY licensePolicy to mismatched value
-      setInputValue(licenseInput, 'different-license');
     });
+    await enterUnconfirmedRelease('different-license');
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="release-model-btn"]')!.click();
