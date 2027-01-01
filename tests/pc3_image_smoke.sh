@@ -17,7 +17,8 @@ compose=(docker compose -p pincheck -f docker-compose.prod.yml)
 for v in "$INV_POSTGRES_VOLUME" "$INV_MINIO_VOLUME" "$INV_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME-observer"; do
   docker volume create "$v" >/dev/null
 done
-python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$INV_MINIO_IMAGE"
+INV_MINIO_IMAGE=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$INV_MINIO_IMAGE")
+[[ "$INV_MINIO_IMAGE" == mirror.gcr.io/* ]] || INV_MINIO_IMAGE="docker.io/$INV_MINIO_IMAGE"
 other=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref postgres:16-alpine)
 "${compose[@]}" up -d --pull never --wait postgres minio
 docker exec saintvision-postgres psql -v ON_ERROR_STOP=1 -U postgres -d saintvision -c '

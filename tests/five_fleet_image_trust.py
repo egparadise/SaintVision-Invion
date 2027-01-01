@@ -9,6 +9,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
+from ci_images import render_recipe
 from install_node_approval_public import install
 from node_image_approval_layout import compare
 from node_transition_material import spki
@@ -53,8 +54,10 @@ def main(work):
     os.link(binary, context / "inv-node")
     refs = []
     for name, context_path in (("Dockerfile.node", context), ("Dockerfile.node.transition-remote", ROOT)):
+        recipe = work / name
+        recipe.write_text(render_recipe((ROOT/"deploy/lan"/name).read_text(), os.environ))
         identifier = subprocess.check_output(
-            ["docker","build","--quiet","-f",str(ROOT/"deploy/lan"/name),str(context_path)],
+            ["docker","build","--quiet","-f",str(recipe),str(context_path)],
             text=True).strip().splitlines()[-1]
         refs.append(identifier)
     from package_node_candidate import image

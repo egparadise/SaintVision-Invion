@@ -15,6 +15,7 @@ fi
 export INV_RELEASE_COMPOSE_PROJECT=pc3fixture INV_POSTGRES_VOLUME=pc3fixture_pg INV_MINIO_VOLUME=pc3fixture_minio
 export INV_CONFIG_VOLUME=pc3fixture_api INV_WORKER_CONFIG_VOLUME=pc3fixture_worker
 export INV_MINIO_IMAGE=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+if [[ ${MINIO_IMAGE:-} == "mirror.gcr.io/${INV_MINIO_IMAGE#docker.io/}" ]]; then INV_MINIO_IMAGE=$MINIO_IMAGE; fi
 export SAINTVISION_DEV_CERT_DIR="$private" INV_WEB_AUTH_CONFIG="$private/auth-config.js"
 export POSTGRES_PASSWORD="$(openssl rand -hex 18)" MINIO_ROOT_USER=fixture MINIO_ROOT_PASSWORD="$(openssl rand -hex 18)"
 export FIXTURE_TENANT="$(cat /proc/sys/kernel/random/uuid)"

@@ -26,7 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$SV_BUILDKIT_RUNTIME_IMAGE"
+SV_BUILDKIT_RUNTIME_IMAGE=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$SV_BUILDKIT_RUNTIME_IMAGE")
 docker run --detach --platform linux/amd64 \
   --name "$SV_BUILDKIT_CONTAINER_NAME" \
   --label "ai.saintvision.s08-buildkit-reference=$GITHUB_RUN_ID" \

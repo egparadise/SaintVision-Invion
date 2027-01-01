@@ -153,3 +153,128 @@ def test_backend_helpers_use_the_same_image_as_the_service():
         commands = [step.get("run", "") for step in steps]
         fetched = next(i for i, run in enumerate(commands) if "ci_images.py" in run and "nginx:1.27-alpine" in run)
         assert fetched < next(i for i, run in enumerate(commands) if suite in run)
+
+
+@pytest.mark.parametrize("failure", [None, "wrong digest", "both blocked"])
+def test_buildkit_lane_uses_the_verified_image_for_run_and_inspection(fake, monkeypatch, capsys, failure):
+    import shlex
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    lane = (root / "tools/run_buildkit_rootless_lane.sh").read_text()
+    job = yaml.safe_load((root / ".github/workflows/s08-buildkit-reference.yml").read_text())["jobs"]["rootless-roundtrip"]
+    pin = job["env"]["BUILDKIT_ROOTLESS_IMAGE"]
+    hub, mirror = ci.references(pin)
+    calls, failures, image = fake
+    failures.extend(["Request blocked"] * 3)
+    image["RepoDigests"] = [mirror]
+
+    def only_mirror(ref):
+        if ref != mirror:
+            raise ValueError("no canonical name")
+        return image
+
+    monkeypatch.setattr(ci, "inspect", only_mirror)
+    line, = (line for line in lane.splitlines() if "tools/ci_images.py" in line)
+    args = shlex.split(line.split("python3 ", 1)[1].removesuffix(")").replace("$SV_BUILDKIT_RUNTIME_IMAGE", pin))
+    monkeypatch.setattr(sys, "argv", args)
+    if failure:
+        if failure == "wrong digest":
+            image["RepoDigests"] = [mirror.split("@")[0] + "@sha256:" + "0" * 64]
+            expected = "repository or digest mismatch"
+        else:
+            failures.append("Request blocked")
+            expected = "Hub retries exhausted and Google cache unavailable"
+        with pytest.raises(ValueError, match=expected):
+            ci.main()
+        assert not capsys.readouterr().out
+        assert [cmd[-1] for cmd in calls] == [hub, hub, hub, mirror]
+        return
+    ci.main()
+    assert capsys.readouterr().out.strip() == mirror
+    assert [cmd[-1] for cmd in calls] == [hub, hub, hub, mirror]
+    assert line.startswith("SV_BUILDKIT_RUNTIME_IMAGE=$(")
+    assert lane.index(line) < lane.index("docker run --detach")
+    assert '--runtime-image "$SV_BUILDKIT_RUNTIME_IMAGE"' in lane
+
+
+@pytest.mark.parametrize("path", ["deploy/lan/Dockerfile.node", "deploy/lan/Dockerfile.node.transition-remote",
+                                  "deploy/workload/Dockerfile", "deploy/intranet/portal/Dockerfile"])
+def test_ci_mirror_only_substitutes_matching_pinned_bases(path, fake, tmp_path, monkeypatch):
+    import re
+
+    text = (Path(__file__).resolve().parents[2] / path).read_text()
+    output = tmp_path / "env"
+    monkeypatch.setenv("GITHUB_ENV", str(output))
+    expected = text
+    pins = re.findall(r"^FROM (\S+@sha256:\S+)", text, re.M)
+    assert pins
+    for pin in pins:
+        key = pin.split(":")[0].split("@")[0] + "@" + pin.split("@")[1]
+        if pin.startswith("nginx:"):
+            key = "nginx:1.27-alpine"
+        _, mirror = ci.references(key)
+        assert mirror.split("@")[1] == pin.split("@")[1]
+        fake[1].extend(["Request blocked"] * 3)
+        fake[2]["RepoDigests"] = [mirror]
+        ci.github_images([key])
+        expected = expected.replace("FROM " + pin, "FROM " + mirror)
+    env = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    assert ci.render_recipe(text, env) == expected
+    assert ci.render_recipe(text, {}) == text
+    for name, value in env.items():
+        for wrong in (value[:-1] + ("0" if value[-1] != "0" else "1"), "other/" + value, "latest"):
+            with pytest.raises(ValueError, match="wrong repository or digest"):
+                ci.render_recipe(text, env | {name: wrong})
+
+
+def test_minio_audit_uses_only_its_own_pin_in_ci(fake, monkeypatch, tmp_path):
+    import runpy
+
+    audit = Path(__file__).resolve().parents[2] / "tools/attest_part_writer.py"
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    pin = runpy.run_path(str(audit))["IMAGE"]
+    _, mirror = ci.references(pin)
+    fake[1].extend(["Request blocked"] * 3)
+    fake[2]["RepoDigests"] = [mirror]
+    output = tmp_path / "env"
+    monkeypatch.setenv("GITHUB_ENV", str(output))
+    ci.github_images([pin])
+    assert output.read_text() == f"MINIO_IMAGE={mirror}\n"
+    monkeypatch.setenv("MINIO_IMAGE", mirror)
+    assert runpy.run_path(str(audit))["IMAGE"] == pin
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    assert runpy.run_path(str(audit))["IMAGE"] == mirror
+    monkeypatch.setenv("MINIO_IMAGE", mirror.split("@")[0] + "@sha256:" + "0" * 64)
+    assert runpy.run_path(str(audit))["IMAGE"] == pin
+
+
+def test_pinned_workflow_inputs_pass_the_verified_reference_to_consumers():
+    import shlex
+
+    root = Path(__file__).resolve().parents[2]
+    for path in (root / ".github/workflows").glob("*.yml"):
+        if "ci_images.py" not in path.read_text(encoding="utf-8"):
+            continue
+        for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values():
+            produced = set()
+            for step in job.get("steps", []):
+                command = step.get("run", "")
+                for line in command.splitlines():
+                    if "tools/ci_images.py" not in line:
+                        continue
+                    args = shlex.split(line.split("ci_images.py", 1)[1].lstrip('"').rstrip(")"))
+                    if "--render" in args:
+                        dockerfile = root / args[1]
+                        for base in dockerfile.read_text(encoding="utf-8").splitlines():
+                            if base.startswith("FROM ") and "@sha256:" in base:
+                                assert base.split()[1].split("@")[0].split(":")[0] in produced, path
+                    elif "--ref" not in args:
+                        for token in args:
+                            if token.startswith("--"):
+                                continue
+                            key = job.get("env", {}).get(token.lstrip("$"), token)
+                            if key not in ci.PINS:
+                                assert "--github-env" in args, (path, token)
+                            if "--github-env" in args:
+                                produced.add(ci.references(key)[0].split("@")[0])

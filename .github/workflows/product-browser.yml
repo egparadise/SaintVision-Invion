@@ -90,7 +90,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env "$MINIO_IMAGE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

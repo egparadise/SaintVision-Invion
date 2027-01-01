@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd "$MINIO_IMAGE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -71,6 +71,7 @@ jobs:
           wctx="$RUNNER_TEMP/workload-ctx"
           rm -rf "$wctx" "$RUNNER_TEMP/workload-pkg"
           cp -r deploy/workload "$wctx"
+          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --render deploy/workload/Dockerfile > "$wctx/Dockerfile"
           (cd services/node-agent && go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
           docker build --no-cache --network=none -t "workload-build:1" "$wctx"
           python3 tools/package_workload_candidate.py "workload-build:1" "$wctx/inv-supervisor" "$GITHUB_SHA" "$RUNNER_TEMP/workload-pkg"

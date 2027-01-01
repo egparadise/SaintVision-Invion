@@ -5,6 +5,8 @@ https://docs.cloud.google.com/artifact-registry/docs/pull-cached-dockerhub-image
 """
 import argparse
 import json
+import os
+from pathlib import Path
 import re
 import subprocess
 import sys
@@ -94,11 +96,66 @@ def fetch(key, *, canonical=False):
     return ref
 
 
+# Only these outputs can be written to the next step. Never derive an environment
+# variable name from a command-line argument or from registry output.
+OUTPUTS = {
+    "coollabsio/minio": "MINIO_IMAGE",
+    "python": "SV_CI_WORKLOAD",
+    "golang": "SV_CI_GOLANG",
+    "node": "SV_CI_NODE",
+    "nginx": "SV_CI_NGINX",
+}
+
+
+def github_images(keys):
+    lines = []
+    for key in keys:
+        hub, mirror = references(key)
+        name = OUTPUTS.get(hub.split("@")[0])
+        if key not in PINS and not name:
+            raise ValueError(f"no CI consumer for {hub}")
+        ref = fetch(key)
+        if name and (key not in PINS or key == "nginx:1.27-alpine"):
+            # Retain the original spelling on a Hub hit, including docker.io/.
+            actual = ref if ref == mirror or key in PINS else key
+            lines.append(f"{name}={actual}\n")
+    with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+        stream.writelines(lines)
+
+
+def render_recipe(text, env):
+    """Redirect only pinned FROM lines in a disposable copy, never the checkout."""
+    def resolve(match):
+        source = match[1]
+        repo, digest = source.split("@")
+        key = repo.split(":")[0] + "@" + digest
+        hub, mirror = references(key)
+        name = OUTPUTS[hub.split("@")[0]]
+        actual = env.get(name)
+        if actual is None or actual == hub:
+            return match[0]
+        if actual != mirror:
+            raise ValueError(f"wrong repository or digest in {name}")
+        return "FROM " + actual
+
+    return re.sub(r"^FROM (\S+@sha256:\S+)", resolve, text, flags=re.MULTILINE)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ref", action="store_true", help="emit exact verified pull reference")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--github-env", action="store_true", help="pass verified CI references to later steps")
+    mode.add_argument("--render", action="store_true", help="print a temporary Dockerfile using verified references")
+    mode.add_argument("--ref", action="store_true", help="emit exact verified pull reference")
     parser.add_argument("images", nargs="+")
     args = parser.parse_args()
+    if args.github_env:
+        return github_images(args.images)
+    if args.render:
+        if len(args.images) != 1:
+            parser.error("--render requires one Dockerfile")
+        print(render_recipe(Path(args.images[0]).read_text(encoding="utf-8"), os.environ), end="")
+        return
     if args.ref and len(args.images) != 1:
         parser.error("--ref requires exactly one image")
     for key in args.images:

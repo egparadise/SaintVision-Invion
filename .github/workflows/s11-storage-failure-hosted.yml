@@ -119,7 +119,7 @@ jobs:
 
       - name: Check storage authority from the pinned admin client
         run: |
-          sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_ACCESS_KEY_ID,INV_PART_WRITER_PROOF python3 tools/attest_part_writer.py
+          sudo --preserve-env=GITHUB_ACTIONS,MINIO_IMAGE,MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_ACCESS_KEY_ID,INV_PART_WRITER_PROOF python3 tools/attest_part_writer.py
 
       - name: Execute frozen hosted 10-case reference matrix
         env:

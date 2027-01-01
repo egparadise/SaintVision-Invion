@@ -342,7 +342,16 @@ class Harness:
             shutil.copyfile(self.old_binary_source if name == "old" else self.node_binary_source, target)
             target.chmod(0o755)
             if name == "current":
-                shutil.copyfile(self.root / "deploy/lan/Dockerfile.node", target.parent / "Dockerfile")
+                recipe = self.root / "deploy/lan/Dockerfile.node"
+                if os.environ.get("SV_CI_GOLANG"):
+                    if __package__:
+                        from .ci_images import render_recipe
+                    else:
+                        from ci_images import render_recipe
+                    (target.parent / "Dockerfile").write_text(
+                        render_recipe(recipe.read_text(encoding="utf-8"), os.environ), encoding="utf-8")
+                else:
+                    shutil.copyfile(recipe, target.parent / "Dockerfile")
             else:
                 (target.parent / "Dockerfile").write_text(
                     "FROM alpine:3.21\nCOPY inv-node /inv-node\nRUN chmod 0755 /inv-node\n"

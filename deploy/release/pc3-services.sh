@@ -68,8 +68,12 @@ require_local_images() {
   running="$(docker inspect --type container --format '{{.Image}}' "$MINIO_CONTAINER")"
   [[ "$running" == "$MINIO_ID" ]] ||
     { echo "MinIO server image differs; server replacement is outside this release" >&2; exit 2; }
-  docker image inspect "$MC_IMAGE" >/dev/null 2>&1 ||
-    { echo "pinned mc audit image is missing locally: $MC_IMAGE" >&2; exit 2; }
+  local audit_image=$MC_IMAGE
+  if [[ ${GITHUB_ACTIONS:-} == true && $INV_MINIO_IMAGE == "mirror.gcr.io/${MC_IMAGE#docker.io/}" ]]; then
+    audit_image=$INV_MINIO_IMAGE
+  fi
+  docker image inspect "$audit_image" >/dev/null 2>&1 ||
+    { echo "pinned mc audit image is missing locally: $audit_image" >&2; exit 2; }
 }
 
 require_workspace_data() {

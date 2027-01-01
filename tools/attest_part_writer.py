@@ -11,6 +11,9 @@ import traceback
 from urllib.parse import quote, urlsplit
 
 IMAGE = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
+# The audit client has its own lock, independent of the server version.
+if os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("MINIO_IMAGE") == IMAGE.replace("docker.io/", "mirror.gcr.io/"):
+    IMAGE = IMAGE.replace("docker.io/", "mirror.gcr.io/")
 POLICIES = Path(__file__).resolve().parents[1] / "deploy/intranet/storage"
 
 

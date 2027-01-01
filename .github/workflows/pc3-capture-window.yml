@@ -23,7 +23,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -50,7 +50,7 @@ jobs:
           python -m pip install "$RUNNER_TEMP/current" "$RUNNER_TEMP/current/services/control-plane" pytest
           (cd "$RUNNER_TEMP/current/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
           (cd "$RUNNER_TEMP/previous/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/old-node" ./cmd/inv-node)
-          sudo --preserve-env=PATH unshare --mount --propagation private env GITHUB_ACTIONS=true \
+          sudo --preserve-env=PATH,SV_CI_GOLANG unshare --mount --propagation private env GITHUB_ACTIONS=true \
             PYTHONPATH="$parent/product/tools:$parent/product/tests:$parent/product/deploy/lan" \
             TRANSITION_OPERATING_CHECKOUT="$parent/previous" "$(command -v python)" "$parent/test.py" \
             --root "$parent/product" --case "$MUTATION" --work "$parent/work" \

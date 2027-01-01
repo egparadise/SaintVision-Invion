@@ -74,7 +74,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env "$MINIO_IMAGE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -125,7 +125,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$MINIO_IMAGE"
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env "$MINIO_IMAGE"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -169,7 +169,8 @@ jobs:
           export NO_PROXY=storage.sv.internal,localhost,127.0.0.1
           docker network create "$INV_UPLOAD_NETWORK"
           docker network connect --alias minio "$INV_UPLOAD_NETWORK" lane-tls-minio
-          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" "$INV_UPLOAD_PROXY_IMAGE" curlimages/curl:8.12.1
+          INV_UPLOAD_PROXY_IMAGE=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref "$INV_UPLOAD_PROXY_IMAGE")
+          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" curlimages/curl:8.12.1
           compose() { docker compose -p "test-$GITHUB_RUN_ID" -f deploy/intranet/storage/upload-tls.compose.yml "$@"; }
           mkdir -m700 "$INV_UPLOAD_TLS_DIR"
           cd "$RUNNER_TEMP"
@@ -186,7 +187,7 @@ jobs:
           compose up -d
           trap 'compose down' EXIT
           audit() {
-            sudo --preserve-env=MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_ACCESS_KEY_ID,INV_PART_WRITER_PROOF,INV_UPLOAD_CA python3 tools/attest_part_writer.py
+            sudo --preserve-env=GITHUB_ACTIONS,MINIO_IMAGE,MINIO_ROOT_USER,MINIO_ROOT_PASSWORD,INV_OBJECT_STORE_ENDPOINT,INV_OBJECT_STORE_PREFIX,INV_OBJECT_STORE_BUCKET,INV_OBJECT_STORE_ACCESS_KEY_ID,INV_PART_WRITER_PROOF,INV_UPLOAD_CA python3 tools/attest_part_writer.py
           }
           probe() {
             docker run --rm --network "$INV_UPLOAD_NETWORK" -v "$INV_UPLOAD_CA:/ca.pem:ro" curlimages/curl:8.12.1 --fail --silent --show-error --cacert /ca.pem https://storage.sv.internal:9444/minio/health/live

@@ -14,7 +14,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env postgres:16 alpine:3.21 python:3.12-bookworm golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0
       - name: Read immutable product revision
         id: product
         shell: bash
@@ -98,7 +98,7 @@ jobs:
           else
             args+=(--commands "$GITHUB_WORKSPACE/tools/node_five_fleet_commands.json")
           fi
-          sudo --preserve-env=PATH unshare --mount --propagation private env SV_DISPOSABLE_BOOT=hosted-only GITHUB_ACTIONS=true "BOOT_EVIDENCE=$RUNNER_TEMP/boot-evidence" "TRANSITION_ADMISSION_LOG=$RUNNER_TEMP/first-record-attempts" "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tests/five_fleet_systemd.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
+          sudo --preserve-env=PATH,SV_CI_GOLANG unshare --mount --propagation private env SV_DISPOSABLE_BOOT=hosted-only GITHUB_ACTIONS=true "BOOT_EVIDENCE=$RUNNER_TEMP/boot-evidence" "TRANSITION_ADMISSION_LOG=$RUNNER_TEMP/first-record-attempts" "HARNESS_FAILURE_LINES=$RUNNER_TEMP/harness-failure-lines.json" "TRANSITION_OPERATING_CHECKOUT=/var/lib/sv-five-fleet-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}/previous-node" "$PYTHON_BIN" tests/five_fleet_systemd.py "${args[@]}" > "$RUNNER_TEMP/private-harness-output" 2>&1
 
           sudo grep -Fx retired-stopped "$RUNNER_TEMP/boot-evidence"
       - name: Report fixed stage indicators
