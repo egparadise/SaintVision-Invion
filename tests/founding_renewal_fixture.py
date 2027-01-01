@@ -53,21 +53,8 @@ def retire():
     saved = pilot.load(state)
     bundle = Path(sys.argv[5])
     batch_raw, batch, bundles = pilot._batch_material(bundle)
-    operator = Ed25519PrivateKey.generate()
-    fixed.TRUST = p
-
-    def fixture_path(path):
-        assert path.resolve().is_relative_to(p) and not path.is_symlink()
-        return path
-
-    backup.secure = fixture_path
-    pub = operator.public_key()
-    (p / "operator.pub").write_bytes(
-        pub.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)
-    )
-    (p / "operator.spki-sha256").write_text(
-        peer.digest(pub.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo))
-    )
+    operator = ser.load_pem_private_key(sys.stdin.buffer.read(),None)
+    assert operator.public_key().public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo)==(fixed.TRUST/"operator.pub").read_bytes()
     cp = ser.load_pem_private_key((state / "control-key.pem").read_bytes(), None)
     receipts = []
     for n, (raw, m, files) in bundles.items():

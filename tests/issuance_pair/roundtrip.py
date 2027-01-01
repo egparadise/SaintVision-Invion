@@ -215,7 +215,10 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
         read_approval(raw,b"{}",trust,conn=c)
         receipt=register(c,doc,raw,"founding-begin")
     ok("founding registered")
-    fixture.pass_wait(db,tenant,receipt["requestId"]) # fixture preview
+    wait=(datetime.fromisoformat(receipt["notBefore"])-datetime.now(timezone.utc)).total_seconds()
+    assert 590<wait<610
+    time.sleep(wait+1)
+    ok("founding notBefore reached")
     fixture.approve_single(db,tenant,receipt["requestId"])
     def cli(action):
         ok(action)
@@ -264,15 +267,12 @@ def exercise(db,runtime,keys,plan,kill,k,trust,cmd,wire,password,ok):
         put(tmp/"workers"/(n+".pem"),private_pem(keys[slot]))
     regular=trust/"issuance/regular"/tenant
     put(regular/"ca.pem",chain)
-    diagnostic=tmp/"diagnostic"
-    put(diagnostic/"sitecustomize.py",b"""import sys,os
-def trace(frame,event,arg):
-    if event=='exception' and frame.f_code.co_filename.startswith('/root/rehearsal/normal/tools/'):
-        print('LOC',os.path.basename(frame.f_code.co_filename),frame.f_lineno,file=sys.stderr)
-    return trace
-sys.settrace(trace)
-""")
-    pilot_env=dict(os.environ,PYTHONPATH=str(src)+":"+str(diagnostic))
+    pilot_env=dict(os.environ,PYTHONPATH=str(src))
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import PublicFormat
+    operator=Ed25519PrivateKey.generate()
+    put(trust/"operator.pub",operator.public_key().public_bytes(Encoding.PEM,PublicFormat.SubjectPublicKeyInfo))
+    put(trust/"operator.spki-sha256",spki(operator.public_key()).encode())
     old_request=None
     for turn,version in (("one",1),("two",2)):
         work=tmp/turn
@@ -292,8 +292,6 @@ sys.settrace(trace)
                 ok("stale import refused")
                 return
             if r.returncode:
-                for f,n in re.findall(rb"LOC ([a-zA-Z0-9_]+.py) ([0-9]+)",r.stderr)[-8:]:
-                    ok(f.decode()+" "+n.decode())
                 for tag in ("ImportError","ModuleNotFoundError","ValueError","PermissionError","OperationalError","TypeError","AttributeError","KeyError","NameError","FileNotFoundError","AssertionError","usage:"):
                     if tag.encode() in r.stderr:ok(tag.rstrip(":"))
                 raise ValueError()
@@ -380,7 +378,7 @@ sys.settrace(trace)
         for server in servers.values():
             server.shutdown()
             server.server_close()
-        r=subprocess.run([sys.executable,"-I",str(base/"tests/founding_renewal_fixture.py"),str(tmp),str(folder),str(src),"retire",str(bundle)],capture_output=True)
+        r=subprocess.run([sys.executable,"-I",str(base/"tests/founding_renewal_fixture.py"),str(tmp),str(folder),str(src),"retire",str(bundle)],input=private_pem(operator),capture_output=True)
         if r.returncode:
             for f,n in re.findall(rb'File "[^"]*/([a-zA-Z0-9_]+\.py)", line (\d+)',r.stderr):
                 ok(f.decode()+" "+n.decode())
