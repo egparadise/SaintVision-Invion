@@ -2808,6 +2808,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             expect(req_page.get_by_test_id("resume-edit-lock")).to_have_count(0)
                             res_final_stop_receipt = req_page.get_by_test_id("run-stop-receipt").inner_text()
                             shot_res_ok = take_shot(req_page, "09h_resume_attempt2_succeeded.png")
+                            from card25_stop_attempts import attempts
+                            history = attempts(req_page, origin, project_id, disc_run_id, node_id)
+                            record_check("card25_attempts", "PASS", history, take_shot(req_page, "card25-attempts.png"))
 
                             check3_ok = (
                                 ckpt_count >= 2
@@ -2976,6 +2979,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             renewal_worker.close()
 
         failed_checks = {k: v["status"] for k, v in report["checks"].items() if v["status"] != "PASS"}
+        assert "card25_attempts" in report["checks"], report["findings"]
         unexpected_sql_writes = report["postUpgradeSqlAudit"]["unexpectedWriteSql"]
         report["status"] = (
             "PASS"
