@@ -2083,6 +2083,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 app1_page.get_by_test_id("btn-register-version").click()
                             assert mv_r.value.status == 201, mv_r.value.text()
 
+                            from card25_lineage_release import lineage
+                            trace_evidence = lineage(app1_page, origin, project_id, model_id, mv_r.value.json(),
+                                                     run1_id, dataset_version_id, uploaded_sha, uploaded_uri)
+                            record_check("card25_lineage", "PASS", trace_evidence, take_shot(app1_page, "card25-lineage.png"))
                             # 4) Measure stored file & complete Storage Commitment in UI (tab-dataset-commitment)
                             app1_page.get_by_test_id("tab-dataset-commitment").click()
                             app1_page.get_by_test_id("input-commitment-model-id").fill(model_id)
@@ -2942,7 +2946,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             node_ver_text = node_ver_notice.inner_text()
                             shot_ver = take_shot(req_page, "10a_unsupported_node_verify.png")
 
-                            req_page.get_by_test_id("header-tab-deployment").click()
+                            from card25_lineage_release import releases
+                            release_evidence = releases(req_page, origin, biz_dsn, tenant_id, user_ids["approver1"])
+                            record_check("card25_releases", "PASS", release_evidence, take_shot(req_page, "card25-releases.png"))
                             dep_acc_notice = req_page.get_by_test_id("deployment-acceptance-unsupported")
                             expect(dep_acc_notice).to_be_visible(timeout=15_000)
                             dep_acc_text = dep_acc_notice.inner_text()
@@ -2975,6 +2981,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             worker_thread.join(timeout=15)
             renewal_worker.close()
 
+        assert {"card25_lineage", "card25_releases"} <= report["checks"].keys(), report["findings"]
         failed_checks = {k: v["status"] for k, v in report["checks"].items() if v["status"] != "PASS"}
         unexpected_sql_writes = report["postUpgradeSqlAudit"]["unexpectedWriteSql"]
         report["status"] = (
