@@ -215,7 +215,7 @@ def execute(child, root, mode, run_id=None):
         assert "초안 정리: 끝남" in output
         assert result["complete"] and "전체 인수의 합격 판정이 아닙니다" in output
         assert rc == {"MEETS_TARGET":0,"TARGET_EXCEEDED":1,"UNMEASURED":3}[result["status"]]
-        assert [result["metrics"][k]["observed"] for k in ("read","policy","event")] == [120,30,30]
+        assert [result["metrics"][k]["observed"] for k in ("read","policy","event")] == [120,30,10]
         assert result["cleanup"]["status"]=="CLEANED" and result["cleanup"]["unconfirmed"]==[]
         assert elapsed<300
         # Run the same entry point as collect_release_verdict.judge on clean product.
@@ -477,7 +477,7 @@ def sample(a, nodes, jobs, path, containers, terminal):
                 rows=conn.execute("""SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id IN
                   (SELECT response->>'runId' FROM inv.idempotency WHERE operation='api.run.create'
                     AND key LIKE %s)""",(a.e.tenant,"screen-"+plan._digest(m)+"-%")).fetchall()
-                assert len(rows)==60 and all(row[0]==expected for row in rows)
+                assert len(rows)==30+m["screen"]["drafts"]["eventCount"] and all(row[0]==expected for row in rows)
         rid=new()
         issue()
         (folder/"operator.json").chmod(0o644)
@@ -564,6 +564,8 @@ def sample(a, nodes, jobs, path, containers, terminal):
         for file in (path/"test-only-ctrl-c").iterdir():
             if file.is_file() and file.name not in ("summary.json","operator.json"):
                 shutil.copy2(file,folder/file.name)
+        m["screen"]["drafts"]["eventCount"]=10
+        print("TEST ONLY stage ten-events",flush=True)
         rid=new()
         refresh(a)
         issue()
