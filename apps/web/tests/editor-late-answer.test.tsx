@@ -149,11 +149,16 @@ describe('reading and saving a checkout never overlap', () => {
     await vi.waitFor(() => expect(asked.saves).toBe(1));
   };
   const begin = async () => { await mount(); await open(); };
-  /** The limits of the waiting come at once. */
-  const hurry = () => {
+  /** The limits of the waiting are reached when the test says so. */
+  const ownClock = () => {
     const real = globalThis.setTimeout;
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((work: () => void, ms?: number, ...rest: unknown[]) =>
-      real(work, (ms ?? 0) >= 10_000 ? 1 : ms, ...rest)) as typeof setTimeout);
+    const limits: (() => void)[] = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((work: () => void, ms?: number, ...rest: unknown[]) => {
+      if ((ms ?? 0) < 10_000) return real(work, ms, ...rest);
+      limits.push(work);
+      return real(() => {}, 0);
+    }) as typeof setTimeout);
+    return async () => { expect(limits.length).toBeGreaterThan(0); await act(async () => limits.splice(0).forEach((end) => end())); await settle(); };
   };
   const unlocked = () => {
     expect(opener().disabled).toBe(false);
@@ -265,10 +270,11 @@ describe('reading and saving a checkout never overlap', () => {
       await begin(); await edit('mine');
       if (outcome === 'refused') otherSaves('theirs');
       const wire = hold();
-      if (name.includes('in time')) hurry();
+      const limit = name.includes('in time') ? ownClock() : null;
       await startSave();
       if (typed !== 'mine') await edit(typed);
-      if (how) await wire.end(how); else if (!name.includes('in time')) await wire.answer(); else await settle();
+      expect(opener().disabled).toBe(true);
+      if (how) await wire.end(how); else if (limit) await limit(); else await wire.answer();
       wire.free();
       await settle();
       unlocked();
@@ -318,15 +324,60 @@ describe('reading and saving a checkout never overlap', () => {
 
   it('ends the lock when the reason of a refusal cannot be learned either', async () => {
     await begin(); await edit('mine');
+    let asks = 0;
     respond = (_path, init) => {
-      if (init?.method !== 'POST') return new Promise(() => {});
+      if (init?.method !== 'POST') { asks += 1; return new Promise(() => {}); }
       const refused = problem(409, 'GRAPH-0003');
       refused.problem.detail = 'Workspace editing is stopped for approval';
       throw refused;
     };
-    hurry();
-    await click('editor-save-btn');
+    const limit = ownClock();
+    await act(async () => button('editor-save-btn').click());
+    await vi.waitFor(() => expect(asks).toBe(1));
+    expect(opener().disabled).toBe(true);
+    await limit();
     respond = null;
+    unlocked();
+    expect(buffer().value).toBe('mine');
+  });
+
+  it.each(['a1', 'mine newer'])('keeps only an edit when "%s" is typed while the reason of a refusal is asked', async (typed) => {
+    await begin(); await edit('mine');
+    let reason: (() => void) | undefined;
+    respond = (_path, init) => {
+      if (init?.method !== 'POST') return new Promise((_, fail) => { reason = () => fail(new TypeError('Failed to fetch')); });
+      const refused = problem(409, 'GRAPH-0003');
+      refused.problem.detail = 'Workspace editing is stopped for approval';
+      throw refused;
+    };
+    await act(async () => button('editor-save-btn').click());
+    await vi.waitFor(() => expect(reason).toBeDefined());
+    await edit(typed);
+    await act(async () => reason!()); await settle();
+    respond = null;
+    unlocked();
+    expect(buffer().value).toBe(typed);
+    otherSaves('theirs');
+    await open();
+    expect(buffer().value).toBe(typed === 'a1' ? 'theirs' : typed);
+    expect(conflict() !== null).toBe(typed !== 'a1');
+  });
+
+  // Several presses in one go, before the screen can show that the first one was taken.
+  it.each([
+    ['save, open', { reads: 0, saves: 1 }], ['open, save', { reads: 1, saves: 0 }],
+    ['save, save', { reads: 0, saves: 1 }], ['open, open', { reads: 1, saves: 0 }],
+  ])('takes only the first of: %s', async (presses, expected) => {
+    await begin(); await edit('mine');
+    const wire = hold();
+    await act(async () => {
+      const save = button('editor-save-btn'), read = opener();
+      for (const press of presses.split(', ')) (press === 'save' ? save : read).click();
+    });
+    await vi.waitFor(() => expect(asked.reads + asked.saves).toBeGreaterThan(0));
+    await settle();
+    expect(asked).toEqual(expected);
+    await wire.answer();
     unlocked();
     expect(buffer().value).toBe('mine');
   });
@@ -339,16 +390,16 @@ describe('reading and saving a checkout never overlap', () => {
   ])('ends the lock and keeps the text when the read %s', async (name, how) => {
     await begin(); await edit('a2'); await click('editor-save-btn'); await edit('mine');
     const wire = hold();
-    if (name.includes('in time')) hurry();
+    const limit = name.includes('in time') ? ownClock() : null;
     await submit();
     expect(buffer().readOnly).toBe(true);
-    if (how) await wire.end(how); else if (!name.includes('in time')) await wire.answer(); else await settle();
+    if (how) await wire.end(how); else if (limit) await limit(); else await wire.answer();
     wire.free();
     await settle();
     unlocked();
     expect(buffer().value).toBe('mine');
     expect((find('workspace-open-error') ?? find('editor-file-load-error')) === null).toBe(name === 'is answered');
-    if (name.includes('in time')) { await wire.answer(); expect(buffer().value).toBe('mine'); }
+    if (limit) { expect(find('workspace-open-error')!.textContent).toContain('서버의 응답이 없었습니다'); await wire.answer(); expect(buffer().value).toBe('mine'); }
     await edit('mine too');
     await click('editor-save-btn');
     expect(server['a.txt']).toBe('mine too');
