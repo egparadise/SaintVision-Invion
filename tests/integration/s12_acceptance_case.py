@@ -514,7 +514,10 @@ def test_the_deployment_is_prepared_recovered_and_measured(deployment, tmp_path)
     register_node_and_offer(a)
     contribution = contribute_folder(a, tmp_path / "contributed")
     made = base_backup(a)
-    refuse_every_other_backup(made)
+    # Test branch only: the operator's pasted blocks do the same work; the refusals run on the product branch.
+    sys.path.insert(0, str(Path("tests/fixtures").resolve()))
+    import base_backup_blocks
+    base_backup_blocks.run(a, made, POSTGRES, lambda query, values: own(a, query, values))
     # Everything from here to T exists only in the archive.
     with heartbeats(a):
         run_real_work(a)
