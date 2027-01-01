@@ -8,7 +8,7 @@ export DRIVER=$PWD/tests
 export GITHUB_WORKSPACE=/root/s4-repo
 umask 022
 chown -R root:root "$PWD"
-bash tests/pc4.sh >/root/pc4-setup.log 2>&1 || { echo pc4-preparation-failed; exit 1; }
+bash tests/pc4.sh 3>&1 >/root/pc4-setup.log 2>&1 || { echo pc4-preparation-failed; exit 1; }
 git worktree add --detach "$GITHUB_WORKSPACE" "$PRODUCT"
 git worktree add --detach /root/old74 b9252b79
 git worktree add --detach /root/restore "$PRODUCT"

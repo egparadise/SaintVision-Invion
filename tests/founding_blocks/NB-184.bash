@@ -92,7 +92,8 @@ def load(name, container, root):
         stop("환경 파일의 볼륨이 " + container + "가 실제로 쓰는 볼륨과 다릅니다")
     code = ("import base64,json,pathlib;print(json.dumps({p.name:base64.b64encode(p.read_bytes()).decode() "
             "for p in pathlib.Path('/old').iterdir() if p.is_file() and not p.is_symlink()}))")
-    raw = docker("run", "--rm", "--network", "none", "--read-only", "--user", "65532:65532", "--mount",
+    # The whole configuration passes through this output. Without a log driver it reaches this process only.
+    raw = docker("run", "--rm", "--log-driver=none", "--network", "none", "--read-only", "--user", "65532:65532", "--mount",
                  f"type=volume,source={volume},target=/old,readonly,volume-nocopy", image, "python", "-c", code)
     return {name: base64.b64decode(value) for name, value in json.loads(raw).items()}
 for container in ("saintvision-control-plane", "saintvision-worker"):
