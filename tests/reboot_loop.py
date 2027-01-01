@@ -47,8 +47,9 @@ class Disk:
             assert checkpoint["objects"] == [host[k+"Object"] for k in ("config","state","journal")]
             assert "device" not in checkpoint
         cmd("umount", self.config)
-        cmd("losetup", "-d", self.dev)
         spare = self.attach(self.alt)
+        assert spare != self.dev
+        cmd("losetup", "-d", self.dev)
         if negative:
             self.reject("empty")
             self.mount(spare)
@@ -61,14 +62,12 @@ class Disk:
                 marker.chmod(0o400)
             self.reject("other-volume")
             cmd("umount", self.config)
-        self.dev = self.attach(self.image)
-        if os.stat(self.dev).st_rdev == before[0].st_dev:
-            cmd("losetup", "-d", self.dev)
-            guard = self.attach(self.alt)
-            self.dev = self.attach(self.image)
-            cmd("losetup", "-d", guard)
         cmd("losetup", "-d", spare)
+        cmd("losetup", spare, self.image)
+        self.dev = spare
+        print("REBOOT device",phase, self.dev,os.stat(spare).st_rdev,flush=True)
         self.mount(self.dev)
+        print("REBOOT stats", [(st.st_dev,st.st_ino,p.stat().st_dev,p.stat().st_ino) for p,st in zip(folders,before)],flush=True)
         assert all(p.stat().st_dev != st.st_dev and p.stat().st_ino == st.st_ino
                    for p,st in zip(folders,before))
         assert binding == [(self.worker/n).read_bytes() for n in ("fixed-host.json","fixed-host.sig")]
