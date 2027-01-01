@@ -48,7 +48,7 @@ function Test-Tree($Folder) { # 그 폴더와 윗폴더, 그리고 DLL과 Lib까
     $todo = New-Object 'Collections.Generic.Queue[object]'; $todo.Enqueue((Get-Item -LiteralPath $Folder -Force))
     while ($todo.Count) { # 연결된 폴더는 들어가기 전에 거절한다
         $item = $todo.Dequeue(); Test-OneItem $item $false
-        if ($item.PSIsContainer) { foreach ($one in $item.GetFileSystemInfos()) { $todo.Enqueue($one) } }
+        if ($item -is [IO.DirectoryInfo]) { foreach ($one in $item.GetFileSystemInfos()) { $todo.Enqueue($one) } }
     }
 }
 function New-Private($Security, $Read, $Inherit) { # 관리자와 SYSTEM은 모두, 관측 계정은 읽기만. 상위 폴더의 권한은 물려받지 않는다
@@ -169,7 +169,9 @@ $rights = [Security.AccessControl.FileSystemRights]'Read,Write'
 $made = -not (Test-Path -LiteralPath $secret); $filled = $false
 if (-not $made) {
     $item = Get-Item -LiteralPath $secret -Force
-    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or @(& fsutil.exe hardlink list $secret | Where-Object { $_ }).Count -ne 1) { Stop-Here "보통 파일이 아니거나 다른 이름으로도 연결되어 있습니다: $secret" }
+    $names = @(& fsutil.exe hardlink list $secret | Where-Object { $_ })
+    if ($LASTEXITCODE) { Stop-Here "파일의 다른 이름을 조회하지 못했습니다: $secret" }
+    if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $names.Count -ne 1) { Stop-Here "보통 파일이 아니거나 다른 이름으로도 연결되어 있습니다: $secret" }
     Test-Private $item.GetAccessControl() 'Read' $secret
     $filled = $item.Length -gt 0
 }
