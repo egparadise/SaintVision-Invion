@@ -93,7 +93,7 @@ export async function registerStorageContribution(
     nodeId: string;
     declaredPath: string;
     mode: 'read_write' | 'read_only';
-    capacityBytes: number;
+    capacityBytes: number | null;
     availableBytes?: number | null;
   },
   idempotencyKey?: string
