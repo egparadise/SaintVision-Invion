@@ -1,0 +1,197 @@
+#!/bin/bash
+# 사용자가 그 장비의 본체 창에서 직접 실행한다. 에이전트나 SSH 창에서 실행하지 않는다.
+#   check  <접속할 PC의 주소>             읽기만 한다
+#   create <node1~node4> <접속할 PC의 주소> 조회 계정과 중계 계정을 만든다
+#   cut                                   에이전트의 옛 열쇠를 빼고, 이 계정에 열린 SSH를 보여 준 뒤 닫는다
+#   limit                                 창설을 마친 뒤 중계 계정에 정기 갱신만 남긴다
+#   open <묶음 해시>                      이번 갱신의 묶음 하나를 4시간 동안만 연다
+#   restore                               옛 열쇠를 되살린다. 서명 키나 노드 키를 만들기 전까지만
+#   remove                                create로 만든 것을 지운다
+#   quiet                                 키를 열기 전에 다른 접속이 없는지 본다. 읽기만 한다
+# 같은 폴더에 SHA256SUMS의 파일과 agent-old.pub, agent-read.pub, relay.pub이 있어야 한다. owner.pub과 issue.pub은 있을 때만 쓴다.
+set -euo pipefail; umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
+SRC="$(cd -P -- "$(dirname -- "$0")" && pwd)"; F="$HOME/.ssh/authorized_keys"; B=/root/sv-access-backup
+ME="$(id -un)"
+SESSION='^sshd(-session)?: [^ ]+@'
+die() { echo "중단: $*" >&2; exit 2; }
+console() {
+  local p=$$ name
+  [ -z "${SSH_CONNECTION-}" ] || die 'SSH 창입니다. 그 장비의 본체 창에서 하세요'
+  while [ "$p" -gt 1 ]; do
+    name="$(ps -o comm= -p "$p")"; case "$name" in sshd*) die 'SSH에서 시작한 창입니다. 본체 창에서 하세요';; esac
+    p="$(ps -o ppid= -p "$p" | tr -d ' ')"
+  done
+}
+blob() { # 공개 열쇠 파일 하나에서 ed25519 열쇠 글자만 꺼낸다
+  local type key rest
+  [ -f "$SRC/$1" ] && [ ! -L "$SRC/$1" ] && [ "$(grep -c . "$SRC/$1")" = 1 ] || die "$1은 한 줄짜리 공개 열쇠 파일이어야 합니다"
+  read -r type key rest < "$SRC/$1" || true
+  [[ $type = ssh-ed25519 && $key =~ ^AAAA[A-Za-z0-9+/]{60,80}={0,2}$ ]] || die "$1은 ed25519 공개 열쇠가 아닙니다"
+  ssh-keygen -lf "$SRC/$1" >/dev/null 2>&1 || die "$1을 읽지 못했습니다"
+  printf '%s' "$key"
+}
+address() { [[ $1 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || die '주소는 숫자 네 개(IPv4)로 적으세요'; }
+count() { sudo cat -- "$2" 2>/dev/null | grep -cF -- "$1" || true; }
+bundle() { (cd "$SRC" && sha256sum -c --quiet --strict SHA256SUMS) || die '받은 파일이 승인된 것과 다릅니다'; }
+keyfile() { [ -f "$F" ] && [ ! -L "$F" ] && [ -O "$F" ] || die "$F가 이 계정의 보통 파일이 아닙니다"; }
+fingerprint() { ssh-keygen -lf "$SRC/$1" | cut -d' ' -f2; }
+
+check() {
+  local addr="$1" u conf old
+  address "$addr"; bundle; keyfile; old="$(blob agent-old.pub)"; sudo -v
+  for u in "$ME" sv-read sv-relay sv-issue; do
+    conf="$(sudo sshd -T -C "user=$u,host=$addr,addr=$addr")"
+    grep -Eqx 'authorizedkeysfile \.ssh/authorized_keys( \.ssh/authorized_keys2)?' <<<"$conf" || die '열쇠 목록의 위치가 기본값이 아닙니다'
+    grep -qx 'authorizedkeyscommand none' <<<"$conf" || die '열쇠를 다른 명령으로도 받습니다'
+    grep -qx 'trustedusercakeys none' <<<"$conf" || die '인증서 접속이 켜져 있습니다'
+    grep -qx 'pubkeyauthentication yes' <<<"$conf" || die '공개 열쇠 접속이 꺼져 있습니다'
+    grep -qx 'permituserenvironment no' <<<"$conf" || die '사용자 환경 파일을 받습니다'
+    grep -qx 'strictmodes yes' <<<"$conf" || die '열쇠 파일의 권한 검사가 꺼져 있습니다'
+    ! grep -Eq '^(allow|deny)(users|groups) ' <<<"$conf" || die '접속할 수 있는 계정이 따로 정해져 있습니다'
+  done
+  [ "$(count "$old" "$F")" = 1 ] || die '에이전트의 옛 열쇠가 이 계정에 정확히 한 줄 있지 않습니다'
+  for u in "$F"2 /root/.ssh/authorized_keys /root/.ssh/authorized_keys2; do
+    [ "$(count "$old" "$u")" = 0 ] || die "에이전트의 옛 열쇠가 $u에도 있습니다"
+  done
+  echo '이 계정에 들어올 수 있는 열쇠:'; ssh-keygen -lf "$F"
+  [ ! -s "$F"2 ] || { echo '둘째 목록:'; ssh-keygen -lf "$F"2; }
+  echo '이 계정의 예약 작업:'; crontab -l 2>/dev/null || echo '없음'
+  echo 'CHECK OK. 모르는 열쇠나 예약 작업이 있으면 여기서 멈추세요'
+}
+
+create() {
+  local slot="$1" addr="$2" r rules=sudoers-sv-relay u
+  console; [[ $slot =~ ^node[1-4]$ ]] || die '자리는 node1~node4입니다'; check "$addr" >/dev/null
+  [ "$slot" != node3 ] || rules=sudoers-sv-relay-control
+  r="$(blob relay.pub)"; local a o='' i=''; a="$(blob agent-read.pub)"; [ ! -e "$SRC/owner.pub" ] || o="$(blob owner.pub)"
+  case "$slot" in node2|node3) i="$(blob issue.pub)";; esac
+  [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
+  for u in sv-read sv-relay sv-issue; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
+  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue; do
+    sudo test ! -e "$u" || die "이미 있습니다: $u"; done
+  sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null
+  [ -z "$i" ] || sudo visudo -cf "$SRC/sudoers-sv-issue-$slot" >/dev/null
+  trap 'echo "중단: 도중에 멈췄습니다. bash sv-access.sh remove 로 정리하세요" >&2' ERR
+  sudo install -o root -g root -m 0755 "$SRC/sv-read-gate" "$SRC/sv-relay-gate" /usr/local/bin/
+  sudo install -o root -g root -m 0755 "$SRC/sv-read-docker" "$SRC/sv-renewal-window" /usr/local/sbin/
+  account sv-read /usr/local/bin/sv-read-gate "$a" "$addr"
+  account sv-relay "/usr/local/bin/sv-relay-gate $slot" "$r" "$addr"
+  sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-read" /etc/sudoers.d/sv-read
+  sudo install -o root -g root -m 0440 "$SRC/$rules" /etc/sudoers.d/sv-relay
+  if [ -n "$i" ]; then
+    account sv-issue "/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/issuance-transfer-$slot" "$i" "$addr"
+    sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-issue-$slot" /etc/sudoers.d/sv-issue
+  fi
+  sudo visudo -c >/dev/null
+  if [ -n "$o" ] && [ "$(count "$o" "$F")" = 0 ]; then
+    [ -z "$(tail -c1 "$F")" ] || echo >> "$F"
+    printf 'from="%s",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ssh-ed25519 %s sv-owner\n' "$addr" "$o" >> "$F"
+  fi
+  for u in sv-read sv-relay ${i:+sv-issue}; do
+    ! id -nG "$u" | tr ' ' '\n' | grep -Eqx 'sudo|admin|docker|lxd|root|adm|disk' || die "$u에 권한 그룹이 있습니다"; done
+  trap - ERR
+  echo 'ACCOUNTS OK'
+}
+account() { # 이름, 강제 명령, 열쇠, 주소. 홈과 열쇠 목록은 root가 가진다
+  sudo adduser --quiet --disabled-password --gecos '' "$1" </dev/null
+  sudo install -d -o root -g root -m 0755 "/home/$1/.ssh"
+  printf 'restrict,from="%s",command="%s" ssh-ed25519 %s %s\n' "$4" "$2" "$3" "$1" | sudo tee "/home/$1/.ssh/authorized_keys" >/dev/null
+  sudo chown -R root:root "/home/$1"; sudo chmod 0755 "/home/$1" "/home/$1/.ssh"; sudo chmod 0644 "/home/$1/.ssh/authorized_keys"
+}
+
+seen() { # 새 열쇠로 실제로 들어와 본 기록이 있어야 옛 열쇠를 뺀다
+  sudo journalctl -q --no-pager --since '-12 hours' -t sshd -t sshd-session | grep -F "Accepted publickey for $1 " | grep -qF "$(fingerprint "$2")"
+}
+cut_old() {
+  local old t
+  console; bundle; keyfile; old="$(blob agent-old.pub)"; sudo -v
+  [ "$(count "$old" "$F")" = 1 ] || die '옛 열쇠가 정확히 한 줄 있지 않습니다. 바꾸지 않았습니다'
+  sudo test ! -e "$B" || die '이전 백업이 있습니다. 바꾸지 않았습니다'
+  seen sv-read agent-read.pub || die '조회 계정으로 들어와 본 기록이 없습니다. 바꾸지 않았습니다'
+  seen sv-relay relay.pub || die '중계 계정으로 들어와 본 기록이 없습니다. 바꾸지 않았습니다'
+  [ ! -e "$SRC/owner.pub" ] || seen "$ME" owner.pub || die '사용자 전용 열쇠로 들어와 본 기록이 없습니다. 바꾸지 않았습니다'
+  sudo install -d -o root -g root -m 0700 "$B"; sudo cp -- "$F" "$B/authorized_keys"; sudo cmp -- "$F" "$B/authorized_keys"
+  t="$(mktemp "$HOME/.ssh/ak.XXXXXX")"; grep -vF -- "$old" "$F" > "$t" || true
+  [ "$(grep -c '' "$t" || true)" = "$(( $(grep -c '' "$F") - 1 ))" ] || { rm -f -- "$t"; die '줄 수가 다릅니다. 바꾸지 않았습니다'; }
+  chmod 600 "$t"; sync "$t"; mv -- "$t" "$F"
+  echo 'OLD KEY REMOVED. 남은 열쇠:'; ssh-keygen -lf "$F" 2>/dev/null || echo '없음'
+  close_sessions
+  echo 'NO SSH SESSION'; echo '이 계정에서 계속 도는 프로그램(모르는 것이 있으면 알려 주세요):'
+  ps -u "$ME" -o pid=,lstart=,args= | grep -E 'tmux|screen|nohup|python|node |ssh ' | grep -v grep || echo '눈에 띄는 것 없음'
+}
+
+close_sessions() { # 이 계정의 접속만, 보여 주고 확인받은 번호만 정상 종료한다
+  local mine pid word
+  mine="$(pgrep -f "^sshd(-session)?: $ME@" || true)"
+  [ -n "$mine" ] || return 0
+  echo '이 계정에 열린 SSH 접속:'; ps -o pid=,lstart=,args= -p "$(paste -sd, <<<"$mine")"
+  read -r -p '모두 닫아도 되면 CLOSE 를 적으세요: ' word
+  [ "$word" = CLOSE ] || die '열쇠는 뺐지만 위의 접속이 열려 있습니다. 닫은 뒤 다시 확인하세요'
+  for pid in $mine; do ! pgrep -f "^sshd(-session)?: $ME@" | grep -qx "$pid" || sudo kill -TERM "$pid"; done
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "^sshd(-session)?: $ME@" >/dev/null || return 0; sleep 1; done
+  die '열쇠는 뺐지만 이 계정의 SSH 접속이 남았습니다'
+}
+
+limit() {
+  console; bundle; sudo -v; sudo test -f /etc/sudoers.d/sv-relay || die '중계 계정이 없습니다'
+  sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
+  sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay
+  sudo visudo -c >/dev/null; echo 'RENEWAL ONLY'
+}
+
+open_window() { # 사용자가 이 장비에서 승인하는 범위는 묶음 하나, 시간은 4시간이다
+  local batch="$1" R=/etc/saintvision/renewal-relay W=/etc/saintvision/sv-renewal-window slot other t
+  [[ $batch =~ ^[0-9a-f]{64}$ ]] || die '묶음 해시는 소문자 64자리입니다'
+  sudo -v; sudo cmp -s "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay || die '창설을 마친 뒤의 limit을 아직 하지 않았습니다'
+  slot="$(sudo sed -n 's/.*sv-relay-gate \(node[1-4]\)".*/\1/p' /home/sv-relay/.ssh/authorized_keys)"; [[ $slot =~ ^node[1-4]$ ]] || die '이 장비의 자리를 읽지 못했습니다'
+  other="$(sudo find "$R" -mindepth 1 -maxdepth 1 ! -name "$batch" -print)" || die '계획 폴더를 읽지 못했습니다'
+  [ -z "$other" ] || die "지난 갱신의 계획이 남아 있습니다. 열지 않았습니다: $other"
+  sudo test ! -e "$W" || [ "$(sudo cut -d' ' -f1 "$W")" = "$batch" ] || die '다른 묶음이 열려 있습니다'
+  for t in install finalize; do sudo test -f "$R/$batch/$t/$slot/worker/plan.json" || die "이 묶음의 $t 계획이 없습니다"; done
+  sudo sh -c 'umask 077; t=$(mktemp /etc/saintvision/.window.XXXXXX); printf "%s %s %s\n" "$1" "$(($(date +%s)+14400))" "$2" >"$t"; chmod 0400 "$t"; mv -f "$t" "$3"' sh "$batch" "$slot" "$W"
+  echo "OPEN $slot, $(date -d "@$(sudo cut -d' ' -f2 "$W")" '+%H:%M')까지"
+}
+
+restore() {
+  local word
+  console; keyfile; sudo -v; sudo test -f "$B/authorized_keys" || die '되살릴 백업이 없습니다'
+  for p in /var/lib/saintvision-issuance /srv/saintvision-node; do
+    [ -z "$(sudo find "$p" \( -name '*.key' -o -name '*-key.pem' -o -name '*.pk8' \) -print -quit 2>/dev/null)" ] || die "이 장비에 이미 키가 있습니다: $p. 되살리지 않았습니다"; done
+  read -r -p '이 장비에 서명 키, 서버 키, 노드 키를 아직 만들지 않았으면 NO KEYS YET 을 적으세요: ' word
+  [ "$word" = 'NO KEYS YET' ] || die '되살리지 않았습니다'
+  sudo install -o "$(id -u)" -g "$(id -g)" -m 0600 "$B/authorized_keys" "$F"; sudo mv -- "$B" "$B.used-$(date +%s)"
+  echo 'RESTORED'; ssh-keygen -lf "$F"
+}
+
+remove() {
+  local u o t
+  console; sudo -v
+  sudo rm -f -- /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue; sudo visudo -c >/dev/null
+  for u in sv-read sv-relay sv-issue; do
+    sudo pkill -KILL -u "$u" 2>/dev/null || true
+    if id "$u" >/dev/null 2>&1; then sudo deluser --quiet "$u"; sudo rm -rf -- "/home/$u"; fi; done
+  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-renewal-window /etc/saintvision/sv-renewal-window
+  echo 'REMOVED. 이 계정의 열쇠 목록은 바꾸지 않았습니다'
+}
+
+quiet() {
+  local bad=0 list relay u
+  sudo -v
+  list="$(pgrep -af "$SESSION" || true)"
+  relay="$(grep -cE 'sshd(-session)?: sv-(relay|issue)@' <<<"$list" || true)"
+  if grep -vE 'sshd(-session)?: sv-(relay|issue)@' <<<"$list" | grep .; then echo '멈추세요: 위의 SSH 접속이 있습니다'; bad=1; fi
+  [ "$relay" -le 1 ] || { echo "멈추세요: 중계 접속이 $relay개입니다"; bad=1; }
+  for u in xrdp gnome-remote-desktop x11vnc vncserver apt-daily apt-daily-upgrade fwupd-refresh; do
+    ! systemctl is-active --quiet "$u.service" || { echo "멈추세요: 켜져 있음 $u"; bad=1; }; done
+  for u in apt-daily apt-daily-upgrade fwupd-refresh; do
+    ! systemctl is-active --quiet "$u.timer" || { echo "멈추세요: 예약 켜짐 $u.timer"; bad=1; }; done
+  [ "$bad" = 0 ] || { echo 'NOT QUIET. 키를 열지 마세요'; exit 1; }
+  echo "QUIET OK. 중계 접속 $relay개"
+}
+
+case "${1-}:$#" in
+  check:2) check "$2" ;; create:3) create "$2" "$3" ;; cut:1) cut_old ;; limit:1) limit ;; open:2) open_window "$2" ;;
+  restore:1) restore ;; remove:1) remove ;; quiet:1) quiet ;;
+  *) sed -n '2,12p' "$0" >&2; exit 64 ;;
+esac

@@ -1,0 +1,37 @@
+#!/bin/bash
+# 설치: /usr/local/sbin/sv-renewal-window root:root 0755. 중계 계정은 이 명령을 거쳐야만 갱신 중계를 부른다.
+# 사용자가 이 장비에서 sudo로 열어 둔 묶음 하나와 기한 안에서만 제품 명령으로 넘긴다.
+#   worker|issue|begin|check <자리> <묶음> <install|finalize> <노드>
+#   finish <묶음>   마감이 확인된 계획을 보관 폴더로 옮기고 닫는다. 확인되지 않으면 아무것도 옮기지 않는다
+set -euf; umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
+R=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; AR=/var/lib/sv-renewal-archive; E=/opt/saintvision/renewal-endpoint
+no() { echo "refused${1:+: $1}" >&2; exit 64; }
+[ "$(id -u)" = 0 ] || no
+if [ "${1-}" = finish ] && [ "$#" = 2 ]; then batch="$2"; elif [ "$#" = 5 ] && [ "$1" != finish ]; then batch="$3"; else no; fi
+[[ $batch =~ ^[0-9a-f]{64}$ ]] || no
+D="$R/$batch"
+if [ "$1" = finish ] && [ ! -e "$W" ] && [ ! -e "$D" ] && [ -d "$AR/$batch" ]; then echo archived; exit 0; fi
+[ -f "$W" ] && [ ! -L "$W" ] && [ "$(stat -c %u:%g:%a "$W")" = 0:0:400 ] || no 'closed'
+read -r open until slot rest < "$W" || true
+[ "$open" = "$batch" ] && [[ $until =~ ^[0-9]{10}$ && $slot =~ ^node[1-4]$ && -z ${rest-} ]] || no 'closed'
+if [ "$1" != finish ]; then
+  now="$(date +%s)"; [ "$now" -lt "$until" ] && [ "$until" -le $((now + 14400)) ] || no 'closed'
+  exec "$E" "$@"
+fi
+[ -d "$D" ] && [ ! -L "$D" ] || no 'missing plan'
+slots="node1 node2 node3 node4 node5"
+for action in install finalize; do
+  [ -s "$D/$action/$slot/worker/completed" ] || no "node $action unconfirmed"
+done
+if [ "$slot" = node3 ]; then
+  for s in $slots; do
+    node="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["node"])' "$D/finalize/$s/issue/plan.json")"
+    [ "$("$E" check "$s" "$batch" finalize "$node")" = verified ] || no "$s unconfirmed"
+  done
+fi
+for action in install finalize; do for s in node1 node2 node3 node4 node5; do for role in worker issue; do
+  lock="$D/$action/$s/$role/lock"; [ ! -e "$lock" ] || flock -n "$lock" true || no 'busy'
+done; done; done
+install -d -o root -g root -m 0700 "$AR"; [ ! -e "$AR/$batch" ] || no 'archive exists'
+mv -- "$D" "$AR/$batch"; rm -f -- "$W"; sync; echo archived

@@ -1,0 +1,2 @@
+# /etc/sudoers.d/sv-relay root:root 0440. 창설을 마칠 때까지 쓴다. 제어 서버를 겸한 장비는 sudoers-sv-relay-control을 쓴다.
+sv-relay ALL=(root) NOPASSWD: /opt/saintvision/layout-endpoint ""
