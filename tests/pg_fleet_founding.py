@@ -326,7 +326,13 @@ def test_single_consumption_and_receipt(tmp_path, monkeypatch, capsys):
     windows_lock_fixture(monkeypatch)
     for module in (approval,keys_module,issuer):
         monkeypatch.setattr(module,"secure",lambda p:p)
+    import node_bootstrap_windows as windows
     folder = tmp_path/"issuance"
+    def test_public_file(path):
+        assert path.resolve().parent == folder.resolve() and path.is_file()
+        assert path.suffix in {".pub",".spki-sha256"}
+        return path
+    monkeypatch.setattr(windows,"secure",test_public_file)
     folder.mkdir()
     for name,key in (("product",product),("transfer",transfer),("bootstrap",bootstrap)):
         (folder/(name+".pub")).write_bytes(key.public_key().public_bytes(
