@@ -131,6 +131,8 @@ check("키가 생기면 다시 설정하지 않음", code and "이미 키가 있
 
 # ---- the narrow way for the approval screen: one address, one port, nothing else
 if SLOT == "node3":
+    # A newer sshd answers many refusals in a row by refusing that address for a while. This part refuses on purpose.
+    root("! sshd -T | grep -qi ^persourcepenalties || { echo PerSourcePenalties no > /etc/ssh/sshd_config.d/zz-trial.conf; systemctl reload ssh; }")
     for port in (8080, 8081):
         subprocess.Popen(["python3", "-c", f"""
 from http.server import *
