@@ -1,0 +1,54 @@
+name: Disposable renewal relay
+on:
+  push:
+    branches: [ci/codex/renewal-relay]
+permissions:
+  contents: read
+jobs:
+  ssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install cryptography pytest
+      - run: python -m pytest -q tests/test_renewal_relay.py
+      - name: Isolated loopback sshd and five slot exchange
+        run: |
+          set -eu
+          sudo env PATH="$PATH" PY="$(which python)" bash <<'END'
+          set -eu
+          umask 077
+          install -d /run/sshd /root/relay /opt/saintvision /etc/saintvision
+          cp -r tools tests deploy /root/relay/
+          cd /root/relay
+          mkdir inv
+          touch inv/__init__.py
+          for name in db node_renewal node_transport tooling containment; do
+            cp tests/renewal_relay_db_fixture.py inv/$name.py
+          done
+          export PYTHONPATH=/root/relay:/root/relay/tools:/root/relay/tests
+          printf '#!/bin/sh\nexport PYTHONPATH=%s\nexec %s /root/relay/tools/renewal_endpoint.py "$@"\n' "$PYTHONPATH" "$PY" >/opt/saintvision/renewal-endpoint
+          chmod 700 /opt/saintvision/renewal-endpoint
+          ssh-keygen -q -t ed25519 -N '' -f server
+          ssh-keygen -q -t ed25519 -N '' -f client
+          cat >sshd.conf <<'CONF'
+          ListenAddress 127.0.0.1
+          Port 22444
+          HostKey /root/relay/server
+          AuthorizedKeysFile /root/relay/client.pub
+          PidFile /root/relay/sshd.pid
+          PasswordAuthentication no
+          KbdInteractiveAuthentication no
+          PermitRootLogin prohibit-password
+          UsePAM yes
+          DisableForwarding yes
+          CONF
+          /usr/sbin/sshd -f /root/relay/sshd.conf
+          trap 'kill "$(cat /root/relay/sshd.pid)"' EXIT
+          "$PY" tests/renewal_relay_live.py
+          END
