@@ -51,3 +51,32 @@ def test_exact_utc_cohort():
         first_renewal_window(LATE, dict.fromkeys(SLOTS[:-1], LATE), NOW, 3600)
     with pytest.raises(ValueError):
         first_renewal_window(LATE, dict.fromkeys(SLOTS, LATE), NOW.replace(tzinfo=None), 3600)
+
+
+def test_installed_authority_in_both_renewal_packages(tmp_path):
+    import hashlib
+    import json
+    import os
+    import subprocess
+    import tarfile
+    import package_normal_renewal as packaging
+
+    archive = tmp_path / "normal.tar"
+    packaging.package(ROOT, archive)
+    with tarfile.open(archive) as tar:
+        tar.extractall(tmp_path, filter="data")
+    expected = Path(packaging.__file__).with_name("node_authority.py").read_bytes().replace(b"\r\n", b"\n")
+    manifest = json.loads((tmp_path / "manifest.json").read_bytes())["files"]
+    for directory in ("tools", "deploy/lan"):
+        name = directory + "/node_authority.py"
+        assert (tmp_path / name).read_bytes() == expected
+        assert manifest[name] == hashlib.sha256(expected).hexdigest()
+        subprocess.run(
+            [sys.executable, "-I", "-c", """
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path.cwd()))
+import node_authority as authority
+assert Path(authority.__file__).resolve() == (Path.cwd()/"node_authority.py").resolve()
+assert callable(authority.require_two) and callable(authority.verify_document_use)
+"""], cwd=tmp_path / directory, env={k:v for k,v in os.environ.items() if k != "PYTHONPATH"}, check=True)

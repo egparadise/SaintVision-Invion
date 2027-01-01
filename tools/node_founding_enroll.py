@@ -128,10 +128,17 @@ def _scope(doc):
 
 def _operation(conn, doc, raw):
     from node_transition_approval import NODE
+    from node_authority import BASE, SINGLE, identity
+
+    # The CLI verifies the recorded use/signatures and the kill barrier. These
+    # steps never consume another grant or compare against the current mode.
+    purpose = {BASE: "founding-begin", BASE + "/succeed": "founding-succeed"}.get(doc["purpose"])
+    _require(purpose, "operation cannot enroll a fleet")
+    identity(doc, raw, purpose)
+    mode, number = doc["approvalMode"], doc["approvalModeVersion"]
 
     _require(
-        doc["approvalMode"] == "independent-two"
-        and _canon(doc) == raw
+        (mode != SINGLE or number > 0)
         and str(UUID(doc["operation"])) == doc["operation"]
         and set(doc["members"]) == set(SLOTS)
         and all(NODE.fullmatch(v["id"]) for v in doc["members"].values()),
@@ -142,10 +149,10 @@ def _operation(conn, doc, raw):
         SELECT o.phase,(SELECT origin.recorded_at FROM sv_transition.fleet_foundings origin
           WHERE origin.operation=f.origin_operation AND origin.scope=f.scope AND origin.kind='begin') FROM sv_transition.operations o JOIN sv_transition.fleet_foundings f
         USING(operation,scope) WHERE o.operation=%s AND o.scope=%s AND o.digest=%s
-        AND f.approval=%s AND f.approval_mode='independent-two' AND f.kind IN ('begin','succeed')
+        AND f.approval=%s AND f.approval_mode=%s AND f.approval_mode_version=%s AND f.kind=%s
         AND NOT EXISTS (SELECT FROM sv_transition.operations n WHERE n.predecessor=o.operation)
         FOR UPDATE OF o NOWAIT""",
-        (doc["operation"], _scope(doc), _sha(raw), raw),
+        (doc["operation"], _scope(doc), _sha(raw), raw, mode, number, purpose.removeprefix("founding-")),
     ).fetchone()
     _require(
         row and row[1] and row[0] in ("prepared", "switched", "complete"), "unexpected founding operation"

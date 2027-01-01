@@ -14,11 +14,11 @@ REVISION = "1efea494f026e932360c35ae811b6423d874a2e7"
 BASE_FILES = ("tools/lan_pilot.py","tools/lan_pki.py","deploy/lan/peer_policy_phase.py",
               "deploy/lan/worker_config.py","deploy/lan/worker_leaf_rotation.py",
               "deploy/lan/worker_peer_floor.py","deploy/lan/worker_plain_rotation.py")
-HELPERS = ("node_founding_legacy.py","node_renewal_unknown.py","node_withdrawal_command.py","node_withdrawal_lineage.py","node_withdrawal_release.py","install_renewal_departures.py","node_renewal_survivors.py","node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
+HELPERS = ("node_authority.py","node_founding_legacy.py","node_renewal_unknown.py","node_withdrawal_command.py","node_withdrawal_lineage.py","node_withdrawal_release.py","install_renewal_departures.py","node_renewal_survivors.py","node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 
-FIXED_HELPERS = ("node_contribution_control.py", "node_contribution_receiver.py", "node_contribution_wire.py",
+FIXED_HELPERS = ("node_authority.py", "node_contribution_control.py", "node_contribution_receiver.py", "node_contribution_wire.py",
                  "node_contribution_history.py", "node_contribution_enrollment.py", "node_contribution_approval.py", "provision_node_execution.py", "node_work_preflight.py",
                  "node_host_container.py", "node_host_boot.py", "node_fleet_preflight.py","node_renewal_stop.py","node_overlap_worker.py","node_overlap_recovery.py","node_overlap_authorization.py",
                  "node_requester_identity.py","node_overlap_command.py","node_overlap_receiver.py","node_overlap_attempt.py",

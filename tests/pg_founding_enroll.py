@@ -293,6 +293,7 @@ def test_enrollment_to_regular_close(database, tmp_path, monkeypatch, request, s
             tenant=tenant,
             epoch=epoch,
             approvalMode="independent-two",
+            approvalModeVersion=0,
             purpose="saintvision/node-fleet-founding/v1" + ("/succeed" if prior else ""),
             predecessor=prior,
             legacy=pins(rows),
@@ -563,3 +564,88 @@ def retire_batch(tmp, keys, ids, folder, put):
         ],
         check=True,
     )
+
+
+@pytest.mark.parametrize(
+    "mode,number", [("independent-two", 0), ("single-operator", 1), ("independent-two", 2)]
+)
+def test_recorded_mode_binding(mode, number):
+    """SQL read contract only. No authority consumption, writes to product tables or fleet credentials."""
+    import node_founding_enroll as e
+    from node_authority import BASE
+    from psycopg.types.json import Jsonb
+
+    dsn = os.environ["INV_TEST_ADMIN_DSN"]
+    name = "inv_test_" + uuid4().hex
+    with psycopg.connect(dsn, autocommit=True) as db:
+        db.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        try:
+            with psycopg.connect(psycopg.conninfo.make_conninfo(dsn, dbname=name)) as conn:
+                conn.execute(
+                    """CREATE SCHEMA sv_transition;
+                CREATE TABLE sv_transition.operations(operation uuid,scope text,digest text,phase text,predecessor uuid);
+                CREATE TABLE sv_transition.fleet_foundings(operation uuid,scope text,origin_operation uuid,
+                    kind text,approval bytea,approval_mode text,approval_mode_version bigint,recorded_at timestamptz);
+                CREATE TABLE sv_transition.founding_members(operation uuid,slot text,node_id text,endpoint text,
+                    csr_digest text,spki_digest text,leaf_digest text,executable_digest text,fixed_layout jsonb)"""
+                )
+                op = str(uuid4())
+                doc = dict(
+                    tenant=str(uuid4()),
+                    epoch=str(uuid4()),
+                    operation=op,
+                    purpose=BASE,
+                    approvalMode=mode,
+                    approvalModeVersion=number,
+                    members={},
+                )
+                for slot in e.SLOTS:
+                    fields = (
+                        "nod_" + slot[-1] * 26,
+                        "https://127.0.0." + slot[-1] + ":31001",
+                        *("a" * 64,) * 4,
+                    )
+                    doc["members"][slot] = dict(
+                        zip(
+                            ("id", "endpoint", "csr", "spki", "leaf", "executable", "layout"), (*fields, {})
+                        )
+                    )
+                    conn.execute(
+                        "INSERT INTO sv_transition.founding_members VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (op, slot, *fields, Jsonb({})),
+                    )
+                raw = e._canon(doc)
+                conn.execute(
+                    "INSERT INTO sv_transition.operations VALUES(%s,%s,%s,'switched',NULL)",
+                    (op, e._scope(doc), e._sha(raw)),
+                )
+                conn.execute(
+                    "INSERT INTO sv_transition.fleet_foundings VALUES(%s,%s,%s,'begin',%s,%s,%s,clock_timestamp())",
+                    (op, e._scope(doc), op, raw, mode, number),
+                )
+                assert e._operation(conn, doc, raw)[0] == "switched"
+                for column, bad in (
+                    ("approval_mode_version", number + 1),
+                    (
+                        "approval_mode",
+                        "single-operator" if mode == "independent-two" else "independent-two",
+                    ),
+                    ("approval", raw + b" "),
+                    ("kind", "cancel"),
+                    ("scope", "other"),
+                ):
+                    with conn.transaction(force_rollback=True):
+                        conn.execute(
+                            sql.SQL("UPDATE sv_transition.fleet_foundings SET {}=%s").format(
+                                sql.Identifier(column)
+                            ),
+                            (bad,),
+                        )
+                        with pytest.raises(ValueError, match="unexpected founding operation"):
+                            e._operation(conn, doc, raw)
+                for invalid in (True, -1, 0, 2**63):
+                    changed = dict(doc, approvalMode="single-operator", approvalModeVersion=invalid)
+                    with pytest.raises(ValueError, match="invalid"):
+                        e._operation(conn, changed, e._canon(changed))
+        finally:
+            db.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
