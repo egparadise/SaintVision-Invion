@@ -166,3 +166,104 @@ describe('a cancelled Run and the stop of its process are two things', () => {
     expect(host.textContent).toContain('실제로는 끝났을 수 있으며');
   });
 });
+
+describe('the evidence view says the same about the stop', () => {
+  const OTHER = 'run_ZYXWVTSRQPNMKJHGFEDCBA9876';
+  const viewer = (runId = RUN) => <EvidenceViewer runId={runId} projectId={PROJECT} onBack={() => {}} />;
+  const badge = () => at('evidence-stop-confirmation');
+  const long = (connectionState: string) => ({ instanceId: 'i', connectionState, lastConfirmedAt: '2026-12-31T00:00:00Z',
+    observedAt: '2026-12-31T00:01:00Z', totalNotAfter: '2026-12-31T01:00:00Z', stopCause: 'cancelled' });
+  const byPerson = { evidence: { action: 'run.cancel', result: 'denied', evidenceId: 'evd_1' } };
+  const pending = () => result({ ...byPerson, longRun: long('connected') });
+  const stopped = () => result({ ...byPerson, stopReceipt: receipt, resourceReleasePending: false, longRun: long('ended') });
+  const refused = (status: number) => Promise.reject(new client.ApiError({ type: 'about:blank', title: 'x', status, detail: 'x' } as any));
+  const noAnswer = () => { const gone = Promise.reject(new TypeError('Failed to fetch')); gone.catch(() => {}); return gone; };
+
+  it('changes to confirmed while it stays open, then stops reading', async () => {
+    answer = pending();
+    await show(viewer());
+    expect(badge()!.textContent).toBe('정지 확인 중');
+    expect(at('evidence-long-run-notice')!.textContent).toBe('취소를 요청했고 장비 정지를 확인하는 중입니다.');
+    await pass(6000);
+    expect(badge()!.dataset.state).toBe('confirming');
+    answer = stopped();
+    await pass(6000);
+    expect(badge()!.textContent).toBe('정지 확인됨');
+    expect(at('evidence-long-run-notice')!.textContent).toBe('사용자가 작업을 취소했습니다.');
+    const settled = reads;
+    await pass(30000);
+    expect(reads).toBe(settled);
+  });
+
+  it('says confirmed when it is opened after the receipt arrived', async () => {
+    answer = stopped();
+    await show(viewer());
+    expect(badge()!.textContent).toBe('정지 확인됨');
+  });
+
+  it('does not say confirmed while the answer is late or after a read failed', async () => {
+    answer = pending();
+    await show(viewer());
+    let arrive = (_: unknown) => {};
+    answer = new Promise((resolve) => { arrive = resolve; });
+    await pass(20000);
+    expect(reads).toBe(2); // one read at a time
+    expect(badge()!.textContent).toBe('정지 확인 중');
+    answer = noAnswer();
+    await act(async () => { arrive(pending()); });
+    await pass(6000);
+    expect(badge()!.textContent).toBe('정지 확인 중');
+    expect(at('evidence-error-alert')!.textContent).toContain('마지막으로 읽은 값');
+    answer = stopped();
+    await pass(6000);
+    expect(badge()!.textContent).toBe('정지 확인됨');
+    expect(at('evidence-error-alert')).toBeNull();
+  });
+
+  it.each([401, 403, 404])('shows nothing it read before once the server refuses with %s', async (status) => {
+    answer = pending();
+    await show(viewer());
+    answer = refused(status); answer.catch(() => {});
+    await pass(6000);
+    expect(badge()).toBeNull();
+    expect(host.textContent).not.toContain('evd_1');
+    expect(at('evidence-error-alert')).not.toBeNull();
+    const settled = reads;
+    await pass(30000);
+    expect(reads).toBe(settled);
+  });
+
+  it('says nothing about the stop when the first read fails', async () => {
+    answer = noAnswer();
+    await show(viewer());
+    expect(badge()).toBeNull();
+    expect(at('evidence-error-alert')).not.toBeNull();
+  });
+
+  it('never gives one Run the receipt of another that answered late', async () => {
+    let arrive = (_: unknown) => {};
+    answer = new Promise((resolve) => { arrive = resolve; });
+    await show(viewer());
+    answer = { ...pending(), runId: OTHER };
+    await show(viewer(OTHER));
+    expect(badge()!.textContent).toBe('정지 확인 중');
+    await act(async () => { arrive(stopped()); });
+    expect(badge()!.textContent).toBe('정지 확인 중');
+    // Nor while the next Run has not answered yet.
+    answer = { ...stopped(), runId: OTHER };
+    await pass(6000);
+    expect(badge()!.textContent).toBe('정지 확인됨');
+    answer = new Promise(() => {});
+    await show(viewer(RUN));
+    expect(badge()).toBeNull();
+  });
+
+  it('does not promise a receipt that a revoked Node cannot send', async () => {
+    answer = result({ state: 'failed', evidence: { action: OUTCOME_UNKNOWN, result: 'failed' }, resourceReleasePending: false });
+    await show(viewer());
+    expect(badge()!.textContent).toBe('정지 확인 못 함');
+    const settled = reads;
+    await pass(30000);
+    expect(reads).toBe(settled);
+  });
+});
