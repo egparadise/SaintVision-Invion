@@ -329,7 +329,8 @@ class Servers:
         proofs=Path("/etc/saintvision/renewal-relay")/sha(cycle.bundle/"batch.json")/"finalize"
         assert receipts[1::2]==[proofs/f"node{n}"/"issue/accepted.json" for n in range(1,6)]
         out=self.block(144,PROOFS=proofs,NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle)
-        assert all(sha(record) in out for record in receipts[1::2])
+        assert [line for line in out.splitlines() if re.match(r"^[0-9a-f]{64}  /",line)]==[
+            sha(record)+"  "+str(record) for record in receipts[1::2]]
         assert "RECOVERY ON HOLD" in out and "Recovery ledger closed" not in out
         assert json.loads((self.l.state/"leaf-rotation-batch.json").read_bytes())["phase"]=="finalized"
         self.online(3)
