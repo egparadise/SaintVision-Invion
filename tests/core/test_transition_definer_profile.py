@@ -761,3 +761,15 @@ def test_restore_verdict_defaults_to_base_and_never_infers(monkeypatch):
     assert verdict["policy"] == "tools/definer-policy.json+tools/definer-policy-transition.json"
     assert recovery_drill._definer_verdict("postgresql://unused", "base")["profile"] == "base"
     assert used == [("base", None), ("transition", OPERATOR), ("base", OPERATOR)]
+
+
+@pytest.mark.parametrize("released", [True, False])
+def test_the_profile_without_the_renewal_extension_matches_its_pin(released, monkeypatch):
+    """A policy change also changes this pin, or every backup without the extension is refused."""
+    monkeypatch.syspath_prepend(str(ROOT / "deploy/lan"))
+    import node_restore_rebind as rebind
+
+    audit = rebind.profile_audit
+    profile = audit.load_profile() if released else audit.archived_profile()
+    assert ("baseGrants" in profile) == released
+    rebind.earlier_profile(profile)
