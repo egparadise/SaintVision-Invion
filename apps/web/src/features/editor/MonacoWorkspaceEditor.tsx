@@ -74,16 +74,71 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
   const [fileLoadError, setFileLoadError] = useState<string | null>(null);
   const [isLoadingFiles, setIsLoadingFiles] = useState(false);
 
+  // What is on the screen now, for answers that come after the render they were asked in.
+  const shown = useRef<OpenFile[]>([]);
+  React.useLayoutEffect(() => { shown.current = files; }, [files]);
+  const saving = useRef<{ path: string; content: string; fromSha256: string } | null>(null);
+
+  /**
+   * The only place where an answer of the server, to a read or to a save, reaches the screen. Answers may come in any
+   * order: one older than what is held changes nothing. Text the server does not have stays until it is saved or discarded.
+   */
+  const takeAnswer = (view: WorkspaceEditView, notice: (unsaved: number) => string | null, saved?: typeof saving.current): boolean => {
+    if (!scope) return false;
+    if (source.current?.checkoutId === view.checkoutId && view.revision < source.current.revision) return false;
+    const items = mapWorkspaceFilesToInvItems(view);
+    const decodeFailure = items.find((item) => item.decodeError);
+    if (decodeFailure) throw new Error(decodeFailure.decodeError || '파일을 텍스트로 읽지 못했습니다.');
+    if (items.some((item) => typeof item.content !== 'string')) {
+      throw new Error('텍스트로 확인되지 않은 파일은 편집기에 표시하지 않습니다.');
+    }
+    const loaded = items.map((item) => ({
+      path: item.relativePath,
+      name: item.name,
+      language: editorLanguage(item.relativePath),
+      content: typeof item.content === 'string' ? item.content : '',
+      etag: item.contentHash,
+      isDirty: false,
+    }));
+    source.current = view;
+    if (saved) {
+      // What was typed on after pressing save goes on from the saved text.
+      const now = shown.current.find((file) => file.path === saved.path);
+      const etag = loaded.find((file) => file.path === saved.path)?.etag;
+      const from = readDraft(scope, saved.path)?.baseSha256 ?? now?.etag;
+      if (now && etag && now.content !== saved.content && from === saved.fromSha256) {
+        keepDraft(scope, saved.path, { content: now.content, baseSha256: etag });
+      }
+    }
+    // Text typed on during a save is kept even if it equals this answer: the save may still change the file under it.
+    const pending = saved ? null : saving.current;
+    const typedOn = pending && readDraft(scope, pending.path);
+    const merged = withDrafts(scope, loaded);
+    if (pending && typedOn && typedOn.content !== pending.content) keepDraft(scope, pending.path, typedOn);
+    // Drawn at once: a key pressed between taking the answer in and drawing it would put the old text over it,
+    // and the next save would replace what someone else saved without asking.
+    flushSync(() => {
+      setFiles(merged);
+      setActiveFilePath((path) => (merged.some((file) => file.path === path) ? path : merged[0]?.path || ''));
+      setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
+      setRevision(view.revision);
+      setServerSha256(view.sha256);
+      setSaveError(null);
+      setSaveNotice(notice(merged.filter((file) => file.isDirty).length));
+    });
+    return true;
+  };
+
   useEffect(() => {
     let active = true;
     if (openScope.current !== scope) {
       setFiles([]);
       setActiveFilePath('');
       setBaseContents({});
+      setSaveError(null);
+      setSaveNotice(null);
     }
     openScope.current = scope;
-    setSaveError(null);
-    setSaveNotice(null);
     setFileLoadError(null);
     if (!scope || !projectId || !runId || !checkoutId) {
       setIsLoadingFiles(false);
@@ -104,38 +159,9 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       if (!view) return;
       if (!active) return;
       if (workspaceId && view.snapshot.workspaceId !== workspaceId) throw new Error('작업공간이 일치하지 않습니다.');
-      // Read before a save of this screen was taken: the screen is ahead of it.
-      if (source.current?.checkoutId === view.checkoutId && view.revision < source.current.revision) return;
-      source.current = view;
-      const items = mapWorkspaceFilesToInvItems(view);
-      const decodeFailure = items.find((item) => item.decodeError);
-      if (decodeFailure) throw new Error(decodeFailure.decodeError || '파일을 텍스트로 읽지 못했습니다.');
-      if (items.some((item) => typeof item.content !== 'string')) {
-        throw new Error('텍스트로 확인되지 않은 파일은 편집기에 표시하지 않습니다.');
-      }
-      const loaded = items.map((item) => ({
-        path: item.relativePath,
-        name: item.name,
-        language: editorLanguage(item.relativePath),
-        content: typeof item.content === 'string' ? item.content : '',
-        etag: item.contentHash,
-        isDirty: false,
-      }));
-      // Drawn at once: a key pressed between taking the answer in and drawing it would put the old text over it,
-      // and the next save would replace what someone else saved without asking.
-      flushSync(() => {
-        const merged = withDrafts(scope, loaded);
-        setFiles(merged);
-        setActiveFilePath((path) => (merged.some((file) => file.path === path) ? path : merged[0]?.path || ''));
-        const unsaved = merged.filter((file) => file.isDirty).length;
-        if (unsaved > 0) {
-          if (restoring) setSaveNotice(`로그인 만료 전 편집 ${unsaved}개를 복원했습니다. 서버에는 저장하지 않았습니다.`);
-          else setSaveNotice(`저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.`);
-        }
-        setBaseContents(Object.fromEntries(loaded.map((file) => [file.path, file.content])));
-        setRevision(view.revision);
-        setServerSha256(view.sha256);
-      });
+      takeAnswer(view, (unsaved) => (unsaved === 0 ? null
+        : restoring ? `로그인 만료 전 편집 ${unsaved}개를 복원했습니다. 서버에는 저장하지 않았습니다.`
+          : `저장하지 않은 편집 ${unsaved}개를 그대로 두었습니다.`));
     }).catch((error) => {
       if (active && restoring && [403, 404].includes(error?.problem?.status)) forgetCheckout(scope);
       if (active) setFileLoadError(error?.message || '실제 작업공간 파일을 불러오지 못했습니다.');
@@ -151,7 +177,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
     const isDirty = newContent !== baseContents[path];
     if (scope && path) {
       // The first edit fixes which server bytes it started from; later edits keep that.
-      if (isDirty) keepDraft(scope, path, { content: newContent, baseSha256: readDraft(scope, path)?.baseSha256 ?? etag });
+      if (isDirty || saving.current?.path === path) keepDraft(scope, path, { content: newContent, baseSha256: readDraft(scope, path)?.baseSha256 ?? etag });
       else dropDraft(scope, path);
     }
     setFiles((prev) => prev.map((f) => (f.path === path
@@ -189,6 +215,8 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       const original = source.current?.snapshot.files.find(file => file.path === activeFile.path);
       if (!original) throw new Error('저장된 파일을 다시 확인하세요.');
       const expectedSha = original.sha256;
+      const saved = { path: activeFile.path, content: currentContent, fromSha256: expectedSha };
+      saving.current = saved;
       const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(currentContent));
       const contentSha = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
       const b64Data = btoa(Array.from(new TextEncoder().encode(currentContent), b => String.fromCharCode(b)).join(''));
@@ -210,19 +238,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       if (mountedScope.current !== scope) return;
       const newEtag = editResult.snapshot.files.find(file => file.path === activeFile.path)?.sha256;
       if (newEtag !== contentSha || editResult.snapshot.workspaceId !== source.current?.snapshot.workspaceId) throw new Error('저장 결과가 일치하지 않습니다.');
-      source.current = editResult;
-      const draft = readDraft(scope, activeFile.path);
-      if (draft && draft.content !== currentContent) keepDraft(scope, activeFile.path, { ...draft, baseSha256: contentSha });
-      else dropDraft(scope, activeFile.path);
-      setBaseContents((prev) => ({ ...prev, [activeFile.path]: currentContent }));
-      setFiles((prev) =>
-        prev.map((f) =>
-          f.path === activeFile.path ? { ...f, etag: newEtag, isDirty: f.content !== currentContent } : f
-        )
-      );
-      setRevision(editResult.revision);
-      setServerSha256(editResult.sha256);
-      setSaveNotice(`✔ 커널 체크아웃 파일 저장 완료 (Revision: ${editResult.revision}, SHA: ${editResult.sha256.slice(0, 8)})`);
+      if (!takeAnswer(editResult, () => `✔ 커널 체크아웃 파일 저장 완료 (Revision: ${editResult.revision}, SHA: ${editResult.sha256.slice(0, 8)})`, saved)) return;
       onSaveSuccess?.(editResult);
     } catch (err: any) {
       if (mountedScope.current !== scope) return;
@@ -237,6 +253,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
       // Another checkout may have been opened while the server was asked about the lock.
       if (mountedScope.current === scope && openScope.current === scope) setSaveError(shown);
     } finally {
+      saving.current = null;
       setIsSaving(false);
     }
   };
