@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import time
 
+sys.path.append(str(Path(__file__).resolve().parents[1] / "deploy/lan"))
 BASE = "/var/lib/docker/volumes/sv-pc5-fixed/_data"
 HOME = Path.home() / "SaintVisionIssuance"
 
