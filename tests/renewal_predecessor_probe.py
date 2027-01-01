@@ -29,7 +29,8 @@ def check(home):
     pilot._batch_material = lambda _: (b"", old, previous)
     pilot._batch_archive_path = lambda *_: home / "unpublished"
     pilot.worker_rotation._require_settled_archive = Mock()
-    pilot.psycopg.connect = lambda _: nullcontext(None)
+    independent, held = Mock(), Mock()
+    pilot.psycopg.connect = Mock(return_value=nullcontext(independent))
     cert = SimpleNamespace(public_key=lambda: SimpleNamespace(public_bytes_raw=lambda: b"key"),
                            not_valid_after_utc=now + timedelta(hours=2))
     pilot.worker_rotation._certificates = lambda _: [cert]
@@ -39,18 +40,32 @@ def check(home):
     pilot._validate_current_control_leaf = Mock()
     pilot.NodePrincipal = pilot.node_uri = Mock()
 
-    def attempt(members, version=2, error=None):
+    def attempt(members, version=2, error=None, *, shared=False):
+        connection = held if shared else independent
+        connection.reset_mock()
+        pilot.psycopg.connect.reset_mock()
         bundles = {n: (b"", dict(currentChannelVersion=version, currentNodeCertificateSHA256=n,
                                  nodeIP="127.0.0.1"), files) for n in members}
         try:
             pilot._finalized_predecessor(home, dict(adminDSN="", tenantId="tenant", epoch=1),
                                          dict(phase="finalized", bundlePath=str(home)),
-                                         candidate=(b"", new, bundles))
+                                         candidate=(b"", new, bundles),
+                                         offline={"connection": held} if shared else None)
         except ValueError as exc:
             if not error or error not in str(exc):
                 raise
         else:
             assert error is None, (members, error)
+
+        connection.execute.assert_called_once_with("SET LOCAL lock_timeout='5s'")
+        assert pilot._verify_batch_archive.call_args.args[-1] is connection
+        if shared:
+            pilot.psycopg.connect.assert_not_called()
+            held.close.assert_not_called()
+            held.commit.assert_not_called()
+            held.rollback.assert_not_called()
+        else:
+            pilot.psycopg.connect.assert_called_once_with("")
 
     for kind in ("interrupted", "revoked", "finalized"):
         active = "abcde" if kind == "finalized" else "abcd"
@@ -59,11 +74,13 @@ def check(home):
             "schemaVersion": f"saintvision-lan-{kind}-batch:1",
             "nodeFinalizations": dict.fromkeys(active)}))
         attempt(active)
+        attempt(active, shared=True)
         attempt(active, 1, "channel differs")
         for wrong in ("abc", "abce", "abcdef" if kind == "finalized" else "abcde"):
             attempt(wrong, error="differs from finalized predecessor")
         pilot._verify_batch_archive.side_effect = ValueError("invalid archive")
         attempt(active, error="invalid archive")
+        attempt(active, error="invalid archive", shared=True)
 
 
 if __name__ == "__main__":
