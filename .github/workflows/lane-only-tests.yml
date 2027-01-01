@@ -470,7 +470,7 @@ jobs:
   # fleet with node5 on the PC5 manager image and its volume, kills the first PC5 install, resumes it
   # and closes two renewals. It runs on Linux, so it is no proof of Windows or of the PC5 renewal
   # commands. The other case replaces a founding that really expired (11 minutes).
-  # The 10-minute approval wait is shortened and the test says so. The full wait is measured apart.
+  # In these two the 10-minute approval wait is shortened and the test says so. login-handover waits in full.
   five-node-founding:
     name: five-node-founding (${{ matrix.case }})
     runs-on: ubuntu-24.04
