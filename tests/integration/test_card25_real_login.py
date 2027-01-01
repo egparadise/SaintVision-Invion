@@ -71,8 +71,10 @@ def _journey(j, idp):
     expect, page, facts = j.expect, j.req_page, idp.facts
     run, approval, _, _ = j.studio_prepare_run("scripts/run_demo.py", DEMO_PROGRAM, "실제 로그인 여정")
     j.approve_two_people_strict(approval, "04_run1", strict_bug4_audit=True)
-    first_run_ends(j, run)
-    facts.update(run=run, twoApprovals=True)
+    status, content = first_run_ends(j, run)
+    compare(status, 200, 403)
+    compare(content, b"final-journey-run1-ok\n", b"wrong")
+    facts.update(run=run, approval=approval, twoApprovals=True, downloadCompared=True)
 
     # One person may only look, and one is in no project.
     for actor in ("viewer", "unassigned"):
@@ -93,6 +95,7 @@ def _journey(j, idp):
             assert "AUTH-0030" in runs.text
             with other.expect_response(lambda r: "/runs" in r.url and r.status == 403) as denied:
                 other.get_by_role("button", name="Runs 실행", exact=True).click()
+            compare(denied.value.status, 403, 200)
             assert "AUTH-0030" in denied.value.text()
 
     # The token of the realm ends after five minutes. The screen says so, and a new login works.

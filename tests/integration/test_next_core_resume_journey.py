@@ -1411,6 +1411,7 @@ def first_run_ends(j, run1_id):
         "studioStaleReceiptBug": stale_receipt_bug,
         "studioShot": shot_studio_done,
     }, shot_rd)
+    return art_resp.value.status, dl_bytes
 
 
 def _full_journey(j):
