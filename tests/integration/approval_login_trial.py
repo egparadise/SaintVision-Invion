@@ -147,7 +147,7 @@ def invoke(stage, expected=True):
                             capture_output=True, timeout=240)
     if expected != (result.returncode == 0):
         import re
-        for match in re.findall(rb'File "<stdin>", line (\d+)', result.stderr):
+        for match in re.findall(rb'(?:File "<stdin>", line |STOP )(\d+)', result.stderr):
             checks['line_' + str(int(match))] = False
         checks["failed_" + stage.replace("-", "_")] = True
         raise AssertionError(stage)
@@ -180,6 +180,8 @@ def rehearse(tmp, mp):
     action = "authentication/required-actions/CONFIGURE_TOTP"
     for name in login.actors:
         login.write("update", "users/" + login.subject(name), {"requiredActions": []})
+    mp.setenv("IDP_ID",login._command("docker","inspect","--format","{{.Id}}","sv-idp").decode().strip())
+    mp.setenv("REALM_ID",json.loads(login._kc("get","realms/"+REALM,"--fields","id"))["id"])
     prior_state = state(login)
     initial = login.read(action)
     def begin(label):
@@ -228,6 +230,10 @@ def rehearse(tmp, mp):
         invoke("undo-global")
         check("global_only", disabled == login.read(action))
         invoke("open")
+        login.write("update", action, disabled)
+        invoke("undo-global", False)
+        check("drift_stopped", disabled == login.read(action))
+        login.write("update", action, initial)
         invoke("assign")
         recover("assigned")
         check("owner_reset", disabled == login.read(action) and not login.read(user)["requiredActions"])
@@ -298,6 +304,12 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as mp:
             rehearse(Path(folder), mp)
         checks["completed"] = True
+    except Exception as error:
+        import traceback
+        for frame in traceback.extract_tb(error.__traceback__):
+            if frame.filename.endswith("approval_login_trial.py"):
+                checks["line_" + str(frame.lineno)] = False
+        raise
     finally:
         checks.setdefault("completed", False)
         output.write_text(json.dumps(checks))

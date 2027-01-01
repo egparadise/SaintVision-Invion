@@ -42,7 +42,7 @@ jobs:
           from pathlib import Path
           path = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
           result = json.loads(path.read_bytes()) if path.is_file() else {}
-          names = {"owner": "unrelated_kept peer_blocked global_only restored_assigned owner_reset",
+          names = {"owner": "unrelated_kept peer_blocked drift_stopped global_only restored_assigned owner_reset",
                    "partial": "owner_only enrolled closed restored_closed restored_flow restored_password restored_otp restored_client",
                    "full": "owner_only enrolled closed installed_flow installed_password installed_otp installed_client installed_enable repeat_identical first_both second_both no_refresh_first no_refresh_second signed_nonce_first signed_nonce_second nonce_matches_first nonce_matches_second same_interval_refused no_enrollment restored_enabled restored_again restored_action portal_after portal_no_nonce"}
           expected = names[os.environ["TRIAL_CASE"]].split() + ["version","completed"]
