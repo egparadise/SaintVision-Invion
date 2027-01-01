@@ -441,6 +441,7 @@ jobs:
           for name in db node_renewal node_transport tooling containment; do
             cp tests/renewal_relay_db_fixture.py inv/$name.py
           done
+          cp tests/renewal_relay_roster_fixture.py /root/relay/tools/renewal_roster.py
           export PYTHONPATH=/root/relay:/root/relay/tools:/root/relay/tests
           printf '#!/bin/sh\nexport PYTHONPATH=%s\nexec %s /root/relay/tools/renewal_endpoint.py "$@"\n' "$PYTHONPATH" "$PY" >/opt/saintvision/renewal-endpoint
           chmod 700 /opt/saintvision/renewal-endpoint

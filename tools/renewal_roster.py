@@ -1,4 +1,5 @@
 """PC3-only membership proof for an existing, approved regular batch."""
+from datetime import timedelta
 from pathlib import Path
 import re
 import sys
@@ -22,18 +23,26 @@ def packet(exchange, batch_id, regular):
     return found[0]
 
 
-def verify_packet(path, manifest, bundles):
+def verify_packet(path, manifest, bundles, phase):
     import node_offline_renewal as regular
-    from node_renewal_exchange import match_batch
+    from node_renewal_exchange import match_material, match_batch
+    from node_renewal_stop import TTL
     raw, approval, response = packet(TRUST/"issuance"/"exchange", manifest["batchId"], regular)
     ca = regular.read(path/"ca.pem")
-    at = regular.now()
+    # The original publication must have occurred during the signed request window.
+    # The current stop still needs its full TTL. Installation preflight and issue
+    # independently enforce remaining work, live channels and the DB deadline.
+    at = regular.utc(manifest["createdAt"])
+    now = regular.now()
+    require(at <= now and now + timedelta(seconds=TTL) < regular.utc(manifest["overlapExpiresAt"]),
+            "outside stop window")
     body, issuer, previous = regular.validate(raw, ca, at)
     require(regular.read(path/("renewal-"+body["operation"]+".request")) == raw, "wrong CP request")
     regular.verify_approval(TRUST, body, raw, approval, previous, issuer)
     _, leaves = regular.check_result(raw, response, ca, at)
-    match_batch(dict(request=body, leaves=leaves, previous=previous, ca=ca, batch=manifest["batchId"]),
-                manifest, bundles)
+    match = match_batch if phase == "prepared" else match_material
+    match(dict(request=body, leaves=leaves, previous=previous, ca=ca, batch=manifest["batchId"]),
+          manifest, bundles)
     return body
 
 
@@ -53,6 +62,20 @@ def membership(conn, pilot, path, state, manifest, bundles, approved):
     inactive = {row["nodeId"] for row in pilot.configured_nodes(state) if row.get("credentialRevoked")}
     require(not live & inactive and set(records) <= inactive, "revocation mismatch")
     return sorted(live), sorted(inactive)
+
+
+def channels(conn, pilot, state, manifest, bundles, journal):
+    from node_overlap_authorization import utc
+    staged = set(journal["stagedNodeIds"])
+    require(staged <= set(bundles) and (journal["phase"] not in ("staged", "switched")
+            or staged == set(bundles)), "staged membership changed")
+    for name, (_, proposal, _) in sorted(bundles.items()):
+        row = pilot.node_by_id(state, name)
+        version, pin, until, enabled, endpoint = pilot._channel_row(conn, state, row, lock=True)
+        require(enabled and version == proposal["targetChannelVersion" if name in staged else "currentChannelVersion"]
+                and pin == proposal["nextNodeCertificateSHA256" if name in staged else "currentNodeCertificateSHA256"]
+                and endpoint == f'https://{row["nodeIP"]}:{row["nodePort"]}'
+                and until > utc(manifest["overlapExpiresAt"]), "renewal channel changed")
 
 
 def roster(batch, action):
@@ -76,9 +99,10 @@ def roster(batch, action):
         raw, manifest, bundles = pilot._batch_material(folder)
         pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=manifest, bundle=folder)
         require(digest(raw) == batch, "batch changed")
-        approved = verify_packet(path, manifest, bundles)
+        approved = verify_packet(path, manifest, bundles, journal["phase"])
         with pilot.psycopg.connect(state["adminDSN"], connect_timeout=5) as conn:
             active, closed = membership(conn, pilot, path, state, manifest, bundles, approved)
+            channels(conn, pilot, state, manifest, bundles, journal)
             require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal
                     and secure(folder/"batch.json").read_bytes() == raw, "publication changed")
     return dict(batch=batch, action=action, active=active, closed=closed)

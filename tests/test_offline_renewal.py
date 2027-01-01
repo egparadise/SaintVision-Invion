@@ -236,6 +236,7 @@ def test_relay_approved_renewal_after_closed_departure(sample, monkeypatch, miss
             b["operation"] = str(uuid4())
             if missing == 5:
                 monkeypatch.setattr(pc5_manager, "manager", lambda cfg: pytest.fail("retired manager"))
+        b["expires"] = r.stamp(r.now().replace(microsecond=0)+timedelta(minutes=5))
         for row in b["nodes"].values():
             row["policy"] = r.digest(b"policy")
         raw = packet(b, cp)
@@ -259,11 +260,21 @@ def test_relay_approved_renewal_after_closed_departure(sample, monkeypatch, miss
                                 currentNodeCertificateSHA256=r.fingerprint(old[n])),
                        {"ca.pem":ca, "previous-peer-policy.json":b"policy", "control-cert.pem":r.pem(leaves["CP"]),
                         "node-cert.pem":r.pem(leaves[n])}) for n in b["nodes"]}
-        approved = roster.verify_packet(trust, manifest, bundles)
+        approved = roster.verify_packet(trust, manifest, bundles, "prepared")
         (folder/"approval.json").write_bytes(r.canonical(dict(r.parse(proof), signature="wrong")))
         with pytest.raises((ValueError, InvalidSignature)):
-            roster.verify_packet(trust, manifest, bundles)
+            roster.verify_packet(trust, manifest, bundles, "prepared")
         (folder/"approval.json").write_bytes(proof)
+        from node_renewal_stop import TTL
+        end = r.utc(manifest["overlapExpiresAt"])
+        with monkeypatch.context() as clock:
+            clock.setattr(r, "now", lambda: end-timedelta(seconds=TTL+1))
+            assert r.now() > r.utc(b["expires"])
+            for phase in ("staging", "staged", "switched"):
+                assert roster.verify_packet(trust, manifest, bundles, phase) == approved
+            clock.setattr(r, "now", lambda: end-timedelta(seconds=TTL))
+            with pytest.raises(ValueError, match="outside stop window"):
+                roster.verify_packet(trust, manifest, bundles, "switched")
         args = (None, pilot, trust, state, manifest, bundles, approved)
         if count == 4:
             with pytest.raises(ValueError, match="unfinished"):
@@ -271,9 +282,49 @@ def test_relay_approved_renewal_after_closed_departure(sample, monkeypatch, miss
             records[removed] = ({}, "sha", b"closed")
         active, closed = roster.membership(*args)
         assert len(active)==count
+        from contextlib import nullcontext
+        import build_normal_renewal_pilot as builder
+        package = trust/"package"
+        (package/"tools").mkdir(exist_ok=True, parents=True)
+        script = package/"tools"/"lan_pilot.py"
+        script.write_bytes(b"approved fixture")
+        (trust/"renewal-package").write_text(str(package))
+        (trust/"layout-state").write_text(str(trust))
+        raw_batch = r.canonical(manifest)
+        batch = r.digest(raw_batch)
+        (trust/"batch.json").write_bytes(raw_batch)
+        state["adminDSN"] = "fixture"
+        journal = dict(phase="switched", batchDigest=batch, bundlePath=str(trust), stagedNodeIds=active)
+        pilot.__file__ = str(script)
+        pilot.leaf_writer = lambda path: nullcontext()
+        pilot.load = lambda path: state
+        pilot._load_batch_journal = lambda path: journal
+        pilot._batch_material = lambda path: (raw_batch, manifest, bundles)
+        def assert_batch(j, *, manifest_raw, manifest, bundle):
+            assert j == journal and manifest_raw == raw_batch and bundle == trust
+        pilot._assert_batch_journal = assert_batch
+        pilot.psycopg = SimpleNamespace(connect=lambda *a, **kw: nullcontext())
+        pilot.node_by_id = lambda state, n: dict(nodeId=n, nodeIP=b["nodes"][n]["address"], nodePort=1234)
+        for n, (_, proposal, _) in bundles.items():
+            proposal.update(targetChannelVersion=2, nextNodeCertificateSHA256=r.fingerprint(leaves[n]))
+        pilot._channel_row = lambda c,s,row,lock: (2, r.fingerprint(leaves[row["nodeId"]]), end+timedelta(days=1),
+                                                   True, "https://"+row["nodeIP"]+":1234")
+        with monkeypatch.context() as lab:
+            lab.setattr(sys, "path", list(sys.path))
+            lab.setattr(builder, "RESULT", r.digest(script.read_bytes()))
+            lab.setitem(sys.modules, "lan_pilot", pilot)
+            lab.setattr(r, "now", lambda: end-timedelta(seconds=TTL+1))
+            assert roster.roster(batch, "finalize")["active"] == active
+            with pytest.raises(ValueError, match="wrong active"):
+                roster.roster(batch, "install")
+            lab.setattr(pilot, "_channel_row", lambda *a, **kw: (1, "", end, False, ""))
+            with pytest.raises(ValueError, match="channel changed"):
+                roster.roster(batch, "finalize")
+            journal["batchDigest"] = "0"*64
+            with pytest.raises(ValueError, match="wrong active"):
+                roster.roster(batch, "finalize")
         if count == 5:
             continue  # first renewal has its own release path
-        batch = r.digest(r.canonical(manifest))
         def query(cmd, **kw):
             assert cmd[:3] == ["node3", "roster", batch]
             return SimpleNamespace(stdout=relay.canonical(dict(batch=batch, action=cmd[-1], active=active, closed=closed)))
