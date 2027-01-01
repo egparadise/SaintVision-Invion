@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { RemoteGitView } from '../../../../../packages/contracts-ts/src';
 import { applyWorkspaceGit, fetchWorkspaceGit, reconcileWorkspaceGit, voteWorkspaceGit } from '@/shared/api/workspaceGit';
+import { GIT_UNCONFIRMED, gitProblem } from '@/shared/api/gitProblem';
 import { sessionOwner } from '@/shared/api/sessionOwner';
 import { Button } from '@/shared/ui/Button';
 
@@ -28,10 +29,10 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
       setView(result);
       setId(operationId);
       try { if (storageKey) sessionStorage.setItem(storageKey, operationId); } catch { /* Manual lookup remains available. */ }
-    } catch {
+    } catch (reason) {
       if (sequence.current === request) {
         setView(undefined);
-        setError('Git 작업 결과를 확인하지 못했습니다. 제안 번호와 접근 권한을 확인하고 다시 조회하세요.');
+        setError(gitProblem(reason));
       }
     } finally {
       if (sequence.current === request) setBusy(false);
@@ -74,8 +75,11 @@ export function GitReview({ projectId, proposed }: {projectId: string; proposed?
         <Button size="sm" variant="secondary" disabled={busy || approvals < 2} onClick={() => perform(view.operationId,
           () => applyWorkspaceGit(projectId,view.operationId))}>Git 제안 적용</Button>
       </>}
-      {view.phase === 'dispatched' && <Button size="sm" variant="secondary" disabled={busy} onClick={() => perform(view.operationId,
-        () => reconcileWorkspaceGit(projectId,view.operationId))}>원격 Git 결과 확인</Button>}
+      {view.phase === 'dispatched' && <>
+        <p role="status" data-testid="git-unconfirmed">{GIT_UNCONFIRMED}</p>
+        <Button size="sm" variant="secondary" disabled={busy} onClick={() => perform(view.operationId,
+          () => reconcileWorkspaceGit(projectId,view.operationId))}>원격 Git 결과 확인</Button>
+      </>}
       {view.phase === 'completed' && <p>원격 커밋 <code data-testid="git-result">{view.result?.commit}</code></p>}
     </>}
   </section>;
