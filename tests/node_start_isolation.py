@@ -171,6 +171,8 @@ def test_founding_and_replacement_projection(monkeypatch):
     state = config / "state"
     state.mkdir()
     os.chown(state, 1000, 1000)
+    (state/"journal").mkdir(mode=0o700)
+    os.chown(state/"journal",1000,1000)
     image = host.docker("image", "inspect", "--format", "{{.Id}}", "sv-bind-check:trial")
     q = dict(slot="node1", node="nod_"+"A"*26, tenant=str(uuid4()), epoch=str(uuid4()),
              operation=str(uuid4()), founding="1"*64, policy="2"*64, executable="3"*64, leaf="4"*64,
@@ -191,8 +193,80 @@ def test_founding_and_replacement_projection(monkeypatch):
             entry, gid = ep.layout.inspect_projection(ids[-1])
             assert entry["status"] == "created"
             assert all(m["BindOptions"]["Propagation"] == "rprivate" for m in entry["HostConfig"]["Mounts"])
-            docs = ep.documents(q, entry, gid, [ep.host.object_id(config,0), ep.host.object_id(state,1000)])
+            docs = ep.documents(q, entry, gid, ep.host.founding_objects(config))
             assert docs["host"]["container"] == ids[-1]
+            from node_fixed_files import MARKER
+            paths = [d/MARKER for d in (config,state,state/"journal")]
+            for i,path in enumerate(paths):
+                held = base/"held-marker"
+                path.rename(held)
+                with pytest.raises(FileNotFoundError):
+                    ep.host.check_sources(docs["host"])
+                assert not path.exists()
+                other = paths[(i+1)%3]
+                other.rename(path)
+                held.rename(other)
+                with pytest.raises(ValueError):
+                    ep.host.check_sources(docs["host"])
+                other.rename(held)
+                path.rename(other)
+                held.rename(path)
+                original = path.read_bytes()
+                path.write_bytes(bytes([original[0]^1])+original[1:])
+                with pytest.raises(ValueError):
+                    ep.host.check_sources(docs["host"])
+                path.write_bytes(original)
+                ep.host.check_sources(docs["host"])
+            if first:
+                with monkeypatch.context() as mp:
+                    check_founding_boot(mp,worker,config,docs["host"],entry)
     finally:
         for cid in reversed(ids):
             host.docker("rm", cid)
+
+
+def check_founding_boot(mp,worker,config,binding,entry):
+    """Run the actual pin including certificate, floor, identity and signed completion."""
+    from datetime import datetime, timedelta, timezone
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from node_signed_layout import canonical
+    from node_transition_approval import digest
+    key = Ed25519PrivateKey.generate()
+    trust = worker/"fixture-trust"
+    trust.mkdir()
+    mp.setattr(boot,"TRUST",trust)
+    mp.setattr(boot,"inspect_target",lambda *a,**kw:(binding,entry))
+    pub = key.public_key()
+    fmt = ser.PublicFormat.SubjectPublicKeyInfo
+    (trust/"operator.pub").write_bytes(pub.public_bytes(ser.Encoding.PEM,fmt))
+    (trust/"operator.spki-sha256").write_text(digest(pub.public_bytes(ser.Encoding.DER,fmt)))
+    (worker/"fixed-host.json").write_bytes(canonical(binding))
+    grant = {k:binding[k] for k in ("node","tenant","epoch","container","expires")}
+    grant.update(purpose=boot.FIRST,slot="node1",operation="00000000-0000-4000-8000-000000000001",
+                 host=digest(canonical(binding)),founding="a"*64)
+    raw=canonical(grant)
+    (worker/"founding-start.json").write_bytes(raw)
+    (worker/"founding-start.done").write_bytes(raw)
+    (worker/"founding-start.sig").write_bytes(key.sign(boot.FIRST.encode()+b"\0"+raw))
+    tenant,node,epoch=(binding[k] for k in ("tenant","node","epoch"))
+    uri=f"spiffe://saintvision.ai/tenant/{tenant}/node/{node}/epoch/{epoch}"
+    now=datetime.now(timezone.utc)
+    cert=(x509.CertificateBuilder().subject_name(x509.Name([])).issuer_name(x509.Name([]))
+          .public_key(pub).serial_number(1).not_valid_before(now-timedelta(minutes=1))
+          .not_valid_after(now+timedelta(hours=1)).add_extension(
+              x509.SubjectAlternativeName([x509.UniformResourceIdentifier(uri)]),False).sign(key,None))
+    (config/"node-cert.pem").write_bytes(cert.public_bytes(ser.Encoding.PEM))
+    policy=canonical(dict(version=1,nodeId=node,tenantId=tenant,recoveryEpoch=epoch))
+    (config/"state/peer-policy.json").write_bytes(policy)
+    journal=config/"state/journal"
+    for name,data in ((".peer-policy",boot.expected_floor(policy)),
+                      ("identity.json",canonical(dict(Tenant=tenant,Node=node,Epoch=epoch)))):
+        (journal/name).write_bytes(data)
+        os.chown(journal/name,1000,1000)
+        (journal/name).chmod(0o600)
+    assert boot.pin(worker,None)[0]["node"]==node
+    (journal/"identity.json").write_bytes(b"{}")
+    with pytest.raises(ValueError,match="identity"):
+        boot.pin(worker,None)
