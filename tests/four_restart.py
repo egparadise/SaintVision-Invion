@@ -18,14 +18,23 @@ from receipt_trial import SCRIPT, WRITERS
 API, WORK, BASE = "/run/saintvision", "/run/saintvision-worker", "/var/lib/saintvision/"
 
 
-def paste(number, values, reject):
+def render(number, values):
     block = (BLOCKS / f"NB-{number}.bash").read_text()
     # No login provider in this isolated network. Retain the original NB-193 gate.
     assert block.count("# 로그인 공개키") == 2
     body = "".join((BLOCKS / f"NB-{n}.bash").read_text() for n in ("T0","T1"))
     body += "".join(line for line in block.splitlines(True) if not line.rstrip().endswith("# 로그인 공개키"))
-    body = re.sub(r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
+    body = re.sub(r"([A-Z_][A-Z_0-9]*)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
                   lambda m: m[1]+"="+shlex.quote(str(values[m[1]])),body)
+    assert not re.search(r"[A-Z_][A-Z_0-9]*='<[^'>]+>'",body)
+    if number=="155":
+        for name in ("NB193","NB193_SHA"):
+            assert name+"="+shlex.quote(str(values[name])) in body.splitlines()
+    return body
+
+
+def paste(number, values, reject):
+    body = render(number,values)
     script = values["PRIVATE"] / ("restart-" + number)
     script.write_text(body)
     env = clean()
