@@ -1,0 +1,109 @@
+name: Date shift check, rest
+'on':
+  push:
+    branches:
+    - ci/claude/date-shift-rest-45dd9eee
+permissions:
+  contents: read
+jobs:
+  gateway:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install -q -r requirements-test.txt -r requirements-docs.txt
+    - run: docker pull nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
+    - name: Move the clock 90 days ahead
+      run: 'sudo timedatectl set-ntp false || true
+
+        sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
+
+        date -u; cat /proc/uptime | cut -d'' '' -f1 > /tmp/up; date +%s > /tmp/real
+
+        sudo date -s "+90 days"; date -u
+
+        '
+    - run: python -m pytest -q -rA tests/test_gateway_access_log.py
+    - name: Return the clock
+      if: always()
+      run: 'up=$(cut -d'' '' -f1 /proc/uptime)
+
+        sudo date -s "@$(python3 -c "print(int($(cat /tmp/real)+$up-$(cat /tmp/up)))")"; date -u
+
+        '
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - run: python -m pip install -q -r requirements-test.txt -r requirements-docs.txt
+    - uses: actions/setup-go@v5
+      with:
+        go-version: 1.27.1
+        cache: false
+    - working-directory: services/node-agent
+      run: go mod download && go vet ./... >/dev/null
+    - name: Move the clock 90 days ahead
+      run: 'sudo timedatectl set-ntp false || true
+
+        sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
+
+        date -u; cat /proc/uptime | cut -d'' '' -f1 > /tmp/up; date +%s > /tmp/real
+
+        sudo date -s "+90 days"; date -u
+
+        '
+    - working-directory: services/node-agent
+      run: go test -count=1 -v ./cmd/inv-node
+    - name: Return the clock
+      if: always()
+      run: 'up=$(cut -d'' '' -f1 /proc/uptime)
+
+        sudo date -s "@$(python3 -c "print(int($(cat /tmp/real)+$up-$(cat /tmp/up)))")"; date -u
+
+        '
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - working-directory: apps/web
+      run: npm ci
+    - run: npx --yes --prefix apps/web tsx --version
+    - name: Move the clock 90 days ahead
+      run: 'sudo timedatectl set-ntp false || true
+
+        sudo systemctl stop chrony systemd-timesyncd 2>/dev/null || true
+
+        date -u; cat /proc/uptime | cut -d'' '' -f1 > /tmp/up; date +%s > /tmp/real
+
+        sudo date -s "+90 days"; date -u
+
+        '
+    - working-directory: apps/web
+      env:
+        npm_config_offline: 'true'
+        npm_config_yes: 'true'
+      run: npx vitest run tests/agent-eval-runner.test.ts --reporter=verbose
+    - name: Return the clock
+      if: always()
+      run: 'up=$(cut -d'' '' -f1 /proc/uptime)
+
+        sudo date -s "@$(python3 -c "print(int($(cat /tmp/real)+$up-$(cat /tmp/up)))")"; date -u
+
+        '
