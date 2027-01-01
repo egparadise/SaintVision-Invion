@@ -89,8 +89,8 @@ def registration(cur, host, contribution, *, checking=False, restoring=False):
 def paths(host, prior, storage):
     from node_signed_layout import check_storage_source
     config, state, root = (Path(host[k]) for k in ("configSource", "stateSource", "workerRoot"))
-    require(object_id(config, 0) == host["configObject"] and object_id(state, 1000) == host["stateObject"],
-            "mount source changed")
+    from node_fixed_host import check_sources
+    check_sources(host)
     for directory in (root, prior):
         secure(directory)
     check_storage_source(storage, config, state, root, prior, TRUST)
