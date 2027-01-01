@@ -277,9 +277,10 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     check("새로 열면 됨", code == 0 and page(18081) == "PAGE8080", out)
 
     # narrowing the relay account keeps the way as it is
-    root(f"echo ca > {D}/ca.pem; echo {{}} > {D}/scope.json; chown owner: {D}/*")
+    root(f"cp -p /etc/sudoers.d/sv-relay /root/sv-relay.before; echo ca > {D}/ca.pem; echo {{}} > {D}/scope.json; chown owner: {D}/*")
     code, out = owner(f"bash {D}/sv-access.sh limit", [(r"SAME 을 적으세요: ", "SAME")])
     check("접근을 줄여도 통로는 그대로", code == 0 and "SCREEN OPEN" in out and "RENEWAL ONLY" in out and page(18081) == "PAGE8080", out)
+    root("cp -p /root/sv-relay.before /etc/sudoers.d/sv-relay")      # the later part of this trial uses a founding command
 
     values = lambda: root(f"for u in owner root sv-relay sv-read; do sshd -T -C user=$u,host={HERE},addr={HERE}; done").stdout
     was = values()

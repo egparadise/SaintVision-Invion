@@ -124,7 +124,7 @@ def gather():
 def private(path):
     """Takes over the checked permissions of the folder above it."""
     path.mkdir(exist_ok=True)
-    return secure(path)
+    return relay.protected(path)
 
 
 def carry():

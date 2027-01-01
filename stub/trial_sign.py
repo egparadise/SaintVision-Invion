@@ -34,6 +34,20 @@ def receipt(bundle, signer):
     return canonical(dict(body, nodeSignature=signer.sign(canonical(body) + b"\n").hex()))
 
 
+def floor(bundle, nonce, signer):
+    """What the running node answers about itself, signed with the key of the certificate it now holds."""
+    import peer_policy_phase as phase
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    m = json.loads((bundle / "rotation.json").read_bytes())
+    cert = x509.load_pem_x509_certificate((bundle / "node-cert.pem").read_bytes())
+    body = {k: "a" * 64 for k in ("peerPolicySHA256", "floorSHA256", "journalIdentitySHA256", "servingProcessSHA256", "servingExecutableSHA256", "servingInstanceSHA256")}
+    body.update(schemaVersion="saintvision-node-peer-policy-floor:3", nonce=nonce, certificateDER_SHA256=cert.fingerprint(hashes.SHA256()).hex(),
+                tenantId=m["tenantId"], nodeId=m["nodeId"], recoveryEpoch=m["recoveryEpoch"], observedAt=int(time.time()), peerPolicyVersion=1,
+                journalUID=0, servingPID=1, plainServingProcess=True)
+    return canonical(dict(body, nodeSignature=signer.sign(phase.INSTANCE_DOMAIN + phase.floor_canonical(body)).hex()))
+
+
 def attest(bundle, signer):
     raw = (bundle / "rotation.json").read_bytes()
     body = dict(nodeId=json.loads(raw)["nodeId"], proposal=digest(raw), finalized=True)

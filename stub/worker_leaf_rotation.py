@@ -24,6 +24,8 @@ if a[0] in ("install", "finalize"):
     fixed = json.loads((root / "fixed-host.json").read_text())
     assert Path(at("--fleet-check" if a[0] == "install" else "--commit-receipt")).is_file()
     q = request(fixed["node"], fixed["tenant"], fixed["epoch"], at("--renewal-attempt"), hashlib.sha256(Path(at("--renewal-batch")).read_bytes()).hexdigest(), a[0])
+    if SIGNER.exists() and "--bundle" in a:
+        (root / "trial-now").write_text(at("--bundle"))
     box = Path(at("--stop-exchange"))
     part = box / "part"
     part.write_text(json.dumps(q, sort_keys=True, separators=(",", ":")))
@@ -36,6 +38,9 @@ if a[0] in ("install", "finalize"):
     sys.exit()
 if a[0] == "attest-finalized":
     print(t.attest(Path(at("--bundle")), t.key(SIGNER)).decode())
+    sys.exit()
+if a[0] == "observe-floor" and (root / "trial-now").exists():
+    print(t.floor(Path((root / "trial-now").read_text()), at("--nonce"), t.key(SIGNER)).decode())
     sys.exit()
 if a[0] == "inspect-install":
     assert (Path(a[a.index("--bundle") + 1]) / "rotation.json").is_file()

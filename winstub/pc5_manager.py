@@ -43,6 +43,11 @@ def main(a):
         return
     if a[:2] == ["worker", "observe-floor"]:
         assert a[2:5] == ["--worker-root", BASE + "/worker", "--nonce"]
+        placed = sorted((HOME / "renewal-node5").glob("*/results/install.completed"), key=lambda p: p.stat().st_mtime)
+        if placed:
+            import trial_sign as t
+            print(t.floor(placed[-1].parents[1] / "inspect-install", a[5], t.key(HOME / "trial-node.key")).decode())
+            return
         print(json.dumps(dict(nodeId=ids(), nonce=a[5], nodeSignature="3" * 128)))
         return
     assert a[0] == "--manager"
