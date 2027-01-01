@@ -219,4 +219,47 @@ for words in ("sv-round", "sv-round place", "sv-round place x", "sv-round facts 
     check("관문 거절: " + words[:40], run(*client.relay.ssh(hosts["node1"])[:-3], words, stdin=subprocess.DEVNULL).returncode == 64)
 check("node3 명령은 다른 PC에서 거절", run(*client.relay.ssh(hosts["node1"])[:-3], "sv-round export " + B, stdin=subprocess.DEVNULL).returncode == 64)
 check("조회 계정은 쓸 수 없음", "ENTRY" not in at("node1", "sudo -u sv-read sudo -n /usr/local/sbin/sv-round facts") and "node" not in at("node1", "sudo -u sv-read sudo -n /usr/local/sbin/sv-round facts 2>/dev/null"))
+
+# The owner's own key, with a passphrase, carries the database copy. The relay cannot.
+home = Path.home() / "SvSsh"
+home.mkdir(mode=0o700)
+must("key", "ssh-keygen", "-q", "-t", "ed25519", "-N", "owner phrase", "-f", str(home / "owner"))
+(home / "known_hosts").write_text("".join(hosts[s]["host"] + " " + (keys / (s + ".known")).read_text().split(" ", 1)[1].strip() + "\n" for s in ("node3", "node4")))
+for s in ("node3", "node4"):
+    must("copy", "docker", "cp", str(home / "owner.pub"), f"{s}:/tmp/owner.pub")
+    at(s, "cat /tmp/owner.pub >> /home/owner/.ssh/authorized_keys")
+listing = Path("/root/list.json")
+listing.write_text(json.dumps([dict(slot=s, host=hosts[s]["host"], user="owner", owner=True) for s in ("node3", "node4")]))
+at("node3", "umask 077; mkdir -p ~/backup/b1; cd ~/backup/b1; head -c 90000000 /dev/urandom > snapshot.dump; echo '{\"a\": 1}' > manifest.json", "owner")
+pin = at("node3", "sha256sum /home/owner/backup/b1/manifest.json")[:64]
+copy = lambda folder="/home/owner/backup/b1", answers=(): drive([PY, "-B", "/opt/pc5/fieldtrial/copy_backup.py", str(listing), folder],
+                                                                [*answers, (r"passphrase for key [^\n]*: ?$", "owner phrase", True)], 120, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+code, out = copy()
+check("기다리는 복원 창이 없으면 사본을 보내지 않음", code and "one waiting WORK" in out and "COPIED" not in out, out)
+at("node4", "umask 077; mkdir -p ~/saintvision-share/pc4-check.AAAAAAAA; cd ~/saintvision-share/pc4-check.AAAAAAAA; date > start.utc; echo tar > verify.tar; echo py > pc4_restore.py; "
+            "mkdir -p ~/saintvision-share/pc4-check.BBBBBBBB/copy", "owner")
+W = "/home/owner/saintvision-share/pc4-check.BBBBBBBB"
+
+
+def restore(manifest):
+    return lambda: at("node4", f"umask 077; cd {W}; date > start.utc; echo '{{\"manifestSha256\": \"{manifest}\"}}' > restore.pending; ln restore.pending pc4-restore.json; unlink restore.pending", "owner")
+
+
+code, out = copy(answers=[(r"결과를 기다립니다", lambda: restore(pin)() and None)])
+both = [at(s, f"cd {d}; sha256sum manifest.json snapshot.dump; stat -c %a manifest.json snapshot.dump") for s, d in (("node3", "/home/owner/backup/b1"), ("node4", W + "/copy"))]
+check("사본과 결과를 한 명령으로 옮김", code == 0 and "COPIED" in out and "RESULT RETURNED" in out and pin in out and both[0] == both[1] and "600\n600" in both[1], out)
+check("결과 해시를 제어 서버에서 다시 계산", at("node3", "sha256sum /home/owner/backup/b1.pc4-restore.json")[:64] in out and at("node3", "stat -c %a /home/owner/backup/b1.pc4-restore.json").strip() == "600", out)
+check("도구 두 파일은 앞선 작업 폴더에서 가져옴", at("node4", f"cat {W}/verify.tar {W}/pc4_restore.py") == "tar\npy\n")
+at("node4", "umask 077; mkdir -p ~/saintvision-share/pc4-check.CCCCCCCC/copy", "owner")
+code, out = copy()
+check("이미 결과가 있는 백업은 다시 보내지 않음", code and "already has a result" in out, out)
+at("node3", "umask 077; cp -r ~/backup/b1 ~/backup/b2; echo more > ~/backup/b2/extra", "owner")
+code, out = copy("/home/owner/backup/b2")
+check("다른 파일이 섞인 폴더는 거절", code and "not a backup folder" in out, out)
+at("node3", "rm ~/backup/b2/extra", "owner")
+W = W.replace("BBBBBBBB", "CCCCCCCC")
+code, out = copy("/home/owner/backup/b2", answers=[(r"결과를 기다립니다", lambda: restore("0" * 64)() and None)])
+check("다른 백업의 결과는 제어 서버에 놓지 않음", code and "이 백업의 결과가 아닙니다" in out and "No such" in at("node3", "ls /home/owner/backup/b2.pc4-restore.json"), out)
+left = at("node4", "pgrep -u owner -af 'python3 -I' ; true") + at("node3", "pgrep -u owner -af 'python3 -I' ; true")
+check("끝나면 남는 프로그램이 없음", not left.strip(), left)
 check.done("round")

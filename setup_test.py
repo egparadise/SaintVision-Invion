@@ -53,7 +53,7 @@ def digest():
 
 
 # The hosted image ships one sudo file with a loose mode. A real PC with that is refused, which is what we want.
-sh("sudo chmod 0440 /etc/sudoers.d/*; sudo systemctl enable --now ssh; sudo mkdir -p /run/sshd; sudo adduser --quiet --disabled-password --gecos '' owner; sudo usermod -aG sudo owner")
+sh("sudo sh -c \"chmod 0440 /etc/sudoers.d/*\"; sudo systemctl enable --now ssh; sudo mkdir -p /run/sshd; sudo adduser --quiet --disabled-password --gecos '' owner; sudo usermod -aG sudo owner")
 subprocess.run(["sudo", "chpasswd"], input=f"owner:{word['now']}", text=True, check=True)
 names = ["agent-old", "agent-read", "relay", "other", *(["owner"] if WITH_OWNER else []), *(["issue"] if SLOT in ("node2", "node3") else [])]
 for name in names:

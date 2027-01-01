@@ -11,6 +11,7 @@ import pytest
 from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
 from inv.leases import Allocation
+from node_overlap_recovery import canonical
 from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 
@@ -29,7 +30,7 @@ def d(api, tmp_path, monkeypatch, capsys):  # noqa: F811
     (state / "admin.dsn").write_text(e.owner)
     (trust / "layout-state").write_text(str(state))
     (home / "slot").write_text("node3")
-    (home / "scope.json").write_text(json.dumps({"tenant": e.tenant, "epoch": e.epoch, "nodes": {"node2": e.node}}))
+    (home / "scope.json").write_bytes(canonical({"tenant": e.tenant, "epoch": e.epoch, "nodes": {"node2": e.node}}))
     monkeypatch.setattr(m, "TRUST", trust), monkeypatch.setattr(m, "HOME", home), monkeypatch.setattr(m, "RECORD", tmp_path / "record")
     monkeypatch.setattr(m, "read", lambda p: Path(p).read_bytes()), monkeypatch.setattr(m, "secure", lambda p: p)
     monkeypatch.setattr(m.os, "geteuid", lambda: 0)

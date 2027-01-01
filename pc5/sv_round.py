@@ -8,6 +8,7 @@ round <묶음 해시>  S14와 그 뒤의 갱신: 계획과 확인서를 놓고, 
 import argparse
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
+import json
 import os
 from pathlib import Path
 import secrets
@@ -22,7 +23,7 @@ import renewal_relay as relay
 from node_bootstrap_issuance import read
 from node_issuance_authority import append, parse, sign, unlock, verify
 from node_offline_renewal import TRUST, canonical, digest, require
-from node_transition_approval import HEX, NODE
+from node_transition_approval import HEX, NODE, unique
 
 SLOTS, LINUX, CONTROL = relay.SLOTS, relay.SLOTS[:-1], "node3"
 SEAL = b"saintvision/renewal-scope/v1\0"
@@ -34,6 +35,13 @@ NODE5 = ["node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstr
 def public(raw):
     require(0 < len(raw) <= 65536 and b"PRIVATE KEY" not in raw.upper() and b"AGE-SECRET-KEY" not in raw.upper(), "공개 파일이 아닙니다")
     return raw
+
+
+def loads(raw):
+    require(0 < len(raw) <= LIMIT, "답이 이상합니다")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(type(doc) is dict, "답이 이상합니다")
+    return doc
 
 
 def config(*, nodes=True):
@@ -58,7 +66,7 @@ def call(cfg, slot, *words, data=None, timeout=150):
         why = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.startswith("refused")]
         raise ValueError(f"{slot} {words[0]}: " + (why[-1][:110] if why else "연결하지 못했거나 거절됐습니다"))
     require(0 < len(done.stdout) <= LIMIT, "답이 이상합니다")
-    answer = relay.decode(done.stdout)
+    answer = loads(done.stdout)
     return answer
 
 
@@ -179,7 +187,7 @@ def renewal(batch):
     operation = parse(papers["request.json"])["request"]["operation"]
     mine = TRUST / "issuance/exchange" / operation
     require(all(read(mine / local) == papers[name] for name, local in PAPERS.items()), "이 PC에서 확인한 갱신이 아닙니다")
-    manifest = relay.decode(papers["batch.json"])
+    manifest = loads(papers["batch.json"])
     require(digest(canonical([regular.PURPOSE, digest(papers["request.json"]), digest(papers["response.json"])]))[:32] == manifest["batchId"],
             "묶음이 이 확인서의 것이 아닙니다")
     rows = {row["nodeId"]: row["proposalDigest"] for row in manifest["nodes"]}

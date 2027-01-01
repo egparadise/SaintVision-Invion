@@ -5,7 +5,6 @@ out    배정을 적어 두고 모두 뺀다. 작업이 남아 있으면 끝날 
 back   out이 뺀 것만 그대로 다시 넣는다
 배정은 제품의 provision_project_execution.py로만 바꾼다. DB를 직접 고치지 않는다.
 """
-import json
 import os
 from pathlib import Path
 import secrets
@@ -16,6 +15,7 @@ REPO = Path("/opt/saintvision/repo")
 sys.path[:0] = [str(REPO / "tools"), str(REPO / "deploy/lan")]
 from node_bootstrap_issuance import read
 from node_issuance_authority import parse
+from node_overlap_recovery import canonical
 from node_transition_approval import TRUST, secure
 import provision_project_execution as product
 
@@ -108,13 +108,13 @@ def main(action, slot):
             if rows:
                 confirmed(f"{slot}을 프로젝트 {len(rows)}개의 배정에서 뺍니다. 도는 작업은 멈추지 않고 기다립니다.")
                 fresh = RECORD / ".new"
-                with fresh.open("w") as out:
-                    json.dump({"node": node, "projects": rows}, out)
+                with fresh.open("wb") as out:
+                    out.write(canonical({"node": node, "projects": rows}))
                     out.flush()
                     os.fsync(out.fileno())
                 os.replace(fresh, record)
                 for project in rows:
-                    change(conn, tenant, project, node, False, f"키 사용 전 {slot} 배정 빼기")
+                    change(conn, tenant, project, node, False, f"갱신 전 {slot} 배정 빼기")
             now = counts(conn, tenant, node)
             show(slot, now)
             if any(now.values()):
