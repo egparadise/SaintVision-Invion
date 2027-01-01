@@ -83,7 +83,7 @@ def exchange(pilot, args, state, active, csrs):
                 "returned certificate revoked")
         # The existing journal and every proposal carry this binding, including crash replay.
         batch_id = digest(canonical([PURPOSE, digest(raw), digest(response)]))[:32]
-        yield dict(issuer=issuer, ca=ca, leaves=leaves, previous=old, request=b, batch=batch_id)
+        yield dict(connection=conn, issuer=issuer, ca=ca, leaves=leaves, previous=old, request=b, batch=batch_id)
 
 
 def match_batch(offline, manifest, bundles):
