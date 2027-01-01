@@ -390,6 +390,10 @@ a:hover {
     overflow-wrap: anywhere;
   }
 
+  main table {
+    overflow-wrap: normal;
+  }
+
   main [style*='grid-template-columns'] {
     grid-template-columns: minmax(0, 1fr) !important;
   }
