@@ -133,7 +133,21 @@ def journey(tmp,mp,a):
             p.goto(login.origin+"/")
             p.get_by_role("button",name="조직 계정으로 로그인").click()
             login.sign_in(p,ACTOR)
-            p.get_by_role("button",name="보안·감사 (S08)").click()
+            open_document(p)
+            return p
+        def open_document(p):
+            tab=p.get_by_role("button",name="보안·감사 (S08)")
+            tab.click()
+            panel=p.get_by_test_id("approval-mode-panel")
+            p.wait_for_timeout(1800)
+            if not panel.is_visible():
+                checks["tab_reselected"]=True
+                tab.click()
+            expect(panel).to_be_visible()
+            if panel.get_attribute("data-mode")=="unknown":
+                checks["reread_needed"]=True
+                p.get_by_test_id("approval-mode-read").click()
+            expect(panel).to_have_attribute("data-mode","single-operator",timeout=15000)
             p.get_by_test_id("single-document-id").fill(doc)
             p.get_by_test_id("single-document-open").click()
             expect(p.get_by_test_id("single-document")).to_contain_text(digest,timeout=15000)
@@ -167,6 +181,15 @@ def journey(tmp,mp,a):
             checks["cancel_specific"]="승인 로그인" in p.locator("body").inner_text()
             checks["cancel_cleared"]=not p.evaluate("!!sessionStorage.getItem('saintvision.approval.transaction')")
             check("cancel_private",scan(p))
+            again=p.get_by_role("button",name="조직 계정으로 로그인")
+            if again.is_visible():
+                again.click()
+                p.locator("#password").or_(p.get_by_role("button",name="보안·감사 (S08)")).first.wait_for()
+                if p.locator("#password").is_visible():
+                    login.sign_in(p,ACTOR)
+            open_document(p)
+            expect(p.get_by_test_id("single-approval-login")).to_be_enabled(timeout=15000)
+            check("retry_ready",scan(p))
             p.context.close()
             def review():
                 p=enter()
