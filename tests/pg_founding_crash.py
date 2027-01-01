@@ -589,7 +589,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)
             assert recovery.linux.count == 1
-            print("FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
+            print("FOUR_FOUNDED_RELAY_OK" if os.getenv("INV_FOUR_RELAY")=="1" else "FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
         elif containers:
             assert recovery.runs == 3
             print("FIVE_RESTRICTED_SUCCESSION_OK", flush=True)

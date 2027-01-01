@@ -344,7 +344,7 @@ def run(linux, doc):
             pilot=normal / "tools/lan_pilot.py",
             worker=normal / "deploy/lan/worker_leaf_rotation.py",
             state=linux.state,
-            worker_roots={n: linux.workers[s] for s, n in linux.ids.items()},
+            worker_roots={n: linux.workers[s] for s, n in linux.ids.items() if n in csrs},
             output=home / ("output-" + label),
             bundle=home / label,
         )
@@ -353,6 +353,11 @@ def run(linux, doc):
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
+        if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
+            from four_live import journey
+            linux.operation = doc["operation"]
+            journey(linux, cycle, req)
+            return
         cycle.preflight()
         for node, root in cycle.workers.items():
             print("INSTALL_SLOT", number, next(k for k,v in linux.ids.items() if v == node), flush=True)
@@ -434,3 +439,7 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
+        if os.getenv("INV_FOUR_RELAY") == "1":
+            from four_live import depart
+            depart(linux, cycle)
+            del csrs[linux.ids["node5"]]

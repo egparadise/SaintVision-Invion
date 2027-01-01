@@ -1,0 +1,238 @@
+"""Disposable hosted five-to-four trial with the installed access window, real SSH and PostgreSQL."""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess as sp
+import sys
+import time
+from datetime import datetime, timezone
+from uuid import uuid4
+import psycopg
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+from inv.node_transport import NodeTLSClient
+from five_fleet_regular_cycle import checked_json, publish_json, retain_control_certificate
+from five_fleet_stop import provision_scope
+import renewal_relay as relay
+from node_transition_approval import digest, TRUST
+from node_departure_receipt import canonical
+import single_operator_db as auth
+
+LAB = Path("/root/four")
+ACCESS = Path("/opt/saintvision/access")
+SLOTS = relay.SLOTS[:4]
+
+
+def depart(linux, cycle):
+    r = linux.r
+    removed = linux.ids["node5"]
+    assert os.environ.get("GITHUB_ACTIONS") == "true" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    sp.run(["docker", "stop", linux.live["node5"][0]], check=True, capture_output=True)
+    assert cycle.cp("revoke-node-certificate", "--node-id", removed, "--reason", "cessation-of-operation")["channel"] == "revoked"
+    # Model the automatic containment signal. All departure decisions and closure use the product.
+    with psycopg.connect(r.owner) as db:
+        auth.tenant_scope(db, r.tenant)
+        assert db.execute("UPDATE inv.nodes SET status='quarantined' WHERE tenant_id=%s AND node_id=%s",
+                          (r.tenant, removed)).rowcount == 1
+    registry = r.tmp/"revoked"
+    rows = []
+    for name in ("previous-node-cert.pem", "node-cert.pem"):
+        cert = x509.load_pem_x509_certificate((cycle.bundle/"nodes"/removed/name).read_bytes())
+        rows.append(dict(certificateSHA256=cert.fingerprint(hashes.SHA256()).hex(),
+                         serialNumber=str(cert.serial_number), reason="cessation-of-operation",
+                         revokedAt=datetime.now(timezone.utc).isoformat()))
+    r.put(registry, canonical(rows))
+    folder = cycle.output/"commits"
+    args = ["authorize-renewal-departure", "--bundle", cycle.bundle, "--departure", folder, "--revocations", registry]
+    doc = cycle.cp(*args, "--inspect", "--requester", r.person, "--automatic-cause", "hosted-failure")
+    raw = canonical(doc)
+    assert doc["removedNodeId"] == removed and len(doc["remaining"]) == 4
+    r.put(folder/"approval.json", raw)
+    with psycopg.connect(r.owner) as db:
+        auth.tenant_scope(db, r.tenant)
+        req, = db.execute("SELECT request_id FROM inv.register_single_document(%s,%s,%s,%s)",
+                          (r.tenant, "node-departure", doc["authorization"], raw)).fetchone()
+        db.commit()
+        auth.tenant_scope(db, r.tenant)
+        auth.pass_wait(db, r.tenant, req)
+        db.commit()
+        auth.approve_single(db, r.tenant, req)
+    plan = cycle.cp(*args, "--check")
+    assert plan["confirm"] == digest(raw)
+    assert cycle.cp(*args, "--apply", "--confirm", plan["confirm"])["applied"]
+    with psycopg.connect(r.owner) as db:
+        auth.tenant_scope(db, r.tenant)
+        assert db.execute("""SELECT count(*) FROM inv.renewal_departures JOIN inv.renewal_departure_closures
+          USING(tenant,epoch,authorization_id) WHERE tenant=%s AND epoch=%s AND removed_node=%s""",
+                          (r.tenant, r.epoch, removed)).fetchone() == (1,)
+    r.mark("FOUR_DEPARTURE_CLOSED synthetic quarantine and shortened departure wait")
+
+
+def wait_for(path, proc, timeout=90):
+    end = time.monotonic()+timeout
+    while not path.exists():
+        assert proc.poll() is None and time.monotonic() < end, "fixture process did not publish"
+        time.sleep(.1)
+
+
+def write(path, data):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_bytes(data)
+    path.chmod(0o600)
+
+
+def plans(linux, cycle, batch):
+    r = linux.r
+    for name in ("bootstrap.pub", "bootstrap.spki-sha256"):
+        shutil.copyfile(TRUST/"issuance"/name, ACCESS/name)
+    shutil.copyfile(cycle.state/"ca.pem", ACCESS/"ca.pem")
+    (ACCESS/"scope.json").write_bytes(canonical(dict(tenant=r.tenant, epoch=r.epoch, nodes=linux.ids)))
+    for name in ("bootstrap.pub", "bootstrap.spki-sha256", "ca.pem", "scope.json"):
+        (ACCESS/name).chmod(0o644)
+    write(TRUST/"renewal-package", str(cycle.pilot.parents[1]).encode())
+    exchange = TRUST/"issuance/exchange"/str(uuid4())
+    for name in ("request.json", "approval.json", "response.json"):
+        write(exchange/name, (cycle.output/name).read_bytes())
+    for slot in SLOTS:
+        dest = home(slot, batch)/"approval"
+        for name in ("request.json", "response.json", "approval.json"):
+            write(dest/("confirmation.json" if name=="approval.json" else name), (exchange/name).read_bytes())
+        write(dest/"batch.json", (cycle.bundle/"batch.json").read_bytes())
+        node = linux.ids[slot]
+        bundle = cycle.bundle/"nodes"/node
+        for action in ("install", "finalize"):
+            worker = dict(node=node, worker=str(cycle.worker), bundle=str(bundle))
+            worker.update({"worker-root":str(cycle.workers[node]), "renewal-batch":str(cycle.bundle/"batch.json"),
+                           "fleet-check":str(cycle.output/"checks"/(node+".json")),
+                           "commit-receipt":str(cycle.output/"commits"/(node+".json"))})
+            cp = dict(tenant=r.tenant, epoch=r.epoch, node=node, proposal=str(bundle/"rotation.json"))
+            cp.update({"control-key":str(cycle.state/"control-key.pem"),"control-cert":str(cycle.state/"control-cert.pem"),
+                       "ca":str(cycle.state/"ca.pem"), "dsn-file":str(cycle.output/(node+"-"+action+".dsn")),
+                       "node-cert":str(bundle/("previous-node-cert.pem" if action=="install" else "node-cert.pem"))})
+            for machine, role, plan in [(slot, "worker", worker), ("node3","issue",cp)]:
+                write(home(machine,batch)/action/slot/role/"plan.json", canonical(plan))
+
+
+def home(slot, batch):
+    return LAB/slot/"settings/renewal-relay"/batch
+
+
+def start(slot, port):
+    log = (LAB/(slot+".log")).open("ab")
+    proc = sp.Popen(["unshare", "--mount", "--propagation", "private", "bash", "tests/four_live_setup.sh",
+                     slot, str(port)], stdout=log, stderr=log)
+    folder = LAB/slot
+    wait_for(folder/"sshd.pid", proc, 30)
+    write(folder/"known", slot.encode()+b" "+(folder/"host.pub").read_bytes())
+    return proc, dict(host="127.0.0.1", user="sv-relay", alias=slot, port=port,
+                      identity=str(LAB/"client"), knownHosts=str(folder/"known"))
+
+
+def open_window(proc, batch, reject=False):
+    result = sp.run(["nsenter", "-t", str(proc.pid), "-m", "sudo", "-u", "trial-owner", "-H",
+                     "bash", ACCESS/"sv-access.sh", "open", batch], capture_output=True)
+    if not reject and result.returncode:
+        print("open refusal class", result.stderr.split(b"refused: approval:")[-1][:48]
+              if b"refused: approval:" in result.stderr else result.returncode, flush=True)
+    assert (result.returncode != 0) == reject
+
+
+
+def journey(linux, cycle, request):
+    r = linux.r
+    batch = digest((cycle.bundle/"batch.json").read_bytes())
+    plans(linux,cycle,batch)
+    procs, hosts = {}, {}
+    for i, slot in enumerate(SLOTS):
+        procs[slot], hosts[slot] = start(slot, 24201+i)
+    cfg = dict(nodes=linux.ids, hosts=hosts)
+    config = Path("/etc/saintvision/relay.json")
+    write(config, canonical(cfg))
+    bad = home("node1", batch)/"approval/confirmation.json"
+    original = bad.read_bytes()
+    write(bad, (r.tmp/"output-five-renew/approval.json").read_bytes())
+    open_window(procs["node1"], batch, True)
+    write(bad, original)
+    for proc in procs.values():
+        open_window(proc,batch)
+    r.mark("FOUR_ACCESS_OPEN wrong confirmation rejected")
+    assert relay.approved_slots(cfg,batch,"install") == SLOTS
+    cp = relay.ssh(hosts["node3"])
+    denied = sp.run([*cp,"begin","node5",batch,"install",linux.ids["node5"]], capture_output=True)
+    assert denied.returncode == 64 and not (home("node3",batch)/"install/node5").exists()
+    r.mark("FOUR_REMOVED_WRITE_REFUSED")
+    cycle.preflight()
+    for action in ("install","finalize"):
+        client = NodeTLSClient(ca_file=cycle.state/"ca.pem",certificate_file=cycle.state/"control-cert.pem",
+                               key_file=cycle.state/"control-key.pem")
+        def launch():
+            return sp.Popen([sys.executable, relay.__file__, action, batch], stdin=sp.DEVNULL)
+        for i, slot in enumerate(SLOTS):
+            node = linux.ids[slot]
+            authz = provision_scope(cycle, request, node, action)
+            scope = (cycle.output/(node+"-"+action+"-scope.json")).read_bytes()
+            write(cycle.output/(node+"-"+action+".dsn"), authz.db._dsn.encode())
+            work = home(slot,batch)/action/slot/"worker"
+            write(work/"scope.json", scope)
+            write(home("node3",batch)/action/slot/"issue/scope.json", scope)
+            if action == "install":
+                cycle.install_check(node)
+            if i == 0:
+                if action == "install":
+                    # An active but unreachable SSH service must not be treated as departed.
+                    procs[slot].terminate()
+                    procs[slot].wait(timeout=10)
+                    assert launch().wait(timeout=140)==1
+                    assert not (work/"completed").exists()
+                    assert not (home("node3", batch)/action/"node2/issue/lock").exists()
+                    r.mark("FOUR_ACTIVE_UNREACHABLE_STOPPED")
+                    # Bring up the same slot with its original identity and mounts.
+                    procs[slot], same = start(slot,hosts[slot]["port"])
+                    assert hosts[slot] == same
+                proc = launch()
+            else:
+                proc.send_signal(signal.SIGCONT)
+            wait_for(work/"completed", proc, 180)
+            if action=="finalize" and i==0:
+                proc.terminate()
+                proc.wait(timeout=10)
+                completed = (work/"completed").stat().st_mtime_ns
+                proc = launch()
+                r.mark("FOUR_FINALIZE_DISCONNECTED")
+            receipt = work/(work/"delivering").read_text()/"receipt"
+            bundle = cycle.bundle/"nodes"/node
+            if action=="install":
+                installed=cycle.output/"installed"/(node+".json")
+                publish_json(installed,json.loads(receipt.read_bytes()))
+                cycle.cp("stage-leaf-rotation-batch","--bundle",cycle.bundle,"--node-receipt",installed)
+            def observe(nonce):
+                return checked_json(cycle.worker,"observe-floor","--worker-root",cycle.workers[node],"--nonce",nonce)
+            time.sleep(21)
+            if i+1 < len(SLOTS):
+                proc.send_signal(signal.SIGSTOP)
+            assert authz.verify(observe,(bundle/"node-cert.pem").read_bytes(),client)=="verified"
+            if action=="finalize" and i==0:
+                assert completed == (work/"completed").stat().st_mtime_ns
+            r.mark("FOUR_VERIFIED "+slot+" "+action)
+        assert proc.wait(timeout=45)==0
+        if action=="install":
+            retain_control_certificate(cycle.state,r.tmp/"retired-control")
+            cycle.cp("commit-leaf-rotation-batch","--bundle",cycle.bundle,"--output",cycle.output/"commits")
+    for slot in SLOTS:
+        res=sp.run([*relay.ssh(hosts[slot])[:-3], "sv-finish",batch], capture_output=True,check=True)
+        assert res.stdout.strip()==b"archived"
+        procs[slot].terminate()
+        procs[slot].wait(timeout=10)
+    flags=[]
+    for node, root in cycle.workers.items():
+        path=cycle.output/"settled"/(node+".json")
+        publish_json(path,checked_json(cycle.worker,"attest-finalized","--worker-root",root,"--bundle",cycle.bundle/"nodes"/node))
+        flags.extend(["--finalized-receipt",path])
+    cycle.cp("retire-leaf-rotation-batch","--bundle",cycle.bundle,*flags)
+    with psycopg.connect(r.owner) as db:
+        rows=db.execute("""SELECT channel_version,count(DISTINCT node_id) FROM sv_transition.closed_node_steps
+                        WHERE operation=%s GROUP BY 1 ORDER BY 1""",(linux.operation,)).fetchall()
+        assert rows==[(1,5),(2,5),(3,4)]
+    r.mark("FOUR_RELAY_RETIRED")
