@@ -190,6 +190,18 @@ button {
   }
 }
 
+/* A dialog taller than the window scrolls, so that its buttons stay in reach. One that fits stays centred:
+   the margins do that, because a centred flex item that is too tall cannot be scrolled to its top. */
+[role="dialog"][aria-modal="true"]:not(#desktop-start-menu-dropdown) {
+  align-items: flex-start !important;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+[role="dialog"][aria-modal="true"]:not(#desktop-start-menu-dropdown) > * {
+  margin: auto;
+}
+
 a {
   color: var(--color-brand-primary);
   text-decoration: none;
