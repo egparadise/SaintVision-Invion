@@ -26,16 +26,24 @@ def object_id(directory, uid):
     return [info.st_dev, info.st_ino]
 
 
+def check_binding(binding):
+    """Same closed shape for live hosts, offline signatures and renewal archives."""
+    from node_signed_layout import volume_binding, canonical, PC5_ROOT
+    require(type(binding) is dict and FIELDS <= set(binding), "incomplete host")
+    extra = volume_binding(binding["configSource"])
+    require(set(binding) == FIELDS | set(extra)
+            and bool(extra) == (binding["workerRoot"] == PC5_ROOT + "/worker")
+            and bool(extra) == (binding["stateSource"] == PC5_ROOT + "/config/state")
+            and canonical({k:binding[k] for k in extra}) == canonical(extra)
+            and HEX.fullmatch(binding["executable"]), "signed host binding differs")
+
+
 def inspect_target(root, trust=TRUST, *, admitted_at=None):
     secure(root)
     raw = secure(root/"fixed-host.json").read_bytes()
     binding = signed_document(raw, secure(root/"fixed-host.sig").read_bytes(), PURPOSE, trust, at=admitted_at)
-    from node_signed_layout import volume_binding, canonical, PC5_ROOT
-    extra = volume_binding(binding["configSource"])
-    require(bool(extra) == (str(root) == PC5_ROOT + "/worker")
-            and canonical({k:binding[k] for k in extra}) == canonical(extra), "volume identity differs")
-    require(set(binding) == FIELDS | set(extra) and binding["workerRoot"] == str(root)
-            and HEX.fullmatch(binding["executable"]), "signed host binding differs")
+    check_binding(binding)
+    require(binding["workerRoot"] == str(root), "wrong worker root")
     config = Path(binding["configSource"])
     state = Path(binding["stateSource"])
     require(object_id(config,0) == binding["configObject"] and object_id(state,1000) == binding["stateObject"],

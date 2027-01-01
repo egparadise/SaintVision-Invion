@@ -218,3 +218,42 @@ def test_volume_only_for_pc5(sample,field):
         c["Mounts"][0][field]="unexpected"
     with pytest.raises(ValueError):
         ep.documents(q,c,998,[[1,2],[1,3]])
+
+
+@pytest.mark.parametrize("slot",ep.SLOTS)
+def test_signed_renewal_context(sample,slot,monkeypatch,tmp_path):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization as ser
+    from datetime import datetime,timezone
+    import node_fixed_runtime as runtime
+    import node_fixed_backup as backup
+    key=Ed25519PrivateKey.generate()
+    pub=key.public_key()
+    fmt=ser.PublicFormat.SubjectPublicKeyInfo
+    (tmp_path/"operator.pub").write_bytes(pub.public_bytes(ser.Encoding.PEM,fmt))
+    (tmp_path/"operator.spki-sha256").write_text(ep.digest(pub.public_bytes(ser.Encoding.DER,fmt)),encoding="ascii")
+    monkeypatch.setattr(runtime,"TRUST",tmp_path)
+    monkeypatch.setattr(backup,"secure",lambda path:path)
+    q,c=fixture(sample,slot)
+    docs=ep.documents(q,c,998,[[1,2],[1,3]])
+    def verify(host):
+        value={}
+        for name,doc in (("host",host),("layout",docs["layout"])):
+            raw=ep.canonical(doc)
+            value[name]=raw.decode()
+            value[name+"Signature"]=key.sign(doc["purpose"].encode()+b"\0"+raw).hex()
+        return runtime.verify_context(value,q["node"],q["tenant"],q["epoch"],datetime.now(timezone.utc))
+    host=docs["host"]
+    assert verify(host)==(host,docs["layout"])
+    bad=deepcopy(host)
+    if slot=="node5":
+        del bad["volume"]
+        other=deepcopy(host)
+        other["volume"]["mounts"][0]["readOnly"]=1
+        with pytest.raises(ValueError):
+            verify(other)
+    else:
+        bad.update(ep.layout.volume_binding(ep.PC5.as_posix()+"/config"))
+    for invalid in (bad,dict(host,unexpected=True)):
+        with pytest.raises(ValueError):
+            verify(invalid)
