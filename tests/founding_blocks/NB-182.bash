@@ -16,7 +16,7 @@ cd "${REPO:?}"; [ "$(git rev-parse HEAD)" = "${APPROVED_SHA:?}" ] && git diff --
 [ "$(sha256sum <"$BUNDLE/batch.json")" = "$BATCH  -" ] || { echo '중단: 묶음의 해시가 적은 값과 다릅니다' >&2; exit 2; }
 if [ "$STAGE" = install ]; then
   files "$DRAIN"; [[ $SLOTS =~ ^(all|node[1-5]( node[1-5])*)$ ]] || { echo '중단: SLOTS에는 all이나 node1~node5를 한 칸씩 띄어 적습니다' >&2; exit 2; }
-  [ "$(sha256sum <"$DRAIN")" = 'e1cf750b12b92b050f7c310fb3c0a5e4a0e309c595bf43a8aca3846f3ea18c3a  -' ] || { echo '중단: sv-drain이 승인된 판이 아닙니다' >&2; exit 2; }
+  [ "$(sha256sum <"$DRAIN")" = 'c6005c30984621d336139f20d60adab894ccb6a1416db679a0057d74230a563d  -' ] || { echo '중단: sv-drain이 승인된 판이 아닙니다' >&2; exit 2; }
 else [ "$DRAIN $SLOTS" = 'none none' ] || { echo '중단: finalize에서는 DRAIN과 SLOTS에 none을 적습니다' >&2; exit 2; }; fi
 set +x +a; unset INV_PROVISION_DSN; askdsn || exit 2; umask 077
 # The typed connection stays in this subshell. Only the two commands below receive it.

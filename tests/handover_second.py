@@ -56,7 +56,6 @@ def field_scope(linux, cycle, batch, action):
                 proc.expect(r"번호 (\d{4})를 적으세요: ")
                 proc.sendline(proc.match[1])
             proc.expect_exact("DRAINED "+" ".join(ACTIVE))
-            print("RESTART_DRAIN out",len(ACTIVE),flush=True)
         proc.expect("확인 코드: ([0-9a-f]{8})")
         answer = proc.match[1]
         proc.expect_exact("확인 코드를 적으세요: ")
@@ -69,6 +68,11 @@ def field_scope(linux, cycle, batch, action):
     finally:
         proc.close(force=True)
     assert proc.exitstatus == 0 and set(pins) == set(ACTIVE)
+    if action=="install":
+        from four_drain import members
+        with psycopg.connect(r.owner) as db:
+            assert members(r,db)==set()
+        print("RESTART_DRAIN out slots",len(ACTIVE),"assignments removed",len(getattr(linux,"assignments",())),flush=True)
     r.handover.check()
     print("NB182_SCOPES_OK",action,len(pins),flush=True)
     return pins

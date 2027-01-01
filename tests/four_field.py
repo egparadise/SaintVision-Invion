@@ -12,7 +12,7 @@ def field(cycle, step, value):
     if step=="144":
         from four_live import REMOVED
         items=iter(value)
-        block,n=re.subn(r"'<노드 ([1-5]) [^']+>'",lambda m: "-" if "node"+m[1]==REMOVED else shlex.quote(str(next(items))),source)
+        block,n=re.subn(r"'<노드 ([1-5])의 [^']+>'",lambda m: "-" if "node"+m[1]==REMOVED else shlex.quote(str(next(items))),source)
         assert n==5 and next(items,None) is None
     else:
         assert n==1

@@ -37,12 +37,13 @@ def call(linux,action):
             linux.assignments=members(r,db)
             assert {n for _,n in linux.assignments}=={linux.ids[s] for s in SLOTS}
         return
+    assert action=="back"
     if not hasattr(linux,"assignments"):return
     child=pexpect.spawn(str(tool),[action,*SLOTS],env=dict(clean(),INV_PROVISION_DSN=r.owner),encoding="utf8",echo=False,timeout=110)
     try:
         child.expect(r"번호 ([0-9]{4})를 적으세요: ")
         child.sendline(child.match[1])
-        child.expect_exact(("DRAINED " if action=="out" else "RESTORED ")+" ".join(SLOTS))
+        child.expect_exact("RESTORED "+" ".join(SLOTS))
         child.expect(pexpect.EOF)
     except (pexpect.TIMEOUT,pexpect.EOF):
         raise RuntimeError("drain refused",action) from None
@@ -50,5 +51,5 @@ def call(linux,action):
         child.close(force=True)
     assert child.exitstatus==0
     with psycopg.connect(r.owner) as db:
-        assert members(r,db)==(set() if action=="out" else linux.assignments)
+        assert members(r,db)==linux.assignments
     print("RESTART_DRAIN",action,len(linux.assignments),round(time.monotonic()-linux.drain_start,3),flush=True)
