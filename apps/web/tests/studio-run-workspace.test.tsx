@@ -262,6 +262,29 @@ describe('a late answer about the start', () => {
       expect(host.textContent).not.toContain('승인 상태를 확인하지 못했습니다');
     });
 
+  it.each([['before', false], ['after', true]])(
+    'about a start request of the Run before, lost %s the Run shown now was read, does not stop that read', async (_name, readFirst) => {
+      const real = vi.mocked(client.apiClient).getMockImplementation()!;
+      let lose: (error: any) => void = () => undefined;
+      vi.mocked(client.apiClient).mockImplementation((async (url: string, options: any) => url.endsWith('/start/enqueue')
+        ? new Promise((_resolve, reject) => { lose = reject; }) : (real as any)(url, options)) as any);
+      await studio('run_A');
+      await answer(0, view('run_A', 'approved'));
+      await act(async () => { at('studio-start-enqueue-button')!.click(); });
+      await later();
+      await answer(1, view('run_A', 'approved'));
+      await studio('run_B');
+      if (readFirst) await answer(2, view('run_B'));
+      await act(async () => { lose(refused(503)); });
+      await later();
+      expect(held!.map((read) => read.id)).toEqual(['run_A', 'run_A', 'run_B', 'run_A']);
+      if (!readFirst) await answer(2, view('run_B'));
+      expect(terminal()).toBe(`run_B@${B}`);
+      await answer(3, view('run_A', 'approved'));
+      expect(terminal()).toBe(`run_B@${B}`);
+      expect(reason()).toBeNull();
+    });
+
   it('still says when the last read failed, and keeps what was known', async () => {
     await studio('run_B');
     await answer(0, view('run_B'));
