@@ -27,6 +27,9 @@ def test_issue_then_ack(fleet):
         live.check_running(jobs)
         ids = [j.run["runId"] for j in jobs]
         probe.manifest = dict(screen=dict(runs=ids, eventRuns=[], policyRuns=[]))
+        with pytest.raises(screen_load.plan.ManifestError, match="unrelated work"):
+            probe.running()
+        Control(a.e.db).cancel(a.people["requester"], a.e.project, a.run["runId"], a.run["version"], "unused")
         probe.running()
         limit = monotonic() + 15
         while True:
@@ -61,6 +64,17 @@ def test_issue_then_ack(fleet):
             assert sent.result(timeout=10) == 1
         probe.running()
         print("PROBE after ack accepted", flush=True)
+        if not os.getenv("PROBE_OLD"):
+            # No more renewals. Wait for a genuine database deadline.
+            with probe.reader() as conn:
+                remaining = conn.execute("""SELECT extract(epoch FROM min(last_not_after)-clock_timestamp()) AS t
+                          FROM inv.execution_sessions WHERE tenant_id=%s AND run_id=ANY(%s)""",
+                          (a.e.tenant, ids)).fetchone()["t"]
+            assert 0 < remaining <= 50
+            sleep(float(remaining) + .1)
+            with pytest.raises(screen_load.plan.ManifestError, match="running cohort differs"):
+                probe.running()
+            print("PROBE expired rejected", flush=True)
     finally:
         for job in jobs:
             rid = job.run["runId"]

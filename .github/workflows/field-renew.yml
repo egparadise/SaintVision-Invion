@@ -52,4 +52,15 @@ jobs:
       - name: Confirm the original issue on live execution sessions
         run: |
           set -eu
+          git show facf760bf81fb1c2e53a6285adae5de3a514ecce:tools/screen_load.py > tools/screen_load.py
+          export PYTHONDONTWRITEBYTECODE=1
           PROBE_OLD=1 python -m pytest --tb=short -q -s tests/integration/observer_renewal_ci.py
+
+      - name: Confirm the fixed observer on live execution sessions
+        if: always()
+        run: |
+          set -eu
+          git restore --source=HEAD -- tools/screen_load.py
+          export PYTHONDONTWRITEBYTECODE=1
+          python -m pytest -q tests/test_screen_load.py tests/test_placement_load.py
+          python -m pytest --tb=short -q -s tests/integration/observer_renewal_ci.py
