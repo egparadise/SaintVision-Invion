@@ -33,6 +33,7 @@ shutil.copytree('tools',D/'tools')
 shutil.copytree('deploy',D/'deploy')
 shutil.copytree('fieldtrial',D/'fieldtrial')
 shutil.copy('issuance_transfer.py',root)
+for mod in Path.cwd().glob('owner_*.py'):shutil.copy(mod,root)
 sys.path[:0]=[str(root),str(D/'fieldtrial')]
 import issuance_transfer as t
 import node_bootstrap_issuance as init
@@ -299,6 +300,42 @@ def test():
     s14.install5(root,digest(manifest),nodes['node5'],ticket)
     assert (place/'install/fleet-check.json').read_bytes()==ticket
     print("S14 node5 owner inherited",flush=True)
+    import owner_vault as vault
+    secret=secrets.token_hex(32)
+    folders=vault.inputs(t,"pc5")
+    (pub/"sealed").mkdir()
+    (pub/"rescue").mkdir()
+    fresh={"operator":op,"enable":Key.generate(),"transfer":Key.generate(),"bootstrap":owner}
+    records={}
+    for n,target in folders.items():
+        target.parent.mkdir(parents=True,exist_ok=True)
+        if n!="operator":target.write_bytes(private(fresh[n],password))
+        if n in ("operator","enable"): win.secure(target,owner_only=True)
+        prefix={"operator":"writer-operator/operator","enable":"approval-mode/writer-operator/operator","bootstrap":"issuance/bootstrap","transfer":"issuance/transfer"}[n]
+        records[prefix+".pub"]=pin(fresh[n])
+        records[prefix+".spki-sha256"]=init.pin(fresh[n].public_key()).encode()
+    for n in t.boot.BASE: records["issuance/bootstrap/"+tenant+"/"+n]=(home/n).read_bytes()
+    program=[sys.executable,"-IB",str(root/"owner_custody.py")]
+    console(program+["seal",tenant],[("Separate recovery passphrase:",secret+"\r"),("Repeat recovery passphrase:",secret+"\r"),("Sealed pc5",None)],True)
+    stored,=(pub/"sealed").glob("*.box")
+    box=stored.read_bytes()
+    raw=canon(dict(export="1"*64,role="pc5",tenant=tenant,epoch=plan["epoch"],sequence=2,tip="2"*64,box=digest(box),plan="3"*64,
+                   files={k:b64encode(v).decode() for k,v in records.items()}))
+    name=digest(raw)
+    folder=pub/"rescue"/name
+    folder.mkdir()
+    for k,v in (("sealed.box",box),("public.ledger",raw),("complete",digest(raw+box).encode())):(folder/k).write_bytes(v)
+    assert root==Path.home()/"SaintVisionIssuance" and os.environ["GITHUB_ACTIONS"]=="true"
+    for path in folders.values():path.unlink()
+    for n in records:
+        if (root/n).exists():(root/n).unlink()
+    assert not any(p.exists() for p in folders.values())
+    console(program+["recover",name,name,"2","2"*64],[("Separate recovery passphrase:",secret+"\r"),("Recovery files restored",None)],True)
+    for n,path in folders.items():
+        win.secure(path,owner_only=(n in ("operator","enable")))
+        assert pin(fmt.load_pem_private_key(path.read_bytes(),password.encode()))==pin(fresh[n])
+    print("PC5 four sealed keys restored with current user NTFS ACL and public pins",flush=True)
+
     print('S14 301s and expired refused, 300s valid encrypted response verified',flush=True)
     print('\ud55c\uae00 \uacbd\ub85c \ubc0f \uc804\uc1a1 \ud655\uc778',flush=True)
 pool=ThreadPoolExecutor(1)
