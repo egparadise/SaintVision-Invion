@@ -5,6 +5,7 @@ with unsaved edits followed by signing in again. Synthetic login and Git host; t
 """
 
 import json
+import re
 import shutil
 import time
 from uuid import uuid4
@@ -40,6 +41,8 @@ class Look:
         self.hands = Hands(a, view, mode, prefix)
         self.name, self.mode = f"{prefix} {mode}", mode
         self.page.set_default_timeout(20_000)
+        # A row that answers Enter by itself makes no click; its answer is a press too.
+        self.page.add_init_script("window.addEventListener('keydown', e => { if (e.key === 'Enter' && e.defaultPrevented) window.__pressed = true; });")
         self.page.on("pageerror", lambda err: trouble.append([self.name, "page error", str(err)[:300]]))
 
     def login(self, actor):
@@ -51,6 +54,14 @@ class Look:
         finally:
             self.a.pages[actor] = mine
         self.since = time.monotonic()
+
+    def named_issuer(self):
+        """An installed portal names who issues its logins, and only then keeps edits over an expired one. The login
+        window that opens later reads the same settings."""
+        config = self.a.login("requester").evaluate("window.__SAINTVISION_CONFIG__")
+        config["issuer"] = re.match("https?://[^/]+", config["idpAuthorizeUrl"])[0]
+        self.page.context.add_init_script("Object.defineProperty(window, '__SAINTVISION_CONFIG__', "
+                                          f"{{value: {json.dumps(config)}, writable: false}});")
 
     def part(self, name, work):
         """A part that cannot be done is noted, and the next part is still tried."""
@@ -328,6 +339,7 @@ def test_expiry_in_studio(a):
     try:
         for look in looks:
             page = look.page
+            look.named_issuer()
             look.login("requester")
             look.view.normal()
             page.get_by_test_id("header-tab-studio").click()
@@ -381,6 +393,7 @@ def test_expiry_in_editor(a):
     try:
         for look in looks:
             page = look.page
+            look.named_issuer()
             look.login("requester")
             look.view.normal()
             page.get_by_test_id("header-tab-editor").click()
