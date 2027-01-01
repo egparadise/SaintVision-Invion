@@ -108,6 +108,7 @@ def missing_recovery_floor(root):
     """Stable operator codes only for verifiable interruption boundaries."""
     import json
     from node_fixed_files import read as read_bound
+    from node_transition_approval import unique
     active = root/"overlap-recovery"/"active.json"
     if not active.exists():
         return None
@@ -250,7 +251,6 @@ def guarded_final_publication(args,worker,rotation,runtime,*,recovery=None):
     import json
     import peer_policy_phase as phase
     from node_finalization_release import finish_once,verify_node
-    from node_transition_approval import unique
 
     root = args.worker_root
     binding,_ = inspect_target(root)
