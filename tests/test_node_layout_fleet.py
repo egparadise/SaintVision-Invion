@@ -48,7 +48,7 @@ def test_both_documents(sample, slot):
 
 
 @pytest.mark.parametrize("change",["gid","extra","missing","source","readonly","duplicate","image","restart",
-                                   "privileged","unsafe","env","zero","root","volume","wrong_port"])
+                                   "privileged","unsafe","env","zero","root","volume","wrong_port","propagation"])
 def test_refuse_before_signing(sample,change):
     q,c=fixture(sample,"node5")
     mounts=c["Mounts"]
@@ -67,6 +67,7 @@ def test_refuse_before_signing(sample,change):
     if change=="env": c["envNames"]=["UNAPPROVED"]
     if change=="root": c["Config"]["User"]="0"
     if change=="volume": mounts[0]["Type"]="volume"
+    if change=="propagation": mounts[0]["Propagation"]="rslave"
     if change=="wrong_port": q["endpoint"]="https://127.0.0.2:8444"
     with pytest.raises(ValueError):
         ep.documents(q,c,gid,[[1,2],[1,3]])
