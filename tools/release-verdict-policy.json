@@ -10447,6 +10447,122 @@
   {
    "test": "tests\\.test_founding_observation_report::test_report_keeps_one_missing_reading_in_a_healthy_window",
    "reason": "PC5 관리 도구는 고정된 이미지와 확인된 재기동만 허용하고 관측 보고서는 판정을 바꾸지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_both_documents\\[node1\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_both_documents\\[node2\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_both_documents\\[node3\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_both_documents\\[node4\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_both_documents\\[node5\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[gid\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[extra\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[missing\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[source\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[readonly\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[duplicate\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[image\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[restart\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[privileged\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[unsafe\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[env\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[zero\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[root\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[volume\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[wrong_port\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_five_recheck_before_sign\\[False\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_five_recheck_before_sign\\[True\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_virgin_created_only",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_after_challenge_expiry_no_start\\[approval\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_after_challenge_expiry_no_start\\[plan\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_after_challenge_expiry_no_start\\[receipt\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_after_challenge_expiry_no_start\\[stopped\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_after_challenge_expiry_no_start\\[leaf\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_no_mixed_or_missing_completion",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   }
  ],
  "exceptions": [
