@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { ApiError } from '@/shared/api/client';
+import { gitProblem } from '@/shared/api/gitProblem';
 import { Button } from '@/shared/ui/Button';
 import { useModalA11y } from '@/shared/ui/useModalA11y';
 export type UiGitFileStatus = 'modified' | 'clean';
@@ -93,7 +95,8 @@ export const GitCommitModal: React.FC<GitCommitModalProps> = ({
     try {
       await onCommit(commit, alias.trim());
     } catch (reason: any) {
-      setError(reason?.problem?.detail || reason?.message || 'Git 제안을 서버에 등록하지 못했습니다.');
+      setError(reason instanceof ApiError || reason instanceof TypeError ? gitProblem(reason)
+        : reason?.message || 'Git 제안을 서버에 등록하지 못했습니다.');
     } finally {
       setIsSubmitting(false);
     }
