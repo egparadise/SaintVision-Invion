@@ -53,6 +53,7 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
 
   // Editor states
   const [viewMode, setViewMode] = useState<'editor' | 'diff'>('editor');
+  const lineNumbers = useRef<HTMLDivElement>(null);
 
   // Git states
   const [showCommitModal, setShowCommitModal] = useState(false);
@@ -470,8 +471,11 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                 <div style={{ flex: 1, display: 'flex', backgroundColor: 'var(--color-bg-canvas)', overflow: 'hidden' }}>
                   {/* Line Numbers Gutter */}
                   <div
+                    aria-hidden="true"
                     style={{
-                      width: '44px',
+                      flexShrink: 0,
+                      minWidth: '44px',
+                      overflow: 'hidden',
                       padding: '12px 6px',
                       backgroundColor: 'var(--color-bg-subtle)',
                       borderRight: '1px solid var(--color-border-subtle)',
@@ -483,19 +487,27 @@ export const MonacoWorkspaceEditor: React.FC<MonacoWorkspaceEditorProps> = ({
                       userSelect: 'none',
                     }}
                   >
-                    {activeFile.content.split('\n').map((_, i) => (
-                      <div key={i}>{i + 1}</div>
-                    ))}
+                    <div ref={lineNumbers}>
+                      {activeFile.content.split(/\r\n?|\n/).map((_, i) => (
+                        <div key={i}>{i + 1}</div>
+                      ))}
+                    </div>
                   </div>
 
                   {/* Code Area */}
                   <textarea
                     data-testid="workspace-buffer"
+                    wrap="off"
+                    onScroll={(event) => {
+                      // A horizontal scrollbar can make the textarea scroll farther than the gutter.
+                      if (lineNumbers.current) lineNumbers.current.style.transform = `translateY(${-event.currentTarget.scrollTop}px)`;
+                    }}
                     value={activeFile.content}
                     onChange={(e) => handleContentChange(e.target.value)}
                     spellCheck={false}
                     style={{
                       flex: 1,
+                      minWidth: 0,
                       padding: '12px',
                       backgroundColor: 'transparent',
                       color: 'var(--color-text-primary)',
