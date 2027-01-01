@@ -10266,6 +10266,78 @@
   {
    "test": "tests\\.test_node_first_release_signing::test_no_signature_before_the_deadline",
    "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_signed_founding\\[None\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_signed_founding\\[two\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[vote\\-two\\ canonical\\ signatures\\ required\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[missing\\-founding\\ identities\\ differ\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[late\\-not\\ the\\ first\\ founding\\ renewal\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[channel\\-first\\ rotation\\ does\\ not\\ continue\\ founding\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[epoch\\-first\\ rotation\\ does\\ not\\ continue\\ founding\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[mode\\-stored\\ operation\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[archive\\-founding\\ archive\\ digest\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[signature\\-None\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[backup\\-stored\\ operation\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[busy\\-founding\\ writer\\ busy\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_refuse\\[use\\-document\\ use\\ differs\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[None\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[parent\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[origin\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[identity\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
+  },
+  {
+   "test": "tests\\.test_first_release_founding::test_switched_successor\\[child\\]",
+   "reason": "창설로 생긴 다섯 노드의 첫 마감은 온전한 창설 기록에만 허가해야 합니다"
   }
  ],
  "exceptions": [
