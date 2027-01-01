@@ -11,7 +11,9 @@ import hashlib
 import json
 import os
 import sys
+import time
 from types import SimpleNamespace
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -28,10 +30,35 @@ pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
 ORIGINAL = b"synthetic contributed bytes\n" * 64
 
 
-@pytest.fixture
-def fresh(monkeypatch, tmp_path, request):
-    with fresh_install(monkeypatch, tmp_path, ROOT / ".work" / "card25-records" / request.node.name) as a:
-        yield a
+def installed(test):
+    """Run the test inside the installation, so that its failure reaches the report and the screenshots.
+
+    A fixture is not told that the test failed, and would write PASS into the report.
+    """
+    def run(monkeypatch, tmp_path):
+        with fresh_install(monkeypatch, tmp_path, ROOT / ".work" / "card25-records" / test.__name__) as a:
+            test(a)
+    run.__name__ = test.__name__
+    return run
+
+
+def remove_member(a, actor):
+    """Take a person out of the project by the public API.
+
+    While that person's screen is being read, the server may refuse at once and say that the same request can
+    be sent again. Only that answer is followed, with the same key, at most five times, and it is counted.
+    """
+    key, refusals = uuid4().hex, []
+    for wait in (0.1, 0.2, 0.4, 0.8, 1.6, None):
+        answer = a.api("requester", "DELETE", f"{a.base}/members/{a.users[actor]}", key=key)
+        if answer.status_code == 200:
+            break
+        said = answer.json()
+        refusals.append([answer.status_code, said.get("code"), said.get("detail")])
+        a.seen.setdefault("removalRefused", {})[actor] = refusals
+        assert (answer.status_code, said.get("code"), said.get("retryable")) == (503, "SYS-0001", True), answer.text
+        assert wait is not None, refusals
+        time.sleep(wait)
 
 
 def fault(a, what, how):
@@ -49,9 +76,9 @@ def held(a, run):
             conn.rollback()
 
 
-def test_row29_logs(fresh):
+@installed
+def test_row29_logs(a):
     from playwright.sync_api import expect
-    a = fresh
     printed = run_program(a, "printed", PRINTS.decode(), "succeeded")
     silent = run_program(a, "silent", "pass\n", "succeeded")
     failed = run_program(a, "failed", "print('before the failure')\nraise SystemExit(3)\n", "failed")
@@ -116,7 +143,7 @@ def test_row29_logs(fresh):
     open_run(other.page, printed)
     assert open_tab(other, printed, "logs", "logs").status == 200
     open_run(other.page, silent)
-    a.api("requester", "DELETE", f"{a.base}/members/{a.users['approver2']}", status=200)
+    remove_member(a, "approver2")
     refused = open_tab(other, silent, "logs", "logs")
     assert refused.status == 403, refused.text()
     expect(other.page.get_by_test_id("run-logs-error")).to_contain_text("로그 조회 실패")
@@ -130,7 +157,7 @@ def test_row29_logs(fresh):
     open_run(reader.page, printed)
     assert open_tab(reader, printed, "logs", "logs").status == 200
     expect(reader.page.get_by_test_id("run-log-stdout")).to_have_count(1)
-    a.api("requester", "DELETE", f"{a.base}/members/{a.users['approver1']}", status=200)
+    remove_member(a, "approver1")
     refused = open_tab(reader, printed, "logs", "logs")
     assert refused.status == 403, refused.text()
     expect(reader.page.get_by_test_id("run-logs-error")).to_contain_text("로그 조회 실패")
@@ -150,9 +177,9 @@ def sealed_page(a, page, run):
     return [item["artifactId"] for item in listed.value.json()["items"]]
 
 
-def test_row32_sealed_files(fresh):
+@installed
+def test_row32_sealed_files(a):
     from playwright.sync_api import expect
-    a = fresh
     run = run_program(a, "printed", PRINTS.decode(), "succeeded")
     empty = run_program(a, "failed", "raise SystemExit(3)\n", "failed")
     page = a.login("requester")
@@ -235,9 +262,9 @@ def test_row32_sealed_files(fresh):
     a.shot("sealed-without-files")
 
 
-def test_row52_folder_samples(fresh):
+@installed
+def test_row52_folder_samples(a):
     from playwright.sync_api import expect
-    a = fresh
     folder = a.tmp / "contributed"
     folder.mkdir()
     route = "/v1/storage/contributions"

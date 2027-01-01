@@ -266,9 +266,9 @@ def fresh_install(monkeypatch, tmp_path, out):
         a.server.__enter__()
     a.serve = serve
 
-    def api(actor, method, path, body=None, status=None):
+    def api(actor, method, path, body=None, status=None, key=None):
         answer = httpx.request(method, a.origin + path, json=body, timeout=20, headers={
-            "Authorization": "Bearer " + jwt.token(actor), "Idempotency-Key": uuid4().hex})
+            "Authorization": "Bearer " + jwt.token(actor), "Idempotency-Key": key or uuid4().hex})
         if status is not None:
             assert answer.status_code == status, (path, answer.status_code, answer.text[:400])
         return answer
