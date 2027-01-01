@@ -334,6 +334,8 @@ def split_problems(wanted: dict, files: list[tuple[str, Path]]) -> tuple[list[st
         found = cases(results[0])
         if not found:
             problems.append(f"{part}: no test ran")
+        if wanted.get("recorded") and properties(results[0]).get(wanted["recorded"]) != {part.removeprefix(wanted["part"])}:
+            problems.append(f"{part}: its JUnit file was written by another part")
         ran += found
     if any(other != collections[0] for other in collections):
         problems.append("the parts collected different tests")

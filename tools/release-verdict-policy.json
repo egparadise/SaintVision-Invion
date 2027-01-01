@@ -554,7 +554,8 @@
     "parts": 4,
     "junit": "core-tests.xml",
     "collection": "collection.json",
-    "joined": "saintvision-core-evidence"
+    "joined": "saintvision-core-evidence",
+    "recorded": "part"
    }
   },
   {
@@ -719,6 +720,9 @@
      "pass": {
       "status": [
        "PASS"
+      ],
+      "pollObservationSeconds": [
+       6.0
       ]
      }
     },
@@ -728,6 +732,9 @@
      "pass": {
       "status": [
        "PASS"
+      ],
+      "pollObservationSeconds": [
+       12.0
       ]
      }
     },

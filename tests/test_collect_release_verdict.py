@@ -541,6 +541,28 @@ def test_a_part_that_is_missing_or_overlaps_fails(split, change, said):
     assert any(said in problem for problem in split(change)[0])
 
 
+def test_two_parts_that_changed_places_fail(tmp_path):
+    files = []
+    for number, nodes in enumerate((NODES[:2], NODES[2:])):
+        for name, text in (("collection.json", json.dumps(NODES)), ("core.xml", suite(nodes).replace(
+                "<testsuite>", f'<testsuite><properties><property name="part" value="{number}"/></properties>'))):
+            path = tmp_path / f"body-{number}" / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            files.append((f"body-{number}", path))
+    joined = tmp_path / "joined/core.xml"
+    joined.parent.mkdir()
+    joined.write_text(suite(NODES), encoding="utf-8")
+    files.append(("joined", joined))
+    wanted = {**SPLIT, "recorded": "part"}
+    assert verdict.split_problems(wanted, files)[0] == []
+    first, second = (path for artifact, path in files if path.name == "core.xml" and artifact != "joined")
+    one, two = first.read_bytes(), second.read_bytes()
+    first.write_bytes(two)
+    second.write_bytes(one)
+    assert verdict.split_problems(wanted, files)[0] == [f"body-{number}: its JUnit file was written by another part" for number in (0, 1)]
+
+
 def test_the_verdict_uses_the_parts_and_counts_their_skips_once(saved):
     policy = saved.policy["runs"][0]
     policy["split"] = {**SPLIT, "part": "evidence-", "parts": 1, "junit": "suite.xml"}
@@ -562,7 +584,7 @@ def test_the_policy_names_the_jobs_and_parts_of_the_core_workflow():
     entry, = [entry for entry in policy["runs"] if entry["workflow"] == "core.yml"]
     jobs = yaml.safe_load((ROOT / ".github/workflows/core.yml").read_text(encoding="utf-8"))["jobs"]
     numbers = jobs["core-body"]["strategy"]["matrix"]["shard"]
-    assert numbers == list(range(entry["split"]["parts"]))
+    assert numbers == list(range(entry["split"]["parts"])) and entry["split"]["recorded"] == "part"
     names = [name for job in jobs for name in ([f"{job} ({n})" for n in numbers] if job == "core-body" else [job])]
     assert sorted(names) == sorted(job["name"] for job in entry["jobs"])
     uploads = {job: [step["with"]["name"] for step in body["steps"] if "upload-artifact" in step.get("uses", "")] for job, body in jobs.items()}
@@ -1277,3 +1299,16 @@ def test_jobs_that_run_the_same_tests_with_other_settings_are_told_apart():
             key = (entry["workflow"], json.dumps(row["tests"], sort_keys=True))
             same.setdefault(key, []).append(json.dumps(row.get("properties"), sort_keys=True))
     assert all(len(set(cases)) == len(cases) for cases in same.values()), [key for key, cases in same.items() if len(set(cases)) != len(cases)]
+
+
+def test_json_reports_of_sibling_cases_name_their_case():
+    """The same file name in several artifacts, or the same verdict in several files, needs a field that differs."""
+    policy = json.loads(verdict.POLICY.read_text(encoding="utf-8"))
+    for workflow in ("supplement-screen.yml", "fabric-screen-proof.yml", "next-core-resume-journey.yml", "node-five-fleet-harness.yml", "frontend.yml"):
+        entry = next(row for row in policy["runs"] if row["workflow"] == workflow)
+        accepted = [json.dumps(row["pass"], sort_keys=True) for row in entry["reports"]]
+        assert len(set(accepted)) == len(accepted), workflow
+    # The polling time is what the workflow gives to each of the two screen cases that both end in PASS.
+    text = (ROOT / ".github/workflows/frontend.yml").read_text(encoding="utf-8")
+    for case, seconds in (("normal", 6), ("transient-error", 12)):
+        assert f"--scenario {case} --poll-duration {seconds} --report-path artifacts/five-node-browser-acceptance/{case}-result.json" in text
