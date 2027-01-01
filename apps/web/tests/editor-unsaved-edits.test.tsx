@@ -122,6 +122,23 @@ describe('unsaved edits in the workspace editor', () => {
     expect(server['a.txt']).toBe('a2');
   });
 
+  it('lists each file as one button, tells which is open, and keeps the edit when another is opened', async () => {
+    await mount();
+    await open();
+    const rows = () => [...container.querySelectorAll('button')].filter((e) => /^[ab]\.txt/.test(e.textContent!));
+    const current = () => rows().map((e) => e.getAttribute('aria-current'));
+    expect(rows()).toHaveLength(2);
+    expect(rows().every((e) => e.type === 'button' && e.tabIndex === 0 && !e.querySelector('button, a, input, [tabindex]'))).toBe(true);
+    expect(current()).toEqual(['true', null]);
+    await edit('a2');
+    await act(async () => rows()[1].click());
+    expect(current()).toEqual([null, 'true']);
+    expect(text()).toBe('b1');
+    await act(async () => rows()[0].click());
+    expect(text()).toBe('a2');
+    expect(saves).toHaveLength(0);
+  });
+
   it('keeps the edit when the editor is left and opened again', async () => {
     await mount();
     await open();
