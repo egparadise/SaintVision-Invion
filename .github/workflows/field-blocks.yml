@@ -14,13 +14,12 @@ env:
 jobs:
   fleet:
     name: fleet (${{ matrix.case }})
-    if: github.ref_name != 'ci/claude/field-blocks-return'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(github.ref_name == 'ci/claude/field-blocks-db' && '["activate"]' || '["first-record","activate","undo","settle"]') }}
+        case: ${{ fromJSON(github.ref_name == 'ci/claude/field-blocks-db' && '["activate"]' || github.ref_name == 'ci/claude/field-blocks-return' && '["first-record"]' || '["first-record","activate","undo","settle"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,7 +83,6 @@ jobs:
           ! sudo grep -q '^FAIL' /var/tmp/field-steps
 
   database:
-    if: github.ref_name != 'ci/claude/field-blocks-return'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -169,7 +167,7 @@ jobs:
           cat /var/tmp/field-steps
 
   release:
-    if: github.ref_name != 'ci/claude/field-blocks-db'
+    if: github.ref_name == 'ci/claude/field-blocks-first-record'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:

@@ -27,9 +27,7 @@ IMAGE = "postgres:16"
 
 
 def terminal(hide, **env):
-    # The operator's own PATH has no permanent Python; the blocks must name it themselves.
-    path = ":".join(p for p in os.environ["PATH"].split(":") if not p.startswith("/opt/saintvision"))
-    return Terminal(ROOT, {k: str(v) for k, v in dict(env, PATH=path).items()}, (conninfo_to_dict(hide)["password"],))
+    return Terminal(ROOT, {k: str(v) for k, v in env.items()}, (conninfo_to_dict(hide)["password"],))
 
 
 def site_terminal(dsn, private):
@@ -218,21 +216,25 @@ def servers(tmp_path_factory):
 def test_check_before_the_window(servers):
     rows, file = servers
 
-    def paste(label, closed, *words, source="source", review="review"):
+    def paste(label, code, *words, source="source", review="review"):
         t = Terminal(ROOT, {"PGSERVICEFILE": str(file), "SOURCE_SERVICE": source, "REVIEW_SERVICE": review},
                      (rows[0][2], rows[1][2]))
         with t:
-            out = expect("window check " + label, t.paste(block("window-check")), int(closed), *words, asked=0)
-            # The block ends the operator's own shell when it refuses.
-            assert t.closed is closed, "terminal closed=" + str(t.closed)
-            return out
-    assert paste("extension absent", False).splitlines()[-1] == "ABSENT"
-    paste("same database twice", True, review="source")
-    paste("another server", True, review="elsewhere")
+            out = expect("window check " + label, t.paste(block("window-check")), code, *words, asked=0)
+            # The operator's shell stays open, and keeps its own error handling.
+            assert not t.closed
+            assert t.paste("false")[0] == 1 and not t.closed and t.paste('echo "${NOT_SET}"')[0] == 0
+            assert ("확인 끝" in out) is (code == 0)
+            return out.splitlines()
+    assert paste("extension absent", 0)[-2:] == ["ABSENT", "확인 끝"]
+    paste("same database twice", 1, "같은 DB입니다", review="source")
+    paste("another server", 1, "같은 PG16 주 서버가 아닙니다", review="elsewhere")
+    paste("unknown service", None, review="nowhere")
+    paste("no service name", None, "관리 DB의 서비스 이름 미지정", review="")
     with psycopg.connect(rows[0][1], dbname="review", autocommit=True) as c:
         c.execute("CREATE EXTENSION pg_walinspect")
         version, = c.execute("SELECT extversion FROM pg_extension WHERE extname='pg_walinspect'").fetchone()
-    assert paste("extension installed", False).splitlines()[-1] == version
+    assert paste("extension installed", 0)[-2:] == [version, "확인 끝"]
 
 
 def test_wal_position_and_archive(servers):

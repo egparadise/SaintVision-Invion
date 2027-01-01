@@ -65,6 +65,8 @@ class Terminal:
         self.pid, self.fd = pty.fork()
         if not self.pid:
             keep = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
+            # The operator's PATH has no permanent Python; a block must name it or set it itself.
+            keep["PATH"] = ":".join(p for p in keep["PATH"].split(":") if not p.startswith("/opt/saintvision"))
             keep.update(TERM="xterm", LC_ALL="C.UTF-8", PS1="$ ", HISTFILE="/dev/null", PAGER="cat", **(env or {}))
             os.chdir(cwd)
             os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], keep)
@@ -151,7 +153,7 @@ class Terminal:
 def expect(name, result, code, *words, asked=None):
     """Keep what the block printed: these fixtures hold synthetic values only."""
     got, out, questions = result
-    good = got == code and all(w in out for w in words) and (asked is None or questions == asked)
+    good = (got == code if code is not None else got != 0) and all(w in out for w in words) and (asked is None or questions == asked)
     note("ok  " if good else "FAIL", name, f"exit={got} questions={questions}")
     if not good:
         note(f"  wanted exit={code} {words} questions={asked}\n" + out[-1500:])
