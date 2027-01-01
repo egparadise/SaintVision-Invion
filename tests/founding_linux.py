@@ -90,6 +90,7 @@ class Linux:
         self.dsn = state / "admin.dsn"
         self.initial = os.environ.get("INV_INITIAL_WINDOW") == "1"
         self.count = 0
+        self.configs,self.workers,self.live={},{},{}
 
     def deploy(self):
         r = self.r
@@ -230,8 +231,12 @@ class Linux:
         port = server.server_port
         server.server_close()
         source = TRUST / "founding" / doc["operation"] / "material"
-        path = r.tmp / slot
-        import node_signed_layout as layout
+        from node_layout_endpoint import paths
+        if slot=="node5":
+            assert docker("volume","create","sv-pc5-fixed")=="sv-pc5-fixed"
+        path,worker = paths(slot)
+        self.configs[slot],self.workers[slot]=path,worker
+        worker.mkdir(mode=0o700,parents=True)
         path.mkdir(mode=0o755)
         path.chmod(0o755)
         state = path / "state"
@@ -292,14 +297,7 @@ class Linux:
             "--profile","lan-test-v1","--image",self.job_image,"--executable","/probe",
             "--socket",sock,"--listen","0.0.0.0:8443",
         )
-        entry, _ = layout.inspect_projection(cid)
-        measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"], mounts=entry["Mounts"])
-        raw = canonical(dict(purpose=layout.PURPOSE, tenant=r.tenant, epoch=r.epoch, node=device,
-                             generation=1, expires=doc["expires"], image=self.node_image, configSource=str(path),
-                             stateSource=str(state), containerSpec=digest(canonical(measured)), socket=dict(group=gid,source=sock,target=sock,writable=True),
-                             cpuArgs=dict(profile="lan-test-v1",image=self.job_image,executable="/probe")))
         for directory, content in (
-            ("transition-layout", {"layout.json": raw,"layout.sig":r.operator.sign(layout.DOMAIN+raw)}),
             ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
         ):
             dest = path/directory
@@ -311,6 +309,35 @@ class Linux:
                 os.chown(dest/name,0,1000)
                 (dest/name).chmod(0o440)
         docker("start",cid)
+        self.live[slot]=(cid,common)
+        self.r.mark(slot+" started")
+
+    def sign_layouts(self,doc):
+        import node_layout_fleet as fleet
+        from contextlib import redirect_stdout
+        import io
+        from unittest.mock import patch
+        from node_transition_approval import secure
+        r=self.r
+        folder=r.tmp/"pc5"
+        key=folder/"writer-operator"
+        secret=secrets.token_hex(32)
+        from cryptography.hazmat.primitives import serialization as ser
+        r.put(key/"operator.pk8",r.operator.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,
+              ser.BestAvailableEncryption(secret.encode())))
+        for name in ("operator.pub","operator.spki-sha256"):
+            r.put(key/name,(TRUST/name).read_bytes())
+        endpoint=str(Path("tools/node_layout_endpoint.py").resolve())
+        def protected(path,owner_only=False):
+            assert path.is_relative_to(folder)
+            return secure(path)
+        expires=datetime.fromisoformat(doc["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="SIGN FIVE"),redirect_stdout(io.StringIO()):
+            fleet.run(doc,self.ids,{slot:[sys.executable,endpoint] for slot in self.ids},self.node_image,expires)
+        self.r.mark("five signed layouts rechecked and installed")
+
+    def floor(self,slot,nonce):
+        cid,common=self.live[slot]
         for _ in range(30):
             try:
                 raw = docker(
@@ -323,7 +350,7 @@ class Linux:
                     "--peer-floor-nonce",
                     nonce,
                 )
-                self.r.mark(slot + " started and observed")
+                self.r.mark(slot + " observed")
                 return canonical(json.loads(raw))
             except RuntimeError:
                 time.sleep(0.25)

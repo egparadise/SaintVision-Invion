@@ -536,12 +536,16 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         )
         assert snapshot_db() == (uses, [(new, "switched")], 6, 0)
     version = 2 if expired and not initial else 1
+    if containers:
+        for slot in doc["members"]:
+            recovery.linux.node(slot,doc,None)
+        recovery.linux.sign_layouts(doc)
     cli("challenge")
     folder = state / "founding" / doc["operation"]
     nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
     for slot, entry in doc["members"].items():
         if containers:
-            observed = recovery.linux.node(slot, doc, nonce)
+            observed = recovery.linux.floor(slot,nonce)
             put(folder / "observations" / (entry["id"] + ".json"), observed)
             continue
         start(slot)
@@ -580,6 +584,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if initial:
             recovery.linux.small_job()
+            import first_founding_real
+            first_founding_real.run(recovery.linux,doc)
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6
