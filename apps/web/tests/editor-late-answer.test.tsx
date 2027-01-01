@@ -16,8 +16,8 @@ const problem = (status: number, code: string) => new client.ApiError({
 const RUN = 'run_1';
 const CHECKOUT = 'chk_1';
 
-// Opening a checkout again keeps the old text on the screen until the server's answer is in and drawn.
-describe('what is done before the answer of a checkout opened again is on the screen', () => {
+// A read and a save of the same files wait for each other, and neither can lock the editor for good.
+describe('reading and saving a checkout never overlap', () => {
   let container: HTMLDivElement;
   let root: Root;
   let server: Record<string, string>;
@@ -105,250 +105,345 @@ describe('what is done before the answer of a checkout opened again is on the sc
   const buffer = () => find<HTMLTextAreaElement>('workspace-buffer')!;
   const otherSaves = (value: string) => { server['a.txt'] = value; revision += 1; };
   const conflict = () => find('editor-conflict');
-  const savable = () => !find<HTMLButtonElement>('editor-save-btn')!.disabled;
-  /** Press "open" and hold the answer: taken from the server now or only when it is let go. */
-  const openLate = async (readNow = false) => {
-    let letGo!: () => void;
-    const held = new Promise<void>((done) => { letGo = done; });
-    const now = readNow ? view() : null;
-    respond = (_path, init) => (init?.method === 'POST' ? undefined : held.then(() => now ?? view()));
-    await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-    return async () => { respond = null; letGo(); await settle(); };
-  };
-  /** Do this right after the answer has been taken in, where a real key or click can fall too. */
-  const rightBehind = (work: () => void) => {
-    const real = globalThis.atob;
-    let once = true;
-    vi.spyOn(globalThis, 'atob').mockImplementation((text) => {
-      if (once) { once = false; queueMicrotask(() => queueMicrotask(work)); }
-      return real(text);
-    });
-  };
+  const button = (id: string) => find<HTMLButtonElement>(id)!;
+  const savable = () => !button('editor-save-btn').disabled;
+  const opener = () => container.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const waits = () => find('workspace-waits')!.textContent;
+  const submit = () => act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   const key = (value: string) => {
     const area = buffer();
     Object.getOwnPropertyDescriptor(Object.getPrototypeOf(area), 'value')!.set!.call(area, value);
     area.dispatchEvent(new Event('input', { bubbles: true }));
   };
 
-  it('keeps what is typed while the answer is out, and asks before it replaces the other save', async () => {
-    await mount(); await open();
-    otherSaves('theirs');
-    const answer = await openLate();
-    await edit('a1 mine');
-    await answer();
-    expect(buffer().value).toBe('a1 mine');
-    expect(conflict()).not.toBeNull();
-    expect(savable()).toBe(false);
-  });
+  /** From now on every request for the files waits. `asked` counts them; the returned functions end them. */
+  let asked: { reads: number; saves: number };
+  const hold = () => {
+    asked = { reads: 0, saves: 0 };
+    let end: ((how: (() => any)) => void) | undefined;
+    respond = (path, init) => {
+      if (!path.endsWith('/files')) return undefined;
+      let now: any;
+      if (init?.method === 'POST') {
+        asked.saves += 1;
+        const body = JSON.parse(init.body);
+        if (body.expectedRevision === revision) {
+          otherSaves(Buffer.from(body.changes[0].dataBase64, 'base64').toString());
+          now = view();
+        }
+      } else { asked.reads += 1; now = view(); }
+      return new Promise((done, fail) => {
+        end = (how) => { try { done(how()); } catch (reason) { fail(reason); } };
+        answer = () => end!(() => { if (!now) throw problem(409, 'GRAPH-0003'); return now; });
+      });
+    };
+    let answer: () => void = () => { throw new Error('nothing was asked'); };
+    return {
+      answer: async () => { await act(async () => answer()); await settle(); },
+      end: async (how: () => any) => { await act(async () => end!(how)); await settle(); },
+      free: () => { respond = null; },
+    };
+  };
+  const startSave = async () => {
+    await act(async () => button('editor-save-btn').click());
+    await vi.waitFor(() => expect(asked.saves).toBe(1));
+  };
+  const begin = async () => { await mount(); await open(); };
+  /** The limits of the waiting come at once. */
+  const hurry = () => {
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((work: () => void, ms?: number, ...rest: unknown[]) =>
+      real(work, (ms ?? 0) >= 10_000 ? 1 : ms, ...rest)) as typeof setTimeout);
+  };
+  const unlocked = () => {
+    expect(opener().disabled).toBe(false);
+    expect(buffer().readOnly).toBe(false);
+    expect(waits()).toBe('');
+    expect(button('editor-save-btn').textContent).toBe('파일 저장');
+  };
 
-  it('is refused when it saves while the answer is out', async () => {
-    await mount(); await open();
-    otherSaves('theirs');
-    const answer = await openLate();
-    await edit('a1 mine');
-    await click('editor-save-btn');
-    expect(server['a.txt']).toBe('theirs');
-    await answer();
-    expect(buffer().value).toBe('a1 mine');
-    expect(conflict()).not.toBeNull();
-  });
-
-  it('never puts the old text over the answer when a key falls right behind it', async () => {
-    await mount(); await open();
-    otherSaves('theirs');
-    const answer = await openLate();
-    rightBehind(() => key(buffer().value + ' mine'));
-    await answer();
-    expect(buffer().value).toBe('theirs mine');
-    await click('editor-save-btn');
-    expect(server['a.txt']).toBe('theirs mine');
-  });
-
-  it('asks when that key takes an unsaved edit back to the old text', async () => {
-    await mount(); await open();
-    await edit('a1 mine');
-    otherSaves('theirs');
-    const answer = await openLate();
-    rightBehind(() => key('a1'));
-    await answer();
-    expect(buffer().value).toBe('a1');
-    expect(conflict()).not.toBeNull();
-    expect(savable()).toBe(false);
-  });
-
-  it.each(['conflict-keep-mine', 'conflict-discard'])('shows the newest save before %s can be pressed for it', async (button) => {
-    await mount(); await open();
-    await edit('a1 mine');
-    otherSaves('theirs');
-    await open();
+  it('changes, saves and chooses nothing while the files are read', async () => {
+    await begin(); await edit('mine'); otherSaves('theirs'); await open();
     expect(conflict()).not.toBeNull();
     otherSaves('theirs again');
-    const answer = await openLate();
-    let shown = '';
-    rightBehind(() => { shown = container.textContent!; find<HTMLButtonElement>(button)!.click(); });
-    await answer();
-    expect(shown).toContain('ETag: ' + hash('theirs again').slice(0, 16));
-    expect(buffer().value).toBe(button === 'conflict-discard' ? 'theirs again' : 'a1 mine');
-  });
-
-  it('keeps showing my save when an answer from before it comes later', async () => {
-    await mount(); await open();
-    const answer = await openLate(true);
-    await edit('a1 mine');
-    await click('editor-save-btn');
-    expect(server['a.txt']).toBe('a1 mine');
-    await answer();
-    expect(buffer().value).toBe('a1 mine');
-    await edit('a1 mine 2');
-    await click('editor-save-btn');
-    expect(server['a.txt']).toBe('a1 mine 2');
-  });
-
-  it('goes on without a question when nobody else has saved', async () => {
-    await mount(); await open();
-    const answer = await openLate();
-    await edit('a1 mine');
-    rightBehind(() => key('a1 mine too'));
-    await answer();
-    expect(buffer().value).toBe('a1 mine too');
-    expect(conflict()).toBeNull();
-    await click('editor-save-btn');
-    expect(server['a.txt']).toBe('a1 mine too');
-  });
-
-  const delayedPost = async () => {
-    let release!: () => void;
-    const wait = new Promise<void>(done => { release = done; });
-    respond = (path, init) => {
-      if (init?.method !== 'POST') return undefined;
-      const req = JSON.parse(init.body);
-      saves.push(req);
-      expect(req.expectedRevision).toBe(1);
-      server['a.txt'] = Buffer.from(req.changes[0].dataBase64, 'base64').toString();
-      revision++;
-      const result = view();
-      return wait.then(() => result);
-    };
-    await act(async () => find<HTMLButtonElement>('editor-save-btn')!.click());
-    await vi.waitFor(() => expect(revision).toBe(2));
-    return async () => { respond=null; release(); await settle(); };
-  };
-  it('saves from the newest version when the answer to an older save comes after it', async () => {
-    await mount(); await open(); await edit('mine');
-    const release=await delayedPost();
-    otherSaves('theirs3'); await open();
+    const wire = hold();
+    await submit();
+    expect(buffer().readOnly).toBe(true);
+    expect(waits()).toContain('고치거나 저장할 수 없습니다');
+    for (const id of ['editor-save-btn', 'conflict-keep-mine', 'conflict-discard', 'git-propose']) expect(button(id).disabled).toBe(true);
+    await edit('typed anyway');
+    await submit();
+    expect(buffer().value).toBe('mine');
+    expect(asked).toEqual({ reads: 1, saves: 0 });
+    await wire.answer();
+    unlocked();
+    expect(buffer().value).toBe('mine');
     expect(conflict()).not.toBeNull();
     await click('conflict-discard');
-    expect(text()).toBe('theirs3');
-    await release(); expect(text()).toBe('theirs3');
-    await edit('theirs3 edited'); await click('editor-save-btn');
-    expect(saves.at(-1).expectedRevision).toBe(3);
-    expect(server['a.txt']).toBe('theirs3 edited');
-  });
-  it('keeps the edit and the conflict when the answer to an older save comes after a newer read', async () => {
-    await mount(); await open(); await edit('mine');
-    const release=await delayedPost(); otherSaves('theirs3'); await open();
-    expect(conflict()).not.toBeNull(); await release(); await open();
-    expect(text()).toBe('mine'); expect(conflict()).not.toBeNull();
-  });
-  it('keeps what is typed between the save and its answer', async () => {
-    await mount(); await open(); await edit('mine');
-    const release=await delayedPost(); await edit('mine newer'); await release(); await open();
-    expect(text()).toBe('mine newer'); expect(conflict()).toBeNull();
-  });
-  it('keeps what is typed after a save when an answer from before it comes', async () => {
-    await mount(); await open(); const release=await openLate(true);
-    await edit('mine'); await click('editor-save-btn'); await edit('newer'); await release();
-    expect(text()).toBe('newer'); await click('editor-save-btn'); expect(server['a.txt']).toBe('newer');
+    expect(buffer().value).toBe('theirs again');
   });
 
-  it('keeps the same text typed again after the server text was taken', async () => {
-    await mount(); await open(); await edit('mine');
-    const release=await delayedPost(); otherSaves('theirs3'); await open();
-    await click('conflict-discard'); expect(text()).toBe('theirs3');
-    await edit('mine'); expect(text()).toBe('mine');
-    await release(); await open(); expect(text()).toBe('mine');
-  });
-
-  // My save (version 2) and one read are both on their way. The read was made before my save, after it, or after someone
-  // else's save on top of it (version 3); the answers come in either order; the person types at any of three moments.
-  const rows = ['read first', 'save first'].flatMap((order) => ['before my save', 'after my save', 'after theirs'].flatMap((read) => [
-    [order, read, 'never', ''],
-    ...['before both answers', 'between them', 'after both'].flatMap((moment) =>
-      ['mine newer', 'mine', 'a1'].map((typed) => [order, read, moment, typed])),
-  ]));
-  it.each(rows)('loses no text: %s, read %s, typed %s %s', async (order, read, moment, typed) => {
-    await mount(); await open(); await edit('mine');
-    let readAnswer: (() => void) | undefined, saveAnswer: (() => void) | undefined;
-    const answers = (method: string) => (method === 'POST' ? saveAnswer : readAnswer);
-    respond = (_path, init) => {
-      if (init?.method === 'POST') {
-        server['a.txt'] = Buffer.from(JSON.parse(init.body).changes[0].dataBase64, 'base64').toString();
-        revision += 1;
+  it.each(['a key', 'keep mine', 'take theirs'])('is still locked right behind the answer, before it is drawn: %s', async (what) => {
+    await begin();
+    if (what !== 'a key') { await edit('mine'); otherSaves('theirs'); await open(); }
+    otherSaves('theirs again');
+    const wire = hold();
+    await submit();
+    const real = globalThis.atob;
+    let tried = false;
+    vi.spyOn(globalThis, 'atob').mockImplementation((encoded) => {
+      if (!tried) {
+        tried = true;
+        queueMicrotask(() => queueMicrotask(() => {
+          if (what === 'a key') key('a1 and the old text');
+          else button(what === 'keep mine' ? 'conflict-keep-mine' : 'conflict-discard').click();
+        }));
       }
-      const now = view();
-      return new Promise((done) => { if (init?.method === 'POST') saveAnswer = () => done(now); else readAnswer = () => done(now); });
-    };
-    const press = () => act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-    const save = async () => {
-      await act(async () => find<HTMLButtonElement>('editor-save-btn')!.click());
-      await vi.waitFor(() => expect(saveAnswer).toBeDefined());
-    };
-    if (read === 'before my save') { await press(); await save(); } else {
-      await save();
-      if (read === 'after theirs') otherSaves('theirs');
-      await press();
-    }
-    const comes = async (method: string) => { await act(async () => answers(method)!()); await settle(); };
-    const types = async (now: string) => { if (moment === now && buffer().value !== typed) await edit(typed); };
-    await types('before both answers');
-    await comes(order === 'read first' ? 'GET' : 'POST');
-    await types('between them');
-    await comes(order === 'read first' ? 'POST' : 'GET');
-
-    // Text that is on the server as mine gives way to theirs; every other text stays and asks.
-    const early = moment === 'before both answers' || moment === 'between them';
-    const theirs = read === 'after theirs';
-    const unsaved = order === 'read first' || (early && typed !== 'mine');
-    const before = theirs && !unsaved ? 'theirs' : early ? typed : 'mine';
-    expect(buffer().value).toBe(before);
-    expect(conflict() !== null).toBe(theirs && unsaved);
-    await types('after both');
-    const last = moment === 'after both' ? typed : before;
-    expect(buffer().value).toBe(last);
-    expect(find<HTMLButtonElement>('editor-save-btn')!.textContent).toBe('파일 저장');
-
-    respond = null;
-    await open();
-    expect(buffer().value).toBe(last);
-    expect(conflict() !== null).toBe(theirs && unsaved);
-    expect(savable()).toBe(!(theirs && unsaved) && last !== server['a.txt']);
-    if (savable()) await click('editor-save-btn');
-    expect(server['a.txt']).toBe(theirs && unsaved ? 'theirs' : last);
+      return real(encoded);
+    });
+    await wire.answer();
+    expect(tried).toBe(true);
+    unlocked();
+    expect(buffer().value).toBe(what === 'a key' ? 'theirs again' : 'mine');
+    expect(conflict() !== null).toBe(what !== 'a key');
+    expect(savable()).toBe(false);
   });
 
-  it.each([['read first', ''], ['read first', 'mine newer'], ['refusal first', ''], ['refusal first', 'mine newer']])(
-    'keeps the edit when the save is refused: %s %s', async (order, typed) => {
-      await mount(); await open(); await edit('mine');
-      otherSaves('theirs');
-      let refuse!: () => void, readAnswer!: () => void;
-      let asked = false;
-      respond = (_path, init) => {
-        const now = view();
-        if (init?.method !== 'POST') return new Promise((done) => { readAnswer = () => done(now); });
-        asked = true;
-        return new Promise((_, fail) => { refuse = () => fail(problem(409, 'GRAPH-0003')); });
-      };
-      await act(async () => find<HTMLButtonElement>('editor-save-btn')!.click());
-      await vi.waitFor(() => expect(asked).toBe(true));
-      await act(async () => container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
-      if (typed) await edit(typed);
-      await act(async () => (order === 'read first' ? readAnswer : refuse)()); await settle();
-      await act(async () => (order === 'read first' ? refuse : readAnswer)()); await settle();
-      respond = null;
+  it('reads nothing while a save is under way, and lets the person type on', async () => {
+    await begin(); await edit('mine');
+    const wire = hold();
+    await startSave();
+    expect(opener().disabled).toBe(true);
+    expect(waits()).toContain('다시 열 수 없습니다');
+    await submit();
+    expect(asked).toEqual({ reads: 0, saves: 1 });
+    expect(buffer().readOnly).toBe(false);
+    await edit('mine newer');
+    await act(async () => button('editor-save-btn').click());
+    expect(asked.saves).toBe(1);
+    await wire.answer();
+    unlocked();
+    expect(buffer().value).toBe('mine newer');
+    expect(savable()).toBe(true);
+  });
+
+  // The eight orders found in review all needed a read during a save, or an edit during a read. What someone else
+  // saves meanwhile, and what is typed: none of them can start, and the text is there afterwards.
+  it.each([
+    ['theirs3', ''], ['theirs3', 'mine'], ['theirs3', 'mine newer'], ['', 'mine newer'],
+    ['theirs3', 'theirs3'], ['theirs3', 'theirs3 plus'], ['a1', 'theirs3'], ['', 'a1'],
+  ])('starts no read during the save: someone saves "%s", "%s" is typed', async (theirs, typed) => {
+    await begin(); await edit('mine');
+    const wire = hold();
+    await startSave();
+    if (theirs) otherSaves(theirs);
+    await submit();
+    expect(asked.reads).toBe(0);
+    if (typed && typed !== 'mine') await edit(typed);
+    await wire.answer(); wire.free();
+    unlocked();
+    const unsaved = typed !== '' && typed !== 'mine';
+    await open();
+    expect(buffer().value).toBe(unsaved ? typed : theirs || 'mine');
+    expect(conflict() !== null).toBe(unsaved && theirs !== '' && typed !== theirs);
+    expect(savable()).toBe(unsaved && theirs === '');
+    if (savable()) { await click('editor-save-btn'); expect(server['a.txt']).toBe(typed); }
+    else expect(server['a.txt']).toBe(theirs || 'mine');
+  });
+
+  const network = () => { throw new TypeError('Failed to fetch'); };
+  const refusal = (status: number) => () => { throw problem(status, 'TEST-0001'); };
+  it.each<[string, (() => any) | null, 'stored' | 'refused' | 'unsure']>([
+    ['is answered', null, 'stored'], ['meets a newer version', refusal(409), 'refused'], ['is not found', refusal(404), 'refused'],
+    ['meets a server error', refusal(500), 'unsure'], ['loses the network', network, 'unsure'],
+    ['gets another answer than it sent', () => ({ ...view(), snapshot: { ...view().snapshot, files: [] } }), 'unsure'],
+    ['gets no answer in time', null, 'unsure'],
+  ])('ends the lock and keeps the text when the save %s', async (name, how, outcome) => {
+    for (const typed of ['mine', 'mine newer', 'a1']) {
+      await act(async () => root.unmount()); root = createRoot(container);
+      clearDrafts(); server = { 'a.txt': 'a1' }; revision = 1; respond = null;
+      await begin(); await edit('mine');
+      if (outcome === 'refused') otherSaves('theirs');
+      const wire = hold();
+      if (name.includes('in time')) hurry();
+      await startSave();
+      if (typed !== 'mine') await edit(typed);
+      if (how) await wire.end(how); else if (!name.includes('in time')) await wire.answer(); else await settle();
+      wire.free();
+      await settle();
+      unlocked();
+      expect(buffer().value).toBe(typed);
+      const said = find('editor-save-error-banner')?.textContent ?? '';
+      expect(said === '').toBe(outcome === 'stored');
+      expect(said.includes('저장됐는지 확인하지 못했습니다')).toBe(outcome === 'unsure');
+      if (name.includes('in time')) await wire.answer(); // much too late: nothing changes any more
+      expect(buffer().value).toBe(typed);
       await open();
-      expect(buffer().value).toBe(typed || 'mine');
-      expect(conflict()).not.toBeNull();
-      expect(server['a.txt']).toBe('theirs');
-    });
+      // Text put back to what the server had is no edit once the save is known not to have happened.
+      const gone = outcome === 'refused' && typed === 'a1';
+      expect(buffer().value).toBe(gone ? 'theirs' : typed);
+      expect(buffer().readOnly).toBe(false);
+      vi.mocked(globalThis.setTimeout).mockRestore?.();
+    }
+  });
+
+  it('ends the lock when the permission is lost during the save', async () => {
+    await begin(); await edit('mine');
+    const wire = hold();
+    await startSave();
+    await edit('mine newer');
+    await wire.end(refusal(403)); wire.free();
+    expect(opener().disabled).toBe(false);
+    expect(waits()).toBe('');
+    expect(find('editor-save-error-banner')).not.toBeNull();
+    // Without the permission nothing unsaved is kept; this is what the server has.
+    await open();
+    expect(buffer().value).toBe(server['a.txt']);
+    expect(buffer().readOnly).toBe(false);
+  });
+
+  it.each(['read', 'save'])('offers no second save in the comparison while a %s is under way', async (way) => {
+    const compare = () => [...container.querySelectorAll('button')].find((e) => e.textContent!.startsWith('변경 비교'))!;
+    const keep = () => [...container.querySelectorAll('button')].find((e) => e.textContent!.includes('유지하고 저장'));
+    await begin(); await edit('mine');
+    await act(async () => compare().click());
+    expect(keep()).toBeDefined();
+    const wire = hold();
+    await (way === 'read' ? submit() : startSave());
+    expect(keep()).toBeUndefined();
+    await wire.answer();
+    expect(asked.saves).toBe(way === 'read' ? 0 : 1);
+    expect(keep()).toBeDefined();
+  });
+
+  it('ends the lock when the reason of a refusal cannot be learned either', async () => {
+    await begin(); await edit('mine');
+    respond = (_path, init) => {
+      if (init?.method !== 'POST') return new Promise(() => {});
+      const refused = problem(409, 'GRAPH-0003');
+      refused.problem.detail = 'Workspace editing is stopped for approval';
+      throw refused;
+    };
+    hurry();
+    await click('editor-save-btn');
+    respond = null;
+    unlocked();
+    expect(buffer().value).toBe('mine');
+  });
+
+  it.each<[string, (() => any) | null]>([
+    ['is answered', null], ['is not found', refusal(404)], ['is not allowed', refusal(403)], ['meets a server error', refusal(500)],
+    ['loses the network', network], ['gets no answer in time', null],
+    ['brings an older version', () => ({ ...view(), revision: 1 })],
+    ['brings a file that is no text', () => { const now = view(); now.snapshot.files[0].dataBase64 = '/w=='; return now; }],
+  ])('ends the lock and keeps the text when the read %s', async (name, how) => {
+    await begin(); await edit('a2'); await click('editor-save-btn'); await edit('mine');
+    const wire = hold();
+    if (name.includes('in time')) hurry();
+    await submit();
+    expect(buffer().readOnly).toBe(true);
+    if (how) await wire.end(how); else if (!name.includes('in time')) await wire.answer(); else await settle();
+    wire.free();
+    await settle();
+    unlocked();
+    expect(buffer().value).toBe('mine');
+    expect((find('workspace-open-error') ?? find('editor-file-load-error')) === null).toBe(name === 'is answered');
+    if (name.includes('in time')) { await wire.answer(); expect(buffer().value).toBe('mine'); }
+    await edit('mine too');
+    await click('editor-save-btn');
+    expect(server['a.txt']).toBe('mine too');
+  });
+
+  it('keeps the text when another checkout cannot be opened', async () => {
+    await begin(); await edit('mine');
+    respond = (path) => { if (path.includes('chk_2')) throw problem(404, 'STORE-0022'); return undefined; };
+    await open('chk_2');
+    unlocked();
+    expect(buffer().value).toBe('mine');
+  });
+
+  it.each(['mine', 'mine newer', 'a1'])('is not locked, and has "%s", when the editor is left during a save and opened again', async (typed) => {
+    await begin(); await edit('mine');
+    const wire = hold();
+    await startSave();
+    if (typed !== 'mine') await edit(typed);
+    await act(async () => root.render(<p>another screen</p>));
+    await wire.answer(); wire.free();
+    await begin();
+    unlocked();
+    expect(buffer().value).toBe(typed);
+    expect(server['a.txt']).toBe('mine');
+  });
+
+  // The rules, kept apart from the editor, against many random orders. Few texts are used on purpose, so that someone
+  // else often saves what the person has typed or had before.
+  it.each(Array.from({ length: 6 }, (_, part) => part))('follows the rules in any order, part %i', async (part) => {
+    for (let seed = part * 40; seed < (part + 1) * 40; seed += 1) {
+      let state = seed * 7919 + 1;
+      const random = (n: number) => { state = (state * 48271) % 2147483647; return state % n; };
+      const pick = () => ['a1', 'mine', 'theirs', 'more'][random(4)];
+      await act(async () => root.unmount()); root = createRoot(container);
+      clearDrafts(); server = { 'a.txt': 'a1' }; revision = 1; respond = null;
+      await begin();
+      const versions: Record<number, string> = { 1: 'a1' };
+      // The version on the screen, the text, the version an unsaved text goes on from (0: none), whether it must ask.
+      let held = 1, text = 'a1', base = 0, asks = false;
+      let under: { way: 'read' | 'save'; content: string; stored: number } | null = null;
+      const wire = hold();
+      const steps: string[] = [];
+      for (let step = 0; step < 14; step += 1) {
+        const what = random(7);
+        if (what <= 1) {
+          const typed = pick();
+          if (typed === buffer().value) continue;
+          steps.push(`type ${typed}`);
+          await edit(typed);
+          if (under?.way !== 'read') {
+            text = typed;
+            if (!base) base = held;
+            if (typed === versions[held] && !under) base = 0;
+            if (typed === versions[held]) asks = false;
+          }
+        } else if (what === 2 && savable()) {
+          steps.push('save');
+          asked.saves = 0;
+          const fresh = held === revision;
+          await startSave();
+          if (fresh) versions[revision] = text;
+          under = { way: 'save', content: text, stored: fresh ? revision : 0 };
+        } else if (what === 3) {
+          const theirs = pick();
+          steps.push(`theirs ${theirs}`);
+          otherSaves(theirs); versions[revision] = theirs;
+        } else if (what === 4) {
+          steps.push('open');
+          asked.reads = 0;
+          await submit();
+          expect(asked.reads, steps.join(', ')).toBe(under ? 0 : 1);
+          if (!under) under = { way: 'read', content: '', stored: revision };
+        } else if (what === 5 && under) {
+          steps.push('answer');
+          await wire.answer();
+          const done = under; under = null;
+          if (done.way === 'read') {
+            held = done.stored;
+            if (!base) text = versions[held];
+            else if (text === versions[held]) { base = 0; asks = false; } else asks = versions[base] !== versions[held];
+          } else if (done.stored) { held = done.stored; base = text === done.content ? 0 : held; } else if (text === versions[held]) base = 0;
+        } else if (what === 6 && conflict() && !under) {
+          const keep = random(2) === 0;
+          steps.push(keep ? 'keep mine' : 'take theirs');
+          await act(async () => button(keep ? 'conflict-keep-mine' : 'conflict-discard').click());
+          asks = false;
+          if (keep) base = held; else { base = 0; text = versions[held]; }
+        } else continue;
+        const order = `${seed}: ${steps.join(', ')}`;
+        expect(buffer().value, order).toBe(text);
+        expect(conflict() !== null, order).toBe(asks);
+        expect(savable(), order).toBe(text !== versions[held] && !asks && !under);
+        expect(opener().disabled, order).toBe(under !== null);
+        expect(buffer().readOnly, order).toBe((under as { way: string } | null)?.way === 'read');
+      }
+    }
+  }, 60_000);
 });
