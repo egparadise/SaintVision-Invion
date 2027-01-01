@@ -1,7 +1,7 @@
 """Full End-to-End Production UI Journey Rehearsal on Official-CLI-Only Setup (a539f33d+).
 
-Provisions a disposable PostgreSQL 16 database upgraded from 0074_device_withdrawal to
-0090_renewal_survivors strictly using official operator CLIs and authenticated UI/API calls
+Card 25 uses fresh LAN installation and enrollment instead of the legacy upgrade fixture.
+It uses official operator CLIs and authenticated UI/API calls
 (ZERO direct SQL post-upgrade), launches a real Go `inv-node` + `inv-python-node`, real MinIO,
 real `saintvision.server:create_app()`, and the real built production web bundle (`apps/web/dist`),
 and verifies all four Coordinator release-journey checks through separate Chromium browsers with
@@ -683,9 +683,9 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
     admin_base_dsn = os.environ["INV_TEST_ADMIN_DSN"]
     admin_info = conninfo_to_dict(admin_base_dsn)
-    db_name = f"ui_journey_{uuid4().hex[:12]}"
-    runtime_role = f"inv_uj_rt_{uuid4().hex[:10]}"
-    runtime_pass = secrets.token_hex(12)
+    db_name = "saintvision_lan_resume"
+    runtime_role = "inv_lan_runtime_resume"
+    runtime_pass = secrets.token_hex(32)
     biz_role = f"inv_uj_bz_{uuid4().hex[:10]}"
     biz_pass = secrets.token_hex(12)
 
@@ -720,27 +720,88 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
 
     try:
         # =====================================================================
-        # PRE-UPGRADE 0074 STATE (existing DB before 0074 -> 0090 upgrade)
+        # Empty cluster and new official LAN installation
         # =====================================================================
         with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
             conn.execute(sql.SQL("CREATE DATABASE {} TEMPLATE template0").format(sql.Identifier(db_name)))
 
         alembic_env = {"INV_MIGRATION_DSN": owner_alembic_dsn, "INV_DATABASE_URL": owner_alembic_dsn}
-        run_cli(["-m", "alembic", "upgrade", "0074_device_withdrawal"], env_extra=alembic_env, timeout=180)
+        from cryptography import x509
+        from cryptography.x509.oid import NameOID
+        from lan_pki import private_pem
+        from psycopg.conninfo import make_conninfo
 
-        tenant_id = str(uuid4())
-        epoch_id = str(uuid4())
-        node_id = new_id("nod")
-        legacy_proj_id = new_id("prj")
-        legacy_user_id = business_id("user")
-        cpu_res_id = new_id("res")
-        mem_res_id = new_id("res")
+        pilot = tmp_path / "pilot"
+
+        def dsnfile(user, password):
+            pw = tmp_path / (user + ".pass")
+            pw.write_text(f"127.0.0.1:5432:{db_name}:{user}:{password}\n")
+            pw.chmod(0o600)
+            path = tmp_path / (user + ".dsn")
+            path.write_text(
+                make_conninfo(host="127.0.0.1", port=5432, user=user, dbname=db_name, passfile=str(pw))
+            )
+            path.chmod(0o600)
+            return str(path)
+
+        port0 = free_port()
+        ip = subprocess.check_output(
+            ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"],
+            text=True,
+        ).strip()
+        cli = ["tools/lan_pilot.py", "--state", str(pilot)]
+        run_cli(
+            [
+                *cli,
+                "init",
+                "--server-ip",
+                ip,
+                "--node-ip",
+                ip,
+                "--allow-server-node-colocation",
+                "--node-port",
+                str(port0),
+                "--admin-dsn-file",
+                dsnfile("postgres", admin_info["password"]),
+                "--runtime-dsn-file",
+                dsnfile(runtime_role, runtime_pass),
+            ],
+            env_extra=alembic_env,
+            timeout=180,
+        )
+        state = json.loads((pilot / "private-state.json").read_text())
+        tenant_id, epoch_id, node_id = state["tenantId"], state["epoch"], state["nodeId"]
+        key = Ed25519PrivateKey.generate()
+        csr = (
+            x509.CertificateSigningRequestBuilder()
+            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, node_id)]))
+            .sign(key, None)
+        )
+        (tmp_path / "node.csr").write_bytes(csr.public_bytes(Encoding.PEM))
+        run_cli([*cli, "enroll", "--csr", str(tmp_path / "node.csr")], env_extra=alembic_env)
+        print("PILOT initialized and enrolled", flush=True)
+        node_key = tmp_path / "node.key"
+        node_key.write_bytes(private_pem(key))
+        node_key.chmod(0o600)
+        node_principal = NodePrincipal(tenant_id, node_id)
+        server_files = dict(
+            ca_file=pilot / "ca.pem", certificate_file=pilot / "public/node-cert.pem", key_file=node_key
+        )
+        client_files = dict(
+            ca_file=pilot / "ca.pem",
+            certificate_file=pilot / "control-cert.pem",
+            key_file=pilot / "control-key.pem",
+        )
+        peer_policy = pilot / "peer-policy.json"
+        node_listen = f"{ip}:{port0}"
+        cpu_res_id, mem_res_id = new_id("res"), new_id("res")
         issuer = f"https://synthetic-idp.invalid/{tenant_id}"
-        legacy_subject = oidc_subject_id(issuer, "legacy-pre-0089-viewer")
-
-        # Start real Go inv-node on FIXED localhost port so we can SIGKILL and restart on the exact same port!
-        node_port = free_port()
-        node_listen = f"127.0.0.1:{node_port}"
+        with psycopg.connect(owner_dsn, autocommit=True) as conn:
+            conn.execute(
+                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
+                    sql.Identifier(biz_role), sql.Literal(biz_pass)
+                )
+            )
         node_dir = tmp_path / "node"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -749,28 +810,6 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         renewal_key = Ed25519PrivateKey.generate()
         pub_key_file = node_dir / "public.key"
         pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
-
-        ca = authority()
-        node_principal = NodePrincipal(tenant_id, node_id)
-        server_cert = issue(ca, node_uri(node_principal, epoch_id), server=True)
-        control_uri = f"spiffe://saintvision.ai/tenant/{tenant_id}/control-plane/epoch/{epoch_id}"
-        control_cert = issue(ca, control_uri)
-        server_files = credentials(node_dir, ca, server_cert, prefix="server")
-        client_files = credentials(node_dir, ca, control_cert, prefix="control")
-        peer_policy = node_dir / "peer-policy.json"
-        peer_policy.write_text(
-            json.dumps({
-                "version": 1,
-                "tenantId": tenant_id,
-                "nodeId": node_id,
-                "recoveryEpoch": epoch_id,
-                "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-                "clientFingerprints": [control_cert.fingerprint],
-            }),
-            encoding="utf-8",
-        )
-        peer_policy.chmod(0o600)
-
         # maxLeaseWindowSeconds=50 (matches CP MAX_LEASE_WINDOW_SECONDS=50); during Check 3
         # we keep inv-node down >60s so both PID 1 renewal_expired (50s) and mark_offline (45s) fire.
         limits_doc = {
@@ -821,56 +860,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             stderr_log=stderr_log,
         )
 
-        # Seed ONLY pre-upgrade 0074 state
-        with psycopg.connect(owner_dsn, autocommit=True) as conn:
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel").format(
-                sql.Identifier(runtime_role), sql.Literal(runtime_pass)))
-            conn.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} NOSUPERUSER NOBYPASSRLS IN ROLE inv_app").format(
-                sql.Identifier(biz_role), sql.Literal(biz_pass)))
-            conn.execute(
-                "INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) "
-                "ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",
-                (epoch_id,),
-            )
-            conn.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'journey-pilot','Journey Pilot Tenant')", (tenant_id,))
-            conn.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES(%s,'journey-pilot')", (tenant_id,))
-            conn.execute(
-                "INSERT INTO public.nodes(tenant_id,node_id,hostname,os_type,os_version,agent_version,status,heartbeat_sequence,version) "
-                "VALUES(%s,%s,'pc3-journey-node','linux','24.04','0.1.0','active',0,1)",
-                (tenant_id, node_id),
-            )
-            conn.execute(
-                "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'offline',%s,0)",
-                (tenant_id, node_id, epoch_id),
-            )
-            provision_channel(
-                conn,
-                node_principal,
-                epoch=epoch_id,
-                endpoint=node_endpoint,
-                certificate_der=server_cert.der,
-                expected_version=0,
-            )
-            conn.execute("INSERT INTO public.users(tenant_id,user_id,external_subject,display_name) VALUES(%s,%s,%s,'Legacy Viewer')",
-                         (tenant_id, legacy_user_id, legacy_subject))
-            conn.execute("INSERT INTO inv.business_subjects(tenant_id,user_id,subject_id,enabled) VALUES(%s,%s,%s,true)",
-                         (tenant_id, legacy_user_id, legacy_subject))
-            conn.execute("INSERT INTO public.projects(tenant_id,project_id,code,display_name) VALUES(%s,%s,'legacy-0074','Legacy 0074 Project')",
-                         (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO inv.business_projects(tenant_id,project_id,enabled) VALUES(%s,%s,true)", (tenant_id, legacy_proj_id))
-            conn.execute("INSERT INTO public.project_members(tenant_id,project_id,user_id,role_code) VALUES(%s,%s,%s,'viewer')",
-                         (tenant_id, legacy_proj_id, legacy_user_id))
-            conn.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,enabled,can_request,can_approve) VALUES(%s,%s,%s,true,true,false)",
-                         (tenant_id, legacy_proj_id, legacy_subject))
-
-        # =====================================================================
-        # UPGRADE 0074 -> 0090_renewal_survivors
-        # =====================================================================
         role_chk = json.loads(run_cli(["tools/check_migration_roles.py"], env_extra=alembic_env).stdout)
         assert role_chk["ready"] is True, role_chk
         run_cli(["-m", "alembic", "upgrade", "head"], env_extra=alembic_env, timeout=180)
-        record_cli("00_upgrade_0074_to_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]})
+        record_cli(
+            "00_fresh_install_0090", "alembic upgrade head", {"pendingRoles": role_chk["pendingRoles"]}
+        )
 
         # Instrument psycopg.connect for owner/admin DSNs from this exact point onward so every
         # post-upgrade test-harness SQL statement is genuinely counted and any unexpected write fails.
@@ -964,18 +959,6 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             "INV_BUSINESS_DSN": biz_dsn,
         }
 
-        # CLI 1: Post-0089 cleanup
-        cln_chk = json.loads(run_cli(
-            ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup", "--check"],
-            env_extra=op_env,
-        ).stdout)
-        assert len(cln_chk["changes"]) == 1 and cln_chk["confirm"], cln_chk
-        run_cli(
-            ["tools/provision_project_role.py", "--tenant", tenant_id, "--cleanup",
-             "--apply", "--confirm", cln_chk["confirm"], "--reason", "Post-0089 leftover grant cleanup"],
-            env_extra=op_env,
-        )
-        record_cli("01_post_0089_cleanup", "tools/provision_project_role.py --cleanup", {"cleaned": 1})
 
         # CLI 2: Accounts (requester, approver1, approver2, removed_req, removed_app)
         actors = ("requester", "approver1", "approver2", "removed_req", "removed_app")
@@ -1006,10 +989,11 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         grant_op("requester", "users.manage")
         grant_op("requester", "resources.manage")
         grant_op("requester", "can_contain", str(uuid4()))
+        grant_op("requester", "can_resume")
         grant_op("requester", "can_git")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
-        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 6})
+        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 7})
 
         # CLI 4: Upload limits + initial upload maintenance
         ul_chk = json.loads(run_cli(
@@ -1030,19 +1014,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
         assert maint["errors"] == 0, maint
         record_cli("04_upload_limits", "tools/provision_upload_limits.py + maintain_user_uploads.py", {"errors": 0})
 
-        # CLI 5: Live mTLS node observation + legacy node link
+        # The LAN installer already enrolled the node.
         run_cli(["-m", "inv.observer_worker", "--once"], env_extra=op_env)
-        link_review = json.loads(run_cli(
-            ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id],
-            env_extra=op_env,
-        ).stdout)
-        assert link_review["reason"] == "ready", link_review
-        link_done = json.loads(run_cli(
-            ["tools/link_business_node.py", "--tenant", tenant_id, "--node", node_id, "--confirm", link_review["confirmation"]],
-            env_extra=op_env,
-        ).stdout)
-        assert link_done["linked"] is True, link_done
-        record_cli("05_node_link", "inv.observer_worker + tools/link_business_node.py", {"linked": True})
 
         # CLI 6: Node resources & execution limits
         ne_base = [
@@ -1165,6 +1138,35 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             add_finding("check4_sim_hidden", "UI_BUG", "운영 빌드에서 모의 화면 텍스트가 노출됨", json.dumps(hidden_sim, ensure_ascii=False))
                         record_check("check4_prod_sim_hidden", "PASS" if all(v == 0 for v in hidden_sim.values()) else "FAIL",
                                      {"hiddenCounts": hidden_sim}, take_shot(req_page, "01_login_prod_hidden.png"))
+
+                        def control(actor, path, body=None):
+                            h = {
+                                "Authorization": "Bearer " + jwt_fix.token(actor),
+                                "Idempotency-Key": uuid4().hex,
+                            }
+                            url = origin + "/v1/operations/" + path
+                            resp = (
+                                httpx.get(url, headers=h)
+                                if body is None
+                                else httpx.post(url, json=body, headers=h)
+                            )
+                            assert resp.is_success, (path, resp.status_code, resp.text[:350])
+                            return resp.json()
+
+                        gate = control("requester", "kill-switch")
+                        assert gate["killSwitchActive"]
+                        args = {"expectedVersion": gate["version"], "reasonCode": "maintenance"}
+                        path = "containment-approvals"
+                        v = control("requester", path, dict(args, operation="clear", nodeId=None))
+                        path += "/" + v["approvalId"]
+                        for who in ["approver1", "approver2"]:
+                            challenge = control(who, path + "/challenge", {})
+                            vote = control(who, path + "/decision", dict(challenge, decision="approve"))
+                        assert vote["status"] == "approved"
+                        assert not control(
+                            "requester", "kill-switch/clear", dict(args, approvalId=v["approvalId"])
+                        )["control"]["killSwitchActive"]
+                        print("CONTROL two approvals and clear", flush=True)
 
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
@@ -1907,6 +1909,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 req_page.get_by_role("button", name="데이터셋 생성", exact=True).click()
                             assert ds_r.value.status == 201, ds_r.value.text()
                             ds_id = ds_r.value.json()["datasetId"]
+                            import card25_lineage_release as proof
+                            expect(req_page.get_by_test_id("created-dataset-id")).to_have_text(ds_id)
 
                             req_page.get_by_test_id("input-dataset-version-tag").fill("1.0.0")
                             req_page.get_by_test_id("input-dataset-version-bytes").fill(str(uploaded_size))
@@ -1920,6 +1924,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert dsv_json["metadataSource"] == "declared"
                             assert dsv_json["storageMetadataMatched"] is True
                             dataset_version_id = dsv_json["datasetVersionId"]
+                            proof.dataset(req_page, dsv_json, ds_id, uploaded_sha, uploaded_size, uploaded_uri)
+                            take_shot(req_page, "card25-dataset.png")
 
                             # Check requester (can_request only) sees ModelCreatePanel disabled!
                             req_page.get_by_test_id("tab-register").click()
@@ -2026,6 +2032,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             assert mod_r.value.status == 201, mod_r.value.text()
                             model_id = mod_r.value.json()["modelId"]
                             expect(app1_page.get_by_test_id("model-create-notice")).to_be_visible(timeout=10_000)
+                            created_model = mod_r.value.json()
+                            expect(app1_page.get_by_test_id("model-list")).to_have_value(model_id)
+                            expect(app1_page.get_by_test_id("model-list").locator("option:checked")).to_have_text(
+                                f"{created_model['name']} ({model_id})")
 
                             # Wait up to 8s for App.tsx's 5s runs poll to populate select-register-run with run1_id
                             sel_run = app1_page.get_by_test_id("select-register-run")
@@ -2082,6 +2092,13 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             with app1_page.expect_response(lambda r: r.url.endswith("/versions") and r.request.method == "POST") as mv_r:
                                 app1_page.get_by_test_id("btn-register-version").click()
                             assert mv_r.value.status == 201, mv_r.value.text()
+                            version_data = mv_r.value.json()
+                            assert version_data["contentSha256"] == uploaded_sha and version_data["byteSize"] == uploaded_size
+                            proof.cells(app1_page.get_by_test_id("registry-register-success"),
+                                        [version_data["modelVersionId"], uploaded_sha[:16] + "...", version_data["uri"]])
+                            trace_evidence = proof.lineage(app1_page, origin, project_id, model_id, version_data,
+                                                           run1_id, dataset_version_id, uploaded_sha, uploaded_uri)
+                            record_check("card25_lineage", "PASS", trace_evidence, take_shot(app1_page, "card25-lineage.png"))
 
                             # 4) Measure stored file & complete Storage Commitment in UI (tab-dataset-commitment)
                             app1_page.get_by_test_id("tab-dataset-commitment").click()
@@ -2107,6 +2124,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 if app1_page.get_by_test_id("storage-commitment-truth-warning").count() > 0:
                                     commit_truth_warning_text = app1_page.get_by_test_id("storage-commitment-truth-warning").inner_text()
                             shot_commit = take_shot(app1_page, "08c_storage_commitment.png")
+                            storage = proof.commitment(app1_page, meas_r.value.json(), commit_json, version_data, run1_id)
+                            record_check("card25_storage", "PASS", dict(storage, dataset=ds_id, model=model_id), shot_commit)
                             commit_semantics_ok = (
                                 commit_http == 201
                                 and commit_result_visible
@@ -2163,6 +2182,13 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 app1_page.get_by_test_id("btn-pin-retention").click()
                             pin_http = pin_r.value.status
                             assert pin_http == 200, pin_r.value.text()
+                            pin = pin_r.value.json()
+                            assert pin["modelVersionId"] == version_data["modelVersionId"] and pin["modelId"] == model_id
+                            pin_panel = app1_page.get_by_test_id("registry-pin-success")
+                            proof.cells(pin_panel, [pin["modelVersionId"]])
+                            expect(pin_panel).to_contain_text(pin["retentionPinnedUntil"])
+                            expect(app1_page.get_by_test_id("pin-extended-flag")).to_have_text(str(pin["extended"]).lower())
+                            take_shot(app1_page, "card25-pin.png")
 
                             app1_page.get_by_test_id("tab-release").click()
                             app1_page.get_by_test_id("input-release-license").fill("Apache-2.0")
@@ -2188,6 +2214,12 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     f"stored_ev={rel_stored_ev_text!r}, body={rel_success_body}",
                                 )
                             shot_rel = take_shot(app1_page, "08f_model_v1_released_via_stub_eval.png")
+                            released = rel_ok_r.value.json()
+                            assert released["modelVersionId"] == version_data["modelVersionId"] and released["stage"] == "released"
+                            assert released["contentSha256"] == uploaded_sha
+                            release_panel = app1_page.get_by_test_id("registry-release-success")
+                            proof.cells(release_panel, [released["modelVersionId"], uploaded_sha[:16] + "..."])
+                            expect(release_panel).to_contain_text("Stage: " + released["stage"])
 
                             # 7) 0083 2-Person Deployment Approval & Deployment Record (POST /deployments) -> 201 SUCCEEDED in UI!
                             req_page.get_by_test_id("input-model-id").fill(model_id)
@@ -2201,6 +2233,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             dep_approval_id = dep_req.value.json()["approvalId"]
                             expect(req_page.get_by_test_id("deploy-approval-requester-self-notice")).to_be_visible()
                             assert req_page.get_by_test_id("btn-vote-deployment-approval").count() == 0
+                            proof.approval(req_page, dep_req.value.json(), version_data, dep_approval_id, 0)
                             dep_record_status = None
                             dep_record_body = ""
                             dep_record_id = None
@@ -2215,6 +2248,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                 with ap_page.expect_response(lambda r: r.url.endswith("/votes") and r.request.method == "POST") as dv:
                                     ap_page.get_by_test_id("btn-vote-deployment-approval").click()
                                 assert dv.value.status in (200, 201), dv.value.text()
+                                proof.approval(ap_page, dv.value.json(), version_data, dep_approval_id, idx)
+                                take_shot(ap_page, f"card25-vote-{idx}.png")
                                 if idx == 2:
                                     expect(ap_page.get_by_test_id("btn-record-deployment")).to_be_enabled(timeout=15_000)
                                     with ap_page.expect_response(lambda r: r.url.endswith("/deployments") and r.request.method == "POST") as dr:
@@ -2223,6 +2258,10 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                                     dep_record_body = dr.value.text()[:400]
                                     if dep_record_status == 201:
                                         dep_record_id = dr.value.json().get("deploymentId")
+                                        deployment = proof.deployed(ap_page, dr.value.json(), version_data, dep_req.value.json())
+                                        record_check("card25_release_deployment", "PASS",
+                                                     dict(deployment, beforePin=rel_pre_http, pinnedUntil=pin["retentionPinnedUntil"],
+                                                          stage=released["stage"]), take_shot(ap_page, "card25-deployed.png"))
                             dep_success_ok = (dep_record_status == 201 and bool(dep_record_id))
                             if not dep_success_ok:
                                 add_finding(
@@ -2942,7 +2981,8 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             node_ver_text = node_ver_notice.inner_text()
                             shot_ver = take_shot(req_page, "10a_unsupported_node_verify.png")
 
-                            req_page.get_by_test_id("header-tab-deployment").click()
+                            release_evidence = proof.releases(req_page, origin, biz_dsn, tenant_id, user_ids["approver1"])
+                            record_check("card25_releases", "PASS", release_evidence, take_shot(req_page, "card25-releases.png"))
                             dep_acc_notice = req_page.get_by_test_id("deployment-acceptance-unsupported")
                             expect(dep_acc_notice).to_be_visible(timeout=15_000)
                             dep_acc_text = dep_acc_notice.inner_text()
@@ -2976,6 +3016,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
             renewal_worker.close()
 
         failed_checks = {k: v["status"] for k, v in report["checks"].items() if v["status"] != "PASS"}
+        assert {"card25_storage", "card25_lineage", "card25_release_deployment", "card25_releases"} <= report["checks"].keys(), report["findings"]
         unexpected_sql_writes = report["postUpgradeSqlAudit"]["unexpectedWriteSql"]
         report["status"] = (
             "PASS"
