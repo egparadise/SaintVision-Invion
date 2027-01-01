@@ -1,0 +1,125 @@
+name: Saved images of ba5b798e in Docker
+# Test only. Loads the archives kept from the formal runs; every expected value comes from those saved files.
+on:
+  push:
+    branches: [ci/claude/saved-images-ba5b798e]
+permissions:
+  contents: read
+  actions: read
+env:
+  CANDIDATE: ba5b798e66c251ae914a6a46e2d4bd048a06425e
+jobs:
+  saved-image:
+    name: saved-image (${{ matrix.name }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: 'node'
+            tar: 'node-image.tar'
+            program: '/inv-node'
+            artifact: '18368555685'
+            run: '53053325242'
+            zip: '1de9af9dbcafcbeffc8dd5221f9dba409406de14d19d9312e77f968304d8fea3'
+            archive: '7a094b6093b666640b18ad33f9f35b7cb1c08d50cdd464ca0af49deae703565b'
+            imageId: 'sha256:de49a602f546eee6f02c15eb92d620ff5846651f34f6309cf5188e0af21086a7'
+            manifest: 'sha256:b936a19575f6e8e280f422ca49666fecae4bd602ac5e62b763f3a1d57cff7f68'
+            executable: '8d693ea1ed2f572b3a2c92d0b17da65e0be8f21d0473109786ea5679cba15509'
+          - name: 'workload'
+            tar: 'workload-image.tar'
+            program: '/inv-supervisor'
+            artifact: '18367560817'
+            run: '53054406024'
+            zip: 'c605619ffb5b42a95c20b1f7af7da069d50f5a39917f32da49db52f28c26b08c'
+            archive: '5153b7ad6547dae2f45a8d62c0f78523ee8622ad4c618d2d180ecea566508482'
+            imageId: 'sha256:2ae607c0903ed5a9d746f2e2138067d8161a57493a7922bf7a80150c81ca9228'
+            manifest: 'sha256:282ff7ca87e3ad78f3037ae232ad5c5c1053c172b946c46bb6728bf4d4492e5d'
+            executable: '941affbe4758175f7c627b2d04d76b8defdd58a6ed8e98fec831cd5424e8dd0d'
+    env:
+      TAR: ${{ matrix.tar }}
+      ARCHIVE: ${{ matrix.archive }}
+      IMAGE_ID: ${{ matrix.imageId }}
+      MANIFEST: ${{ matrix.manifest }}
+      EXECUTABLE: ${{ matrix.executable }}
+      PROGRAM: ${{ matrix.program }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Require the candidate plus this workflow only
+        run: |
+          test "$(git rev-parse HEAD^)" = "$CANDIDATE"
+          test "$(git diff --name-status "$CANDIDATE" HEAD)" = "$(printf 'A\t.github/workflows/saved-images.yml')"
+      - name: Download the saved artifact and compare it with the kept copy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ matrix.artifact }}" --jq '[.workflow_run.id,.workflow_run.head_sha]|@tsv')" = "$(printf '%s\t%s' "${{ matrix.run }}" "$CANDIDATE")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${{ matrix.artifact }}/zip" > "$RUNNER_TEMP/saved.zip"
+          echo "${{ matrix.zip }}  $RUNNER_TEMP/saved.zip" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/saved"
+          unzip -q "$RUNNER_TEMP/saved.zip" -d "$RUNNER_TEMP/saved"
+          test "$(ls "$RUNNER_TEMP/saved" | sort | tr '\n' ' ')" = "evidence.json installed.json $TAR "
+      - name: Compare the archive and refuse a changed copy
+        working-directory: ${{ runner.temp }}/saved
+        run: |
+          set -euo pipefail
+          test ! -L "$TAR"
+          echo "$ARCHIVE  $TAR" | sha256sum -c -
+          test "$(jq -er .archive evidence.json)" = "$ARCHIVE"
+          test "$(jq -er .revision evidence.json)" = "$CANDIDATE"
+          test "$(jq -er .imageId evidence.json)" = "$IMAGE_ID"
+          test "$(jq -er .manifest evidence.json)" = "$MANIFEST"
+          cp "$TAR" "$RUNNER_TEMP/changed.tar"
+          printf 'x' | dd of="$RUNNER_TEMP/changed.tar" bs=1 seek=1024 conv=notrunc status=none
+          if echo "$ARCHIVE  $RUNNER_TEMP/changed.tar" | sha256sum -c - 2>/dev/null; then echo "a changed archive was accepted"; exit 1; fi
+      - name: Load it and compare the image, its labels and its program
+        working-directory: ${{ runner.temp }}/saved
+        run: |
+          set -euo pipefail
+          tag="$(jq -er .tag evidence.json)"
+          if docker image inspect "$tag" >/dev/null 2>&1; then echo "the image was already here"; exit 1; fi
+          docker load -i "$TAR"
+          observed="$(docker image inspect --format '{{.Id}}' "$tag")"
+          test "$observed" = "$IMAGE_ID" || test "$observed" = "$MANIFEST"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$tag")" = linux/amd64
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$tag")" = "$CANDIDATE"
+          test "$(docker image inspect --format '{{json .Config.Entrypoint}}' "$tag")" = "[\"$PROGRAM\"]"
+          container="$(docker create --network none "$tag" -h)"
+          docker cp "$container:$PROGRAM" "$RUNNER_TEMP/program"
+          echo "$EXECUTABLE  $RUNNER_TEMP/program" | sha256sum -c -
+          docker version --format 'docker server {{.Server.Version}}'
+          docker info --format 'storage {{.Driver}}'
+          echo "observed $observed"
+          echo "CONTAINER=$container" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Node program and approval path
+        if: matrix.name == 'node'
+        run: |
+          set -euo pipefail
+          docker run --rm --network none "$TAG" -h
+          PYTHONPATH=tools python3 - "$TAG" 'ef7c0cc9cbded3be0149028dc434fc082aaef63670737859a4e7ef231042385a' <<'PY'
+          import sys
+          from node_image_approval_layout import image_proof
+          found = image_proof(sys.argv[1])
+          print(found)
+          assert found["approvalPathSHA256"] == sys.argv[2]
+          PY
+      - name: Work image settings and Python
+        if: matrix.name == 'workload'
+        run: |
+          set -euo pipefail
+          test "$(docker image inspect --format '{{.Config.User}}' "$TAG")" = 65532:65532
+          volumes="$(docker image inspect --format '{{json .Config.Volumes}}' "$TAG")"
+          test "$volumes" = null || test "$volumes" = '{}'
+          for pair in checkpoint=workspace-v1 workspace=snapshot-tmpfs-v1 supervisor=deadline-v1 output=bounded-streams-v1 terminal=pty-v1; do
+            test "$(docker image inspect --format "{{index .Config.Labels \"ai.saintvision.${pair%%=*}\"}}" "$TAG")" = "${pair#*=}"
+          done
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.base.digest"}}' "$TAG")" = 'sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd'
+          docker cp "$CONTAINER:/usr/local/bin/python3.12" "$RUNNER_TEMP/python"
+          echo "0e6475dfda68a9b2d93501449fc47593ca169010e8f4881577b97463fd0c1263  $RUNNER_TEMP/python" | sha256sum -c -
+          test "$(docker run --rm --network none --read-only --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges --entrypoint /usr/local/bin/python3 "$TAG" -I -c 'print(6*7)')" = 42
