@@ -65,6 +65,7 @@ def why():
 
 def main():
     own_files()
+    os.environ.pop("PSModulePath", None)  # the job shell is PowerShell 7; its module path hides Get-Acl from 5.1
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", r"""
       $r=Join-Path $env:USERPROFILE 'SaintVisionIssuance'; $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
       foreach($d in @($r,(Join-Path $r 'issuance'))){ New-Item -ItemType Directory $d | Out-Null; icacls $d /inheritance:r /grant:r "*${me}:(OI)(CI)F" | Out-Null }"""], check=True)
@@ -103,6 +104,7 @@ def main():
     assert code, out[-800:]
     assert (TRUST / "issuance/product.spki-sha256").read_text().strip() == fingerprint(product)
     relay(at)
+    handoff(at)
     print("windows keys PASS")
 
 
@@ -125,6 +127,71 @@ def relay(at):
     code, out = paste("NB-151b", values)
     assert code, out[-800:]
     assert json.loads((TRUST / "relay.json").read_bytes())["nodes"] == ids
+
+
+
+def handoff(at):
+    """Docker Desktop is absent here, so a stand-in records the arguments. Only the blocks' own checks are proved."""
+    import hashlib
+    fake = Path(os.environ["RUNNER_TEMP"]) / "stand-in"
+    (fake / "tools").mkdir(parents=True)
+    log = fake / "calls"
+    body = f"""import json, sys
+from pathlib import Path
+with open({str(log)!r}, "a") as out: out.write(json.dumps(sys.argv[1:]) + "\\n")
+if sys.argv[1] == "renew":
+    out = Path.home() / "SaintVisionIssuance/renewal-node5" / sys.argv[3] / "results"
+    out.mkdir(exist_ok=True)
+    (out / (sys.argv[2] + ("-" + sys.argv[5] if len(sys.argv) > 5 else "") + ".json")).write_text("{{}}")
+"""
+    for name in ("pc5_manager.py", "pc5_volume_check.py"):
+        (fake / "tools" / name).write_text(body, encoding="ascii")
+    calls = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+    at = {**at, "후보 저장소 폴더의 절대 경로": fake}
+    image, proof = "sha256:" + "1" * 64, "2" * 64 + "." + "3" * 64
+
+    def good(name, values, mark, expected):
+        before = len(calls())
+        code, out = paste(name, values)
+        assert code == 0 and mark in out, out[-1500:]
+        assert calls()[before:] == [expected], calls()[before:]
+
+    def bad(name, values):
+        before = len(calls())
+        code, out = paste(name, values)
+        assert code and len(calls()) == before, out[-800:]
+
+    good("NB-170a", {**at, "승인된 PC5 관리 이미지의 sha256: ID": image}, "VOLUME_CHECK_STARTED", ["before", "--image", image])
+    again = {**at, "NB-170a와 같은 관리 이미지의 sha256: ID": image, "NB-170a가 낸 --proof 값": proof}
+    good("NB-170b", again, "VOLUME_CHECK_OK", ["after", "--image", image, "--proof", proof])
+    bad("NB-170b", {**again, "NB-170a가 낸 --proof 값": "2" * 64})
+
+    public = TRUST / "approval-mode/writer-operator/operator.pub"
+    operator = {**at, "정지 운영자 공개키 operator.pub의 절대 경로": public, "키를 만들 때 따로 적어 둔 공개키 지문 64자": "4" * 64}
+    for _ in range(2):
+        good("NB-171", operator, "OPERATOR_KEY_READY node5", ["trust-operator", "--pin", "4" * 64])
+    assert (TRUST / "operator-node5/operator.pub").read_bytes() == public.read_bytes()
+    (TRUST / "operator-node5/extra").write_text("x")
+    bad("NB-171", operator)
+
+    founding, sha = TRUST / "founding.json", hashlib.sha256((TRUST / "founding.json").read_bytes()).hexdigest()
+    backup = {**at, "승인된 founding.json의 절대 경로": founding, "따로 적어 둔 창설 원문의 SHA-256 64자": sha, "따로 확인한 공개 수신자 age1...": "age1" + "q" * 58}
+    bad("NB-172", {**backup, "따로 적어 둔 창설 원문의 SHA-256 64자": "0" * 64})
+    bad("NB-172", {**backup, "따로 확인한 공개 수신자 age1...": "AGE-SECRET-KEY-SYNTHETIC"})
+    for _ in range(2):
+        good("NB-172", backup, "BACKUP_READY node5", ["backup-setup", "--sha256", sha, "--recipient", "age1" + "q" * 58])
+
+    batch, nonce = "5" * 64, "6" * 64
+    (TRUST / "renewal-node5" / batch / "install").mkdir(parents=True)
+    renew = lambda step, n: {**at, "inspect-install, install, attest-finalized 가운데 하나": step, "승인한 batch.json의 SHA-256 64자": batch,
+                             "inspect-install일 때 PC3가 준 공통 nonce 64자. 다른 단계는 -": n}
+    good("NB-173", renew("inspect-install", nonce), "PC5_RENEWAL_STEP_OK inspect-install", ["renew", "inspect-install", batch, "--nonce", nonce])
+    good("NB-173", renew("install", "-"), "PC5_RENEWAL_STEP_OK install", ["renew", "install", batch])
+    good("NB-173", renew("attest-finalized", "-"), "PC5_RENEWAL_STEP_OK attest-finalized", ["renew", "attest-finalized", batch])
+    for step, n in (("inspect-install", "-"), ("install", nonce), ("finalize", "-")):
+        bad("NB-173", renew(step, n))
+    (TRUST / "renewal-node5" / batch / "install/scope.json").write_text("{}")
+    bad("NB-173", renew("install", "-"))
 
 
 main()

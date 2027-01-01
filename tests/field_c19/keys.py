@@ -112,9 +112,11 @@ def record(revision):
         assert runs == set(ids[:4]) and any(x["table"] == "inv.approval_nonces" for x in rows) and "hidden-requester" in path.read_text()
         note("TABLES", revision, *(x for x in sorted({x["table"] for x in rows})))
         with psycopg.connect(dsn) as c:
-            c.execute("UPDATE inv.approval_requests SET expires_at=now()+interval '1 hour'")
+            c.execute("SET session_replication_role=replica")
+            c.execute("UPDATE inv.approval_requests SET created_at=now(),expires_at=now()+interval '1 hour'")
         t.no("an open approval", "NB-157", {"조직 UUID": tenant}, "APPROVALS_OPEN 1", 3)
         with psycopg.connect(dsn) as c:
+            c.execute("SET session_replication_role=replica")
             c.execute("UPDATE inv.runs SET state='cancelled' WHERE run_id=%s", (ids[0],))
         count = len(list(PRIVATE.glob("old-runs.*")))
         t.no("three runs", "NB-158", {"조직 UUID": tenant}, "아무것도 저장하지 않았습니다", 3)
