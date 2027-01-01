@@ -60,8 +60,8 @@ def manual(cfg, action):
     from renewal_relay import line
     node, generation, previous = cfg["nodes"]["node5"], cfg["generation"], cfg["previous"]
     require(NODE.fullmatch(node) and type(generation) is int and generation > 0
-            and HEX.fullmatch(previous), "approved PC5 binding required")
-    cmd = [*manager(cfg), MANUAL, action, node, str(generation), previous]
+            and (previous is None or HEX.fullmatch(previous)), "approved PC5 binding required")
+    cmd = [*manager(cfg), MANUAL, action, node, str(generation), "--founding-without-predecessor" if previous is None else previous]
     child = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     try:
         require(line(child.stdout, 30) == b"clock", "preflight refused")
