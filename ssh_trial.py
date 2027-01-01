@@ -164,6 +164,10 @@ def regular_test(owner,tenant,count):
             assert vault.retrieve(t,role,t.digest(blob))==blob
         print("both owner stores matched and duplicate refused",flush=True)
     (folder/"origin.json").write_bytes(t.canonical(dict(tenant=tenant,epoch=epoch,pc2=seal if count==4 else "1"*64,pc5=t.digest(other) if count==4 else "2"*64)))
+    state=folder.parent/("state-"+tenant)
+    state.mkdir()
+    (state/("renewal-"+body["operation"]+".request")).write_bytes(req)
+    (pc2/"layout-state").write_text(str(state))
     (box/job/"request.json").write_bytes(req)
     with patch("builtins.input",return_value=t.digest(req)):
         t.client("request",job)
@@ -191,19 +195,7 @@ def regular_test(owner,tenant,count):
                 where.write_bytes(Path("/root/synthetic.pk8").read_bytes())
             return "GET"
         return t.digest((box/job/"response.json").read_bytes())
-    if count==4:
-        with patch("builtins.input",side_effect=issue):
-            fail(lambda:t.client("issue",job))
-        assert not (t.EX/job/"ledger.json").exists() and not (t.EX/job/"response.json").exists()
-        print("key substituted for spent record refused before transfer",flush=True)
-        result=(box/job/"response.json").read_bytes()
-        a,b=t.recovery.records(req,proof,result,issuer)
-        name="issue-"+body["operation"]
-        (pc2/"issuance/regular"/tenant/name).write_bytes(a[name])
-        def resume(prompt): return "GET" if "GET" in prompt else t.digest(result)
-        with patch("builtins.input",side_effect=resume): t.client("issue",job)
-    else:
-        with patch("builtins.input",side_effect=issue): t.client("issue",job)
+    with patch("builtins.input",side_effect=issue): t.client("issue",job)
     (box/job).rename(box/("pc2-"+job))
     (box/("pc3-"+job)).rename(box/job)
     result=t.parse((t.EX/job/"response.json").read_bytes())
@@ -219,19 +211,31 @@ def regular_test(owner,tenant,count):
     smaller=t.canonical(dict(request=bad,source=sign(r.SOURCE,bad,control)))
     fail(lambda:t.renewal(smaller,proof))
     with patch.object(t,"TRUST",pc2):fail(lambda:t.renewal(smaller,proof,pc3=True))
-    t.client("import",job)
-    state=folder.parent/("state-"+tenant)
-    state.mkdir()
-    (state/("renewal-"+body["operation"]+".request")).write_bytes(req)
+    if count==4:
+        with patch.object(t,"warn") as warning:
+            t.client("import",job)
+            warning.assert_called_once()
+        assert (box/job/"response.json").read_bytes()==(t.EX/job/"response.json").read_bytes()
+        assert not (box/job/"backup-ledger.json").exists()
+        fail(lambda:t.backup(job))
+        print("key substituted for ledger refused without blocking transfer",flush=True)
+        data=(box/job/"response.json").read_bytes()
+        a,b=t.recovery.records(req,proof,data,issuer)
+        name="issue-"+body["operation"]
+        (pc2/"issuance/regular"/tenant/name).write_bytes(a[name])
+        t.backup(job)
+    else:t.client("import",job)
+    assert (box/job/"backup-ledger.json").is_file()
+
     batch=t.digest(t.canonical([r.PURPOSE,t.digest(req),t.digest((box/job/"response.json").read_bytes())]))[:32]
     journal=state/"leaf-rotation-batch.json"
     with patch.object(t,"TRUST",pc2),patch.object(t,"EX",box):
         fail(lambda:t.recovery.latest(t,req,0,"0"*64))
         journal.write_bytes(t.canonical(dict(phase="switched",batchId=batch)))
-        fail(lambda:t.recovery.retired(t,job,state))
+        fail(lambda:t.recovery.finalize(t,state,job))
         journal.write_bytes(t.canonical(dict(phase="finalized",batchId=batch)))
-        seq,sha=t.recovery.retired(t,job,state)
-        assert (seq,sha)==t.recovery.retired(t,job,state)
+        seq,sha=t.recovery.finalize(t,state,job)
+        assert (seq,sha)==t.recovery.finalize(t,state,job)
         assert t.recovery.latest(t,req,seq,sha)==folder
         if count==4:
             import owner_custody

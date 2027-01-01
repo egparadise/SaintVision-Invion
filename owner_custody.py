@@ -46,9 +46,7 @@ def pc3(command,args):
         if command=="close":
             require(not args,"no job argument")
             token=r.active(t,state)
-            scope,_,_=r.scope(t,t.read(t.paths("import",token)[0]))
-            r.compare_local(t,scope,state)
-            number,pin=r.retired(t,token,state)
+            number,pin=r.finalize(t,state,token)
             print("Recovery ledger closed",number,pin,"exchange",token)
         else:
             require(command=="audit","unknown custody action")
