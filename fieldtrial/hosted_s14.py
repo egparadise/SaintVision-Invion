@@ -47,7 +47,7 @@ def setup(linux, cycle):
                                (s14.ISSUE, diagnostic_script, ["check"]), (s14.INSTALL, diagnostic_script, ["install"])]:
         p=Path(path)
         p.write_text("#!/bin/sh\nexport PYTHONPATH="+shlex.quote(os.environ["PYTHONPATH"])+"\nexec "+
-                     shlex.join([sys.executable,script,*args])+' "$@"\n')
+                     shlex.join([sys.executable,str(script),*args])+' "$@"\n')
         p.chmod(0o700)
     # Copy to a protected installation. Use this package in both commands.
     import shutil
