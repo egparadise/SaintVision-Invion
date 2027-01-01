@@ -332,7 +332,12 @@ def world(pinned=True):
                  "definitionSHA256": "0" * 64, "executeGrants": [{"role": "inv_app", "grantable": False}],
                  "policyKind": "tenant-bound", "problems": []})
     triggers = [{**b, "enabled": "O", "unconditional": True, "columns": ",".join(b.get("columns", []))}
-                for b in profile["triggerBindings"]]
+                for b in [*profile["triggerBindings"], *profile["baseTriggers"]]]
+    names = {"@operator": OPERATOR, **tool.access_names(profile, DATABASE_OID)}
+    for signature, roles in profile["baseGrants"].items():
+        full.append({"function": signature, "owner": "inv_single_approval_owner", "definitionSHA256": "1" * 64,
+                     "executeGrants": [{"role": names.get(r, r), "grantable": False} for r in roles],
+                     "policyKind": "single-operator-approval", "problems": [tool.GRANTS]})
     triggers.append({"relation": "sv_transition.renewal_layouts", "trigger": "immutable_renewal_layouts",
                      "function": "sv_transition.keep_cancelled_attempt()", "enabled": "O",
                      "type": "BEFORE UPDATE OR DELETE OR TRUNCATE FOR EACH STATEMENT",
@@ -357,8 +362,69 @@ def test_complete_pinned_installation_passes_and_keeps_the_full_audit():
     assert not [f for f in findings if f["problems"]]
     assert problems(full, seen, profile, operator=None) == {
         "sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
-        "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
+        "sv_transition.withdrawal_now()": ["transition_operator_unknown"],
+        **{signature: ["transition_operator_unknown"] for signature in PROFILE["baseGrants"]}}
     assert {f["function"] for f in findings} >= set(PROFILE["functions"]) | {"public.subject_kernel_link(uuid, character)"}
+
+
+def test_base_grants_and_document_triggers_match_the_installer_and_the_sql():
+    """Each extra right on an application function is one the installer's text gives, and no other."""
+    text = INSTALLER + " ".join(sql_text("resume_guard_privileges.sql").split())
+    lists = re.findall(r"EXECUTE ON FUNCTION ((?:inv\.\w+\([\w,]*\)[,\" ]*)+)", text)
+    given = {name for listed in lists for name in re.findall(r"inv\.\w+(?=\()", listed)}
+    assert {s.split("(")[0] for s in PROFILE["baseGrants"]} == given
+    base = json.loads((ROOT / "tools/definer-policy.json").read_text(encoding="utf-8"))["functions"]
+    for signature, roles in PROFILE["baseGrants"].items():
+        assert set(base[signature]["executeRoles"]) == {r for r in roles if not r.startswith("@")}, signature
+        assert roles == sorted(set(roles)), signature
+    bound = {("inv.renewal_departures", (ROOT / "migrations/versions/0091_single_operator_approval.py").read_text("utf-8"))}
+    bound |= {(relation, sql_text(name)) for relation, name in (
+        ("sv_transition.fleet_foundings", "fleet_founding.sql"), ("sv_transition.membership_withdrawals", "device_withdrawal.sql"))}
+    for relation, source in bound:
+        assert re.search(r"CREATE TRIGGER single_document_use AFTER INSERT ON " + re.escape(relation)
+                         + r"\s+FOR EACH ROW EXECUTE FUNCTION inv\.require_single_document_use\(\)", source), relation
+    assert {(b["relation"], b["trigger"], b["type"]) for b in PROFILE["baseTriggers"]} == {
+        (relation, "single_document_use", "AFTER INSERT FOR EACH ROW") for relation, _ in bound}
+
+
+@pytest.mark.parametrize("change", ["missing", "extra", "grantable", "base_only"])
+def test_base_grants_are_exact(change):
+    for signature in PROFILE["baseGrants"]:
+        full, seen, profile = world()
+        finding = next(f for f in full if f["function"] == signature)
+        if change == "missing":
+            finding["executeGrants"].pop()
+        elif change == "extra":
+            finding["executeGrants"].append({"role": "inv_app", "grantable": False})
+        elif change == "grantable":
+            finding["executeGrants"][0]["grantable"] = True
+        else:  # exactly the base policy: the installer's rights are gone
+            finding["executeGrants"] = [g for g in finding["executeGrants"] if g["role"] == "inv_kernel"]
+            finding["problems"] = []
+        assert problems(full, seen, profile) == {signature: [tool.GRANTS]}
+
+
+def test_base_grants_excuse_nothing_else():
+    full, seen, profile = world()
+    signature = "inv.single_use_proof(uuid, text, text)"
+    next(f for f in full if f["function"] == signature)["problems"] = ["definition_differs_from_policy", tool.GRANTS]
+    assert problems(full, seen, profile) == {signature: ["definition_differs_from_policy", tool.GRANTS]}
+    full, seen, profile = world()
+    seen["state"] = {**seen["state"], "owner_trusted": False}
+    assert problems(full, seen, profile)[signature] == [tool.GRANTS]
+
+
+@pytest.mark.parametrize("relation", ["inv.renewal_departures", "sv_transition.fleet_foundings", "sv_transition.membership_withdrawals"])
+def test_a_missing_or_disabled_document_trigger_fails(relation):
+    for change in ("missing", "disabled"):
+        full, seen, profile = world()
+        trigger = next(t for t in seen["triggers"] if (t["relation"], t["trigger"]) == (relation, "single_document_use"))
+        if change == "missing":
+            seen["triggers"].remove(trigger)
+        else:
+            trigger["enabled"] = "D"
+        assert problems(full, seen, profile) == {"<transition trigger bindings>": [
+            "transition_trigger_bindings_differ" if change == "missing" else "transition_trigger_disabled"]}
 
 
 def test_draft_profile_never_passes():

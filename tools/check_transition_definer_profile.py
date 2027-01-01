@@ -16,7 +16,9 @@ and the invoker routines the definer bodies call. ACL entries for the transition
 without it those routines fail as ``transition_operator_unknown``. ``accessRoles`` are logins the
 installer itself creates and grants EXECUTE to (``@role:<key>`` in an ACL); their attributes and
 exact write rights are pinned the same way as an owner's. A function owned by ``@schemaOwner`` runs
-with the trusted installer's superuser rights, so its pinned body is its only limit. Any difference fails. On an installed ledger a
+with the trusted installer's superuser rights, so its pinned body is its only limit. ``baseGrants`` lists, per application-schema routine that ``definer-policy.json`` already pins, the
+exact EXECUTE grantees while the ledger is installed; ``baseTriggers`` lists every trigger that uses the
+named application-schema routine. Any difference fails. On an installed ledger a
 draft profile (unpinned digests) never passes. On a database without the ledger no transition
 routine may exist, so the result is the full audit plus that refusal.
 
@@ -57,6 +59,7 @@ import check_definer_functions as full_audit  # noqa: E402
 PROFILE_PATH = Path(__file__).with_name("definer-policy-transition.json")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 UNRECOGNIZED = "unrecognized_privileged_function"
+GRANTS = "execute_grants_differ_from_policy"
 
 MARKER_QUERY = """
 SELECT n.oid IS NOT NULL AS schema_present,
@@ -99,7 +102,8 @@ FROM pg_catalog.pg_trigger t
 JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
 JOIN pg_catalog.pg_proc p ON p.oid=t.tgfoid
 JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
-WHERE NOT t.tgisinternal AND n.nspname=%(schema)s
+WHERE NOT t.tgisinternal AND (n.nspname=%(schema)s OR p.oid IN (
+    SELECT pg_catalog.to_regprocedure(f) FROM pg_catalog.unnest(%(base_functions)s::text[]) f))
 """
 PROFILES = ("base", "transition")
 PROFILE_MISMATCH = "definer_profile_state_mismatch"
@@ -216,6 +220,9 @@ def load_profile(path: Path = PROFILE_PATH) -> dict:
         # A pinned profile pins every digest, including routines a retired group no longer has.
         if value["status"] == "pinned" and not SHA256_RE.fullmatch(str(spec.get("definitionSHA256"))):
             raise ValueError("Pinned transition definer profile has an unpinned digest")
+    named = {name for roles in value.get("baseGrants", {}).values() for name in roles if name.startswith("@")}
+    if named - {"@operator", *("@role:" + key for key in (*access, *owners))}:
+        raise ValueError("Transition definer profile access role is unknown")
     if not isinstance(value.get("schemaOwner", {}).get("sameAsOwnerOf"), str):
         raise ValueError("Transition definer profile requires the trusted schema owner")
     if any(not isinstance(b.get("type"), str) for b in value.get("triggerBindings", [])):
@@ -309,7 +316,8 @@ def observe(dsn: str, profile: dict) -> dict:
         ).fetchone()
         functions = {r["signature"]: r for r in conn.execute(FUNCTION_QUERY, marker).fetchall()}
         triggers = [{**t, "type": trigger_type(t["tgtype"])}
-                    for t in conn.execute(TRIGGER_QUERY, marker).fetchall()]
+                    for t in conn.execute(TRIGGER_QUERY, {**marker, "base_functions": sorted(
+                        {b["function"] for b in profile.get("baseTriggers", [])})}).fetchall()]
         database_oid = conn.execute(DATABASE_QUERY).fetchone()["oid"]
         owners = {}
         for key, spec in pinned_roles(profile).items():
@@ -344,6 +352,23 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
         findings.append({"function": "<transition installation>",
                          "problems": ["transition_schema_owner_untrusted"]})
 
+    base_grants = profile.get("baseGrants", {})
+
+    def granted(finding: dict) -> dict:
+        """Resolve only the reviewed installer grants, and refuse when one of them is absent."""
+        signature, problems = finding["function"], list(finding["problems"])
+        if not installed or signature not in base_grants or not set(problems) <= {GRANTS}:
+            return finding
+        roles = [_owner_name(name, "", schema_owner, operator, access) for name in base_grants[signature]]
+        grants = finding.get("executeGrants", [])
+        if None in roles:
+            problems = ["transition_operator_unknown"]
+        elif any(g["grantable"] for g in grants) or sorted(g["role"] for g in grants) != sorted(roles):
+            problems = [GRANTS]
+        else:
+            problems = [] if profile["status"] == "pinned" else ["transition_profile_not_pinned"]
+        return {**finding, "problems": problems}
+
     def in_scope(signature: str) -> bool:
         return signature in expected or signature.startswith(schema + ".")
 
@@ -351,7 +376,7 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
         signature = finding["function"]
         problems = list(finding["problems"])
         if not in_scope(signature) or UNRECOGNIZED not in problems:
-            findings.append(finding)
+            findings.append(granted(finding))
             continue
         if not installed:
             problems.append("transition_installation_untrusted" if present
@@ -414,9 +439,10 @@ def evaluate(full: list[dict], seen: dict, profile: dict, operator: str | None =
         (b["relation"], b["trigger"], b["function"], b["type"], True, ",".join(b.get("columns", [])))
         for b in profile["triggerBindings"]
         if expected.get(b["function"], {}).get("group") not in retired
-    }
+    } | {(b["relation"], b["trigger"], b["function"], b["type"], True, "") for b in profile.get("baseTriggers", [])}
     # Non-definer trigger routines in the schema (immutability guards) are outside this profile.
-    pinned_triggers = [t for t in seen["triggers"] if t["function"] in expected]
+    base_functions = {b["function"] for b in profile.get("baseTriggers", [])}
+    pinned_triggers = [t for t in seen["triggers"] if t["function"] in expected or t["function"] in base_functions]
     observed_bindings = {
         (t["relation"], t["trigger"], t["function"], t["type"], t["unconditional"], t["columns"])
         for t in pinned_triggers
