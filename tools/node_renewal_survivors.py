@@ -457,7 +457,14 @@ def commit_bytes(pilot, path, folder, members, journal, *, installing=False):
     return result
 
 
-def authorize(conn, pilot, path, state, journal, batch_material, folder, revocations, *, apply, abort=None, persisted=False, staging=None):
+def require_no_withdrawal(conn, state):
+    # history() has acquired the transaction's membership fence, including on replay.
+    require(conn.execute("""SELECT 1 FROM sv_transition.membership_withdrawals
+        WHERE tenant=%s AND epoch=%s LIMIT 1""", (state["tenantId"],state["epoch"])).fetchone() is None,
+        "permanent withdrawal history is not supported by the restricted renewal")
+
+
+def authorize(conn, pilot, path, state, journal, batch_material, folder, revocations, *, apply, abort=None, persisted=False, staging=None, exceptional=False):
     """Validate a proposed or applied decision in the caller's transaction."""
     import json
     from node_transition_approval import secure, unique
@@ -470,6 +477,8 @@ def authorize(conn, pilot, path, state, journal, batch_material, folder, revocat
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
         mode_fields = draft_mode(conn, state["tenantId"])
     records = history(conn, state)
+    if exceptional:
+        require_no_withdrawal(conn, state)
     root = secure(folder)
     approval = secure(root / "approval.json").read_bytes()
     single = single_document(approval)
@@ -733,7 +742,8 @@ def command(pilot, args):
         require(not args.apply or args.confirm == sha, "confirm exact departure digest")
         with departure_connection(args, state, journal, members, pilot) as conn:
             doc, actual, live, commits = authorize(conn,pilot,path,state,journal,material,args.departure,
-                                             args.revocations,apply=args.apply,abort=abort)
+                                             args.revocations,apply=args.apply,abort=abort,
+                                             exceptional=getattr(args, "installation_login", None) is not None)
             require(actual == sha, "approval changed")
             if getattr(args, "installation_login", None) is not None:
                 require(doc["removedNodeId"] == args.stopped_node, "stop confirmation differs")
@@ -747,7 +757,8 @@ def command(pilot, args):
                 require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal,
                         "renewal changed during approval")
                 doc, actual, live, commits = authorize(conn,pilot,path,state,journal,material,args.departure,
-                    args.revocations,apply=False,abort=abort,persisted=True)
+                    args.revocations,apply=False,abort=abort,persisted=True,
+                    exceptional=getattr(args, "installation_login", None) is not None)
                 require(actual == sha, "approval changed during publication")
             if journal["phase"] == "finalized":
                 close_after_finalized(conn,pilot,path,state,journal,material,doc,sha,live,apply=args.apply)
@@ -805,6 +816,8 @@ def draft(conn, pilot, path, state, journal, material, args):
     conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
     mode_fields = draft_mode(conn, state["tenantId"])
     records = history(conn, state)
+    if getattr(args, "installation_login", None) is not None:
+        require_no_withdrawal(conn, state)
     live = {row["nodeId"] for row in pilot.active_configured_nodes(state)}
     excluded = set(records) | set(withdrawn_devices(conn, state))
     missing = set(members) - live - excluded
