@@ -49,21 +49,33 @@ def publish(path, raw):
         if os.name == "nt":
             tmp.rename(path)
         else:
-            os.link(tmp, path)
+            import ctypes
+            rename = ctypes.CDLL(None, use_errno=True).renameat2
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            fd = os.open(parent, os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                # RENAME_NOREPLACE keeps a published receipt at exactly one link.
+                if rename(fd, os.fsencode(tmp.name), fd, os.fsencode(path.name), 1):
+                    code = ctypes.get_errno()
+                    raise OSError(code, os.strerror(code))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
     finally:
         tmp.unlink(missing_ok=True)
     require(read(path) == raw, "publication differs")
 
 
-def permit(raw, proposal=None):
+def permit(raw, proposal=None, *, expired=False):
     obj = relay.decode(raw)
     body = obj["body"]
+    age = time.time() - body["issued"]
     require(set(obj) == {"body", "signature"} and re.fullmatch("[0-9a-f]{128}", obj["signature"])
             and set(body) == {"kind", "issued", "count", "remaining", "closure", "proposal"}
             and body["kind"] == "install" and body["closure"] is False
             and type(body["count"]) is int and body["count"] == 5
             and type(body["remaining"]) is int and 1 <= body["remaining"] <= 5
-            and type(body["issued"]) in (int, float) and -2 <= time.time() - body["issued"] <= 60
+            and type(body["issued"]) in (int, float) and (age > 60 if expired else -2 <= age <= 60)
             and HEX.fullmatch(body["proposal"]) and (proposal is None or proposal == body["proposal"]),
             "wrong installation grant")
     return canonical(obj)
@@ -109,7 +121,8 @@ def linux(role, slot, batch, node):
     target = bundle / "nodes" / node
     proposal = digest(read(target / "rotation.json"))
     require(proposal == row["proposalDigest"], "wrong proposal")
-    with os.fdopen(os.open(folder/"lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "rb+") as lock:
+    fd = os.open(folder/"lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "rb+") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if role == "check":
             require(not sys.stdin.buffer.read(1), "no input allowed")
@@ -140,20 +153,23 @@ def linux(role, slot, batch, node):
         sys.stdout.buffer.write(digest(saved).encode("ascii"))
 
 
-def install5(home, batch, raw):
+def install5(home, batch, node, raw):
     # Only the manager owns node5 import, installation and receipt export.
     root = relay.protected(home / "renewal-node5" / batch)
     source = relay.protected(root / "inspect-install")
-    require(digest(read(source / "batch.json")) == batch, "different PC5 batch")
-    require(permit(raw, digest(read(source / "rotation.json"))) == raw, "wrong node5 grant")
+    manifest = read(source / "batch.json")
+    require(digest(manifest) == batch, "different PC5 batch")
+    row, = [r for r in relay.decode(manifest)["nodes"] if r["nodeId"] == node]
+    proposal = digest(read(source / "rotation.json"))
+    require(row["proposalDigest"] == proposal and permit(raw, proposal) == raw, "wrong node5 grant")
     target = root / "install"
     target.mkdir(mode=0o700, exist_ok=True)
     path = relay.protected(target) / "fleet-check.json"
+    require({p.name for p in target.iterdir()} <= {path.name}, "unexpected PC5 input")
     if path.exists():
         previous = read(path)
         if previous != raw:
-            old = relay.decode(previous)
-            require(time.time() > old["body"]["issued"] + 60, "previous grant may still be live")
+            require(permit(previous, proposal, expired=True) == previous, "invalid old grant")
             path.rename(target.with_name("expired-" + digest(previous) + ".json"))
     if not path.exists():
         publish(path, raw)
@@ -175,7 +191,7 @@ def client(home, action, slot, batch, expected=None):
     raw = run([*cmds["node3"][:-1], ISSUE, *tail])
     require(permit(raw) == raw, "noncanonical grant")
     if slot == "node5":
-        install5(home, batch, raw)
+        install5(home, batch, node, raw)
     else:
         result = run([*cmds[slot][:-1], INSTALL, *tail], raw, timeout=300)
         require(HEX.fullmatch(result.decode("ascii")), "receipt not confirmed")
@@ -202,4 +218,5 @@ if __name__ == "__main__":
     except (Exception, KeyboardInterrupt) as error:
         print("STOP", type(error).__name__, "Check PC4 issue or the worker receipt and PC3 stage before retry.",
               file=sys.stderr)
+        print("For a spent nonce without a complete reply or a leftover signing scratch file, start a fresh PC4 issue.", file=sys.stderr)
         sys.exit(1)
