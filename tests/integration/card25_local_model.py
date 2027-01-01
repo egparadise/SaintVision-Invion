@@ -1572,6 +1572,7 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             aid=data["approval"]["approvalId"]
                             report["phase"]=f"votes {generation}"
                             for i,viewer in enumerate((app1_page,app2_page)):
+                                report["phase"]=f"votes {generation} approver {i+1}"
                                 expect(tid("model-run-votes")).to_contain_text(f"두 사람 중 {i}명",timeout=15000)
                                 expect(tid("model-run-start")).to_be_disabled()
                                 assert request("GET",base+"runs/"+run+"/result")["commandId"] is None
@@ -1599,12 +1600,19 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             return run,aid,work
 
                         first,one,_=launch(1)
+                        expect(tid("model-run-progress")).to_have_attribute("data-run-id",first)
+                        expect(tid("model-run-progress")).to_have_attribute("data-state","failed",timeout=30000)
+                        tid("model-run-repeat").click()
+                        expect(tid("model-run-mode-retry")).to_be_checked()
+                        expect(tid("model-run-parent")).to_have_value(first)
                         expect(tid("model-run-sample")).to_be_visible(timeout=30000)
                         expect(tid("model-run-panel")).to_contain_text("두 사람의 승인을 새로 받습니다")
                         take_shot(req_page,"failed.png")
                         child,two,work=launch(2,first)
                         assert one!=two
-                        expect(tid("run-detail-status-badge")).to_have_text("SUCCEEDED",timeout=30000)
+                        expect(tid("model-run-progress")).to_have_attribute("data-run-id",child)
+                        expect(tid("model-run-progress")).to_have_attribute("data-state","succeeded",timeout=30000)
+                        expect(tid("model-run-state")).to_have_text("상태: 성공으로 끝났습니다 (succeeded)")
                         report["phase"]="output"
                         from inv.workspace_files import decode_snapshot
                         raw=ws_holder["api"].recovery.snapshots.restore(tenant_id,project_id,child,1,work["modelInput"]["inputId"])
