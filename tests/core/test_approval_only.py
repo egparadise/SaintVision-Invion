@@ -30,6 +30,8 @@ class DB:
     def __init__(self, t):
         self.recovery_epoch = t["epoch"]
         self.mode = dict(mode=t["approvalMode"], version=t["approvalModeVersion"])
+        self.gate = dict(version=t["kill"][0], approval_id=t["kill"][1], approval_mode=t["approvalMode"],
+                         approval_mode_version=t["approvalModeVersion"])
         self.killed = self.matches = True
 
     @contextmanager
@@ -43,7 +45,7 @@ class DB:
         if "lock_approval_mode" in sql:
             row = self.mode
         elif "tenant_controls" in sql:
-            row = self.killed
+            return SimpleNamespace(fetchall=lambda: [self.gate] if self.killed else [])
         elif "approval_target_matches" in sql:
             row = {"ok": self.matches}
         else:

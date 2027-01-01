@@ -77,14 +77,30 @@ class Restricted:
             conn.execute("SET LOCAL ROLE inv_kernel")
             m = sa.mode(conn, tenant)
             require((m["mode"], m["version"]) == (t["approvalMode"], t["approvalModeVersion"]))
-            require(conn.execute(
-                """SELECT 1 FROM inv.tenant_controls g
-                   JOIN inv.containment_approvals a USING (tenant_id)
-                   WHERE g.tenant_id=%s AND g.kill_switch AND g.version=%s
-                     AND a.approval_id=%s AND a.operation='kill' AND a.status='consumed'
-                     AND a.recovery_epoch=%s AND a.gate_version=g.version-1
-                     AND a.approval_mode=%s AND a.approval_mode_version=%s""",
-                (tenant, *t["kill"], t["epoch"], m["mode"], m["version"])).fetchone())
+            # Same proof as sv_transition.approved_kill, under kernel RLS. Do not
+            # grant the runtime access to the independent installer's definer.
+            gates = conn.execute(
+                """SELECT g.version, a.approval_id,a.approval_mode,a.approval_mode_version
+                   FROM inv.tenant_controls g
+                   JOIN inv.containment_approvals a ON a.tenant_id=g.tenant_id
+                   JOIN inv.containment_requests q ON q.tenant_id=g.tenant_id
+                        AND q.request_id=a.consumed_request_id AND q.operation=a.operation
+                  WHERE g.tenant_id=%s AND %s::uuid=nullif(current_setting('inv.tenant_id',true),'')::uuid
+                    AND g.kill_switch AND a.operation='kill'
+                    AND a.recovery_epoch=%s AND a.status='consumed'
+                    AND a.gate_version=g.version-1 AND a.expected_version=a.gate_version
+                    AND q.response->>'approvalId'=a.approval_id::text
+                    AND ((a.approval_mode='single-operator' AND EXISTS (
+                        SELECT FROM inv.single_use_proof(a.tenant_id,'containment',a.approval_id::text) p
+                        WHERE p.decision='protective' AND p.digest=a.content_digest
+                          AND p.use_ref=a.consumed_request_id::text AND p.approval_mode_version=a.approval_mode_version
+                    )) OR (a.approval_mode='independent-two' AND (SELECT count(*)=2 AND count(DISTINCT v.person_id)=2
+                                AND bool_and(v.decision='approve' AND v.person_id<>a.requester_person_id)
+                           FROM inv.containment_votes v
+                          WHERE v.tenant_id=a.tenant_id AND v.approval_id=a.approval_id)))
+                  FOR SHARE OF g""", (tenant, tenant, t["epoch"])).fetchall()
+            require(len(gates) == 1 and [gates[0]["version"], str(gates[0]["approval_id"])] == t["kill"]
+                    and (gates[0]["approval_mode"], gates[0]["approval_mode_version"]) == (m["mode"], m["version"]))
             # Takes the same scope lock as the transition writer. No transition table grant.
             require(conn.execute(
                 "SELECT sv_transition.approval_target_matches(%s,%s,%s,%s,%s,%s,%s) AS ok",
