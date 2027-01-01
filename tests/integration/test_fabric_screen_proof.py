@@ -1,34 +1,23 @@
 from __future__ import annotations
 
 import base64
-from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import datetime, timedelta, timezone
-import hashlib
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
-import mimetypes
 import os
 from pathlib import Path
 import re
-import secrets
-import select
-import socket
 import subprocess
 import sys
 from threading import Event, Thread
 import time
 import traceback
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
-from fastapi import HTTPException
-from fastapi.responses import FileResponse
 import httpx
 import pytest
-import uvicorn
 
 from inv.db import Database
 from inv.dispatch import DeliveryWorker
@@ -42,6 +31,18 @@ from inv.sessions import RenewalAuthority
 from inv.tooling import NodePrincipal
 from jwt_support import jwt_fixture
 from node_polling import poll_resources
+from official_install import (  # release_journey.py and failed_upgrade.py also take these names from here
+    clear_initial_stop,
+    extract_run_id,
+    free_port,
+    lan_install,
+    mount_prod_spa,
+    multi_actor_synthetic_idp,
+    operations,
+    run_cli,
+    served_prod_app,
+    start_inv_node,
+)
 from saintvision.ids import new_id as business_id
 from saintvision.server import create_app
 from test_approval_browser import ROOT, pytestmark as browser_marks
@@ -58,7 +59,6 @@ pytestmark = [
     ),
 ]
 
-DIST_DIR = ROOT / "apps" / "web" / "dist"
 OUT_DIR = ROOT / ".work" / "fabric-screen-proof"
 SHOT_DIR = OUT_DIR / "screenshots"
 
@@ -82,220 +82,6 @@ def shown(locator, text=None, timeout=15_000) -> bool:
     except AssertionError:
         return False
     return True
-
-
-def run_cli(
-    args: list[str],
-    *,
-    env_extra: dict[str, str],
-    allowed_codes: tuple[int, ...] = (0,),
-    timeout: int = 90,
-) -> subprocess.CompletedProcess[str]:
-    env = {
-        **os.environ,
-        "PYTHONPATH": os.pathsep.join(str(ROOT / p) for p in ("src", "services/control-plane/src", "tools")),
-        **env_extra,
-    }
-    res = subprocess.run(
-        [sys.executable, *args],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        timeout=timeout,
-        env=env,
-    )
-    assert (
-        res.returncode in allowed_codes
-    ), f"CLI failed (rc={res.returncode}): {' '.join(args)}\nSTDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}"
-    return res
-
-
-@contextmanager
-def multi_actor_synthetic_idp(jwt_fix, origin: str):
-    codes: dict[str, tuple[str, dict[str, list[str]]]] = {}
-
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *args):
-            pass
-
-        def do_GET(self):
-            parsed = urlsplit(self.path)
-            params = parse_qs(parsed.query)
-            if parsed.path.startswith("/authorize/"):
-                actor = parsed.path.split("/authorize/", 1)[1]
-                code = secrets.token_urlsafe(32)
-                codes[code] = (actor, params)
-                self.send_response(302)
-                self.send_header(
-                    "Location", origin + "/callback?" + urlencode({"code": code, "state": params["state"][0]})
-                )
-                self.end_headers()
-                return
-            if parsed.path == "/logout":
-                self.send_response(302)
-                self.send_header("Location", params.get("post_logout_redirect_uri", [origin + "/"])[0])
-                self.end_headers()
-                return
-            self.send_response(404)
-            self.end_headers()
-
-        def do_POST(self):
-            assert self.path == "/token"
-            params = parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode())
-            actor, original = codes.pop(params["code"][0])
-            digest = (
-                base64.urlsafe_b64encode(hashlib.sha256(params["code_verifier"][0].encode()).digest())
-                .decode()
-                .rstrip("=")
-            )
-            assert original["code_challenge"] == [digest]
-            raw = json.dumps({"access_token": jwt_fix.token(actor), "token_type": "Bearer"}).encode()
-            self.send_response(200)
-            self.send_header("Access-Control-Allow-Origin", origin)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(raw)
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f"http://127.0.0.1:{server.server_port}"
-    try:
-
-        def config_for(actor: str) -> dict[str, str]:
-            return {
-                "idpAuthorizeUrl": f"{base}/authorize/{actor}",
-                "idpTokenUrl": f"{base}/token",
-                "idpLogoutUrl": f"{base}/logout",
-                "clientId": "synthetic-web",
-                "scope": "inv.api",
-            }
-
-        yield config_for
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def mount_prod_spa(app):
-    assert (DIST_DIR / "index.html").is_file(), f"Missing built production bundle at {DIST_DIR}"
-    healthz_endpoint = None
-    for route in app.routes:
-        if getattr(route, "path", None) == "/healthz":
-            healthz_endpoint = route.endpoint
-            break
-
-    @app.get("/gateway-healthz", include_in_schema=False)
-    def gateway_healthz():
-        assert healthz_endpoint is not None
-        return healthz_endpoint()
-
-    @app.get("/{full_path:path}", include_in_schema=False)
-    def serve_prod_spa(full_path: str):
-        if full_path.startswith("v1/") or full_path in ("v1", "healthz", "readyz", "gateway-healthz"):
-            raise HTTPException(status_code=404, detail="Not found")
-        candidate = (DIST_DIR / full_path).resolve()
-        if full_path and candidate.is_file() and DIST_DIR.resolve() in candidate.parents:
-            media_type, _ = mimetypes.guess_type(str(candidate))
-            return FileResponse(str(candidate), media_type=media_type)
-        return FileResponse(str(DIST_DIR / "index.html"), media_type="text/html")
-
-
-@contextmanager
-def served_prod_app(app, port: int):
-    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
-    thread = Thread(target=server.run, daemon=True)
-    thread.start()
-    try:
-        for _ in range(150):
-            if server.started:
-                break
-            time.sleep(0.1)
-        assert server.started, "Production ASGI server failed to start"
-        yield f"http://127.0.0.1:{port}"
-    finally:
-        server.should_exit = True
-        thread.join(timeout=15)
-
-
-def free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
-def start_inv_node(
-    *,
-    listen_addr: str,
-    tenant_id: str,
-    node_id: str,
-    epoch_id: str,
-    profile_version: str,
-    python_image: str,
-    state_dir: Path,
-    pub_key_file: Path,
-    limits_file: Path,
-    server_files: dict,
-    peer_policy: Path,
-    stderr_log: Path,
-) -> tuple[subprocess.Popen[str], str]:
-    err_f = stderr_log.open("a", encoding="utf-8")
-    proc = subprocess.Popen(
-        [
-            os.environ["INV_NODE_BINARY"],
-            "--tenant",
-            tenant_id,
-            "--node",
-            node_id,
-            "--epoch",
-            epoch_id,
-            "--profile",
-            profile_version,
-            "--image",
-            python_image,
-            "--executable",
-            "/usr/local/bin/python3",
-            "--state",
-            str(state_dir),
-            "--public-key",
-            str(pub_key_file),
-            "--limits",
-            str(limits_file),
-            "--serve",
-            "--listen",
-            listen_addr,
-            "--tls-cert",
-            str(server_files["certificate_file"]),
-            "--tls-key",
-            str(server_files["key_file"]),
-            "--client-ca",
-            str(server_files["ca_file"]),
-            "--peer-policy",
-            str(peer_policy),
-        ],
-        stdout=subprocess.PIPE,
-        stderr=err_f,
-        text=True,
-    )
-    err_f.close()
-    ready, _, _ = select.select([proc.stdout], [], [], 15)
-    assert ready, f"inv-node startup timed out: {stderr_log.read_text(errors='replace')[-1500:]}"
-    first_line = proc.stdout.readline()
-    assert first_line, f"inv-node exited early: {stderr_log.read_text(errors='replace')[-1500:]}"
-    endpoint = "https://" + json.loads(first_line)["listening"]
-    return proc, endpoint
-
-
-def extract_run_id(resp, data: dict) -> str:
-    if data.get("runId"):
-        return data["runId"]
-    if isinstance(data.get("run"), dict) and data["run"].get("runId"):
-        return data["run"]["runId"]
-    if isinstance(data.get("approval"), dict) and data["approval"].get("runId"):
-        return data["approval"]["runId"]
-    return resp.url.split("/runs/", 1)[1].split("/", 1)[0]
 
 
 def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
@@ -336,48 +122,15 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
     daemon_holder = {"proc": None}
     node_down = Event()
     try:
-        from cryptography import x509
-        from cryptography.x509.oid import NameOID
-
-        state = tmp_path / "pilot"
-        addr = subprocess.check_output(
-            ["docker", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"], text=True
-        ).strip()
-        pilot = ["tools/lan_pilot.py", "--state", str(state)]
-        run_cli(
-            [*pilot, "init", "--server-ip", addr, "--node-ip", addr, "--allow-server-node-colocation"],
-            env_extra={},
-            timeout=240,
-        )
-        data = json.loads((state / "private-state.json").read_text())
-        tenant_id, epoch_id, node_id = data["tenantId"], data["epoch"], data["nodeId"]
-        owner_dsn, runtime_dsn = data["adminDSN"], data["runtimeDSN"]
-        pwd = secrets.token_hex(20)
-        subprocess.run(
-            [
-                "docker",
-                "exec",
-                "-i",
-                data["container"],
-                "createuser",
-                "-U",
-                "postgres",
-                "-P",
-                "--role=postgres",
-                "-g",
-                "inv_app",
-                "screen_business",
-            ],
-            input=(pwd + "\n") * 2,
-            text=True,
-            check=True,
-        )
-        biz_dsn = "postgresql+psycopg://screen_business:" + pwd + "@127.0.0.1:55440/saintvision_lan"
-        record_cli("pilot", "lan_pilot init + createuser", {"head": True})
-        node_listen = f"{addr}:{data['nodePort']}"
-        cpu_res_id = new_id("res")
-        mem_res_id = new_id("res")
+        lan = lan_install(tmp_path)
+        tenant_id, epoch_id, node_id = lan.tenant, lan.epoch, lan.node
+        node_principal = NodePrincipal(tenant_id, node_id)
+        server_files, client_files = lan.server_files, lan.client_files
+        peer_policy, node_listen = lan.peer_policy, lan.listen
+        cpu_res_id, mem_res_id = new_id("res"), new_id("res")
         issuer = f"https://synthetic-idp.invalid/{tenant_id}"
+        owner_dsn, runtime_dsn, biz_dsn = lan.owner_dsn, lan.runtime_dsn, lan.biz_dsn
+        record_cli("pilot", "lan_pilot init + enroll + createuser", {"head": True})
         node_dir = tmp_path / "node"
         node_dir.mkdir(mode=0o700)
         state_dir = node_dir / "state"
@@ -386,42 +139,6 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
         renewal_key = Ed25519PrivateKey.generate()
         pub_key_file = node_dir / "public.key"
         pub_key_file.write_bytes(signing_key.public_key().public_bytes_raw())
-
-        node_principal = NodePrincipal(tenant_id, node_id)
-        key = Ed25519PrivateKey.generate()
-        csr = (
-            x509.CertificateSigningRequestBuilder()
-            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, node_id)]))
-            .sign(key, None)
-        )
-        (state / "csr.pem").write_bytes(csr.public_bytes(Encoding.PEM))
-        (state / "node.key").write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
-        (state / "node.key").chmod(0o600)
-        run_cli([*pilot, "enroll", "--csr", str(state / "csr.pem")], env_extra={})
-        server_files = dict(
-            ca_file=state / "ca.pem", certificate_file=state / "public/node-cert.pem", key_file=state / "node.key"
-        )
-        client_files = dict(
-            ca_file=state / "ca.pem", certificate_file=state / "control-cert.pem", key_file=state / "control-key.pem"
-        )
-        control_fp = hashlib.sha256(
-            x509.load_pem_x509_certificate(client_files["certificate_file"].read_bytes()).public_bytes(Encoding.DER)
-        ).hexdigest()
-        peer_policy = node_dir / "peer-policy.json"
-        peer_policy.write_text(
-            json.dumps(
-                {
-                    "version": 1,
-                    "tenantId": tenant_id,
-                    "nodeId": node_id,
-                    "recoveryEpoch": epoch_id,
-                    "expiresAt": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
-                    "clientFingerprints": [control_fp],
-                }
-            ),
-            encoding="utf-8",
-        )
-        peer_policy.chmod(0o600)
 
         limits_doc = {
             "protocols": [1, 2],
@@ -779,14 +496,7 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                     assert r.is_success, (path, r.status_code, r.text[:400])
                     return r.json()
 
-                gate = api("GET", "operations/kill-switch")
-                intent = dict(expectedVersion=gate["version"], reasonCode="maintenance")
-                root = "operations/containment-approvals"
-                aid = api("POST", root, dict(**intent, operation="clear", nodeId=None))["approvalId"]
-                for voter in ("approver1", "approver2"):
-                    challenge = api("POST", root + "/" + aid + "/challenge", {}, voter)
-                    api("POST", root + "/" + aid + "/decision", dict(**challenge, decision="approve"), voter)
-                api("POST", "operations/kill-switch/clear", dict(**intent, approvalId=aid))
+                clear_initial_stop(operations(origin, jwt_fix.token))
                 with sync_playwright() as p:
                     browser = p.chromium.launch(headless=True)
                     contexts = {}
@@ -1431,7 +1141,10 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
 
                             @section
                             def pool():
-                                pool_id = api("POST", "pools", {"name": "screen", "projectId": project_id})["poolId"]
+                                from card25_pool_revoked import choose_pool
+
+                                pool_id = choose_pool(page, api, project_id, take_shot)
+                                report["poolListChoice"] = "two names and non-default preview matched; wrong name and ID rejected"
                                 base = "pools/" + pool_id
                                 page.locator("#tab-pools").click()
                                 pool_input = tid("pool-id-input")
@@ -1440,6 +1153,7 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                     lambda r: r.request.method == "GET" and urlsplit(r.url).path == f"/v1/{base}/capacity"
                                 ) as initial:
                                     pool_input.fill(pool_id)
+                                expect(pool_input).to_have_value(pool_id)
                                 assert initial.value.status == 200
                                 capacity = initial.value.json()
                                 assert capacity["poolId"] == pool_id and capacity["memberCount"] == 0
@@ -1471,6 +1185,8 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                 if st == 201:
                                     expect(tid("pool-action-success")).to_contain_text(d["planId"])
                                     assert d["runId"] == run1_id and d["placements"][0]["nodeId"] == node_id
+                                    assert report["responses"]["plan"]["path"] == "/v1/" + base + "/plans"
+                                    report["selectedPoolPlan"] = "201 after manual ID transfer"
                                     take_shot(page, "placed.png")
 
                                     @section
