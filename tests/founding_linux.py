@@ -500,7 +500,7 @@ class Linux:
         r = self.r
         scope = dict(tenant=r.tenant, epoch=r.epoch)
         now = datetime.now(timezone.utc)
-        with psycopg.connect(r.owner) as c:
+        with psycopg.connect(self.dsn.read_text() if hasattr(r,'handover') else r.owner) as c:
             system, db = c.execute(
                 "SELECT system_identifier::text,current_database() FROM pg_control_system()"
             ).fetchone()
@@ -563,8 +563,11 @@ class Linux:
         r.put(self.public / "chain.pem", pem(self.issuer[1]) + pem(self.root[1]))
         for target, source in (("ca.pem","old-chain.pem"),("devices.pem","old-devices.pem"),("signer.pub","old-signer.pub")):
             r.put(originals / target, (self.public / source).read_bytes())
-        r.put(self.evidence / "confirmed.json", canonical({slot: prep.bundle(self.public,slot) for slot in prep.SLOTS}))
-        grant, _ = prep.installation(self.public, scope, self.evidence, now)
+        if hasattr(r, "handover"):
+            grant = r.handover.prepare("installation")
+        else:
+            r.put(self.evidence / "confirmed.json", canonical({slot: prep.bundle(self.public,slot) for slot in prep.SLOTS}))
+            grant, _ = prep.installation(self.public, scope, self.evidence, now)
         home = TRUST / "issuance/bootstrap" / r.tenant
         raw = canonical(grant)
         r.put(home / "installation.json", raw)
@@ -586,11 +589,15 @@ class Linux:
             ("CP", bootstrap_leaf),
             (ex.CLOSE, None),
         ):
+            operation = str(uuid4()) if slot == "CP" else grant["planId"]
+            if slot == "CP" and hasattr(r, "handover"):
+                r.put(self.public / "history.json", canonical(dict(history=history)))
+                operation = r.handover.prepare("plan")["operation"]
             req = ex.request(
                 grant,
                 history,
                 slot,
-                str(uuid4()) if slot == "CP" else grant["planId"],
+                operation,
                 secrets.token_hex(32),
                 grant["expires"],
             )
@@ -685,7 +692,7 @@ class Linux:
             assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
         return path
 
-    def backup(self):
+    def backup(self, *, before_plan=False):
         r = self.r
         params = psycopg.conninfo.conninfo_to_dict(r.owner)
         assert params["host"] == "127.0.0.1" and params["dbname"].startswith("inv_test_")
@@ -694,7 +701,7 @@ class Linux:
         r.put(service, ("[trial]\n" + "".join(k+"="+params[k]+"\n" for k in ("dbname","host","port","user","password"))).encode())
         env = {k:v for k,v in os.environ.items() if not k.startswith(("PG","INV_"))}
         env.update(PGSERVICEFILE=str(service),PGSERVICE="trial")
-        directory = r.tmp/"before-begin"
+        directory = r.tmp/("before-plan" if before_plan else "before-begin")
         args = ["--directory",directory,"--ledger-owner",operator]
         r.mark("NB-51a backup start")
         summary = json.loads(command(sys.executable,"tools/pc3_restore.py","backup", *args,
@@ -702,7 +709,11 @@ class Linux:
         r.mark("NB-51a backup complete")
         pin = summary["transferSha256"]
         assert pin == digest((directory/"manifest.json").read_bytes())
-        # Full restoration belongs to the separate field timing run.
+        if hasattr(r, "handover"):
+            r.handover.restore_check(directory, pin)
+        if before_plan:
+            assert self.count == 0
+            return
         assert summary["archiveBytes"] > 0
         assert self.count==0
         r.mark("single stop proof start")
@@ -714,7 +725,7 @@ class Linux:
 
     def budget(self,doc):
         assert self.deadline==datetime.fromisoformat(doc["expires"])
-        with psycopg.connect(self.r.owner) as c:
+        with psycopg.connect(self.dsn.read_text()) as c:
             now,=c.execute("SELECT clock_timestamp()").fetchone()
         assert now<min(self.deadline,self.stop_end)
         print("CLOCK_BUDGET",json.dumps(dict(planElapsed=(now-self.deadline).total_seconds()+14400,

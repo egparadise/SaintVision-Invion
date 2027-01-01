@@ -343,12 +343,18 @@ def run(linux, doc):
     normal = home / "normal"
     with tarfile.open(home / "regular.tar") as tar:
         tar.extractall(normal, filter="data")
+    handover = getattr(r, "handover", None)
+    if handover:
+        stop_dsn = handover.stop_login("create")
+        handover.stop_login("check")
     old = os.umask(0o077)
     try:
         archives(linux, doc)
     finally:
         os.umask(old)
     r.mark("encrypted recovery set")
+    if handover:
+        handover.restart()
     secret = secrets.token_hex(32).encode()
     r.put(home / "ca.pw", secret)
     r.put(
@@ -362,8 +368,10 @@ def run(linux, doc):
     for slot, node in linux.ids.items():
         csrs[node] = home / (slot + ".csr")
         r.put(csrs[node], linux.csrs[slot])
-    _, stop_dsn = stop_login(linux.state, r.owner)
-    for number, label in enumerate(["five-renew", "five-rerenew"], 1):
+    if not handover:
+        _, stop_dsn = stop_login(linux.state, r.owner)
+    labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
+    for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
             worker=normal / "deploy/lan/worker_leaf_rotation.py",
@@ -373,7 +381,7 @@ def run(linux, doc):
             bundle=home / label,
         )
         req = dict(
-            command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=r.owner)
+            command=label, scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=linux.dsn.read_text().strip() if handover else r.owner)
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
@@ -448,7 +456,7 @@ def run(linux, doc):
             publish_json(receipt, proof)
             receipts.extend(["--finalized-receipt", receipt])
         cycle.cp("retire-leaf-rotation-batch", "--bundle", cycle.bundle, *receipts)
-        with psycopg.connect(r.owner) as db:
+        with psycopg.connect(linux.dsn.read_text().strip() if handover else r.owner) as db:
             assert (
                 db.execute(
                     """SELECT channel_version,count(DISTINCT node_id) FROM sv_transition.closed_node_steps
@@ -459,9 +467,12 @@ def run(linux, doc):
             )
         r.mark(label + " five finalized and retired")
 
-    stop_login(linux.state, r.owner, "revoke")
-    stop_login(linux.state, r.owner, "revoke")
-    stop_login(linux.state, r.owner, reject=True)
+    if handover:
+        handover.stop_login("revoke")
+    else:
+        stop_login(linux.state, r.owner, "revoke")
+        stop_login(linux.state, r.owner, "revoke")
+        stop_login(linux.state, r.owner, reject=True)
     try:
         with psycopg.connect(stop_dsn, connect_timeout=5):
             raise AssertionError("retired connection accepted")

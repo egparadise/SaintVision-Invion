@@ -20,7 +20,7 @@ def test_crash(database, tmp_path, monkeypatch, request, expired, offline):
     exercise(database, tmp_path, monkeypatch, request, expired, offline=offline)
 
 
-def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, offline=False):
+def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, offline=False, handover=None):
     import ssl
     import time
     import threading
@@ -250,12 +250,33 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
     if mode:
         from pg_founding_restricted import Recovery
 
-        recovery = Recovery(db, tmp_path, tenant, epoch, trust, put, monkeypatch, kill)
-        actor, person = recovery.setup(db, mode)
+        recovery = Recovery(db, tmp_path, tenant, epoch, trust, put, monkeypatch, kill, legacy=bool(handover))
+        if handover:
+            import node_writer_evidence
+            assert containers and recovery.timed
+            person = recovery.person
+            with psycopg.connect(runtime) as conn:
+                conn.read_only = True
+                conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+                rows = snapshot(conn, tenant)
+            doc, leaves = material(1)
+            recovery.linux = Linux(recovery, state, keys, root, issuer, ids, hosts, servers)
+            recovery.handover = handover(recovery, recovery.linux)
+            recovery.linux.seed(doc)
+            db.close()
+            runtime = recovery.handover.install()
+            with psycopg.connect(recovery.owner, autocommit=True) as installer:
+                recovery.logins = node_writer_evidence.logins(installer)
+                recovery.handover.enable(installer)
+            recovery.linux.deploy()
+            kill = recovery.handover.kill()
+            doc["kill"] = [1, kill]
+        else:
+            actor, person = recovery.setup(db, mode)
         put(trust / "login-ca.pem", pem(authority("login", 320)[1]))
     else:
         assert fixture.enable_single(db, tenant, actor, person) == 1
-    if mode != "independent-two":
+    if not handover and mode != "independent-two":
         db.execute(
             """INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
             operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
@@ -282,15 +303,15 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
             "UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",
             (req, kill),
         )
-    db.execute(
-        "UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s", (tenant,)
-    )
+    if not handover:
+        db.execute(
+            "UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s", (tenant,)
+        )
+        with tx() as conn:
+            rows = snapshot(conn, tenant)
+        doc, leaves = material(1)
 
-    with tx() as conn:
-        rows = snapshot(conn, tenant)
-    doc, leaves = material(1)
-
-    if containers:
+    if containers and not handover:
         recovery.linux = Linux(recovery, state, keys, root, issuer, ids, hosts, servers)
         if not recovery.linux.initial:
             doc["expires"]=(datetime.now(timezone.utc)+timedelta(minutes=11)).isoformat()
@@ -463,6 +484,9 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
     initial = containers and recovery.linux.initial
     if initial:
         db.close()
+        if handover:
+            recovery.linux.backup(before_plan=True)
+            recovery.handover.check()
         approval_path = recovery.linux.documents(doc, cli, leaves)
         recovery.linux.backup()
         cli("begin")
@@ -585,20 +609,26 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         )
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
         if initial:
-            recovery.linux.small_job()
+            if not handover:
+                recovery.linux.small_job()
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)
             assert recovery.linux.count == 1
-            print("FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
+            if handover:
+                recovery.handover.check()
+                print("S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK", flush=True)
+            else:
+                print("FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
         elif containers:
             assert recovery.runs == 3
             print("FIVE_RESTRICTED_SUCCESSION_OK", flush=True)
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6
-        print(
-            mode, "restricted stops, unchanged checkpoint, switched successor and five closures verified"
-        )
+        if not initial:
+            print(
+                mode, "restricted stops, unchanged checkpoint, switched successor and five closures verified"
+            )
         return
     if expired:
         cli("close", stop="after")
