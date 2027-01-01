@@ -1454,9 +1454,12 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                 active = api("GET", base + "/capacity")["activeMemberCount"]
                                 assert active == 1, active
                                 take_shot(page, "added.png")
-                                for index, v in enumerate(["100", "0.0625", "0", "1"]):
+                                for index, v in enumerate(["100", "0.0625", "0"]):
                                     page.locator('input[type="number"]:visible').nth(index).fill(v)
-                                page.locator("select:has(option[value=single_node])").select_option("single_node")
+                                expect(page.locator("select:has(option[value=single_node])")).to_have_value("single_node")
+                                shards = page.locator('input[type="number"]:visible').nth(3)
+                                expect(shards).to_be_disabled()
+                                expect(shards).to_have_value("1")
                                 st, d = click(
                                     "preview", button("적격 노드 순위 조회"), "GET", base + "/placement-preview"
                                 )
