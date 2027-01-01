@@ -1,4 +1,4 @@
-name: Founding and two real renewals
+name: Founding and three split renewals
 on:
   push:
     branches: [ci/codex/first-renewal]

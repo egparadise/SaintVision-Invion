@@ -98,6 +98,72 @@ def authorize(linux, doc, cycle, node, commits):
             "--first-release",permit,"--first-release-signature",permit.with_suffix(".sig")]
 
 
+def split(linux,cycle,csrs,number,secret):
+    from concurrent.futures import ThreadPoolExecutor
+    from unittest.mock import patch
+    import importlib.util
+    import time
+    import node_renewal_exchange as exchange
+    import node_offline_renewal as renewal
+    r=linux.r
+    spec=importlib.util.spec_from_file_location("real_pilot",cycle.pilot)
+    pilot=importlib.util.module_from_spec(spec)
+    sys.modules[spec.name]=pilot
+    spec.loader.exec_module(pilot)
+    state=pilot.load(cycle.state)
+    active=sorted(pilot.active_configured_nodes(state),key=lambda n:n["nodeId"])
+    args=SimpleNamespace(state=cycle.state,ca_chain=cycle.state/"ca.pem",revocations=r.tmp/"revoked",
+                         safety_window_hours=168,leaf_valid_seconds=[258900,345600,518100][number-1],
+                         overlap_seconds=14400)
+    with psycopg.connect(state["adminDSN"]) as locked:
+        ca,expected=exchange.capture(pilot,args,state,active,csrs,locked)
+        if number==2:
+            journal=pilot._load_batch_journal(cycle.state)
+            with ThreadPoolExecutor(max_workers=1) as pool, psycopg.connect(r.owner,autocommit=True) as monitor:
+                start=time.monotonic()
+                waiting=pool.submit(pilot._finalized_predecessor,cycle.state,state,journal)
+                while time.monotonic()-start < 7:
+                    if monitor.execute("""SELECT EXISTS(SELECT FROM pg_stat_activity
+                        WHERE datname=current_database() AND %s=ANY(pg_blocking_pids(pid)))""",
+                        (locked.info.backend_pid,)).fetchone()[0]:
+                        break
+                    time.sleep(.05)
+                else:
+                    raise AssertionError("channel blocking PID not observed")
+                assert isinstance(waiting.exception(timeout=8),psycopg.errors.LockNotAvailable)
+                r.mark("pg_blocking_pids confirmed separate predecessor timed out %.2fs"%(time.monotonic()-start))
+            pilot._finalized_predecessor(cycle.state,state,journal,offline={"connection":locked})
+    loc=TRUST/"issuance"/"regular"/r.tenant
+    loc.mkdir(mode=0o700,parents=True,exist_ok=True)
+    r.put(loc/"ca.pem",ca)
+    r.put(loc/"current.sha256",renewal.inventory(expected).encode())
+    key=r.tmp/"owner-renew.key"
+    if number==1:
+        r.put(key,r.bootstrap.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,ser.BestAvailableEncryption(secret)))
+    request=cycle.output/"request.json"
+    def inputs():
+        folder,nonce=cycle.floors()
+        return ["--request",request,"--ca-chain",args.ca_chain,"--revocations",args.revocations,
+                "--peer-floor-observations",folder,"--peer-floor-nonce",nonce,
+                "--safety-window-hours",args.safety_window_hours,"--leaf-valid-seconds",args.leaf_valid_seconds,
+                *[v for file in csrs.values() for v in ("--csr",file)]]
+    cycle.cp("request-leaf-renewal",*inputs())
+    raw=request.read_bytes()
+    with patch.object(sys,"stdin",SimpleNamespace(isatty=lambda:True)),patch("getpass.getpass",return_value=secret.decode()),patch("builtins.input",return_value=digest(raw)):
+        proof=renewal.confirm(TRUST,raw,key)
+        answer=renewal.authorize(TRUST,raw,proof,r.tmp/"ca.key")
+    response=cycle.output/"response.json"
+    approval=cycle.output/"approval.json"
+    r.put(response,answer)
+    r.put(approval,proof)
+    for retry in range(2):
+        cycle.cp("import-leaf-renewal",*inputs(),"--approval",approval,"--response",response,"--output",cycle.bundle)
+        if not retry:
+            first=(cycle.bundle/"batch.json").read_bytes()
+        assert first==(cycle.bundle/"batch.json").read_bytes()
+    r.mark(cycle.bundle.name+" split import and retry")
+
+
 def run(linux,doc):
     r,home=linux.r,linux.r.tmp
     assert linux.initial and len(linux.ids)==5
@@ -115,14 +181,15 @@ def run(linux,doc):
     for slot,node in linux.ids.items():
         csrs[node]=home/(slot+".csr")
         r.put(csrs[node],linux.csrs[slot])
-    for number,label in enumerate(["five-renew","five-rerenew"],1):
+    for number,label in enumerate(["five-renew","five-rerenew","five-third"],1):
         cycle=RegularCycle(pilot=normal/"tools/lan_pilot.py",worker=normal/"deploy/lan/worker_leaf_rotation.py",
             state=linux.state,worker_roots={n:home/"workers"/s for s,n in linux.ids.items()},
             output=home/("output-"+label),bundle=home/label)
         req=dict(command=label,scenario="founding",tenant=r.tenant,epoch=r.epoch,database=dict(dsn=r.owner))
-        args=cycle.preparation_args(csrs,{"ca-key":home/"ca.key","ca-key-password-file":home/"ca.pw",
-                                         "ca-chain":linux.state/"ca.pem","revocations":home/"revoked"})
-        cycle.cp("prepare-leaf-rotation-batch",*args)
+        if number==3:
+            req["command"]="five-rerenew"
+            cycle.previous_bundle=home/"five-rerenew"
+        split(linux,cycle,csrs,number,secret)
         r.mark(label+" prepared")
         cycle.preflight()
         for node,root in cycle.workers.items():
