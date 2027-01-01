@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 6151cf48bf679191466dc871bc538b53a7010659
+          ref: facf760bf81fb1c2e53a6285adae5de3a514ecce
           path: trial-product
           persist-credentials: false
       - uses: actions/setup-go@v5
@@ -56,7 +56,7 @@ jobs:
 
       - name: Disposable interactive Bash test only
         env:
-          TRIAL_PRODUCT: 6151cf48bf679191466dc871bc538b53a7010659
+          TRIAL_PRODUCT: facf760bf81fb1c2e53a6285adae5de3a514ecce
           TRIAL_REPO: ${{ github.workspace }}/trial-product
           TRIAL_DB_CONTAINER: ${{ job.services.postgres.id }}
           PYTHONDONTWRITEBYTECODE: '1'

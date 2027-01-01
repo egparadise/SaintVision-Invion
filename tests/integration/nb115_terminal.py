@@ -72,7 +72,7 @@ def execute(child, root, mode, run_id=None):
             out.chmod(0o500)
         if mode=="overlap":
             assert len(prior)==1 and tmp not in prior
-        child.sendline(run_id + " " + child.match.group(1))
+        child.sendline(("test-only-wrong" if mode=="decline" else run_id) + " " + child.match.group(1))
         if mode in ("kill","ctrl-c"):
             # Only interrupt after all creations are committed, before policy processing.
             for _ in range(1800):
@@ -104,6 +104,10 @@ def execute(child, root, mode, run_id=None):
     assert child.isalive() and child.pid == pid
     child.expect_exact(PROMPT)
     print("TEST ONLY",mode,"terminal alive",rc,"block seconds",round(elapsed,2),flush=True)
+    if mode=="decline":
+        assert prompt==0 and rc==2 and "대상이나 번호가 다릅니다" in output
+        assert not journal.exists() and not (out/"summary.json").exists() and not tmp.exists()
+        return
     if mode in ("read-error","delete-error"):
         assert rc==2 and "종료 코드 2" in output and "미확인" in output
         assert "Traceback" not in output and str(root) not in output and tmp.name not in output
@@ -135,6 +139,7 @@ def execute(child, root, mode, run_id=None):
         if kind in {"ManifestError","ValueError","ApprovalError","ConnectorError","FileNotFoundError","PermissionError","KeyError","RuntimeError","TypeError","AttributeError","NotNullViolation","UniqueViolation","UndefinedTable","UndefinedColumn","InvalidTextRepresentation","ContractError"}:
             print("TEST ONLY refusal",kind,flush=True)
     if mode=="ctrl-c":
+        print("TEST ONLY stage", "interrupt-cleaned" if "초안 정리: 끝남" in output else "interrupt-unconfirmed",flush=True)
         assert rc==3 and "초안 정리: 끝남" in output and "끝까지 관측하지 못했습니다" in output
         assert diagnostic["cleanup"]["status"]=="CLEANED" and diagnostic["status"]=="UNMEASURED"
         return
@@ -168,6 +173,10 @@ def execute(child, root, mode, run_id=None):
         result=json.loads((out/"summary.json").read_text())
         raw=json.loads((journal/"screen.json").read_text())
         assert raw["formalAcceptance"] is result["formalAcceptance"] is False
+        if not result.get("complete"):
+            stage=result.get("interruptedAt","unknown")
+            if stage in ("preflight","browser","cohort","read","policy","event","final","unknown"):
+                print("TEST ONLY stage",stage,flush=True)
         assert "초안 정리: 끝남" in output
         assert result["complete"] and "전체 인수의 합격 판정이 아닙니다" in output
         assert rc == {"MEETS_TARGET":0,"TARGET_EXCEEDED":1,"UNMEASURED":3}[result["status"]]
@@ -390,6 +399,8 @@ def sample(a, nodes, jobs, path, containers, terminal):
         issue()
         (folder/"operator.json").chmod(0o644)
         execute(terminal,path,"invalid",rid)
+        issue()
+        execute(terminal,path,"decline",rid)
         issue(-90)
         execute(terminal,path,"expired",rid)
         issue(120)
