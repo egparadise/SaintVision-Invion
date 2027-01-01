@@ -407,7 +407,12 @@ class Away:
         return os.fstat(self.handle).st_dev
 
     def names(self) -> set[str]:
-        return set(os.listdir(self.handle))
+        """Opened again from the handle each time: sshfs answers a folder that stays open with its first list for good."""
+        again = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=self.handle)
+        try:
+            return set(os.listdir(again))
+        finally:
+            os.close(again)
 
     def holds(self, name: str) -> bool:
         try:

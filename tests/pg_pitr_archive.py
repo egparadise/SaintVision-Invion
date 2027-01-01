@@ -655,12 +655,14 @@ def under(mount, tmp_path):
 @pytest.fixture
 def remote(request, tmp_path):
     """A site that sends over the installed connection: into the connection point itself, or into a folder below it."""
-    mount = Path(os.environ["PITR_OFFSITE"])
+    mount, far = Path(os.environ["PITR_OFFSITE"]), far_side()
+    run("sudo", "systemctl", "stop", UNIT)  # the far side is set up and cleared while nothing here remembers what it held
+    before = {p.name for p in far.iterdir()}
+    below = "." if request.param[1] == "itself" else "cut"
+    offsite = mount / below
+    (far / below).mkdir(exist_ok=True)
+    (far / below / tool.OFFSITE_MARK).touch()  # as a site that was set up before offsite-init refused the connection point
     connected(mount)
-    before = {p.name for p in far_side().iterdir()}
-    offsite = mount if request.param[1] == "itself" else mount / "cut"
-    offsite.mkdir(exist_ok=True)
-    (offsite / tool.OFFSITE_MARK).touch()  # as a site that was set up before offsite-init refused the connection point
     for name in ("wal", "bases"):
         (tmp_path / name).mkdir(mode=0o700)
     run("age-keygen", "-o", tmp_path / "key")
@@ -672,10 +674,11 @@ def remote(request, tmp_path):
         (site.archive / f"{1:08X}{0:08X}{n:08X}").write_bytes(os.urandom(1 << 20))
     clean = under(mount, tmp_path)
     yield site, mount, request.param[0], lambda: [name for name in under(mount, tmp_path) if name not in clean]
-    connected(mount)
-    for path in far_side().iterdir():
+    run("sudo", "systemctl", "stop", UNIT)
+    for path in far.iterdir():
         if path.name not in before:
             shutil.rmtree(path) if path.is_dir() else path.unlink()
+    connected(mount)
 
 
 @pytest.mark.parametrize("remote", [(how, where) for where in ("itself", "below") for how in ("stop", "kill")], indirect=True, ids="-".join)
