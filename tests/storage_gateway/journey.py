@@ -375,6 +375,10 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         def stored():
             rows = [json.loads(line) for line in mc("mc --json ls -r local/saintvision-objects/saintvision/product").splitlines()]
             return sorted((r["key"], r["size"], r["etag"]) for r in rows if not r["key"].startswith("loop/"))
+
+        def listed():
+            status, got = call("GET", at + "/files", actors[0])
+            return sorted(f["name"] for f in got["items"]) if status == 200 else status
         first = send("first.bin")
         assert read(first)
         note("UPLOADED", len(body), "two parts, same bytes back")
@@ -389,12 +393,24 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.no("the same folder twice", "NB-188c", gate("rotate", two, fresh), "이미 쓴 폴더입니다", 3)
         second = send("second.bin")
         assert read(first) and read(second)
-        # Only the proof stops: new uploads close, files stay readable.
+        names = listed()
+        assert names == ["first.bin", "second.bin"], names
+        # Only the proof stops: new uploads close, files stay readable. One upload is half sent at that moment.
+        status, half = call("POST", at + "/uploads", actors[0], dict(name="half.bin", sizeBytes=len(body)), "half")
+        assert status == 201 and call("PUT", f"{at}/uploads/{half['uploadId']}/parts/0", actors[0], body[:1 << 24], kind="application/octet-stream")[0] == 200
         run("systemctl", "stop", "sv-upload-writer.timer")
         time.sleep(65)
         status, _ = call("POST", at + "/uploads", actors[0], dict(name="closed.bin", sizeBytes=3), "closed")
-        assert status == 503 and read(first), status
-        note("PROOF STOPPED: new upload", status, "earlier file readable")
+        assert status == 503 and read(first) and listed() == names, status
+        sent = call("PUT", f"{at}/uploads/{half['uploadId']}/parts/1", actors[0], body[1 << 24:], kind="application/octet-stream")[0]
+        ended = call("POST", f"{at}/uploads/{half['uploadId']}/complete", actors[0], {})[0]
+        for _ in range(60):
+            state = call("GET", f"{at}/uploads/{half['uploadId']}", actors[0])[1]["state"]
+            if state != "verifying":
+                break
+            time.sleep(1)
+        note("PROOF STOPPED: new upload", status, "earlier files listed and readable; the half sent upload: part", sent, "complete", ended, "then", state)
+        assert (sent, state) == (200, "ready")
         run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-writer.service")
         t.ok("NB-186", (), "UPLOADS_ON")
         # 8. Off, and back to how it was before the first block.
@@ -402,11 +418,17 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         serve(box / "off.env")
         status, _ = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
         assert status >= 400, status
-        note("OFF: new upload", status, "earlier file", call("GET", first, actors[0])[0])
+        assert listed() == 503 and call("GET", first, actors[0])[0] == 503
+        note("OFF: new upload", status, "list and download 503")
         kept_objects = stored()
         assert len(kept_objects) >= 4
         t.no("the server still uses the gateway", "NB-188c", gate("undo", "/none", env=box / "off.env"), "서버가 관문을 씁니다", 3)
         t.no("the server still uses the account", "NB-188a", account("undo", box / "off.env"), "서버 설정이 이 계정을 씁니다", 3)
+        # On again: the same bytes come back.
+        t.ok("NB-185a", values("on", "again", box / "off.env", box / "off"), "UPLOAD_CONFIG_READY on", limit=240)
+        serve(box / "again.env")
+        assert listed() == ["first.bin", "half.bin", "second.bin"] and read(first) and read(second)
+        note("ON AGAIN: three files listed, same bytes")
         serve(now)
         t.no("the gateway comes first", "NB-188a", account("undo"), "관문이 남아 있습니다", 3)
         t.no("the timers still run", "NB-188c", gate("undo", "/none"), "먼저 멈춥니다", 3)
