@@ -196,6 +196,56 @@ export function isRouteNotFoundError(err: any): boolean {
 }
 
 /**
+ * What a refused request was answered. A 401 also ends the session, whichever way the request was made, so a
+ * request that cannot go through apiClient (a file download) reads its refusal here.
+ */
+export async function readRefusal(response: Response, traceId: string = generateTraceId()): Promise<ApiError> {
+  let problem: ProblemDetails;
+  try {
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/problem+json') || contentType.includes('application/json')) {
+      const payload: unknown = await response.json();
+      if (isProblemDetails(payload, response.status)) {
+        problem = typeof payload.detail === 'string' ? payload : { ...payload, detail: '' };
+      } else {
+        const detail =
+          payload && typeof payload === 'object' &&
+          typeof (payload as Record<string, unknown>).detail === 'string'
+            ? (payload as Record<string, string>).detail
+            : response.statusText || '서버의 오류 응답을 읽지 못했습니다.';
+        problem = localProblem(
+          response.status,
+          '요청이 거절되었습니다',
+          detail,
+          traceId,
+          response.status >= 500,
+        );
+      }
+    } else {
+      problem = localProblem(
+        response.status,
+        response.statusText || 'HTTP 오류',
+        await response.text(),
+        traceId,
+        response.status >= 500,
+      );
+    }
+  } catch {
+    problem = localProblem(
+      response.status,
+      '오류 응답을 읽지 못함',
+      '서버의 오류 응답을 읽지 못했습니다.',
+      traceId,
+      true,
+    );
+  }
+  if (problem.status === 401 && unauthorizedHandler) {
+    unauthorizedHandler(problem);
+  }
+  return new ApiError(problem);
+}
+
+/**
  * Robust fetch wrapper with W3C traceparent injection, Bearer auth, and RFC 9457 Problem Details error handling.
  */
 export async function apiClient<T>(endpoint: string, options: RequestOptions = {}): Promise<T> {
@@ -225,51 +275,7 @@ export async function apiClient<T>(endpoint: string, options: RequestOptions = {
   });
   if (response.ok) noteServerDate(response.headers?.get('date'), read);
 
-  if (!response.ok) {
-    let problem: ProblemDetails;
-    try {
-      const contentType = response.headers.get('content-type') || '';
-      if (contentType.includes('application/problem+json') || contentType.includes('application/json')) {
-        const payload: unknown = await response.json();
-        if (isProblemDetails(payload, response.status)) {
-          problem = typeof payload.detail === 'string' ? payload : { ...payload, detail: '' };
-        } else {
-          const detail =
-            payload && typeof payload === 'object' &&
-            typeof (payload as Record<string, unknown>).detail === 'string'
-              ? (payload as Record<string, string>).detail
-              : response.statusText || '서버의 오류 응답을 읽지 못했습니다.';
-          problem = localProblem(
-            response.status,
-            '요청이 거절되었습니다',
-            detail,
-            traceId,
-            response.status >= 500,
-          );
-        }
-      } else {
-        problem = localProblem(
-          response.status,
-          response.statusText || 'HTTP 오류',
-          await response.text(),
-          traceId,
-          response.status >= 500,
-        );
-      }
-    } catch {
-      problem = localProblem(
-        response.status,
-        '오류 응답을 읽지 못함',
-        '서버의 오류 응답을 읽지 못했습니다.',
-        traceId,
-        true,
-      );
-    }
-    if (problem.status === 401 && unauthorizedHandler) {
-      unauthorizedHandler(problem);
-    }
-    throw new ApiError(problem);
-  }
+  if (!response.ok) throw await readRefusal(response, traceId);
 
   if (options.expectedStatus !== undefined) {
     const expected = Array.isArray(options.expectedStatus) ? options.expectedStatus : [options.expectedStatus];

@@ -91,7 +91,7 @@ export function receiptOfResult(result: RunResultView): NodeStopReceiptView | nu
 /** "No receipt" is said only when the server answered so; a read that failed says why it failed. */
 export async function readStopReceipt(
   projectId: string | null | undefined, runId: string,
-): Promise<{ receipt: NodeStopReceiptView | null; error?: undefined } | { receipt?: undefined; error: string; status?: number }> {
+): Promise<{ receipt: NodeStopReceiptView | null; error?: undefined } | { receipt?: undefined; error: string; cause?: unknown }> {
   if (!projectId) return { error: '실행의 프로젝트를 확인하지 못했습니다.' };
   try {
     const result = await apiClient<RunResultView>(
@@ -99,6 +99,6 @@ export async function readStopReceipt(
     return { receipt: receiptOfResult(result) };
   } catch (error) {
     if (!(error instanceof ApiError)) return { error: '서버의 응답을 받지 못했습니다. 연결을 확인한 뒤 다시 시도하세요.' };
-    return { error: problemText(error.problem), status: error.problem.status };
+    return { error: problemText(error.problem), cause: error };
   }
 }

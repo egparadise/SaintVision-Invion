@@ -4,6 +4,8 @@ import type { RunRecordArtifactPageResponse } from '@/contracts/run-record-artif
 import type { ArtifactPinVerificationResponse } from '@/contracts/artifact-pin-verification-response';
 import type { ContextBundleResponse } from '@/contracts/context-bundle-response';
 import { Button } from '@/shared/ui/Button';
+import { EarlierAnswer } from './EarlierAnswer';
+import { accessLoss, type AccessLoss, type StartRead } from './readAccess';
 import {
   fetchRunRecord,
   fetchRunRecordArtifacts,
@@ -16,7 +18,13 @@ export interface SealRecordPanelProps {
   runId: string;
   /** Told of every refused read, so that the page around this panel can hide what it read before too. */
   onRefused?: (error: unknown) => void;
+  /** Shared with that page: an answer asked for before access was lost anywhere on it is not used here. */
+  startRead?: StartRead;
+  /** The page lost access to the Run. What this panel had read goes too. */
+  loss?: AccessLoss | null;
 }
+
+const ALWAYS: StartRead = () => () => true;
 
 interface VerificationState {
   verified?: boolean;
@@ -41,10 +49,11 @@ function verifyErrorText(error: PanelError): string {
     : '서버가 지금 응답할 수 없어 확인하지 못했습니다. 잠시 후 다시 시도해 주세요.';
 }
 
-export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, runId, onRefused }) => {
+export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, runId, onRefused, startRead = ALWAYS, loss = null }) => {
   const [runRecord, setRunRecord] = useState<RunRecordResponse | null>(null);
   const [artifactsPage, setArtifactsPage] = useState<RunRecordArtifactPageResponse | null>(null);
   const [artifactsError, setArtifactsError] = useState<PanelError | null>(null);
+  const [artifactsReadAt, setArtifactsReadAt] = useState<Date | null>(null);
   const [isLoadingMoreArtifacts, setIsLoadingMoreArtifacts] = useState(false);
   const [verifications, setVerifications] = useState<Record<string, VerificationState>>({});
   const [contextBundle, setContextBundle] = useState<ContextBundleResponse | null>(null);
@@ -59,6 +68,14 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
   const generationRef = useRef<number>(0);
   const onRefusedRef = useRef(onRefused);
   onRefusedRef.current = onRefused;
+  const startReadRef = useRef(startRead);
+  startReadRef.current = startRead;
+  /** Told at the start of a read: whether its answer still belongs on this panel when it arrives. */
+  const startPanelRead = () => {
+    const generation = generationRef.current;
+    const allowed = startReadRef.current();
+    return () => generationRef.current === generation && allowed();
+  };
 
   const cleanErrorMessage = (err: any): PanelError => {
     const problem = typeof err?.problem === 'object' && err?.problem !== null ? err.problem : undefined;
@@ -114,9 +131,20 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
 
   /** A refused read means this person may no longer see the record: nothing read before stays on screen. */
   const hideIfDenied = (err: unknown): boolean => {
+    const lost = accessLoss(err);
+    if (!lost) return false;
     const refused = cleanErrorMessage(err);
-    if (refused.status !== 403) return false;
+    const answer = refused.detail || refused.message;
+    hideAll({ code: refused.code, status: lost.status, message: `${lost.text}${answer ? ` (서버 답: ${answer})` : ''}` });
+    hiddenHereRef.current = true;
+    onRefusedRef.current?.(err);
+    return true;
+  };
+
+  const hiddenHereRef = useRef(false);
+  const hideAll = (shown: PanelError) => {
     generationRef.current += 1;
+    abortControllerRef.current?.abort();
     setRunRecord(null);
     setArtifactsPage(null);
     setArtifactsError(null);
@@ -127,15 +155,24 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
     setIsUnsealed(false);
     setIsLoading(false);
     setIsLoadingMoreArtifacts(false);
-    setError({ code: refused.code, status: 403, message: `볼 권한이 없습니다. 이전에 읽은 내용은 표시하지 않습니다. (서버 답: ${refused.message})` });
-    setLiveAnnouncement('❌ 봉인 기록을 볼 권한이 없습니다.');
-    onRefusedRef.current?.(err);
-    return true;
+    setError(shown);
+    setLiveAnnouncement(`❌ 봉인 기록을 표시하지 않습니다. ${shown.message}`);
   };
+
+  // A loss the page learned elsewhere empties this panel. One that was already there when the panel opened does
+  // not: opening the tab asks again. One this panel reported has been handled, with the server's own words.
+  const seenLossRef = useRef(loss);
+  useEffect(() => {
+    if (seenLossRef.current === loss) return;
+    seenLossRef.current = loss;
+    const handled = hiddenHereRef.current;
+    hiddenHereRef.current = false;
+    if (loss && !handled) hideAll({ status: loss.status, message: loss.text });
+  }, [loss]);
 
   const loadData = useCallback(async () => {
     generationRef.current += 1;
-    const currentGen = generationRef.current;
+    const current = startPanelRead();
 
     if (!projectId || !runId) {
       setRunRecord(null);
@@ -179,10 +216,10 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
       // 1. Fetch R1 RunRecord
       try {
         record = await fetchRunRecord(projectId, runId, signal);
-        if (signal.aborted || generationRef.current !== currentGen) return;
+        if (signal.aborted || !current()) return;
         setRunRecord(record);
       } catch (err: any) {
-        if (signal.aborted || generationRef.current !== currentGen || hideIfDenied(err)) return;
+        if (signal.aborted || !current() || hideIfDenied(err)) return;
         const pErr = cleanErrorMessage(err);
         // Canonical unsealed state: 404 RES-0004 with exact detail 'No sealed record for this run.'
         // Any other 404 (e.g. 'No such run.') is an actual resource error
@@ -206,12 +243,12 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         let bundleStatusDesc = '';
         try {
           const bundle = await fetchContextBundle(projectId, runId, signal);
-          if (!signal.aborted && bundle) {
+          if (!signal.aborted && current() && bundle) {
             setContextBundle(bundle);
             bundleStatusDesc = ', 최신 컨텍스트 번들 존재';
           }
         } catch (bErr: any) {
-          if (signal.aborted || generationRef.current !== currentGen || hideIfDenied(bErr)) return;
+          if (signal.aborted || !current() || hideIfDenied(bErr)) return;
           const bPErr = cleanErrorMessage(bErr);
           if (bPErr.status === 404 && (bPErr.detail?.includes('No context bundle') || bPErr.message?.includes('No context bundle'))) {
             setBundleSpecialStatus('not_found');
@@ -223,7 +260,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
             bundleStatusDesc = `, 번들 조회 실패 (${bPErr.code || bPErr.status || '오류'})`;
           }
         }
-        if (signal.aborted || generationRef.current !== currentGen) return;
+        if (signal.aborted || !current()) return;
         setIsLoading(false);
         setLiveAnnouncement(`봉인 기록 없음: 미봉인 실행${bundleStatusDesc}`);
         return;
@@ -235,12 +272,13 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         fetchContextBundle(projectId, runId, signal),
       ]);
 
-      if (signal.aborted || generationRef.current !== currentGen) return;
+      if (signal.aborted || !current()) return;
       if ([artifactsResult, bundleResult].some((read) => read.status === 'rejected' && hideIfDenied(read.reason))) return;
 
       let artifactMsg = '없음';
       if (artifactsResult.status === 'fulfilled') {
         setArtifactsPage(artifactsResult.value);
+        setArtifactsReadAt(new Date());
         artifactMsg = `이 페이지 ${artifactsResult.value.count}건${artifactsResult.value.nextCursor ? ' (다음 페이지 있음)' : ''}`;
       } else {
         const aErr = cleanErrorMessage(artifactsResult.reason);
@@ -269,7 +307,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
       setIsLoading(false);
       setLiveAnnouncement(`봉인 기록 조회 완료: 봉인됨 (아티팩트 ${artifactMsg}, 번들 ${bundleMsg})`);
     } catch (err: any) {
-      if (signal.aborted || generationRef.current !== currentGen) return;
+      if (signal.aborted || !current()) return;
       setIsLoading(false);
       setError(cleanErrorMessage(err));
       setLiveAnnouncement('❌ 봉인 기록 조회 실패');
@@ -287,23 +325,25 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
 
   const handleLoadNextPage = async () => {
     if (!projectId || !runId || !artifactsPage?.nextCursor || isLoadingMoreArtifacts) return;
-    const currentGen = generationRef.current;
+    const current = startPanelRead();
     const reqRunId = runId;
     setIsLoadingMoreArtifacts(true);
     setLiveAnnouncement(`아티팩트 다음 페이지 조회 중 (cursor: ${artifactsPage.nextCursor.slice(0, 12)}...)...`);
 
     try {
       const nextPage = await fetchRunRecordArtifacts(projectId, reqRunId, { cursor: artifactsPage.nextCursor });
-      if (generationRef.current !== currentGen || runId !== reqRunId) return;
+      if (!current() || runId !== reqRunId) return;
       setArtifactsPage(nextPage);
+      setArtifactsReadAt(new Date());
+      setArtifactsError(null);
       setLiveAnnouncement(`아티팩트 다음 페이지 조회 완료: 이 페이지 ${nextPage.count}건${nextPage.nextCursor ? ' (추가 페이지 있음)' : ''}`);
     } catch (err: any) {
-      if (generationRef.current !== currentGen || runId !== reqRunId || hideIfDenied(err)) return;
+      if (!current() || runId !== reqRunId || hideIfDenied(err)) return;
       const pErr = cleanErrorMessage(err);
       setArtifactsError(pErr);
       setLiveAnnouncement(`❌ 아티팩트 다음 페이지 조회 실패: ${pErr.message}`);
     } finally {
-      if (generationRef.current === currentGen && runId === reqRunId) {
+      if (current() && runId === reqRunId) {
         setIsLoadingMoreArtifacts(false);
       }
     }
@@ -311,7 +351,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
 
   const handleVerifyArtifact = async (artifactId: string) => {
     if (!projectId || !runId) return;
-    const currentGen = generationRef.current;
+    const current = startPanelRead();
     const currentRunId = runId;
 
     setVerifications((prev) => ({
@@ -322,7 +362,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
 
     try {
       const res: ArtifactPinVerificationResponse = await verifyRunRecordArtifact(projectId, runId, artifactId);
-      if (generationRef.current !== currentGen || runId !== currentRunId) return;
+      if (!current() || runId !== currentRunId) return;
 
       setVerifications((prev) => ({
         ...prev,
@@ -336,7 +376,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
         `아티팩트 ${artifactId} 검증 완료: ${res.verified ? '일치' : '불일치'}`
       );
     } catch (err: any) {
-      if (generationRef.current !== currentGen || runId !== currentRunId || hideIfDenied(err)) return;
+      if (!current() || runId !== currentRunId || hideIfDenied(err)) return;
       const pErr = cleanErrorMessage(err);
       setVerifications((prev) => ({
         ...prev,
@@ -668,6 +708,7 @@ export const SealRecordPanel: React.FC<SealRecordPanelProps> = ({ projectId, run
               ⚠️ 아티팩트 목록 조회 실패 {artifactsError.code ? `[${artifactsError.code}]` : ''} {artifactsError.status ? `(${artifactsError.status})` : ''}: {artifactsError.detail || artifactsError.message}
             </div>
           )}
+          {artifactsError && artifactsPage && <EarlierAnswer testId="seal-artifacts-earlier" what="봉인 아티팩트 목록" readAt={artifactsReadAt} />}
 
           {artifactsPage && artifactsPage.items.length === 0 ? (
             <div style={{ padding: '16px', textAlign: 'center', color: 'var(--color-text-muted)', fontSize: '0.8125rem' }}>
