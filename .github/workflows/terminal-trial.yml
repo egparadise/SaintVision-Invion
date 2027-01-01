@@ -1,11 +1,11 @@
-name: Field observation tool trial
+name: Disposable interactive checks
 on:
   push:
     branches: [ci/codex/c15-terminal-audit]
 permissions:
   contents: read
 concurrency:
-  group: field-observe-${{ github.ref }}
+  group: model-trial-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   check:
@@ -33,40 +33,45 @@ jobs:
       - run: |
           cp -r tests/terminal_trial "$RUNNER_TEMP/trial"
           git checkout --detach c34b6577cce419c1d336641d18ff825305efff36
-      - uses: actions/checkout@v4
-        with:
-          ref: 90dac2092be1c6bd1dcc71a08f09e844d3a6d583
-          path: reference
-          persist-credentials: false
-          sparse-checkout: tests/integration
-      - run: |
-          cp reference/tests/integration/{observe_five_nodes.py,test_observe_live.py,test_observe_units.py} tests/integration/
-          cp "$RUNNER_TEMP"/trial/{commands.json,termtest.py} tests/integration/
-          echo '1ee07a02c77791cb5320de902ea1d66a56b274229ac4ea268f518f0f5d8c72ae  tests/integration/observe_five_nodes.py' | sha256sum -c
-          python "$RUNNER_TEMP/trial/observation.py"
       - uses: actions/setup-python@v5
         with:
-          python-version: ${{ matrix.python }}
-          cache: pip
-          cache-dependency-path: requirements-test.txt
-      - run: python -m pip install -q ${{ matrix.python == '3.12' && '-r requirements-test.txt' || 'pytest "psycopg[binary]==3.3.5"' }}
-      - if: matrix.python == '3.12'
-        uses: actions/setup-node@v4
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - if: matrix.python == '3.12'
-        run: |
-          python -m pip install -q playwright==1.62.0
-          python -m playwright install --with-deps chromium
-          cd apps/web && npm ci --ignore-scripts && npx vite build
-      - run: sha256sum tests/integration/observe_five_nodes.py
+          go-version-file: services/node-agent/go.mod
+          cache-dependency-path: services/node-agent/go.sum
       - run: |
-          python -m pip install pexpect
-          xvfb-run -a python -m pytest -q -s --tb=short tests/integration/test_observe_live.py::test_healthy_five_nodes_read_from_two_places >"$RUNNER_TEMP/observation" 2>&1 || {
-            grep -E '^terminal |^start |^tests/integration/(termtest|test_observe_live).py:[0-9]+|^E +[A-Za-z]+Error:' "$RUNNER_TEMP/observation" | sed -E "s/^E +([A-Za-z]+Error):.*/\1/" | cut -c1-78 || true
+          mkdir -p dist
+          python -m pip install -q pexpect -r requirements-test.txt
+          python tools/ci_images.py python:3.12-slim
+          docker build -q -f deploy/Dockerfile.backend -t trial-api .
+      - &node
+        name: Build Node and isolated synthetic workload image
+        working-directory: services/node-agent
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.work/node-image"
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/dist/inv-discover" ./cmd/inv-discover
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/probe" ./tests/probe
+          CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/.work/node-image/inv-supervisor" ./cmd/inv-supervisor
+          cp tests/probe/Dockerfile "$GITHUB_WORKSPACE/.work/node-image/Dockerfile"
+          python "$GITHUB_WORKSPACE/tools/prepare_git_probe.py" "$GITHUB_WORKSPACE/.work/node-image"
+          docker build --network=none --pull=false -t "inv-node-test:$GITHUB_SHA" "$GITHUB_WORKSPACE/.work/node-image"
+          echo "INV_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-node-test:$GITHUB_SHA")" >> "$GITHUB_ENV"
+          echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node" >> "$GITHUB_ENV"
+          echo "INV_RUN_NODE_TESTS=1" >> "$GITHUB_ENV"
+      - &python-node
+        name: Build pinned Python workload image for kernel integration
+        run: |
+          python_base=$(python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --ref python:3.12-slim)
+          docker build --pull=false --build-arg "PYTHON_IMAGE=$python_base" -f deploy/testing/Dockerfile.python-node -t "inv-python-node:$GITHUB_SHA" .work/node-image
+          echo "INV_PYTHON_NODE_IMAGE=$(docker image inspect --format '{{.Id}}' "inv-python-node:$GITHUB_SHA")" >> "$GITHUB_ENV"
+      - run: |
+          cp "$RUNNER_TEMP"/trial/{commands.json,termtest.py} tests/integration/
+          python "$RUNNER_TEMP/trial/model.py"
+          python -m pytest -s -q --tb=short 'tests/integration/model_import_trial.py::test_command_to_execution[4]' >"$RUNNER_TEMP/out" 2>&1 || {
+            grep -E '^terminal |^start |^tests/integration/[a-z_]+.py:[0-9]+|^E +[A-Za-z]+Error:' "$RUNNER_TEMP/out" | sed -E 's/^E +([A-Za-z]+Error):.*/\1/;s/\.py:([0-9]+).*/.py:\1/' || true
             exit 1
           }
-          grep -E '^terminal [0-9]+ [0-9]+ same PID$' "$RUNNER_TEMP/observation"
-          grep -q 'terminal 3043 0 same PID' "$RUNNER_TEMP/observation"
+          grep -E '^terminal [0-9]+ [0-9]+ same PID$' "$RUNNER_TEMP/out"
+          grep -Fx 'signed registration checked' "$RUNNER_TEMP/out"

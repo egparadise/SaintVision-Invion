@@ -14,12 +14,15 @@ def shell():
     c.expect_exact(prompt)
     run(c,176)
     return c
-def run(c,n,*args,rc=0,word=None,dsn=None):
+def run(c,n,*args,rc=0,word=None,dsn=None,confirm=None):
     line=blocks[str(n)].replace('{{NEXT_CANDIDATE_SHA}}',sha).replace('/opt/saintvision/venv/bin/python',sys.executable)
     for v in args:
         line=re.sub('<[^<>\\n]+>',lambda m:str(v),line,count=1)
     print('start',n,flush=True)
     c.send('\033[200~'+line.rstrip('\n')+'\033[201~\r')
+    if confirm:
+        c.expect(r'번호 ([0-9]{4}): ')
+        c.sendline(confirm+' '+c.match.group(1))
     if dsn:
         c.expect_exact('DSN(화면에 나오지 않음): ')
         c.sendline(dsn)
@@ -27,6 +30,9 @@ def run(c,n,*args,rc=0,word=None,dsn=None):
     out=c.before.replace('\r','')
     c.sendline('printf "STATUS=%d PID=%d\\n" "$?" "$$"')
     c.expect_exact(prompt)
+    if n==4093 and 'STATUS=0 ' not in c.before:
+        for error in re.findall(r'"error": "([a-zA-Z_0-9-]+)"',out):
+            if error in ('FileNotFoundError','PermissionError','ValueError','DomainError','ImportError','OperationalError','RuntimeError'): print('terminal issue',error)
     assert f'STATUS={rc} PID={c.pid}' in c.before,(n,rc)
     if word: assert word in out,(n,'marker')
     print('terminal',n,rc,'same PID',flush=True)
