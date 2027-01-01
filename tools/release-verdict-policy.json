@@ -5287,7 +5287,7 @@
     },
     {
      "file": "start\\-isolation\\.xml",
-     "minimumPassed": 7,
+     "minimumPassed": 8,
      "job": "boot",
      "artifact": "node-boot-junit",
      "tests": {
@@ -5295,6 +5295,7 @@
        "test_busy_cannot_claim_stopped",
        "test_expired_while_waiting_never_starts[initial]",
        "test_expired_while_waiting_never_starts[renewal]",
+       "test_founding_and_replacement_projection",
        "test_serialized_start[contain-isolate]",
        "test_serialized_start[contain-retire]",
        "test_serialized_start[start-isolate]",
@@ -5835,6 +5836,10 @@
   {
    "test": "tests\\.node_start_isolation::test_expired_while_waiting_never_starts\\[renewal\\]",
    "reason": "격리·퇴역과 시작의 순서, 잠금 경합과 대기 중 승인 만료를 확인합니다."
+  },
+  {
+   "test": "tests\\.node_start_isolation::test_founding_and_replacement_projection",
+   "reason": "실제 Docker로 만든 창설과 교체 컨테이너의 폴더 연결이 서명 검사기가 요구하는 rprivate인지 확인합니다."
   },
   {
    "test": "tests\\.test_card150_current::test_remote_recipe_stays_pinned_without_claiming_a_remote_build",
@@ -10526,6 +10531,10 @@
   },
   {
    "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[wrong_port\\]",
+   "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_refuse_before_signing\\[propagation\\]",
    "reason": "새 노드의 배치 서명과 최초 기동은 전환된 창설과 직접 확인한 배치에만 묶여야 합니다"
   },
   {
