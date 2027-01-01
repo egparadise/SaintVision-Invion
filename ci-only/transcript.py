@@ -142,6 +142,22 @@ def exercise():
     disconnect()
     paste("90b retry",pc,connect,0,"OFFSITE_READY")
     check("real sshfs",lab.run("findmnt","-n","-o","FSTYPE","--target",seen).stdout.strip()=="fuse.sshfs" and marker.is_file())
+
+    def init_refused(folder,archive,reason):
+        settings=json.loads(config.read_bytes())
+        settings.update(offsite=str(folder),archive=str(archive))
+        sample=private/"invalid.json"
+        sample.write_text(json.dumps(settings))
+        r=lab.run(VENV,"-B",repo/"tools/pitr_archive.py","--config",sample,"offsite-init",ok=False)
+        check("offsite-init "+reason,r.returncode==2 and json.loads(r.stdout)=={"refused":reason} and not (folder/lab.tool.OFFSITE_MARK).exists())
+    init_refused(seen,place.base/"wal","the off-site folder is the connection point itself; use a folder below it")
+    local=HERE/"system-disk"
+    local.mkdir(mode=0o700)
+    assert local.stat().st_dev==os.stat("/").st_dev!=place.offsite.stat().st_dev
+    init_refused(local,place.offsite,"the off-site folder is on this PC's system disk; is it connected?")
+    configure(seen/"wal")
+    normal=lab.run(VENV,"-B",repo/"tools/pitr_archive.py","--config",config,"offsite-init")
+    check("offsite-init nested wal",json.loads(normal.stdout)=={"marked":True} and marker.is_file())
     on=fill("92",lab.CONTAINER,"no")
     configure(seen,True)
     for name,block in (("92",on),("93",B["93"])):
@@ -200,6 +216,46 @@ def exercise():
     sql="SELECT n FROM public.sample_point ORDER BY n"
     check("point in time",lab.query(sql)==[(1,),(2,)] and lab.query(sql,dsn=lab.DSN.replace(":5432",":55433"))==[(1,)])
     print("verified segments",len(copies),flush=True)
+
+    # Only after real recovery, age the disposable backup metadata as in the retention tests.
+    paste("90b before prune",pc,connect,0,"OFFSITE_READY")
+    archive=place.base/"wal"
+    edge=next(b.start_segment for b in lab.tool.backups(place.site) if b.name=="data")
+    history,=archive.glob(edge+".*.backup")
+    for path in (place.bases/"data/backup_label",history):
+        aged=dt.datetime.now(dt.timezone.utc)-dt.timedelta(days=9)
+        path.write_text(re.sub(r"(?m)^(START|STOP) TIME: .*$",rf"\1 TIME: {aged:%Y-%m-%d %H:%M:%S} UTC",path.read_text()))
+    plan=json.loads(lab.run(*hand,"prune").stdout)
+    check("eligible real WAL",plan["keepFrom"]==edge and plan["deleteWal"]>0 and plan["deleteOffSite"]>0)
+    old={p.name for p in remote.glob("*.gz.age")}
+    pending=archive/lab.tool.PRUNING
+    # Stop real sshfs just before the first actual remote unlink. No substituted filesystem or product calls.
+    launcher="""
+import os,sys,subprocess,runpy
+from pathlib import Path
+sys.argv=sys.argv[1:]
+sys.path.insert(0,str(Path(sys.argv[0]).parent))
+def interrupt(event,args):
+    if event=="os.remove" and str(args[0]).endswith(".gz.age") and args[1]>=0:
+        subprocess.run(["sudo","systemctl","stop","sv-pitr-offsite.service"],check=True)
+sys.addaudithook(interrupt)
+runpy.run_path(sys.argv[0],run_name="__main__")
+"""
+    loss=lab.run(VENV,"-B","-c",launcher,*hand[2:],"prune","--apply",ok=False)
+    message="the off-site folder was lost while it was pruned; run prune again"
+    check("prune interruption: "+message,loss.returncode==2 and json.loads(loss.stdout)=={"refused":message})
+    check("prune pending without fallback",pending.is_file() and not seen.is_mount() and not list(seen.iterdir()) and old=={p.name for p in remote.glob("*.gz.age")})
+    alarm=lab.run(*hand,"status",ok=False)
+    codes={a["code"] for a in json.loads(alarm.stdout)["alarms"]}
+    check("OFF_SITE_UNAVAILABLE and PRUNE_UNFINISHED",alarm.returncode==1 and {"OFF_SITE_UNAVAILABLE","PRUNE_UNFINISHED"}<=codes)
+    paste("90b reconnect before retry",pc,connect,0,"OFFSITE_READY")
+    paste("95 retry",pc,fill("95",lab.CONTAINER),0,"PRUNE_DONE",answer=lab.CONTAINER)
+    after=json.loads(lab.run(*hand,"prune").stdout)
+    alarm=lab.run(*hand,"status",ok=False)
+    codes={a["code"] for a in json.loads(alarm.stdout)["alarms"]}
+    check("prune finished",not pending.exists() and after["deleteWal"]==after["deleteOffSite"]==0 and not {"OFF_SITE_UNAVAILABLE","PRUNE_UNFINISHED"}&codes)
+    check("only eligible files removed",{p.name for p in remote.glob("*.gz.age")}=={n for n in old if n[:24]>=edge} and (remote/(edge+".gz.age")).is_file() and (archive/edge).is_file())
+    disconnect()
 
 try:
     exercise()

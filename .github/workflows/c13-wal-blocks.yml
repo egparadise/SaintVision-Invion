@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 18
     env:
-      PRODUCT: 17d75f6a6254f92a21f70d2dc54fefe45b324167
+      PRODUCT: 4ba696d87d99363a406eb1a10b5841cf008829e1
       PITR_DATA: /mnt/pitr-data
       PITR_OFFSITE: /mnt/pitr-offsite
       PYTHONDONTWRITEBYTECODE: '1'
