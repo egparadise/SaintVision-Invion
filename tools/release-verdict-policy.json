@@ -2926,6 +2926,14 @@
      "minimumPassed": 1
     },
     {
+     "name": "Single operator emergency release",
+     "minimumPassed": 1
+    },
+    {
+     "name": "Single operator stop after approval",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -2951,14 +2959,6 @@
     },
     {
      "name": "Node Disconnect Resume (70s-git)",
-     "minimumPassed": 1
-    },
-    {
-     "name": "Single operator emergency release",
-     "minimumPassed": 1
-    },
-    {
-     "name": "Single operator stop after approval",
      "minimumPassed": 1
     }
    ],
@@ -3332,6 +3332,28 @@
     {
      "file": "journey\\.xml",
      "minimumPassed": 1,
+     "artifact": "single-release",
+     "job": "Single operator emergency release",
+     "tests": {
+      "tests.integration.single_operator_journey": [
+       "test_emergency_release"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "single-recent",
+     "job": "Single operator stop after approval",
+     "tests": {
+      "tests.integration.single_operator_journey": [
+       "test_stop_after_approval"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
      "artifact": "real-login",
      "job": "Real Login Journey",
      "tests": {
@@ -3421,28 +3443,6 @@
      "tests": {
       "tests.integration.test_resume_disconnect_matrix": [
        "test_resume_disconnect_durations_matrix"
-      ]
-     }
-    },
-    {
-     "file": "journey\\.xml",
-     "minimumPassed": 1,
-     "artifact": "single-release",
-     "job": "Single operator emergency release",
-     "tests": {
-      "tests.integration.single_operator_journey": [
-       "test_emergency_release"
-      ]
-     }
-    },
-    {
-     "file": "journey\\.xml",
-     "minimumPassed": 1,
-     "artifact": "single-recent",
-     "job": "Single operator stop after approval",
-     "tests": {
-      "tests.integration.single_operator_journey": [
-       "test_stop_after_approval"
       ]
      }
     }
@@ -11232,6 +11232,14 @@
   {
    "test": "tests\\.core\\.test_configured_server_example::test_configured_server_example",
    "reason": "서버 설정 예시는 실제 프로그램이 읽는 값과 같아야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.single_operator_journey::test_emergency_release",
+   "reason": "한 사람이 건 비상 정지는 실제 서버에서 기다린 뒤 다시 로그인하고 승인해야 풀려야 합니다."
+  },
+  {
+   "test": "tests\\.integration\\.single_operator_journey::test_stop_after_approval",
+   "reason": "한 사람이 작업을 승인한 직후에도 비상 정지가 실제 서버에 바로 적용되어야 합니다."
   }
  ],
  "exceptions": [
