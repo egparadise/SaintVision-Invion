@@ -1431,7 +1431,10 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
 
                             @section
                             def pool():
-                                pool_id = api("POST", "pools", {"name": "screen", "projectId": project_id})["poolId"]
+                                from card25_pool_revoked import choose_pool
+
+                                pool_id = choose_pool(page, api, project_id, take_shot)
+                                report["poolListChoice"] = "two names and non-default preview matched; wrong name and ID rejected"
                                 base = "pools/" + pool_id
                                 page.locator("#tab-pools").click()
                                 pool_input = tid("pool-id-input")
@@ -1440,6 +1443,7 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                     lambda r: r.request.method == "GET" and urlsplit(r.url).path == f"/v1/{base}/capacity"
                                 ) as initial:
                                     pool_input.fill(pool_id)
+                                expect(pool_input).to_have_value(pool_id)
                                 assert initial.value.status == 200
                                 capacity = initial.value.json()
                                 assert capacity["poolId"] == pool_id and capacity["memberCount"] == 0
@@ -1471,6 +1475,8 @@ def test_fabric_and_run_record_screen(monkeypatch, tmp_path):
                                 if st == 201:
                                     expect(tid("pool-action-success")).to_contain_text(d["planId"])
                                     assert d["runId"] == run1_id and d["placements"][0]["nodeId"] == node_id
+                                    assert report["responses"]["plan"]["path"] == "/v1/" + base + "/plans"
+                                    report["selectedPoolPlan"] = "201 after manual ID transfer"
                                     take_shot(page, "placed.png")
 
                                     @section
