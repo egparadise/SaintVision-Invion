@@ -90,6 +90,72 @@ def walk(j):
         b("보안·감사 (S08)").click()
         b("승인 요청·결정").click()
         t("containment-single-mode").wait_for()
+    variant=os.environ["VARIANT"]
+    if variant=="recent":
+        for n,program in enumerate(PROGRAMS[:1]):
+            k=["main","wait"][n]
+            b("🚀 개발 Studio (통합)").click()
+            if n and not b("워크스페이스 work-journey-01 선택").is_visible():
+                t("studio-stepper-step-1").click()
+                mark("reopen_step")
+            b("워크스페이스 work-journey-01 선택").click()
+            b("다음: 자원 배치 & 노드 검토 →").click()
+            b("다음: 코드 편집 & 실행 설정 →").click()
+            if n and b("scripts/main.py 빼기").is_visible():b("scripts/main.py 빼기").click()
+            mark(k+"_empty",t("studio-remove-file").count()==0)
+            t("studio-new-file-path").fill("scripts/"+k+".py")
+            b("파일 만들기").click()
+            p.locator("textarea").first.fill(program)
+            if n:
+                cb=t("studio-start-terminal")
+                mark("terminal",cb.is_enabled())
+                if cb.is_enabled():cb.check()
+                else:p.locator("textarea").first.fill("import time\ntime.sleep(600)")
+                limit=t("long-run-timeout-input")
+                limit.fill(str(min(300,int(limit.get_attribute("max") or "300"))))
+            obj=t("studio-run-objective-input")
+            if not obj.input_value():obj.fill("터미널 확인" if n else "소유자 확인")
+            mark(k+"_edited")
+            mark(k+"_held",b("실행 준비 보류").is_visible())
+            mark(k+"_unavailable",b("실행 준비 불가").is_visible())
+            with p.expect_response(lambda r:r.url.endswith("/start/prepare")) as pr:
+                b("⚡ 실행 준비 요청 (Create + Prepare)").click()
+            data=pr.value.json()
+            rid=extract_run_id(pr.value,data)
+            aid=data["approval"]["approvalId"]
+            b("작업 내용 확인 및 승인").wait_for()
+            mark(k+"_no_start",not b("승인된 작업 시작 접수").is_visible())
+            b("작업 내용 확인 및 승인").click()
+            if not see("남은 기다림:",3000):t("approval-item-"+aid).first.click()
+            btn=t("single-approval-login")
+            mark(k+"_waiting",btn.is_disabled() and see("남은 기다림:"))
+            expect(btn).to_be_enabled(timeout=80000)
+            btn.click()
+            p.locator("#password").wait_for()
+            p.wait_for_timeout(1200)
+            user=p.locator("#username")
+            if user.is_visible() and user.is_editable():
+                user.fill("ci."+ACTOR)
+            p.locator("#password").fill(login.passwords[ACTOR])
+            p.locator("#kc-login").click()
+            p.locator("#otp").wait_for()
+            import hmac
+            while int(time.time()//30)==login.ticks[ACTOR] or time.time()%30>25:
+                p.wait_for_timeout(500)
+            tick=login.ticks[ACTOR]=int(time.time()//30)
+            mac=hmac.digest(login.seeds[ACTOR],tick.to_bytes(8,"big"),"sha1")
+            pos=mac[-1]&15
+            number=f"{(int.from_bytes(mac[pos:pos+4],'big')&0x7fffffff)%1000000:06d}"
+            p.locator("#otp").fill(number)
+            p.locator("#kc-login").click()
+            t("approval-confirm-approve").wait_for()
+            mark(k+"_confirmed_login")
+            mark(k+"_review",see("마지막 확인: 이 내용을 승인할까요?") and see("실행 번호") and see(rid))
+            b("이 내용을 승인합니다").click()
+            mark(k+"_approved",see("승인했습니다") and see("아직 실행되지 않았습니다."))
+            p.get_by_text("포털로 돌아가 로그인하기",exact=True).click()
+            portal(k)
+        assert d["main_approved"]
     security()
     t("containment-operation").select_option(label="비상 정지")
     t("containment-reason").select_option(label="점검")
@@ -113,6 +179,47 @@ def walk(j):
         mark(label+"_refused",res.status==422 and res.json().get("code")=="VAL-0003" and res.json().get("detail")=="Idempotency-Key required")
         mark(label+"_ok",res.status==200)
         return res
+    def confirm_once(action):
+        ident=t("containment-approval-id").inner_text()
+        with j._orig_psycopg_connect(j.owner_dsn) as c:
+            c.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(j.tenant_id),))
+            row=c.execute("""SELECT count(*) FROM inv.containment_approvals a
+                JOIN inv.single_requests s ON s.tenant_id=a.tenant_id AND s.ref=a.approval_id::text AND s.kind='containment'
+                JOIN inv.single_decisions d ON d.tenant_id=s.tenant_id AND d.request_id=s.request_id
+                JOIN inv.containment_requests r ON r.tenant_id=a.tenant_id AND r.request_id=a.consumed_request_id
+                WHERE a.tenant_id=%s AND a.approval_id=%s AND a.status='consumed' AND r.operation=%s AND r.response IS NOT NULL""",
+                (j.tenant_id,ident,action)).fetchone()
+            mark(action+"_once",row==(1,))
+            assert d[action+"_once"]
+            if action in ("drain","quarantine"):
+                status=c.execute("SELECT status FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",(j.tenant_id,j.node_id)).fetchone()[0]
+                mark(action+"_db",status=={"drain":"draining","quarantine":"quarantined"}[action])
+                assert d[action+"_db"]
+    if variant=="node":
+        for op,label in (("drain","비우기 적용됨"),("quarantine","격리됨")):
+            t("containment-operation").select_option(op)
+            t("containment-node").select_option(j.node_id)
+            if op=="quarantine":
+                t("quarantine-interval").select_option("stop-not-confirmed")
+            if op=="drain":
+                def drop_response(route):
+                    real=route.fetch()
+                    mark("real_decision",real.status==200)
+                    route.abort()
+                p.route("**/containment-approvals/*/decision",drop_response,times=1)
+                t("containment-propose").click()
+                t("containment-error").wait_for()
+                retry=t("containment-apply-now")
+                mark("retry_offered",retry.is_enabled() and retry.is_visible())
+                retry.click()
+            else:
+                press(op,t("containment-propose"))
+            expect(t("containment-status")).to_contain_text(label,timeout=20000)
+            mark(op+"_display")
+            confirm_once(op)
+        assert d["real_decision"] and d["retry_offered"] and d["quarantine_ok"]
+        p.close()
+        return
     res=press("first",b("비상 정지 바로 적용"))
     if res.status==422:
         err=t("containment-error")
@@ -125,11 +232,13 @@ def walk(j):
         mark("no_kill",initial==state("after"))
         press("retry",retry)
         mark("still_no_kill",initial==state("retried"))
-        assert d["first_refused"] and d["retry_refused"] and not d["retried_blocked_db"] and d["still_no_kill"]
-        p.close()
-        return
+        raise AssertionError("protective refusal")
     mark("blocked",see("차단됨",20000))
     assert d["blocked"] and state("applied")==initial+1 and d["applied_blocked_db"]
+    confirm_once("kill")
+    if variant=="recent":
+        p.close()
+        return
     t("containment-operation").select_option(label="비상 정지 해제")
     b("비상 정지 해제 승인 요청").click()
     t("single-approval-login").wait_for()
@@ -173,9 +282,14 @@ def walk(j):
     expect(t("containment-approval-id")).to_have_text(aid)
     b("승인된 비상 정지 해제 실행").click()
     mark("applied",see("적용됨",20000))
+    confirm_once("clear")
+    state("released")
+    assert not d["released_blocked_db"]
     mark("within_limit",time.monotonic()-start<1200)
     b("재배포 전 긴 작업 상태 조회").click()
     t("long-run-gate-active").wait_for()
     mark("long_status",see("실행 중인 긴 작업:"))
     p.close()
     assert all(d[x] for x in ("waiting","ten_minutes","expired","approved","applied","within_limit","long_status"))
+
+PROGRAMS=['from pathlib import Path\nPath("outputs").mkdir(exist_ok=True)\nPath("outputs/result.txt").write_text("OK")\nprint("OK")\n', 'import time\nprint("Type a name", flush=True)\nname = input()\nprint("Received:", name, flush=True)\ntime.sleep(600)\n']

@@ -13,7 +13,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Owner guide
+          - name: node
+            artifact: real-login
+            tests: tests/integration/owner_dry.py::test_owner
+          - name: recent
+            artifact: real-login
+            tests: tests/integration/owner_dry.py::test_owner
+          - name: release
             artifact: real-login
             tests: tests/integration/owner_dry.py::test_owner
     services:
@@ -160,6 +166,7 @@ jobs:
           echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts
       - name: Run the screen journey
         env:
+          VARIANT: ${{ matrix.name }}
           TESTS: ${{ matrix.tests }}
           ARTIFACT: ${{ matrix.artifact }}
           INV_LOGIN_SECRET_VALUES: ${{ runner.temp }}/login-secret-values
