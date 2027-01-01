@@ -128,6 +128,7 @@ jobs:
           PY
 
   image:
+    if: github.ref_name == 'ci/claude/field-blocks-first-record'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:

@@ -254,6 +254,12 @@ def test_wal_position_and_archive(servers):
                     return row
                 time.sleep(1)
             note("FAIL wal-position", label, seen)
+            note(c.execute("""SELECT now(),pg_postmaster_start_time(),pg_current_wal_insert_lsn(),
+                current_setting('archive_timeout'),current_setting('archive_mode'),
+                (SELECT to_jsonb(a) FROM pg_stat_archiver a),
+                (SELECT jsonb_agg(jsonb_build_object('t',backend_type,'w',wait_event)) FROM pg_stat_activity)""")
+                 .fetchone())
+            note(subprocess.run(["docker", "logs", "--tail", "25", name], capture_output=True, text=True).stderr)
             raise AssertionError(label)
         t._run("psql -X -At service=source", 20)
         c.execute("CREATE TABLE field_wal AS SELECT generate_series(1,1000) AS n")
