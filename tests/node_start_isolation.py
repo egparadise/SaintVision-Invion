@@ -205,8 +205,10 @@ def test_founding_and_replacement_projection(monkeypatch):
                 assert not path.exists()
                 other = paths[(i+1)%3]
                 other.rename(path)
+                held.rename(other)
                 with pytest.raises(ValueError):
                     ep.host.check_sources(docs["host"])
+                other.rename(held)
                 path.rename(other)
                 held.rename(path)
                 original = path.read_bytes()
