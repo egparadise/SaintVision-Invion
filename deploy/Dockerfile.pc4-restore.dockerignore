@@ -1,0 +1,15 @@
+**
+!tools/
+!tools/**
+!migrations/
+!migrations/versions/
+!migrations/versions/**
+!deploy/
+!deploy/lan/
+!deploy/lan/transition/
+!deploy/lan/transition/**
+**/__pycache__
+**/*.pyc
+**/.env*
+**/*.pem
+**/*.key
