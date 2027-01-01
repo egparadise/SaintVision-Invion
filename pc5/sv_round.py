@@ -58,8 +58,7 @@ def call(cfg, slot, *words, data=None, timeout=150):
         why = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.startswith("refused")]
         raise ValueError(f"{slot} {words[0]}: " + (why[-1][:110] if why else "연결하지 못했거나 거절됐습니다"))
     require(0 < len(done.stdout) <= LIMIT, "답이 이상합니다")
-    answer = parse(done.stdout.rstrip(b"\n"))
-    require(type(answer) is dict, "답이 이상합니다")
+    answer = relay.decode(done.stdout)
     return answer
 
 
@@ -180,7 +179,7 @@ def renewal(batch):
     operation = parse(papers["request.json"])["request"]["operation"]
     mine = TRUST / "issuance/exchange" / operation
     require(all(read(mine / local) == papers[name] for name, local in PAPERS.items()), "이 PC에서 확인한 갱신이 아닙니다")
-    manifest = parse(papers["batch.json"])
+    manifest = relay.decode(papers["batch.json"])
     require(digest(canonical([regular.PURPOSE, digest(papers["request.json"]), digest(papers["response.json"])]))[:32] == manifest["batchId"],
             "묶음이 이 확인서의 것이 아닙니다")
     rows = {row["nodeId"]: row["proposalDigest"] for row in manifest["nodes"]}

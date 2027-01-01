@@ -18,16 +18,21 @@ units() { # 걸리는 것만 한 줄에 하나씩. 타이머와 소켓을 먼저
   local u all; all="$(systemctl list-units --type=timer,socket,service --state=active,activating,reloading --no-legend --plain | awk '{print $1}')"
   [ -n "$all" ] || die '서비스 목록을 읽지 못했습니다'
   for u in $(grep -E '\.(timer|socket)$' <<<"$all") $(grep -E '\.service$' <<<"$all"); do [ -z "$(kind "$u")" ] || echo "$u"; done; }
-updating() { ps -eo comm= | grep -Ex 'apt|apt-get|aptitude|dpkg|unattended-upgr|do-release-upgr' | sort -u | paste -sd' '; }
+updating() { local all; all="$(ps -eo comm=)" && [ -n "$all" ] || die '프로그램 목록을 읽지 못했습니다'
+  grep -Ex 'apt|apt-get|aptitude|dpkg|unattended-upgr|do-release-upgr' <<<"$all" | sort -u | paste -sd' ' || true; }
 
 check() {
-  local bad=() u c a id uid info name relay=0 me
-  while read -r u; do [ -z "$u" ] || bad+=("$(kind "$u"): $u"); done <<<"$(units)"
+  local bad=() u c a id uid info name relay=0 me all_units programs ports logins remote
+  # 먼저 모두 읽는다. 하나라도 읽지 못하면 걸리는 것이 없다고 답하지 않는다
+  all_units="$(units)"; programs="$(ps -eo comm= | sort -u)"; ports="$(ss -Hltn | awk '{print $4}')"; logins="$(loginctl list-sessions --no-legend)"
+  [ -n "$programs" ] && command -v pgrep >/dev/null || die '프로그램 목록을 읽지 못했습니다'
+  remote="$(pgrep -af '^sshd(-session)?: [^ ]+@' | cut -d' ' -f2- | grep -vE ': sv-(relay|issue)@' | sort -u || true)"
+  while read -r u; do [ -z "$u" ] || bad+=("$(kind "$u"): $u"); done <<<"$all_units"
   while read -r c; do case "$c" in
     apt|apt-get|aptitude|dpkg|unattended-upgr|snap-store|update-manager|do-release-upgr) bad+=("업데이트 프로그램: $c");;
     cron|crond|atd|anacron) bad+=("예약 작업 프로그램: $c");;
-    xrdp*|Xvnc|Xtigervnc|x11vnc|vino-server|gnome-remote-de|TeamViewer*|anydesk|rustdesk|nxd|chrome-remote-d*) bad+=("원격 화면 프로그램: $c");; esac; done <<<"$(ps -eo comm= | sort -u)"
-  while read -r a; do case "${a##*:}" in 3389|590[0-9]|5938|7070) bad+=("원격 화면 포트: $a");; esac; done <<<"$(ss -Hltn | awk '{print $4}')"
+    xrdp*|Xvnc|Xtigervnc|x11vnc|vino-server|gnome-remote-de|TeamViewer*|anydesk|rustdesk|nxd|chrome-remote-d*) bad+=("원격 화면 프로그램: $c");; esac; done <<<"$programs"
+  while read -r a; do case "${a##*:}" in 3389|590[0-9]|5938|7070) bad+=("원격 화면 포트: $a");; esac; done <<<"$ports"
   me="$(cat /proc/self/sessionid)"
   while read -r id uid _; do [ -n "$id" ] || continue
     info="$(loginctl show-session "$id" -p Class -p State -p Remote --value | tr '\n' ' ')" || continue
@@ -35,10 +40,10 @@ check() {
     [ "$id" != "$me" ] || continue
     name="$(id -nu "$uid" 2>/dev/null || echo "$uid")"
     case "$name" in sv-relay|sv-issue) relay=$((relay+1));; *) bad+=("다른 로그인: $name $id ($info)");; esac
-  done <<<"$(loginctl list-sessions --no-legend)"
+  done <<<"$logins"
   [ "$relay" -le 1 ] || bad+=("중계 접속이 $relay개")
   # 로그인 목록에 오르지 않은 SSH 접속도 본다
-  while read -r a; do [ -z "$a" ] || bad+=("SSH 접속: $a"); done <<<"$(pgrep -af '^sshd(-session)?: [^ ]+@' | cut -d' ' -f2- | grep -vE ': sv-(relay|issue)@' | sort -u || true)"
+  while read -r a; do [ -z "$a" ] || bad+=("SSH 접속: $a"); done <<<"$remote"
   [ "${#bad[@]}" = 0 ] || { printf '  %s\n' "${bad[@]}" >&2; echo 'NOT CLEAR. 위의 것이 돌고 있습니다. 키를 쓰지 마세요' >&2; return 3; }
   echo "KEY_USE_CLEAR $(date -u +%FT%TZ) 중계 접속 $relay개"
 }

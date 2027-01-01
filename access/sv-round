@@ -29,7 +29,7 @@ import node_offline_renewal as regular
 from node_bootstrap_issuance import read
 from node_issuance_authority import parse, verify
 from node_offline_renewal import canonical, digest, require
-from node_transition_approval import HEX, NODE, TRUST, secure
+from node_transition_approval import HEX, NODE, TRUST, secure, unique
 
 ETC = Path("/etc/saintvision")
 HOME = ETC / "sv-approval"
@@ -61,6 +61,14 @@ def public(raw):
     return raw
 
 
+def loads(raw):
+    """The product writes some of its files with spaces and a newline. Their hashes are always taken over the raw bytes."""
+    require(0 < len(raw) <= LIMIT, "input size")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(type(doc) is dict, "unexpected document")
+    return doc
+
+
 def pack(files):
     return {name: b64encode(public(raw)).decode("ascii") for name, raw in files.items()}
 
@@ -73,8 +81,8 @@ def unpack(doc, need, may=None):
 def take(*keys):
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(0 < len(raw) <= LIMIT, "input size")
-    doc = parse(raw)
-    require(type(doc) is dict and set(doc) == set(keys), "unexpected input")
+    doc = loads(raw)
+    require(set(doc) == set(keys), "unexpected input")
     return doc
 
 
@@ -134,7 +142,7 @@ def worker(slot):
 
 def facts():
     slot = here()
-    doc = parse(read(worker(slot) / "fixed-host.json"))
+    doc = loads(read(worker(slot) / "fixed-host.json"))
     require(NODE.fullmatch(doc["node"]) and all(str(UUID(doc[k])) == doc[k] for k in ("tenant", "epoch")), "host binding")
     return dict(slot=slot, node=doc["node"], tenant=doc["tenant"], epoch=doc["epoch"])
 
@@ -185,7 +193,7 @@ def prepared(batch):
     """node3 only. The batch that the product itself has prepared, and the issuance that belongs to it."""
     require(here() == "node3", "controller only")
     state = secure(Path(read(TRUST / "layout-state").decode("utf-8").strip()))
-    journal = parse(read(state / "leaf-rotation-batch.json"))
+    journal = loads(read(state / "leaf-rotation-batch.json"))
     require(journal["batchDigest"] == batch and journal["phase"] in ("prepared", "staging", "staged", "switched"),
             "not the prepared batch")
     home = secure(Path(journal["bundlePath"]))
@@ -195,7 +203,7 @@ def prepared(batch):
     for job in secure(TRUST / "issuance/exchange").iterdir():
         if re.fullmatch("[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}", job.name) and (job / "response.json").exists():
             papers = [read(job / name) for name in ("request.json", "response.json", "approval.json")]
-            if digest(canonical([regular.PURPOSE, digest(papers[0]), digest(papers[1])]))[:32] == parse(manifest)["batchId"]:
+            if digest(canonical([regular.PURPOSE, digest(papers[0]), digest(papers[1])]))[:32] == loads(manifest)["batchId"]:
                 found.append(papers)
     require(len(found) == 1, "one completed issuance required")
     return state, home, dict(zip(("request.json", "response.json", "confirmation.json"), found[0]), **{"batch.json": manifest})
@@ -212,7 +220,7 @@ def first_time(slot):
 def export(batch):
     sealed()
     _, home, papers = prepared(batch)
-    rows = [row["nodeId"] for row in parse(papers["batch.json"])["nodes"]]
+    rows = [row["nodeId"] for row in loads(papers["batch.json"])["nodes"]]
     require(2 <= len(rows) <= 5 and all(NODE.fullmatch(node) for node in rows), "wrong roster")
     give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows}))
 
@@ -289,7 +297,7 @@ def place(batch):
     doc = take("first", "approval", "files")
     papers = unpack(doc["approval"], PAPERS)
     require(digest(papers["batch.json"]) == batch and type(doc["first"]) is bool, "batch differs")
-    rows = {row["nodeId"]: row["proposalDigest"] for row in parse(papers["batch.json"])["nodes"]}
+    rows = {row["nodeId"]: row["proposalDigest"] for row in loads(papers["batch.json"])["nodes"]}
     node = scope["nodes"][slot]
     member = node in rows
     require(member or slot == "node3", "node left the fleet")
@@ -342,8 +350,8 @@ def place(batch):
 
 
 def floor(raw, node, nonce=None):
-    doc = parse(public(raw.strip()))
-    require(type(doc) is dict and doc["nodeId"] == node and HEX.fullmatch(doc["nonce"])
+    doc = loads(public(raw.strip()))
+    require(doc["nodeId"] == node and HEX.fullmatch(doc["nonce"])
             and re.fullmatch("[0-9a-f]{128}", doc["nodeSignature"]), "unexpected observation")
     return doc
 
@@ -366,8 +374,8 @@ def proofs(kind, nonce, batch=None):
     require(here() == "node3", "controller only")
     raw = sys.stdin.buffer.read(LIMIT + 1)
     require(0 < len(raw) <= LIMIT, "input size")
-    doc = parse(raw)
-    require(type(doc) is dict and 2 <= len(doc) <= 5 and set(doc) <= set(scope["nodes"].values()), "unexpected nodes")
+    doc = loads(raw)
+    require(2 <= len(doc) <= 5 and set(doc) <= set(scope["nodes"].values()), "unexpected nodes")
     top = folder(folder(PROOFS) / nonce)
     require({path.name for path in top.iterdir()} <= {node + ".json" for node in doc}, "nonce already used for another set")
     for node, proof in doc.items():
@@ -381,7 +389,7 @@ def proofs(kind, nonce, batch=None):
                           "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
     require(out.returncode == 0, "the fleet check refused")
     checked = public(out.stdout.strip())
-    require(parse(checked)["body"]["batch"] == batch, "the fleet check is for another batch")
+    require(loads(checked)["body"]["batch"] == batch, "the fleet check is for another batch")
     fresh = secure(base) / ".checked.new"
     fresh.unlink(missing_ok=True)
     put(fresh, checked)

@@ -11,6 +11,7 @@ import pytest
 from inv.dispatch import DeliveryWorker
 from inv.ids import new_id
 from inv.leases import Allocation
+from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 
 pytestmark = pytest.mark.postgres

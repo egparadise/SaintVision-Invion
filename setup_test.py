@@ -52,7 +52,8 @@ def digest():
     return root(f"sha256sum {AK}").stdout[:64]
 
 
-sh("sudo systemctl enable --now ssh; sudo mkdir -p /run/sshd; sudo adduser --quiet --disabled-password --gecos '' owner; sudo usermod -aG sudo owner")
+# The hosted image ships one sudo file with a loose mode. A real PC with that is refused, which is what we want.
+sh("sudo chmod 0440 /etc/sudoers.d/*; sudo systemctl enable --now ssh; sudo mkdir -p /run/sshd; sudo adduser --quiet --disabled-password --gecos '' owner; sudo usermod -aG sudo owner")
 subprocess.run(["sudo", "chpasswd"], input=f"owner:{word['now']}", text=True, check=True)
 names = ["agent-old", "agent-read", "relay", "other", *(["owner"] if WITH_OWNER else []), *(["issue"] if SLOT in ("node2", "node3") else [])]
 for name in names:
@@ -129,10 +130,10 @@ KT = f"sudo bash {D}/sv-keytime.sh "
 code, out = owner(KT + "check")
 check("걸리는 것이 있으면 이름을 보여 줌", code == 3 and "NOT CLEAR" in out and "xrdp-trial.service" in out and "apt-daily.timer" in out and "KEY_USE_CLEAR" not in out, out)
 was = active()
-busy = root("cp /bin/sleep /tmp/dpkg; (/tmp/dpkg 20 >/dev/null 2>&1 &) ; sleep 1")
+busy = root("cp /usr/bin/perl /tmp/dpkg; (/tmp/dpkg -e \"sleep 60\" >/dev/null 2>&1 &) ; sleep 1")
 code, out = owner(KT + "hold")
 check("업데이트가 도는 중이면 아무것도 멈추지 않음", code == 2 and "도는 중" in out and {"xrdp-trial.service", "apt-daily.timer"} <= active(), out)
-root("pkill -x dpkg")
+root("pkill -x dpkg; for i in $(seq 90); do ps -eo comm= | grep -Eqx \"apt|apt-get|dpkg|unattended-upgr\" || break; sleep 1; done")
 code, out = owner(KT + "hold")
 check("멈추고 확인까지 됨", code == 0 and "KEY_USE_CLEAR" in out, out)
 check("정말 멈춤", not {"xrdp-trial.service", "apt-daily.timer", "cron.service"} & active())
