@@ -2,6 +2,7 @@
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from importlib.util import module_from_spec, spec_from_file_location
 from ipaddress import IPv4Address
 import json
 import os
@@ -28,8 +29,11 @@ from node_transition_approval import TRUST, digest, require, secure, unique, NOD
 if os.name == "nt":
     from node_bootstrap_windows import secure
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "contracts/proposed/fleet5-node-ca-founding"))
-import issuance_gate as gate
+# R3 has an unrelated issuance_gate.py. Never occupy its top-level name or search path.
+_gate_path = Path(__file__).resolve().parents[1] / "contracts/proposed/fleet5-node-ca-founding/issuance_gate.py"
+_gate_spec = spec_from_file_location("_deployment_founding_issuance_gate", _gate_path)
+gate = module_from_spec(_gate_spec)
+_gate_spec.loader.exec_module(gate)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "services/control-plane/src"))
 from inv.ids import new_id
@@ -55,7 +59,12 @@ def read(path, limit=65536):
 
 def folder(path):
     secure(path.parent)
-    path.mkdir(mode=0o700)
+    # On Windows Python special-cases 0700 with a new DACL. Inherit the
+    # verified PC5 parent ACL instead, then check the child before any write.
+    if os.name == "nt":
+        path.mkdir()
+    else:
+        path.mkdir(mode=0o700)
     return secure(path)
 
 

@@ -366,3 +366,31 @@ def test_restore_cleanup_must_finish_before_publishing(local, tmp_path, monkeypa
     with pytest.raises(ValueError, match="restore incomplete"):
         prep.restore(args)
     assert not list(args.out.iterdir())
+
+
+@pytest.mark.parametrize("platform,options", [("nt", {}), ("posix", {"mode": 0o700})])
+def test_folder_inherits_only_on_windows_and_rechecks_before_use(monkeypatch, platform, options):
+    events = []
+    child = SimpleNamespace(parent="parent", mkdir=lambda **kw: events.append(("mkdir", kw)))
+
+    def verify(path):
+        if path is child:
+            events.append("child")
+            raise ValueError("unexpected ACL")
+        events.append(path)
+
+    monkeypatch.setattr(prep, "os", SimpleNamespace(name=platform))
+    monkeypatch.setattr(prep, "secure", verify)
+    with pytest.raises(ValueError, match="unexpected ACL"):
+        prep.folder(child)
+    assert events == ["parent", ("mkdir", options), "child"]
+
+
+def test_founding_gate_does_not_shadow_r3():
+    import sys
+    from pathlib import Path
+
+    assert prep.gate is not sys.modules.get("issuance_gate")
+    directory = Path(prep.gate.__file__).resolve().parent
+    assert str(directory) not in sys.path
+    assert directory.name == "fleet5-node-ca-founding"
