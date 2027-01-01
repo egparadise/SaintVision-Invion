@@ -51,12 +51,22 @@ class Founding(Owned):
             info = self.inspect()
             require(not info["HostConfig"]["PortBindings"] and not info["NetworkSettings"]["Ports"]
                     and info["HostConfig"]["NetworkMode"] == "container:" + self.tool.cid, "network")
-            for _ in range(100):
-                if docker("exec", self.cid, "cat", "/proc/1/comm").strip() == b"postgres":
-                    reply = docker("exec", self.cid, "psql", "-XwAt", "-U", "postgres", "-c",
-                                   "SELECT current_setting('listen_addresses'),current_setting('port')").strip()
-                    require(reply == b"127.0.0.1|5432", "loopback")
-                    return reply
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                pid = subprocess.check_output(["docker", "exec", self.cid, "cat", "/proc/1/comm"],
+                                              stdin=subprocess.DEVNULL, timeout=max(.01, deadline - time.monotonic()))
+                if pid.strip() == b"postgres":
+                    # Classify readiness inside the container. Docker failures never become retries.
+                    reply = subprocess.check_output(
+                        ["docker", "exec", self.cid, "sh", "-ec",
+                         """pg_isready -q -t 1 -U postgres || {
+                            case $? in 1|2) echo starting; exit 0;; *) exit 3;; esac
+                         }
+                         exec psql -XwAt -U postgres -c "SELECT current_setting('listen_addresses'),current_setting('port')" """],
+                        stdin=subprocess.DEVNULL, timeout=max(.01, deadline - time.monotonic())).strip()
+                    if reply != b"starting":
+                        require(reply == b"127.0.0.1|5432", "loopback")
+                        return reply
                 time.sleep(.2)
             raise ValueError("database not ready")
         if a == ["inspect", "--format", '{{index .Config.Labels "ai.saintvision.restore"}}', self.alias]:
