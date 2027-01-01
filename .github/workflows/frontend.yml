@@ -16,6 +16,7 @@ on:
         default: ''
   push:
     branches:
+      - ci/codex/c14-test-observations-28c9519d
       - main
       - integration/all-agents-unified
   pull_request:

@@ -12,6 +12,7 @@ name: Full UI Journey & 30s/70s/300s Disconnect Matrix
 on:
   push:
     branches:
+      - ci/codex/c14-test-observations-28c9519d
       - agent/claude/final-release
   workflow_dispatch:
 
