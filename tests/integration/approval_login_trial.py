@@ -151,6 +151,13 @@ def invoke(stage, expected=True):
             checks['line_' + str(int(match))] = False
         checks["failed_" + stage.replace("-", "_")] = True
         raise AssertionError(stage)
+    if not expected:
+        reason = {"undo-global": "require(cur==history()[1])",
+                  "assign": "require(os.environ.get('IMPACT_ACCEPTED')=='yes')",
+                  "open": "require(not pending())"}[stage]
+        code = snippets["helper"].split("<<'PY'\n",1)[1].splitlines()
+        line, = [i for i,x in enumerate(code,1) if x.strip()==reason]
+        assert result.stderr.strip() == ("STOP " + str(line)).encode()
     if expected:
         assert ("OK " + stage).encode() in result.stdout
 
