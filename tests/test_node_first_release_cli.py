@@ -130,8 +130,31 @@ def test_encrypted_signing_key_stays_encrypted(tmp_path,monkeypatch):
     assert keyfile.read_bytes() == blob
 
 
+def test_issue_takes_exactly_one_way_to_sign(monkeypatch, tmp_path, capsys):
+    seen = []
+    monkeypatch.setattr(cli, "issue", seen.append)
+    names = ("layout", "layout-signature", "inventory", "inventory-signature", "backup-directory", "age-identity",
+             "output-root", "cp-host", "cp-user", "operation", "node", "confirm", "batch-digest")
+    common = ["cli", "issue", *(part for name in names for part in ("--"+name, "x"))]
+    local, remote = ["--operator-key", "k", "--operator-key-password-file", "p"], ["--sign-exchange", "e"]
+    for extra in ([], local + remote):
+        monkeypatch.setattr(sys, "argv", common + extra)
+        with pytest.raises(SystemExit):
+            cli.main()
+    for extra in (local, remote):
+        monkeypatch.setattr(sys, "argv", common + extra)
+        assert cli.main() == 0
+    assert [(a.operator_key, a.sign_exchange) for a in seen] == [(Path("k"), None), (None, Path("e"))]
+
+    def late(args):
+        raise cli.SignatureTimeout("late")
+    monkeypatch.setattr(cli, "issue", late)
+    assert cli.main() == 1 and "run issue again" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("remote", [False, True])
 @pytest.mark.parametrize("change_after_signature", [False, True])
-def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signature):
+def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signature, remote):
     """Advance a logical clock by six minutes per full disk pass; exercise the CLI order."""
     from contextlib import contextmanager, nullcontext
     import hashlib
@@ -147,6 +170,8 @@ def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signat
         batch_digest="a"*64, layout=root/"layout", inventory=root/"inventory",
         layout_signature=root/"sig", inventory_signature=root/"sig", operator_key_password_file=root/"pw",
         backup_directory=root, age_identity=root/"identity", output_root=root/"out")
+    if remote:
+        args.sign_exchange, args.operator_key_password_file = root/"exchange", None
     layout = dict(node=args.node, tenant=str(uuid4()), epoch=str(uuid4()), generation=1,
                   expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
     for path in (args.layout, args.inventory, args.inventory_signature):
@@ -180,6 +205,7 @@ def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signat
 
     def issue(scope, **options):
         nonlocal clock_at_signature
+        assert isinstance(options["signer"], cli.RemoteSigner) == remote
         options["before_sign"]()
         clock_at_signature = elapsed
         if change_after_signature:

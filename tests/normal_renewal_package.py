@@ -90,7 +90,8 @@ STARTS_WITH_HELP = {
     "tools/lan_pilot.py", "tools/node_first_record_command.py", "tools/node_fleet_handover.py",
     "tools/node_fleet_preflight.py", "tools/node_membership_cancel.py", "tools/node_membership_claim.py",
     "tools/node_preserved_registration.py", "tools/node_transition_closure.py", "tools/node_withdrawal_command.py",
-    "deploy/lan/node_created_start.py", "deploy/lan/node_first_release_cli.py", "deploy/lan/node_fleet_preflight.py",
+    "deploy/lan/node_created_start.py", "deploy/lan/node_first_release_cli.py", "deploy/lan/node_first_release_signing.py",
+    "deploy/lan/node_fleet_preflight.py",
     "deploy/lan/node_host_boot.py", "deploy/lan/node_host_container.py", "deploy/lan/node_overlap_command.py",
     "deploy/lan/node_signed_layout.py", "deploy/lan/worker_leaf_rotation.py",
 }
