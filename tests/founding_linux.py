@@ -498,7 +498,6 @@ class Linux:
             assert r.review(cli,path,doc,"founding-begin") == b"{}"
             docker("stop","saintvision-control-plane")
             r.mark("S11 normal server stopped")
-            self.capture()
         else:
             assert r.review(cli, path, doc, "founding-succeed") == b"{}"
             assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
@@ -527,12 +526,12 @@ class Linux:
         assert result["contentMatched"] and result["rebound"] and result["manifestSha256"]==pin
         print("RESTORE_CHECK_OK",summary["archiveBytes"],result["tables"],flush=True)
         r.mark("NB-137a restore check complete")
-        old=(r.window/"stopped.json").read_bytes()
+        assert not (r.window/"stopped.json").exists()
         self.capture()
         fresh=(r.window/"stopped.json").read_bytes()
-        assert old!=fresh and self.count==2
+        assert self.count==1
         self.stop_end=datetime.fromisoformat(json.loads(fresh)["expires"])
-        r.mark("renewed stop proof installed")
+        r.mark("sole stop proof installed")
 
     def budget(self,doc):
         assert self.deadline==datetime.fromisoformat(doc["expires"])
