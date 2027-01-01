@@ -70,13 +70,13 @@ def sign(raw, doc, key, pin, expires):
 
 def main():
     from node_bootstrap_windows import TRUST, secure
-    from node_issuance_authority import unlock, append
+    from node_issuance_authority import append
+    from node_writer_evidence import operator_key, OPERATOR
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=("collect", "resume"))
     parser.add_argument("--approval", type=Path, required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--expires", required=True)
-    parser.add_argument("--operator-key", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True)
     args = parser.parse_args()
     cfg = parse(secure(TRUST/"relay.json").read_bytes())
@@ -101,8 +101,8 @@ def main():
     print(canonical(parse(raw)).decode())
     print("Inventory SHA256", digest(raw))
     require(input("Retype inventory SHA256: ") == digest(raw), "not confirmed")
-    key = unlock(secure(args.operator_key, owner_only=True))
-    pin = secure(TRUST/"operator.spki-sha256").read_text("ascii").strip()
+    key = operator_key()
+    pin = secure(TRUST/OPERATOR/"operator.spki-sha256").read_text("ascii").strip()
     signature = sign(raw, doc, key, pin, args.expires)
     result = contact(routes["node4"]+["finish", args.sha256, "node4", "all"], signature)
     require(result.decode().strip() == digest(raw), "pin not confirmed")

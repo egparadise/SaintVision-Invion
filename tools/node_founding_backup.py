@@ -15,7 +15,7 @@ from uuid import UUID
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/"deploy/lan"))
 
 from cryptography import x509
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from node_finalization_release import age_authenticator, canonical
 from node_fixed_backup import (CONFIRM, PURPOSE, check_cutover, retained_backups,
                                verify_private_backup)
@@ -156,6 +156,7 @@ def produce(cfg, doc, raw, slot, role, out):
 
 def inspect_tar(stream, member, role):
     seen = set()
+    cert_key = node_key = None
     with tarfile.open(fileobj=stream, mode="r|") as tar:
         for item in tar:
             path = PurePosixPath(item.name)
@@ -164,22 +165,28 @@ def inspect_tar(stream, member, role):
                     and not (role == "config" and path.parts[0] == "state"), "unsafe tar member")
             seen.add(item.name)
             if item.isdir():
+                require(item.name not in ("node-cert.pem","node-key.pem","peer-policy.json"), "file required")
                 continue
             body = tar.extractfile(item)
             if item.name == "node-cert.pem":
-                require(item.size <= 65536 and x509.load_pem_x509_certificate(body.read()).fingerprint(
-                        hashes.SHA256()).hex() == member["leaf"], "wrong node certificate")
+                require(role == "config" and item.size <= 65536, "invalid certificate")
+                leaf = x509.load_pem_x509_certificate(body.read())
+                require(leaf.fingerprint(hashes.SHA256()).hex() == member["leaf"], "wrong node certificate")
+                cert_key = leaf.public_key().public_bytes_raw()
             elif item.name == "peer-policy.json":
                 require(item.size <= 65536 and digest(body.read()) == member["policy"], "wrong peer policy")
             else:
                 if item.name == "node-key.pem":
-                    require(role == "config" and item.size > 0 and item.uid == 1000
+                    require(role == "config" and 0 < item.size <= 65536 and item.uid == 1000
                             and item.mode in (0o400, 0o600), "invalid credential")
+                    node_key = serialization.load_pem_private_key(body.read(), None).public_key().public_bytes_raw()
                 while body.read(65536):
                     pass
     needed = {"node-cert.pem", "node-key.pem"} if role == "config" else set()
     if (member["layout"].get("policyDirectory") == "/state") == (role == "state"):
         needed.add("peer-policy.json")
+    if role == "config":
+        require(cert_key and cert_key == node_key, "wrong node key")
     require(needed <= seen, "missing backup member")
 
 
@@ -294,7 +301,7 @@ def endpoint(args):
         data = parse(sys.stdin.buffer.read(8193))
         sys.stdout.buffer.write(draft(folder, identity, doc, data, cfg["expires"]))
     elif action == "finish":
-        print(finish(folder, identity, doc, sys.stdin.buffer.read(65)))
+        print(finish(folder, identity, doc, sys.stdin.buffer.read(65), TRUST))
     else:
         raise ValueError("unknown command")
 

@@ -138,3 +138,38 @@ def test_closed_founding(monkeypatch):
             assert b.finish(dest,identity,doc,signature,cfg)==b.digest(data)
         assert (cfg/"first-release-inventories"/(doc["operation"]+".sha256")).read_text()==b.digest(data)
         print("verified all members, pg_restore, signature, pin and retry")
+        # Reuse the same key and a new isolated custody directory for the whole pipe path.
+        second = root/"via-relay"
+        second.mkdir()
+        (root/"approval").write_bytes(raw)
+        endpoints = {}
+        script = """
+import sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1])
+import node_founding_backup as b
+import node_fixed_host
+b.TRUST=Path(sys.argv[2])
+node_fixed_host.inspect_target=lambda path:(b.parse((path.parent/(path.name+".fixture")).read_bytes()),None)
+b.endpoint(sys.argv[3:])
+"""
+        for slot in b.SLOTS:
+            own = root/("trust-"+slot)
+            own.mkdir()
+            opt = dict(slot=slot, recipient=target, workerRoot=str(root/slot), service="fixture",
+                       folder=str(second), identity=str(identity), expires=expires,
+                       approval=str(root/"approval"), approvalSHA256=b.digest(raw))
+            (own/"founding-backup.json").write_bytes(b.canonical(opt))
+            (root/(slot+".fixture")).write_bytes(b.canonical(hosts[root/slot]))
+            endpoints[slot]=[sys.executable,"-c",script,str(Path(b.__file__).parent),str(own)]
+            if slot=="node4":
+                (own/"first-release-inventories").mkdir()
+                for f in ("operator.pub","operator.spki-sha256"):
+                    (own/f).write_bytes((cfg/f).read_bytes())
+        received = relay.collect(endpoints,doc,b.digest(raw),expires)
+        tail=[b.digest(raw),"node4","all"]
+        assert relay.contact(endpoints["node4"]+["draft",*tail],
+                             b.canonical(b.parse(received)["backups"])) == received
+        sig=relay.sign(received,doc,signer,pin,expires)
+        assert relay.contact(endpoints["node4"]+["finish",*tail],sig).decode().strip()==b.digest(received)
+        print("source to relay to custodian, draft retry and finish passed")
