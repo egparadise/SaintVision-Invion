@@ -39,17 +39,21 @@ def boundary(facts, entry):
                 at=datetime.now(timezone.utc).isoformat())
 
 
-def index(rows, expected):
+def validate_boundary(row):
     fields = {"node", "tenant", "epoch", "boot", "container", "started", "certificate", "policy", "at"}
+    require(set(row) == fields and re.fullmatch("nod_[0-9A-HJKMNP-TV-Z]{26}", row["node"]))
+    for key in ("container", "certificate", "policy"):
+        require(re.fullmatch("[a-f0-9]{64}", row[key]))
+    for key in ("tenant", "epoch", "boot"):
+        require(str(UUID(row[key])) == row[key])
+    require(stamp(row["started"]) <= stamp(row["at"]))
+
+
+def index(rows, expected):
     require(len(rows) == 5 and {r["node"] for r in rows} == expected)
     require(len({(r["tenant"], r["epoch"]) for r in rows}) == 1)
     for row in rows:
-        require(set(row) == fields)
-        for key in ("container", "certificate", "policy"):
-            require(re.fullmatch("[a-f0-9]{64}", row[key]))
-        for key in ("tenant", "epoch", "boot"):
-            require(str(UUID(row[key])) == row[key])
-        require(stamp(row["started"]) <= stamp(row["at"]))
+        validate_boundary(row)
     return {r["node"]: r for r in rows}
 
 

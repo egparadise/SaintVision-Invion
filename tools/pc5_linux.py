@@ -65,7 +65,7 @@ def time_check(raw, since):
 
 
 def manual(action, node, generation, previous):
-    require(action in ("start", "status") and NODE.fullmatch(node) and generation.isdecimal()
+    require(action in ("start", "status", "capture") and NODE.fullmatch(node) and generation.isdecimal()
             and int(generation) > 0 and (previous == "--founding-without-predecessor" or HEX.fullmatch(previous)), "invalid manual request")
     args = node, int(generation), None if previous == "--founding-without-predecessor" else previous
     with exclusive(secure(ROOT) / "leaf-rotation.lock"), boot_lock(ROOT):
@@ -77,6 +77,13 @@ def manual(action, node, generation, previous):
         time_check(raw, since)
         require(target(*args) == (facts, state) and not blocked(ROOT), "changed during check")
         time_check(raw, since)
+        if action == "capture":
+            from founding_observation_report import boundary
+            require(state == "running", "running node required")
+            current, entry = pin(ROOT, args[2])
+            require(current == facts, "target changed")
+            print(json.dumps(boundary(current, entry), sort_keys=True), flush=True)
+            return
         if state == "exited" and action == "start":
             docker_action("start", facts["container"])
             require(target(*args) == (facts, "running"), "start not confirmed")

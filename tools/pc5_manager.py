@@ -68,6 +68,14 @@ def manual(cfg, action):
         child.stdin.write(clock(cfg["hosts"]["node3"]))
         child.stdin.close()
         state = line(child.stdout, 100)
+        if action == "capture":
+            from founding_observation_report import validate_boundary
+            from renewal_relay import decode
+            row = decode(state)
+            validate_boundary(row)
+            require(row["node"] == node and child.wait(timeout=10) == 0, "unconfirmed capture")
+            print(state.decode("ascii"))
+            return
         require(state in (b"running", b"exited") and child.wait(timeout=10) == 0, "unconfirmed state")
         print("PC5", state.decode())
     finally:
@@ -91,7 +99,7 @@ def main():
         subprocess.run([*manager(cfg, setup=True), PREFIX + "prepare"], stdin=subprocess.DEVNULL,
                        timeout=30, check=True)
     else:
-        require(action in ("status", "start"), "unknown operation")
+        require(action in ("status", "start", "capture"), "unknown operation")
         manual(cfg, action)
 
 
