@@ -272,9 +272,12 @@ def mount_prod_spa(app):
 
 
 @contextmanager
-def served_prod_app(app, port: int):
+def served_prod_app(app, port: int, tls: Path | None = None):
+    """The product server on loopback. tls: a folder with server-chain.pem and server-key.pem."""
+    files = {} if tls is None else dict(ssl_certfile=str(tls / "server-chain.pem"), ssl_keyfile=str(tls / "server-key.pem"))
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", lifespan="on")
+        uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=tls is None,
+                       lifespan="on", **files)
     )
     thread = Thread(target=server.run, daemon=True)
     thread.start()
