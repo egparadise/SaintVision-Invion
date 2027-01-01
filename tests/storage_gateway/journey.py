@@ -299,6 +299,11 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
     shim = Path("/usr/local/bin/docker")
     assert Path("/usr/bin/docker").exists() and not shim.exists()
     put(shim, SHIM.encode(), 0o755)
+    WATCH.touch()
+    subprocess.run(["docker", "version", "-f", "x"], env=dict(os.environ, INV_CONTROL_DSN="synthetic"), capture_output=True, check=True)
+    WATCH.unlink()
+    assert "version -f INV_CONTROL_DSN" in LEAKED.read_text(), "the watcher must see an inherited name"
+    LEAKED.unlink()
 
     class Pasted(Site):
         """Look at what the blocks' own commands inherit, only while one of them runs and before the timers exist."""
@@ -418,7 +423,8 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
         assert files() == with_gateway
         t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE running until")
-        assert not LEAKED.exists(), sorted(set(LEAKED.read_text().splitlines()))
+        # The file is made by the first watched command; a line is written only for an inherited secret.
+        assert LEAKED.exists() and not LEAKED.read_text(), sorted(set(LEAKED.read_text().splitlines()))
         t.watching = False
         note("INHERITED: no command started by NB-188a or NB-188c saw a secret variable")
         secure = Loop("gateway", f"https://{NAME}:9444", BUCKET, "saintvision/product", writer, trust)
