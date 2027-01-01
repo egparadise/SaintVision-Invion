@@ -1,12 +1,12 @@
 ---
 doc_id: "PREREG-AC11-EXTERNAL-OBSERVER-V1"
 title: "AC-11 외부 monotonic 관측자 24시간 창 사전 등록 (external-monotonic-v1, 비파괴)"
-version: "1.6.0"
+version: "1.7.0"
 status: "proposed"
 author: "Kimi"
 reviewer: "독립 검토 대기"
 audience: "agent"
-updated: "2027-01-02T00:40:00+09:00"
+updated: "2027-01-02T07:30:00+09:00"
 timezone: "Asia/Seoul"
 source_of_truth: "Git"
 base_sha: "7098e53ac89b9dcc7a51a6db82828caa09291de6"
@@ -56,6 +56,32 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 
 위 일곱 값(제때·신선도·이탈·조회 시계·연속 비정상·구간 비정상 수·24시간 비정상 비율)과 근거 문구는 samples header의 `progressPolicy`에 시작 전에 기록된다. 도구에는 이 값을 바꾸는 옵션이 없고, `summarize`·`verify-progress`·importer는 header 값이 고정값과 하나라도 다르면 거부한다(exit 2).
 
+### 2.1 관측 프로그램의 고정
+
+어떤 프로그램으로 쟀는지 나중에 확인할 수 있도록 아래 빈칸을 **후보가 확정된 뒤, 창을 시작하기 전에** 채운다. 값은 확정된 제품 커밋의 원본에서 계산하며 PC5의 파일에서 계산하지 않는다. 채운 뒤 제품 커밋이 바뀌면 모두 다시 채운다. 이 표는 통과 기준을 바꾸지 않는다.
+
+| 항목 | 값 |
+|---|---|
+| 제품 커밋(40자리) | `<확정 뒤 채움>` |
+| `tools/external_monotonic_observer.py`의 SHA-256 | `<확정 뒤 채움>` |
+| `tools/pc5_observer_task.py`의 SHA-256 (관측 명령의 인자를 만드는 파일) | `<확정 뒤 채움>` |
+| `deploy/release/pc5-observer.ps1`의 SHA-256 | `<확정 뒤 채움>` |
+| Python 판 (64비트 CPython 3.14의 정확한 판) | `<확정 뒤 채움. 예 3.14.N>` |
+| 자기 관측 별칭 (승인받은 경우만. 없으면 `없음`) | `<확정 뒤 채움>` |
+| 관측 명령의 인자 | `<확정 뒤 채움>` |
+| 위 값을 담은 등록 값 파일의 SHA-256 | `<확정 뒤 채움>` |
+
+인자에서 창마다 달라지는 자리는 `{commit}`, `{window}`, `{root}`로 적는다. 차례로 제품 커밋, 그 창의 결과 폴더, 예약 작업의 폴더다. 실제 주소와 계정은 적지 않는다.
+
+시작은 등록 값 파일을 대조하는 시작 도구로만 한다. 시작 도구는 제품 밖의 현장 도구이며 마지막에 제품의 `pc5-observer.ps1 Start`를 부른다. 다음 중 하나라도 다르거나 빈칸이 있으면 창을 만들기 전에 거절한다.
+
+- 등록 값 파일의 SHA-256
+- 배포 사본의 세 파일과, 예약 작업이 실제로 실행하는 두 파일의 SHA-256
+- 예약 작업에 등록된 Python의 판. 3.14가 아니면 등록 값과 관계없이 거절한다
+- 예약 작업이 관측기에 실제로 넘기는 인자
+
+제품의 시작 명령만 직접 부르면 이 대조를 하지 않으므로, 그렇게 연 창은 이 등록의 근거로 쓰지 않는다. 시작 도구는 등록 값 파일을 창 폴더에 `pin.json`으로 남긴다. 창이 끝나면 같은 도구로 다시 대조해 도중에 바뀌지 않았음을 확인하고 결과를 함께 보관한다.
+
 ## 3. 대상과 ADR-100 범위
 
 - 등록 Node 5, CP 독립 worker 4(`measurementEligible=true`), CP 겸임 1(`coLocatedWithControlPlane=true`, 제외). 생산자는 이 구성이 아니면 시작하지 않는다.
@@ -78,7 +104,7 @@ tags: ["ac11", "long-soak", "external-observer", "preregistration", "adr-100"]
 | S2 | 다섯 target이 live: 제품 heartbeat가 §2 기준(15초 이하, 미래 아님)으로 fresh하고 readiness 200 | **미확인. 운영 입력 대기** |
 | S3 | 독립 외부 관측 호스트와 장애 영역이 확인되거나, 자기 관측이면 별도 소유자 승인과 한계 기록이 있음 | **미확인. 운영 입력 대기** |
 | S4 | 생산자 commit이 독립 검토를 통과함 | **독립 검토 대기. 검토 전 관측 시작 금지** |
-| S5 | 검토된 그 commit의 clean checkout에서 실행 | 시작 시 확인 |
+| S5 | 검토된 그 commit의 파일로 실행. §2.1의 빈칸이 모두 채워지고 시작 도구의 대조가 `SAME`으로 끝남 | **빈칸 있음. 후보 확정 뒤 채움** |
 | S6 | 인증된 하트비트만 `authenticated=true`로 돌려주는 읽기 전용 무인 조회기가 독립 검토를 받아 연결됨. 5 alias와 S1 `nodeId`의 대응은 조회기의 private 설정에 둔다 | **구현됨(`api-service-account`), 독립 검토·실제 적용 전.** 관측 client 생성, API 설정, private 파일, 짧은 dry run이 끝나기 전에는 시작하지 않는다 |
 | S7 | targets 파일의 `service`가 DNS 이름이고, 사설 CA면 `caFile`이 확인됨 | **미확인. 운영 입력 대기** |
 
