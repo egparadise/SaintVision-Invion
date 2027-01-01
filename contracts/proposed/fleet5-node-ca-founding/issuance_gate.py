@@ -19,7 +19,7 @@ PURPOSE = "saintvision/node-fleet-founding/issuance/v1"
 SLOTS = {f"node{i}" for i in range(1, 6)}
 LIFETIME = timedelta(hours=72)
 BACKDATE = timedelta(minutes=5)
-FIELDS = {"purpose", "approvalMode", "operation", "tenant", "epoch", "requester", "expires", "oldChain",
+FIELDS = {"purpose", "approvalMode", "approvalModeVersion", "operation", "tenant", "epoch", "requester", "expires", "oldChain",
           "forbiddenSpki", "caDigest", "signerSpki", "control", "members", "use01b", "renewal"}
 
 
@@ -121,9 +121,15 @@ def _verify(plan_raw, signatures, trust, now, initial_01b):
             "expired founding authorization")
     require(read(home / "plan.json") == plan_raw and read(home / "plan-signatures.json") == signatures,
             "founding authorization no longer installed")
-    from node_founding_approval import verify_authority
+    from node_authority import verify_authority
 
+    require(type(plan["approvalModeVersion"]) is int and plan["approvalModeVersion"] >= 0,
+            "approval mode version required")
     signers = verify_authority(plan, plan_raw, signatures, trust)
+    if plan["approvalMode"] == "single-operator" and plan["renewal"] is not None:
+        proof = json.loads(signatures)
+        require(utc(proof["receipt"]["usedAt"]) <= now < utc(proof["receipt"]["expires"]),
+                "receipt not yet valid or expired")
     pins([plan["oldChain"], plan["caDigest"]])
     forbidden = pins(plan["forbiddenSpki"])
     require(forbidden, "legacy key evidence required")

@@ -72,7 +72,7 @@ class Fleet:
             slot = f"node{i}"
             node = "nod_" + str(i) * 26
             members[slot] = dict(id=node, endpoint=f"https://192.0.2.{i}:8443", **role(slot, node))
-        self.plan = dict(purpose=gate.PURPOSE, approvalMode="independent-two",
+        self.plan = dict(purpose=gate.PURPOSE, approvalMode="independent-two", approvalModeVersion=0,
                          operation=str(uuid4()), epoch=str(uuid4()),
                          tenant=str(uuid4()), requester=self.requester, oldChain=sha(b"legacy"),
                          forbiddenSpki=sorted(gate.spki(new_key().public_key()) for _ in range(6)),
@@ -138,6 +138,9 @@ def test_initial_control_then_same_authority_after_expiry(fleet):
         f.issue("node1", initial=True)
     with pytest.raises(ValueError):
         gate.verify_founding(*f.install(), f.trust, f.now)
+    original = {p: data for p, data in f.files.items() if p.parent == f.home}
+    assert len(original) == 4
+    f.plan["operation"] = str(uuid4())
     f.now += timedelta(hours=72)
     assert initial.not_valid_after_utc < f.now
     f.schedule()
@@ -158,6 +161,7 @@ def test_initial_control_then_same_authority_after_expiry(fleet):
         assert san.get_values_for_type(x509.UniformResourceIdentifier) == [
             f"spiffe://saintvision.ai/tenant/{f.plan['tenant']}/node/{member['id']}/epoch/{f.plan['epoch']}"]
     assert gate.verify_founding(*f.install(), f.trust, f.now) == f.plan
+    assert all(p.parent != f.home and f.files[p] == data for p, data in original.items())
 
 
 def test_plans_are_not_interchangeable(fleet, monkeypatch):

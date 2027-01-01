@@ -65,8 +65,20 @@ def issue_checked(key, slot, csr, chain, raw, signatures, trust, now, *, initial
         slot, csr, chain, raw, signatures, trust, now, initial_01b=initial_01b)
     require(isinstance(key, Ed25519PrivateKey) and gate.spki(key.public_key()) == gate.spki(issuer.public_key()),
             "founding issuer key mismatch")
-    leaf = issue(key, issuer, public, uri, address=address, now=now,
-                 valid_for=expiry - now)
+
+    def make():
+        return issue(key, issuer, public, uri, address=address, now=now, valid_for=expiry - now)
+
+    plan = gate.document(raw, gate.FIELDS)
+    if plan["approvalMode"] == "single-operator" and initial_01b:
+        from node_bootstrap_issuance import issue_once
+        leaf = issue_once(trust, plan["tenant"], slot, public, now, make,
+                          chain=x509.load_pem_x509_certificates(chain), founding=plan)
+    else:
+        if plan["approvalMode"] == "single-operator":
+            from node_issuance_authority import reserve
+            reserve(trust, raw, slot)
+        leaf = make()
     leaf.verify_directly_issued_by(issuer)
     require(fingerprint(leaf) not in used and leaf.not_valid_after_utc == expiry
             and leaf.not_valid_after_utc - leaf.not_valid_before_utc <= gate.LIFETIME,
@@ -82,8 +94,12 @@ def prepare(args):
     inputs = (args.slot, gate.read(args.csr), gate.read(args.chain), raw, signatures, TRUST)
     check(*inputs, datetime.now(timezone.utc), initial_01b=args.initial_01b)
     secure(args.output.parent)
-    password = getpass.getpass("Issuer passphrase: ").encode()
-    key = serialization.load_pem_private_key(gate.read(args.issuer_key), password)
+    if gate.document(raw, gate.FIELDS)["approvalMode"] == "single-operator":
+        from node_issuance_authority import unlock
+        key = unlock(args.issuer_key)
+    else:
+        password = getpass.getpass("Issuer passphrase: ").encode()
+        key = serialization.load_pem_private_key(gate.read(args.issuer_key), password)
     # A changed approval or use ledger during the prompt must block issuance.
     data = issue_checked(key, *inputs, datetime.now(timezone.utc), initial_01b=args.initial_01b)
     with os.fdopen(os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as out:
