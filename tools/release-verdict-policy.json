@@ -1242,6 +1242,10 @@
      "minimumPassed": 1
     },
     {
+     "name": "Real Login Journey",
+     "minimumPassed": 1
+    },
+    {
      "name": "Node Disconnect Resume (30s)",
      "minimumPassed": 1
     },
@@ -1444,6 +1448,12 @@
      "minimumPassed": 1,
      "artifact": "folder-samples",
      "job": "Folder Samples"
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "real-login",
+     "job": "Real Login Journey"
     },
     {
      "file": "disconnect\\-30s\\.xml",
@@ -2214,6 +2224,7 @@
       "tests/integration/test_card25_journeys.py": "next-core-resume-journey.yml",
       "tests/integration/test_card25_local_model.py": "next-core-resume-journey.yml",
       "tests/integration/test_card25_records.py": "next-core-resume-journey.yml",
+      "tests/integration/test_card25_real_login.py": "next-core-resume-journey.yml",
       "tests/integration/test_resume_disconnect_matrix.py": "next-core-resume-journey.yml",
       "tests/integration/test_live_renewal.py": "long-run-node.yml",
       "tests/integration/test_live_renewal_load.py": "long-run-node.yml",
@@ -3272,6 +3283,10 @@
   {
    "test": "tests\\.integration\\.test_card25_records::test_row52_folder_samples",
    "reason": "카드 25의 화면 시험을 공식 초기 설치에서 실제로 실행해야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_card25_real_login::test_real_login_journey",
+   "reason": "로그인 대역이 없는 유일한 전체 여정이므로 실제 로그인 서버의 비밀번호와 일회용 번호, 세션 만료, 로그아웃까지 확인해야 합니다"
   },
   {
    "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",
