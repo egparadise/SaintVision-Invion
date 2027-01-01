@@ -13,7 +13,7 @@ def test_toggle(env,tmp_path,business_login):
         "trial-control-plane","python","-c",PREPARE,data=json.dumps({"files":{"api.json":config,"jwks.json":identity.bundle},"workspace":False,"case":"healthy"}))
     role,password=business_login
     settings=dict(INV_RUNTIME_DSN=make_conninfo(env.runtime,host='trial-db',port=5432),
-        INV_RECOVERY_EPOCH=env.epoch,INV_CONFIG_VOLUME=volume,INV_BUSINESS_DSN=URL.create('postgresql+psycopg',username=role,password=password,
+        INV_RECOVERY_EPOCH=env.epoch,SAINTVISION_DEV_CERT_DIR='/etc/ssl/certs',INV_CONFIG_VOLUME=volume,INV_BUSINESS_DSN=URL.create('postgresql+psycopg',username=role,password=password,
         host='trial-db',port=5432,database=conninfo_to_dict(env.runtime)['dbname']).render_as_string(hide_password=False),
         INV_RELEASE_COMPOSE_PROJECT='trial',INV_RELEASE_SOURCE_SHA=sha,INV_UPLOAD_TLS='1',INV_WEB_AUTH_CONFIG='/etc/hosts',
         INV_UPLOAD_CA_BUNDLE='/etc/ssl/certs/ca-certificates.crt',INV_UPLOAD_PROOF_DIR='/var/lib/saintvision/trialproof',
@@ -33,7 +33,11 @@ def test_toggle(env,tmp_path,business_login):
         raise AssertionError('startup')
     comp=['docker','compose','--project-name','trial','-f','docker-compose.prod.yml','-f','deploy/release/pc3-upload-client.compose.yml']
     def call(*args):
-        sp.run(comp+list(args),env={**os.environ,**settings},check=True,capture_output=True)
+        proc=sp.run(comp+list(args),env={**os.environ,**settings},capture_output=True)
+        if proc.returncode:
+            for kind in ['missing','volume','image','not found','invalid','denied','required','unknown flag','not exist']:
+                if kind.encode() in proc.stderr: print('terminal issue',kind)
+            raise AssertionError(proc.returncode)
     try:
         call('up','--no-start','--no-build','--pull','never','--no-deps','control-plane')
         docker('network','connect','trial_saintvision-net','trial-db')
