@@ -1,0 +1,217 @@
+from approval_login_trial import Trial, ACTOR, REALM, checks, check, invoke
+from test_approval_only_postgres import transition, kill
+from test_approvals import approval
+from inv.identity import AccessTokens
+from inv.approval_only import create
+from inv.app import create_app
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from official_install import served_prod_app, free_port
+from test_portal_login_journey_harness import _generate_server_cert, _generate_test_ca
+from render_portal_idp_config import render_security_headers
+from playwright.sync_api import sync_playwright, expect
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from contextlib import contextmanager
+from pathlib import Path
+from uuid import uuid4
+import hashlib,json,os,psycopg,pytest,re,subprocess,tempfile,time,traceback,httpx
+
+def setup(login, tmp, a, token):
+    e=a.e
+    a.jwt=SimpleNamespace(subject=lambda actor:login.api.verify(token).principal.subject_id)
+    a.headers=lambda key:{"Authorization":"Bearer "+token,"Idempotency-Key":key}
+    e.db.approval_origin=login.origin
+    with TestClient(create_app(e.db,login.api,allowed_origins=[login.origin])) as a.client:
+        gate=[1,kill(a,True)]
+    old=json.dumps(dict(planDigest="a"*64)).encode()
+    prev=dict(operation=str(uuid4()),digest=hashlib.sha256(old).hexdigest(),phase="prepared",checkpoint="e"*64)
+    scope=e.tenant+"/"+e.epoch
+    common=dict(epoch=e.epoch,operation=str(uuid4()),approvalMode="single-operator",approvalModeVersion=1)
+    plan=dict(common,purpose="saintvision/node-fleet-founding/issuance/v1",tenant=e.tenant,
+              requester=str(uuid4()),expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
+              renewal={},control={"spki":"0"*64},members={f"node{i}":{"spki":str(i)*64} for i in range(1,6)})
+    raw=json.dumps(plan,sort_keys=True,separators=(",",":")).encode()
+    digest=hashlib.sha256(raw).hexdigest()
+    options=dict(common,purpose="leaf-issuance",newLeaf=True,planDigest=digest,documentDigest=digest,predecessor=prev,kill=gate)
+    with psycopg.connect(e.owner) as conn:
+        conn.execute("INSERT INTO sv_transition.operations VALUES(%s,%s,NULL,%s,%s,'prepared')",(scope,prev["operation"],prev["digest"],"a"*64))
+        conn.execute("INSERT INTO sv_transition.fleet_foundings VALUES(%s,%s,'begin',%s)",(scope,prev["operation"],old))
+        conn.execute("SELECT set_config('inv.tenant_id',%s,false)",(e.tenant,))
+        before=time.monotonic()
+        doc,=conn.execute("SELECT document_id FROM inv.register_single_document(%s,%s,%s,%s)",(e.tenant,"leaf-issuance",plan["operation"],raw)).fetchone()
+    return create(e.db,login.api,options,[login.origin]), str(doc), plan, raw, digest, before
+
+@contextmanager
+def gateway(login,tmp,port,app):
+    cp=free_port()
+    key,ca,pem,_=_generate_test_ca("Disposable Upstream")
+    _,crt,priv=_generate_server_cert(key,ca,"cp.sv.lan")
+    for name,value in [("server-chain.pem",crt),("server-key.pem",priv),("ca-bundle.crt",pem)]:
+        (tmp/name).write_bytes(value)
+    root=Path("deploy/intranet/portal")
+    dist=Path("apps/web/dist").resolve()
+    (dist/"auth-config.js").write_text(login.config)
+    (tmp/"security-headers.conf").write_text(render_security_headers((root/"security-headers.conf").read_text(),"https://idp.test:8443"))
+    (tmp/"upstream.conf").write_text((root/"conf.d/upstream.conf").read_text().replace("cp.sv.lan:443",f"127.0.0.1:{cp}"))
+    tls=login.tls["portal.test"]
+    config=(root/"nginx.conf").read_text()
+    for old,new in [("/etc/nginx/certs/portal.crt",tls/"server-chain.pem"),("/etc/nginx/certs/portal.key",tls/"server-key.pem"),
+                    ("/etc/nginx/certs/ca-bundle.crt",tmp/"ca-bundle.crt"),("/etc/nginx/conf.d/",str(tmp)+"/"),
+                    ("/etc/nginx/security-headers.conf",tmp/"security-headers.conf"),("/usr/share/nginx/html",dist),
+                    ("listen 80;",f"listen 127.0.0.1:{free_port()};"),("listen [::]:80;",""),
+                    ("listen 443 ssl;",f"listen 127.0.0.1:{port} ssl;"),("listen [::]:443 ssl;",""),
+                    ("/dev/stdout",tmp/"access"),("/dev/stderr",tmp/"errors")]:
+        config=config.replace(old,str(new))
+    conf=tmp/"nginx.conf"
+    conf.write_text(config)
+    with served_prod_app(app,cp,tmp):
+        nginx=subprocess.Popen(["/usr/sbin/nginx","-c",str(conf),"-g","daemon off;"],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+        try:
+            for _ in range(50):
+                assert nginx.poll() is None
+                try:
+                    if httpx.get(login.origin+"/healthz").is_success:break
+                except httpx.TransportError:pass
+                time.sleep(.1)
+            check("nginx",httpx.get(login.origin+"/").is_success)
+            yield
+        finally:
+            nginx.terminate()
+            nginx.wait(timeout=10)
+
+def journey(tmp,mp,a):
+    port=free_port()
+    login=Trial(tmp,port,mp)
+    login.api=AccessTokens(tenant_id=a.e.tenant,issuer=login.issuer,audience=login.audience,client_ids=[login.client_id],jwks_file=login.path)
+    check("version",b"Keycloak 26.4.7" in login._command("docker","exec","sv-idp","/opt/keycloak/bin/kc.sh","--version"))
+    for name in login.actors:
+        login.write("update","users/"+login.subject(name),{"requiredActions":[]})
+    private=tmp/"state"
+    private.mkdir(mode=0o700)
+    for k,v in dict(REALM=REALM,ORIGIN=login.origin,OWNER_ID=login.subject(ACTOR),PRIVATE=str(private),
+        IDP_ID=login._command("docker","inspect","--format","{{.Id}}","sv-idp").decode().strip(),
+        REALM_ID=json.loads(login._kc("get","realms/"+REALM,"--fields","id"))["id"]).items():mp.setenv(k,v)
+    invoke("inspect")
+    mp.setenv("IMPACT_ACCEPTED","yes")
+    invoke("open")
+    invoke("assign")
+    with sync_playwright() as pw:
+        browser=login.browser=pw.chromium.launch(env={**os.environ,"HOME":str(login.home)})
+        initial=FastAPI()
+        login.add_return_address(initial)
+        with served_prod_app(initial,port,login.tls["portal.test"]):
+            token=login._ask_token(ACTOR)
+        for step in ("close","flow","password","otp","client","enable"):invoke(step)
+        check("installed",True)
+        app,doc,plan,raw,digest,before=setup(login,tmp,a,token)
+        check("registered",True)
+        logs=[]
+        forbidden={token,*login.passwords.values()}
+        checks["private_referer"]=True
+        def request(req):
+            if re.search(r"[?&#](?:access_token|id_token|refresh_token|code)=",req.headers.get("referer","")):
+                checks["private_referer"]=False
+        def response(r):
+            if r.url.endswith("/v1/operations/approval-mode"):
+                if r.status!=200:
+                    checks["mode_http_"+str(r.status)]=True
+            for path,name in (("/callback?","portal_headers"),("/approval-callback?","approval_headers")):
+                if r.url.startswith(login.origin+path):
+                    headers=r.headers
+                    checks[name]=checks.get(name,True) and (headers.get("referrer-policy","").split(",")[-1].strip()=="no-referrer" and "no-store" in headers.get("cache-control",""))
+            if r.url.endswith("/protocol/openid-connect/token") and r.ok:
+                data=r.json()
+                forbidden.update(data[k] for k in ("access_token","refresh_token","id_token") if data.get(k))
+        def scan(p):
+            storage=p.evaluate("JSON.stringify([localStorage, sessionStorage])")
+            visible=[p.url,p.locator("body").inner_text(),storage,*logs]
+            if re.search(r'"(?:verifier|code_verifier|access_token|refresh_token|id_token)"',storage.replace(chr(92),"")):
+                return False
+            if re.search(r"[?&#](?:code|access_token|refresh_token|id_token|state)=",p.url):
+                return False
+            if p.evaluate("async () => (await indexedDB.databases()).length > 0"):
+                checks["database_present"]=True
+            for file in (tmp/"access",tmp/"errors"):
+                if file.exists():visible.append(file.read_text())
+            if any(re.search(r"[?&#](?:code|id_token|access_token|refresh_token)=",s) for s in visible):
+                return False
+            return not any(value in s for s in visible for value in forbidden) and not re.search(r'eyJ[\w-]+\.eyJ[\w-]+\.'," ".join(visible))
+        observed=[]
+        def enter():
+            ctx=browser.new_context(viewport={"width":1550,"height":980},accept_downloads=True)
+            p=ctx.new_page()
+            p.on("console",lambda m:logs.append(m.text))
+            p.on("pageerror",lambda err:logs.append(str(err)))
+            p.on("response",response)
+            p.on("request",request)
+            p.on("request",lambda req:observed.append(req) if req.method=="GET" and req.url.endswith("/v1/operations/approval-mode") else None)
+            p.goto(login.origin+"/")
+            p.get_by_role("button",name="조직 계정으로 로그인").click()
+            login.sign_in(p,ACTOR)
+            open_document(p)
+            return p
+        def open_document(p):
+            tab=p.get_by_role("button",name="보안·감사 (S08)")
+            tab.click()
+            panel=p.get_by_test_id("approval-mode-panel")
+            p.wait_for_timeout(1800)
+            if not p.get_by_test_id("single-document-id").is_visible():
+                p.wait_for_timeout(4000)
+            if not p.get_by_test_id("single-document-id").is_visible():
+                checks["first_requested"]=bool(observed)
+                checks["multiple_requests"]=len(observed)>1
+                for prefix,req in zip(("first","second"),observed[:2]):
+                    checks[prefix+"_failed"]=bool(req.failure)
+                    checks[prefix+"_cancelled"]=req.failure=="net::ERR_ABORTED"
+                    resp=req.response()
+                    if resp is not None:
+                        checks[prefix+"_http_"+str(resp.status)]=True
+                        try: data=resp.json()
+                        except Exception: data={}
+                        if isinstance(data,dict):
+                            code=data.get("code","")
+                            checks[prefix+"_code_present"]=bool(code)
+                            if re.fullmatch(r"[A-Z]{2,8}-[0-9]{4}",str(code)):
+                                checks[prefix+"_"+code.lower().replace("-","_")]=True
+                            checks[prefix+"_single"]=data.get("approvalMode")=="single-operator"
+                checks["panel"]=panel.is_visible()
+                if checks["panel"]:
+                    mode=panel.get_attribute("data-mode")
+                    for name in ("unknown","independent-two","single-operator"):
+                        checks["panel_"+name.replace("-","_")]=mode==name
+                    label=p.get_by_test_id("approval-mode-text").inner_text()
+                    checks["panel_label_unknown"]="아직 확인하지 못했습니다" in label
+                    checks["panel_label_two"]="두 사람 승인" in label
+                check("document_input",False)
+            p.get_by_test_id("single-document-id").fill(doc)
+            p.get_by_test_id("single-document-open").click()
+            expect(p.get_by_test_id("single-document")).to_contain_text(digest,timeout=15000)
+            return p
+        with gateway(login,tmp,port,app):
+            for attempt in range(8):
+                observed.clear()
+                p=enter()
+                check("sample_"+str(attempt),scan(p))
+                p.context.close()
+        browser.close()
+@pytest.mark.postgres
+def test_product_login(approval, transition):
+    assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+    assert os.environ["GITHUB_REF"] == "refs/heads/ci/codex/single-approval-browser"
+    assert not any(k.startswith("SV_IDP_") for k in os.environ)
+    os.umask(0o077)
+    output = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
+    try:
+        with tempfile.TemporaryDirectory() as folder, pytest.MonkeyPatch.context() as mp:
+            journey(Path(folder), mp, approval)
+        checks["completed"] = True
+    except Exception as error:
+        import traceback
+        for frame in traceback.extract_tb(error.__traceback__):
+            if frame.filename.endswith(("approval_mode_diagnostic.py","approval_browser.py","test_approval_only_postgres.py","card25_real_login.py","approval_login_trial.py")):
+                checks["line_" + str(frame.lineno)] = False
+        raise
+    finally:
+        checks.setdefault("completed", False)
+        output.write_text(json.dumps(checks))
