@@ -56,3 +56,13 @@ BEGIN
     END IF;
 END
 $privileges$;
+
+DO $founding$
+BEGIN
+ IF to_regclass('sv_transition.founding_members') IS NOT NULL THEN
+    GRANT SELECT (operation,scope,node_id) ON sv_transition.founding_members TO sv_transition_registration_reader;
+    GRANT SELECT (tenant,node_id) ON sv_transition.legacy_registrations TO sv_transition_registration_reader;
+    GRANT SELECT (tenant_id,node_id,resource_id) ON inv.resources TO sv_transition_registration_reader;
+    ALTER FUNCTION sv_transition.guard_legacy() OWNER TO sv_transition_registration_reader;
+ END IF;
+END $founding$;

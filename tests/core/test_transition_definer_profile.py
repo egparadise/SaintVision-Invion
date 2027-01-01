@@ -74,7 +74,7 @@ def test_profile_binds_the_installer_pins_and_the_committed_bytes():
 def test_profile_lists_exactly_the_declared_definers_with_their_search_path():
     declared = declared_functions()
     definers = {sig for sig, spec in declared.items() if spec["definer"]}
-    assert definers == set(PROFILE["functions"]) and len(definers) == 17
+    assert definers == set(PROFILE["functions"]) and len(definers) == 19
     for signature, spec in PROFILE["functions"].items():
         assert spec["config"] == declared[signature]["config"], signature
         assert spec["config"] == ["search_path=pg_catalog, pg_temp"], signature
@@ -123,13 +123,14 @@ def test_installer_owners_operator_grants_and_owner_writes_match_the_profile():
     granted = set(re.findall(r"GRANT EXECUTE ON FUNCTION (sv_transition\.\w+\([^)]*\)) TO \{\}", INSTALLER))
     uses = {s.replace(", ", ",") for s, c in PROFILE["functions"].items() if tool._uses_operator(c)}
     assert granted == uses == {"sv_transition.approved_kill(uuid,uuid)", "sv_transition.withdrawal_now()"}
-    for grant in ("GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {}",
+    for grant in ("GRANT UPDATE(offered) ON inv.resources TO {}",
+                  "GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {}",
                   "GRANT SELECT,UPDATE ON SEQUENCE sv_transition.withdrawal_clock_us TO {}",
                   "GRANT SELECT(tenant_id,node_id,enabled),UPDATE(enabled) ON inv.project_nodes TO {}",
                   "GRANT UPDATE(updated_at) ON inv.tenant_controls TO {}"):
         assert grant in INSTALLER, grant
     assert owners["withdrawalGuard"]["allowedWrites"] == [
-        "inv.project_nodes(enabled):UPDATE", "sv_transition.withdrawal_clock_us:UPDATE",
+        "inv.project_nodes(enabled):UPDATE", "inv.resources(offered):UPDATE", "sv_transition.withdrawal_clock_us:UPDATE",
         "sv_transition.withdrawal_releases(used_by):UPDATE"]
     assert owners["killProof"]["allowedWrites"] == ["inv.tenant_controls(updated_at):UPDATE"]
     assert owners["registrationReader"]["allowedWrites"] == []
@@ -264,7 +265,7 @@ def test_trigger_bindings_match_the_sql():
     expected = {b for b in expected if b[2] in PROFILE["functions"]}
     observed = {(b["relation"], b["trigger"], b["function"], b["type"], ",".join(b.get("columns", [])))
                 for b in PROFILE["triggerBindings"]}
-    assert observed == expected and len(observed) == 36
+    assert observed == expected and len(observed) == 59
     # withdrawal_unlink is not in the installer's clash list (it is on a ledger table the same
     # transaction creates), so only this profile pins that binding.
     assert ("sv_transition.membership_withdrawals", "withdrawal_unlink", "sv_transition.withdrawal_guard()",

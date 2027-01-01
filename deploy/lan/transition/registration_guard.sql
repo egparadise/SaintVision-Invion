@@ -4,6 +4,7 @@ LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog,pg_temp AS $$
 DECLARE
     active record;
     owner_id oid;
+    founding boolean;
 BEGIN
     IF TG_OP IN ('INSERT','UPDATE') AND EXISTS (
         SELECT FROM sv_transition.membership_cancellations c
@@ -81,11 +82,17 @@ BEGIN
         END IF;
         SELECT role.oid INTO STRICT owner_id FROM sv_transition.installation_authority i
         JOIN pg_catalog.pg_roles role ON role.rolname=i.ledger_operator WHERE i.singleton;
+        founding := false;
+        IF TG_OP='INSERT' AND to_regclass('sv_transition.founding_members') IS NOT NULL THEN
+            SELECT EXISTS (SELECT 1 FROM sv_transition.founding_members f
+                           WHERE f.operation=active.operation AND f.node_id=NEW.node_id
+                             AND f.scope=active.scope) INTO founding;
+        END IF;
         IF TG_OP = 'INSERT' AND pg_has_role(session_user,owner_id,'MEMBER')
            AND current_setting('sv.transition_operation',true) = active.operation::text
            AND active.scope = NEW.tenant_id::text || '/' || NEW.recovery_epoch::text
-           AND EXISTS (SELECT FROM sv_transition.reservations r
-                       WHERE r.operation=active.operation AND r.node_id=NEW.node_id)
+           AND (founding OR EXISTS (SELECT FROM sv_transition.reservations r
+                       WHERE r.operation=active.operation AND r.node_id=NEW.node_id))
         THEN CONTINUE; END IF;
         RAISE EXCEPTION 'reserved registration scope is frozen during transition';
     END LOOP;
