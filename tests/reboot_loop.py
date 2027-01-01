@@ -63,7 +63,15 @@ class Disk:
             self.reject("other-volume")
             cmd("umount", self.config)
         cmd("losetup", "-d", spare)
-        cmd("losetup", spare, self.image)
+        import time
+        cmd("udevadm", "settle", "--timeout=10")
+        for attempt in range(50):
+            result = subprocess.run(["losetup", spare, self.image], capture_output=True, timeout=10)
+            if not result.returncode:
+                break
+            if b"Device or resource busy" not in result.stderr or attempt == 49:
+                result.check_returncode()
+            time.sleep(.1)
         self.dev = spare
         print("REBOOT device",phase, self.dev,os.stat(spare).st_rdev,flush=True)
         self.mount(self.dev)
