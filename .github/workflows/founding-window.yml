@@ -63,9 +63,11 @@ jobs:
           export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_restore --version | grep -F ' 16.'
-          echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c
+          echo 'e887d461c2b0108b9d1cada989fc7777ecde7eff510abb5a4e2c4c1abece556c  tests/begin_rollback.py' | sha256sum -c
           sudo git config --global --add safe.directory "$PWD/baseline"
           sudo git config --global --add safe.directory "$PWD"
+          sudo git clone -q --no-hardlinks --no-checkout "$PWD" /root/approved-tools
+          sudo git -C /root/approved-tools checkout -q --detach "$GITHUB_SHA"
           python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"

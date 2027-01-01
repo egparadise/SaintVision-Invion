@@ -65,6 +65,9 @@ def archives(linux, doc):
     signature = relay.sign(data, doc, r.operator, pin, expires)
     (TRUST/"first-release-inventories").mkdir(mode=0o700,exist_ok=True)
     assert b.finish(path, identity, doc, signature) == digest(data)
+    if hasattr(r, "handover"):
+        from founding_restore_trial import after_close
+        after_close(r, doc, path, identity)
     print("BACKUP_11_OK MARKERS_15_OK", flush=True)
 
 

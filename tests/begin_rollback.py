@@ -46,6 +46,25 @@ def idle(conn, name):
                 (name, name)) == (0,), "other sessions")
 
 
+def approval_state(conn, args):
+    """승인 2(본 발급 계획)는 사용됐고 승인 3(창설 원문)은 승인만 된, begin 바로 전의 자료인지 본다.
+
+    S8 백업은 두 문서가 모두 없고, begin 뒤의 백업은 승인 3이 사용돼 있어 여기서 걸린다.
+    """
+    rows = conn.execute("""SELECT d.purpose,r.request_id IS NOT NULL,
+            coalesce((SELECT s.decision='approve' FROM inv.single_decisions s
+              WHERE s.tenant_id=r.tenant_id AND s.request_id=r.request_id),false),
+            EXISTS(SELECT 1 FROM inv.single_uses u WHERE u.tenant_id=d.tenant_id AND u.kind='document'
+              AND u.ref=d.purpose||'/'||d.operation::text)
+        FROM inv.single_documents d LEFT JOIN inv.single_requests r ON r.tenant_id=d.tenant_id
+          AND r.kind='document' AND r.ref=d.purpose||'/'||d.operation::text
+        WHERE d.operation=%s::uuid ORDER BY 1""", (args.operation,)).fetchall()
+    require(rows == [("founding-begin", True, True, False), ("leaf-issuance", True, True, True)],
+            "approval state is not the one just before begin")
+    require(one(conn, "SELECT count(*) FROM sv_transition.fleet_foundings WHERE operation=%s::uuid",
+                (args.operation,)) == (0,), "begin already in this data")
+
+
 def source_state(name, manifest, args):
     """지금의 운영 DB가 이 백업의 원본이고 enroll 전인지 본다. 읽기만 한다."""
     with connect(name) as conn:
@@ -63,6 +82,14 @@ def source_state(name, manifest, args):
         phases = [row[0] for row in conn.execute("""SELECT DISTINCT o.phase FROM sv_transition.fleet_foundings f
             JOIN sv_transition.operations o USING(operation,scope) ORDER BY 1""")]
         require(set(phases) <= {"prepared", "superseded"}, "enroll already committed; forward only")
+        if args.action == "check":
+            require("prepared" not in phases, "begin already committed")
+            approval_state(conn, args)
+        else:
+            # begin이 커밋되지 않았으면 되돌릴 것이 없다. 다른 작업의 기록이면 백업과 짝이 맞지 않는다.
+            live = conn.execute("""SELECT f.operation::text FROM sv_transition.fleet_foundings f
+                JOIN sv_transition.operations o USING(operation,scope) WHERE o.phase='prepared'""").fetchall()
+            require(live == [(args.operation,)], "this begin is not committed")
         return phases
 
 
@@ -109,6 +136,7 @@ def load(admin, archive, manifest, args, service, keep):
         require(tool.inventory(conn) == manifest["inventory"], "data mismatch")
         with conn.transaction():
             require(tool.content_digest(conn, manifest["inventory"]) == manifest["contentSha256"], "content mismatch")
+        approval_state(conn, args)
     with connect(STAGE) as conn:
         # 이 DB 번호에 맞는 역할로 바꾸고 권한, 표, 내용을 다시 대조한다.
         tool.verify_transition(conn, args.ledger_owner, manifest)
@@ -136,6 +164,7 @@ def work(args):
     require(re.fullmatch("[A-Za-z0-9_.-]{1,64}", service), "PGSERVICE")
     require(re.fullmatch("[a-z][a-z0-9_]{0,39}", args.database) and args.database not in ("postgres", STAGE),
             "database name")
+    require(re.fullmatch("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", args.operation), "operation")
     path = tool.private(args.directory)
     with tool.opened(path / "manifest.json") as stream:
         raw = stream.read()
@@ -187,6 +216,7 @@ def main():
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--ledger-owner", required=True)
     parser.add_argument("--epoch", required=True)
+    parser.add_argument("--operation", required=True)
     parser.add_argument("--database", default="saintvision")
     args = parser.parse_args()
     os.umask(0o077)
