@@ -142,6 +142,8 @@ def unlock(path):
 def close_bootstrap(conn, tenant, closed_by, trust):
     """Caller owns the DB transaction. A DB rollback never unlocks the offline ledger."""
     from node_bootstrap_issuance import locked, read, write_both
+    require(not conn.autocommit or conn.info.transaction_status.name == "INTRANS",
+            "bootstrap closure requires a transaction")
     tenant = str(tenant)
     with locked(trust, tenant) as (homes, plan, state):
         _, certs, _, closed = state
@@ -155,8 +157,13 @@ def close_bootstrap(conn, tenant, closed_by, trust):
         ledger_hash = digest(canonical(inventory))
         result = dict(planSha256=plan_hash, ledgerSha256=ledger_hash)
         if closed is None:
+            row = conn.execute("SELECT epoch::text AS epoch FROM inv.control_epoch "
+                               "WHERE singleton FOR SHARE").fetchone()
+            require(row is not None and (row["epoch"] if isinstance(row, dict) else row[0]) == plan["epoch"],
+                    "bootstrap epoch missing or changed")
             write_both(homes, "closed", canonical(result))
         else:
+            # A restore may advance the epoch. Only replay the exact sealed closure.
             require(closed == canonical(result), "conflicting bootstrap closure")
         row = conn.execute("SELECT inv.record_bootstrap_closure(%s,%s,%s,%s) AS closed_at",
                            (tenant, plan_hash, ledger_hash, closed_by)).fetchone()
