@@ -67,7 +67,11 @@ systemd-run --unit=probe /usr/bin/python3 -m http.server 8080 -b 127.0.0.1 -d /r
     ok("sealed")
 
 def launch():
-    return sp.Popen([*py,home/"screen.py",sha((home/"screen.json").read_bytes())],stdout=sp.PIPE,stderr=sp.STDOUT)
+    startup=sp.STARTUPINFO()
+    startup.dwFlags |= sp.STARTF_USESHOWWINDOW
+    startup.wShowWindow=sp.SW_HIDE
+    return sp.Popen([*py,home/"screen.py",sha((home/"screen.json").read_bytes())],stdout=sp.PIPE,stderr=sp.STDOUT,
+                    creationflags=sp.CREATE_NEW_CONSOLE,startupinfo=startup)
 def closed():
     for _ in range(20):
         if not run("powershell","-NoProfile","-Command","$ErrorActionPreference='Stop'; Get-NetTCPConnection -State Listen | Where-Object LocalPort -in 18081,18443 | Select-Object -ExpandProperty LocalPort"):
@@ -83,7 +87,7 @@ def exercise():
             out=p.communicate(timeout=20)[0]
             assert p.returncode and b"SCREEN STOP" in out and b"READY" not in out and s.getsockname()[1]==port
             ok("occupied_"+str(port))
-    for mode in ("disconnect","forced","restart"):
+    for mode in ("disconnect","forced","ctrl_c","restart"):
         p=launch()
         for line in p.stdout:
             if b"SCREEN READY" in line:break
@@ -98,8 +102,18 @@ def exercise():
             browser.close()
         ok(mode+"_login_screen")
         if mode=="forced":p.kill()
+        elif mode=="ctrl_c":
+            run(sys.executable,"-c","""import ctypes,sys,time
+k=ctypes.windll.kernel32
+k.FreeConsole()
+assert k.AttachConsole(int(sys.argv[1]))
+assert k.SetConsoleCtrlHandler(None,True)
+assert k.GenerateConsoleCtrlEvent(0,0)
+time.sleep(.4)
+""",str(p.pid))
         else:assert "SCREEN CLOSED" in linux("/usr/local/sbin/sv-screen off")
-        assert p.wait(40)!=0
+        code=p.wait(40)
+        assert (code==0 and b"SCREEN STOPPED" in p.stdout.read()) if mode=="ctrl_c" else code!=0
         closed()
         ok(mode+"_closed")
         if mode=="disconnect":assert "SCREEN OPEN" in linux("/usr/local/sbin/sv-screen on")

@@ -33,6 +33,17 @@ class Login(RealLogin):
         update("clients/"+old["id"],dict(redirectUris=[OLD+"/*"],webOrigins=[OLD]))
         backup=self.folder/"separate"
         backup.mkdir(mode=0o700)
+        def diagnose():
+            from s2_loopback import subset, normalized, LOGOUT
+            a=normalized(json.loads((backup/"old.json").read_bytes())["before"])
+            b=normalized(subset(get_client(read,PORTAL)))
+            for name in ("redirectUris","webOrigins","attributes"):
+                mark("restored_"+name.lower(),a[name]==b[name])
+            mark("logout_restored",a["attributes"].get(LOGOUT)==b["attributes"].get(LOGOUT))
+            for record in a,b:
+                record["attributes"].pop(LOGOUT,None)
+            mark("other_restored",a==b)
+        self.diagnose=diagnose
         self.s2=lambda action:apply(action,read,update,backup/"old.json")
         self.s2("preflight")
         for step in ("inspect","open","assign","close","flow","password","otp","client","enable"):
@@ -40,8 +51,9 @@ class Login(RealLogin):
             mark("installed_"+step)
             if step=="client":
                 self.s2("register")
-                self.s2("check")
                 mark("registered")
+                self.s2("check")
+                mark("registered_checked")
         self.s2("check")
         for cid in ("sv-portal","sv-approval"):
             r=httpx.get(self.issuer+"/protocol/openid-connect/auth",params=dict(client_id=cid,
@@ -52,7 +64,8 @@ class Login(RealLogin):
 
     def restore(self):
         if d.get("registered"):
-            self.s2("rollback")
+            try:self.s2("rollback")
+            finally:self.diagnose()
             mark("restored")
 
     def restarted(self):
@@ -123,7 +136,7 @@ def test_owner(monkeypatch,tmp_path):
             mark("single")
             walk(j)
         assert all(d.get(key) for key in """
-            creator_both audit mode no_sim topology badge_online beat_value cert_date classic
+            registered_checked restored creator_both audit mode no_sim topology badge_online beat_value cert_date classic
             main_no_start main_waiting main_review main_approved main_accepted main_workspace_match
             success verified artifact download evidence same
         """.split())
