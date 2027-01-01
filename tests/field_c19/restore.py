@@ -12,7 +12,7 @@ from common import PY, REPO, SHA, Site, note, run
 from terminal import last_json, where
 
 SENT, HOME3 = Path("/var/tmp/sent"), Path("/root/pc3")  # what travels between the two machines
-ORIGINAL = "/root/s3-original"
+ORIGINAL = "/root/s3/original"
 
 
 def digest(path):
@@ -47,7 +47,10 @@ def source():
     pins = dict(s1=json.loads(backup.stdout)["transferSha256"])
     with Site(pc3=True, hide=[password]) as t:
         values = {"NB-54a의 서비스 이름": "fixture", "root만 읽는 서비스 파일의 절대 경로": service, "root만 읽는 암호 파일의 절대 경로": secret,
-                  "조직 UUID": tenant, "복구 세대 UUID": epoch, "/root 또는 /srv 아래 아직 없는 절대 경로": ORIGINAL}
+                  "조직 UUID": tenant, "복구 세대 UUID": epoch, "/root 또는 /srv 아래 0700 폴더 안의 아직 없는 절대 경로": ORIGINAL}
+        t.no("no private folder yet", "NB-162a", values, "미리 만든", 2)
+        Path(ORIGINAL).parent.mkdir(mode=0o700)
+        t.no("one step too high", "NB-162a", {**values, "/root 또는 /srv 아래 0700 폴더 안의 아직 없는 절대 경로": "/root/s3-original"}, "두 단계", 2)
         t.no("another organisation", "NB-162a", {**values, "조직 UUID": str(uuid4())})
         got = last_json(t.ok("NB-162a", values, "archiveSha256"))
         t.no("the same place again", "NB-162a", values)
