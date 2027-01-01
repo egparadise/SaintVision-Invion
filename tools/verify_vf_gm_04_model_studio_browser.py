@@ -748,6 +748,7 @@ def run_verification(
     unexpected_healthz_requests: list[dict[str, Any]] = []
     state: dict[str, Any] = {
         "commitmentCalls": 0,
+        "denyCommitment": False,
         "manifestCalls": 0,
         "manifestRequestedPaths": [],
         "repairPlanCalls": 0,
@@ -891,7 +892,7 @@ def run_verification(
                 # 1. Commitment route
                 if path == f"/v1/projects/{PROJECT_ID}/models/{MODEL_ID}/versions/{MODEL_VERSION}/commitment":
                     state["commitmentCalls"] += 1
-                    if state["commitmentCalls"] == 2:
+                    if state["denyCommitment"]:
                         route.fulfill(
                             status=403,
                             content_type="application/problem+json",
@@ -1167,6 +1168,7 @@ def run_verification(
             assert page.locator('[data-testid="manifest-model-id-input"]').input_value() == MODEL_ID
             assert page.locator('[data-testid="manifest-version-input"]').input_value() == MODEL_VERSION
 
+            state["denyCommitment"] = True
             # Revoke -> 403 strict single alert & stale manifest cleared
             page.locator('[data-testid="query-model-btn"]').click()
             page.locator('section[aria-label="모델 기록 조회"] [role="alert"]').first.wait_for(
@@ -1175,6 +1177,7 @@ def run_verification(
             assert page.locator('section[aria-label="모델 기록 조회"] [role="alert"]').count() == 1
             assert page.locator('[data-testid="model-manifest-article"]').count() == 0
 
+            state["denyCommitment"] = False
             # Re-query -> 200 restored
             page.locator('[data-testid="query-model-btn"]').click()
             page.locator('[data-testid="model-manifest-article"]').wait_for(state="visible", timeout=10000)
@@ -1243,6 +1246,7 @@ def run_verification(
             page.locator('[data-testid="repair-plan-empty"]').wait_for(state="visible", timeout=10000)
 
             # --- Journey 4: VF-CL-03 Import / Register / Verify / Pin / Release + Version-Switch Clear (7278c60e F1, F2, F4) ---
+            state["denyCommitment"] = True
             page.locator('[data-testid="workbench-tab-registry"]').click()
             # Full confirmed identity propagated to registry workbench inputs
             assert page.locator('[data-testid="vf-cl-03-model-id-input"]').input_value() == MODEL_ID
@@ -1302,6 +1306,13 @@ def run_verification(
             assert state["pinCalls"] == 1
             assert "2027-06-30T23:59:59Z" in page.locator('[data-testid="pinned-version-receipt"]').inner_text()
 
+            # Unknown declaration: empty until both manual values are supplied.
+            license_field = page.get_by_test_id("release-license-input")
+            page.wait_for_function("""() => !document.querySelector('[data-testid="release-license-input"]').readOnly""")
+            assert license_field.input_value() == ""
+            assert page.get_by_test_id("release-classification-select").input_value() == ""
+            assert page.get_by_test_id("release-model-btn").is_disabled()
+            license_field.fill("internal-medical-v1")
             # Release 1: classification mismatch (internal + internal-medical-v1 -> 409 GRAPH-0002)
             page.locator('[data-testid="release-classification-select"]').select_option("internal")
             page.locator('[data-testid="release-model-btn"]').click()
@@ -1318,6 +1329,7 @@ def run_verification(
             assert "licensePolicy" in page.locator('[data-testid="registry-workflow-error"]').inner_text()
             assert page.locator('[data-testid="released-version-receipt"]').count() == 0
 
+            state["denyCommitment"] = False
             # Release 3: exact agreement (restricted + internal-medical-v1 -> 200 released)
             page.locator('[data-testid="release-license-input"]').fill("internal-medical-v1")
             page.locator('[data-testid="release-model-btn"]').click()

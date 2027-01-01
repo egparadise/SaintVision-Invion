@@ -3,6 +3,7 @@
 No evaluation tool is installed on the test machine and none is imitated, so no evaluation runs here. What is
 checked is that a suite is really created and that the screen says beforehand what the server would refuse.
 """
+import hashlib
 import secrets
 import socket
 
@@ -75,8 +76,16 @@ def test_suite_creation_and_missing_conditions_before_the_buttons(studio_busines
         expect(page.get_by_test_id('register-git-note')).to_contain_text('끝난 Git 게시가 없습니다')
         expect(page.get_by_test_id('register-eval-note')).to_contain_text('통과한 평가가 없습니다')
         page.get_by_test_id('input-register-version').fill('0.1.0')
-        page.get_by_test_id('input-register-sha256').fill(secrets.token_hex(32))
+        model_bytes = secrets.token_bytes(32)
+        page.get_by_test_id('input-register-sha256').fill(hashlib.sha256(model_bytes).hexdigest())
         page.get_by_test_id('register-without-run').check()
+        size_field = page.get_by_test_id('input-register-bytesize')
+        expect(size_field).to_be_editable()
+        expect(size_field).to_have_value('')
+        expect(page.get_by_test_id('btn-register-version')).to_be_disabled()
+        size_field.fill('0')
+        expect(page.get_by_test_id('btn-register-version')).to_be_disabled()
+        size_field.fill(str(len(model_bytes)))
         with page.expect_response(
             lambda r: r.url.endswith('/versions') and r.request.method == 'POST'
         ) as registered:

@@ -693,8 +693,16 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
             first_model = made.value.json()['modelId']
             expect(page.get_by_test_id('model-create-notice')).to_be_visible()
             page.get_by_test_id('input-register-version').fill('0.1.0')
-            page.get_by_test_id('input-register-sha256').fill(hashlib.sha256(b'first model').hexdigest())
+            model_bytes = b'first model'
+            page.get_by_test_id('input-register-sha256').fill(hashlib.sha256(model_bytes).hexdigest())
             page.get_by_test_id('register-without-run').check()
+            size_field = page.get_by_test_id('input-register-bytesize')
+            expect(size_field).to_be_editable()
+            expect(size_field).to_have_value('')
+            expect(page.get_by_test_id('btn-register-version')).to_be_disabled()
+            size_field.fill('0')
+            expect(page.get_by_test_id('btn-register-version')).to_be_disabled()
+            size_field.fill(str(len(model_bytes)))
             with page.expect_response(
                 lambda r: r.url.endswith(f'/models/{first_model}/versions') and r.request.method == 'POST'
             ) as registered:
