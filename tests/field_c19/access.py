@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import select
 import subprocess
+import threading
 import time
 
 from common import PRIVATE, PY, REPO, Site, note, run
@@ -201,6 +202,16 @@ def session():
     return p
 
 
+def environments():
+    found = []
+    for p in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            found.append(p.read_bytes())
+        except OSError:  # gone meanwhile
+            pass
+    return found
+
+
 def ended(p, seconds):
     try:
         return p.wait(seconds)
@@ -225,7 +236,15 @@ def access(state, bundle, commits, batch):
     for p in Path("/etc/sudoers.d").iterdir():  # the image's, not ours: a mode visudo accepts
         p.chmod(0o440)
     with Site() as t:
-        t.no("never registered", "NB-175f", (), "확인 안 됨", 3)
+        said = {BATCH: batch, "PC4 화면의 RELEASE_KEY_REMOVED 줄 전체": f"RELEASE_KEY_REMOVED sv-s14-{batch[:16]} SHA256:" + "B" * 43}
+        line = list(said)[1]
+        t.no("never registered", "NB-175f", said, "이번 묶음의 등록을 지운 기록이 없습니다", 3)
+        stale = RECORD / "closed-20200101T000000Z"
+        stale.mkdir(parents=True, mode=0o700)
+        RECORD.chmod(0o700)
+        put(stale / "batch", "1" * 64 + "\n")
+        put(stale / "key-pin", "SHA256:" + "B" * 43 + "\n")
+        t.no("only another batch's record", "NB-175f", said, "이번 묶음의 등록을 지운 기록이 없습니다", 3)
         t.ok("NB-175d", (), "MEASURE_ACCESS_ABSENT")
         make = {**host(t, PRIVATE / "host1"), BATCH: batch}
         wrong = {**make, "PC3 화면을 보고 적은 지문. SHA256:으로 시작": "SHA256:" + "A" * 43}
@@ -297,21 +316,65 @@ def access(state, bundle, commits, batch):
         refused("another host key", ssh(), "Host key verification failed")
         put(known, good)
 
-        t.no("still registered", "NB-175f", (), "남음", 3)
+        def changed(number):
+            with LIST.open("a") as out:
+                out.write("# while asking\n")
+            return f"{USER} {number}"
+        put(bundle / "batch.json", (bundle / "batch.json").read_bytes() + b" ")
+        refused("a batch file changed after registration", ssh())
+        put(bundle / "batch.json", (bundle / "batch.json").read_bytes()[:-1])
+        assert "MEASURE 0" in ssh()[1]
+        note("OK the measurement works again with the registered batch file")
+        t.no("still registered", "NB-175f", said, "남음", 3)
         for nb in ("NB-160", "NB-161"):
             values = {m: "none" for m in re.findall(r"'<([^'<>]+)>'", __import__("terminal").BLOCKS[nb]["text"])}
             with Site(pc3=True) as s:
                 s.no("before removal", nb, values, "임시 접속이 남아 있습니다", 2)
         p = session()
+        held = (RECORD / "open/id").read_text().strip()
+        assert sum(f"SV_S14_ACCESS={held}".encode() in e for e in environments()) >= 2
+        others = [subprocess.Popen([PY, "-B", str(CLI), "serve", "--state", str(state), "--batch", where_, "--commits", str(commits)],
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, env={"PATH": "/usr/bin", **extra})
+                  for where_, extra in ((str(PRIVATE / "another"), {}), (str(bundle), {"SV_S14_ACCESS": "0" * 32}))]
+        stop = threading.Event()
+
+        def write():
+            while not stop.is_set():
+                with LIST.open("a") as out:
+                    out.write("# racing\n")
+                time.sleep(0.001)
+        writer = threading.Thread(target=write)
+        before = LIST.read_bytes()
+        writer.start()
+        try:
+            t.no("the list changes during removal", "NB-175d", (), "지우는 사이에 열쇠 목록이 바뀌었습니다", 1)
+        finally:
+            stop.set()
+            writer.join()
+        now = LIST.read_bytes()
+        assert now.startswith(before) and set(now[len(before):].splitlines()) == {b"# racing"} and not MEASURE.exists() and not RULE.exists()
+        assert not list(LIST.parent.glob(".s14.*"))
+        refused("the key left in the list, its command gone", ssh())
+        note("OK a stopped removal leaves the list alone and the command is already gone")
+        put(LIST, before, 0o644)
         t.ok("NB-175d", (), "열쇠 목록이 등록 전과 똑같습니다")
         ended(p, 15)
+        assert not any(f"SV_S14_ACCESS={held}".encode() in e for e in environments()) and all(o.poll() is None for o in others)
+        note("OK only this registration's measurement ended; two others went on")
+        t.no("another registration's measurement", "NB-175f", said, "돌고 있는 측정", 3)
+        for o in others:
+            o.stdin.close()
+            o.wait(20)
         assert LIST.read_bytes() == original and not MEASURE.exists() and not RULE.exists()
         note("OK removal ends an open measurement; the list is byte for byte the old one")
         refused("after removal", ssh(), "Permission denied")
         t.ok("NB-175d", (), "MEASURE_ACCESS_ABSENT")
-        t.ok("NB-175f", (), "NO_MEASURE_ACCESS")
-        t.ok("NB-175e", (), "RELEASE_KEY_REMOVED")
-        assert not list(TRUST.glob("release-cp.*"))
+        t.no("the PC4 line of another key", "NB-175f", said, "이번 등록의 열쇠와 다릅니다", 3)
+        t.no("PC4 said nothing", "NB-175f", {**said, line: "RELEASE_KEY_ABSENT"}, "PC4의 줄", 2)
+        got = re.search(r"RELEASE_KEY_REMOVED \S+ \S+", t.ok("NB-175e", (), "RELEASE_KEY_REMOVED"))[0]
+        assert not list(TRUST.glob("release-cp.*")) and got.endswith(pin)
+        assert got in t.ok("NB-175e", (), "RELEASE_KEY_ABSENT")
+        t.ok("NB-175f", {**said, line: got}, "NO_MEASURE_ACCESS " + batch)
 
         make.update(host(t, PRIVATE / "host2"))
         names[list(names)[3]] = re.search(r"SHA256:\S+", t.ok("NB-175b", make, "RELEASE_KEY_READY"))[0]
@@ -327,7 +390,14 @@ def access(state, bundle, commits, batch):
             out.write("# added meanwhile\n")
         t.ok("NB-175d", (), "등록 뒤에 다른 줄이 바뀌었습니다")
         assert LIST.read_bytes() == original + b"# added meanwhile\n"
-        t.ok("NB-175f", (), "NO_MEASURE_ACCESS")
+        t.no("the first key's line for the second registration", "NB-175f", {**said, line: got}, "이번 등록의 열쇠와 다릅니다", 3)
+
+        # Changed between the question and the answer: no key is added.
+        put(LIST, original, 0o644)
+        names[expiry] = stamp(600)
+        t.no("the list changes during registration", "NB-175c", names, "열쇠는 더하지 않았습니다", 1, answer=changed)
+        assert LIST.read_bytes() == original + b"# while asking\n"
+        t.ok("NB-175d", (), "MEASURE_ACCESS_REMOVED " + batch)
 
         # Stopped after the record and before the key was added.
         put(LIST, original, 0o644)
@@ -335,8 +405,11 @@ def access(state, bundle, commits, batch):
         t.ok("NB-175c", names, "MEASURE_ACCESS_OPEN", **yes)
         put(LIST, original, 0o644)
         RULE.unlink()
-        t.ok("NB-175d", (), "MEASURE_ACCESS_REMOVED")
-        t.ok("NB-175f", (), "NO_MEASURE_ACCESS")
+        t.ok("NB-175d", (), "MEASURE_ACCESS_REMOVED " + batch)
+        # PC4 stopped after the secret key was gone and before the rest.
+        (TRUST / "release-cp.identity").unlink()
+        got = re.search(r"RELEASE_KEY_REMOVED \S+ \S+", t.ok("NB-175e", (), "RELEASE_KEY_REMOVED"))[0]
+        t.ok("NB-175f", {**said, line: got}, "NO_MEASURE_ACCESS " + batch)
         assert LIST.read_bytes() == original
     log = Path("/var/tmp/field-steps").read_text()
     assert not any(line in log for line in hidden)
