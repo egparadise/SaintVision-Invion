@@ -43,7 +43,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 import httpx
 import psycopg
-from psycopg import sql
 import pytest
 
 from inv.db import Database
@@ -319,8 +318,7 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
             return f"screenshot_error:{exc}"
 
     database = lan_database("matrix")
-    admin_base_dsn, db_name = database.admin_dsn, database.name
-    runtime_role, biz_role = database.runtime_role, database.biz_role
+    admin_base_dsn = database.admin_dsn
     owner_dsn, runtime_dsn, biz_dsn = database.owner_dsn, database.runtime_dsn, database.biz_dsn
 
     daemon_holder: dict[str, subprocess.Popen[str] | None] = {"proc": None}
@@ -1090,11 +1088,3 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
                 proc.kill()
                 proc.communicate(timeout=5)
         sql_teardown["active"] = True
-        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
-            conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid<>pg_backend_pid()",
-                (db_name,),
-            )
-            conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name)))
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(runtime_role)))
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(biz_role)))

@@ -1334,14 +1334,6 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate(timeout=5)
-        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
-            conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid<>pg_backend_pid()",
-                (db_name,),
-            )
-            conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name)))
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(runtime_role)))
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(biz_role)))
         save_report()
 
 
@@ -3699,11 +3691,3 @@ def test_unlabeled_image_refuses_checkpoint_run_on_screen(monkeypatch, tmp_path)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.communicate(timeout=5)
-        with psycopg.connect(admin_base_dsn, autocommit=True) as conn:
-            conn.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s AND pid<>pg_backend_pid()",
-                (db_name,),
-            )
-            conn.execute(sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(db_name)))
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(runtime_role)))
-            conn.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(biz_role)))
