@@ -217,7 +217,11 @@ jobs:
     if: "!contains(github.event.head_commit.message, '[linux]')"
     runs-on: windows-2025
     timeout-minutes: 25
+    env:
+      WSL_UTF8: '1'
+      PYTHONUTF8: '1'
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -227,15 +231,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: Vampire/setup-wsl@6a8db447be7ed35f2f499c02c6e60ff77ef11278
-        with:
-          distribution: Ubuntu-24.04
-          wsl-version: 2
-          set-as-default: true
-          use-cache: false
-          wsl-conf: |
-            [boot]
-            systemd=true
+      - name: Prepare a private disposable Ubuntu guest
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          curl.exe -fsSLo u.tar.gz https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+          $rc=$LASTEXITCODE
+          if ($rc) {throw "guest download"}
+          wsl --import far C:\far u.tar.gz --version 2
+          $rc=$LASTEXITCODE
+          if ($rc) {throw "guest import"}
+          [IO.File]::WriteAllText("$pwd\wsl.conf", "[boot]`nsystemd=true`n[interop]`nappendWindowsPath=false`n")
+          wsl -d far -u root -- cp wsl.conf /etc/wsl.conf
+          $rc=$LASTEXITCODE
+          if ($rc) {throw "guest config"}
+          wsl --terminate far
+          $rc=$LASTEXITCODE
+          if ($rc) {throw "guest stop"}
       - run: python -m pip install cryptography playwright
       - run: npm ci --ignore-scripts
         working-directory: apps/web

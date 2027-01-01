@@ -6,10 +6,15 @@ from portal_bundle import sha
 
 here=Path(__file__).parent
 home=Path(os.environ["LOCALAPPDATA"])/"SaintVisionScreen"
-ws=["wsl.exe","-u","root","--"]
+ws=["wsl.exe","-d","far","-u","root","--"]
 py=[sys.executable,"-IBu"]
 def run(*cmd,data=b""):
-    return sp.run(cmd,input=data,capture_output=True,check=True,timeout=300).stdout.decode("utf8").strip()
+    result=sp.run(cmd,input=data,capture_output=True,timeout=300)
+    if result.returncode:
+        for label in ("permission denied","access is denied","no such file","not found","failed to connect","timed out","could not resolve","could not get lock","cannot open","not been booted"):
+            if label.encode() in result.stderr.lower():print(label.replace(" ","_"),"false")
+        result.check_returncode()
+    return result.stdout.decode("utf8",errors="replace").strip()
 def linux(script,data=b""):
     return run(*ws,"bash","-ec",script,data=data)
 def ok(step):
