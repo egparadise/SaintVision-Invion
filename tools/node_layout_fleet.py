@@ -96,9 +96,14 @@ def launch(command, gate, frame, key):
         require(HEX.fullmatch(nonce), "challenge")
         query = {k:q[k] for k in ("operation","tenant","epoch","founding","slot")}
         with child(gate, dict(query,nonce=nonce)) as db:
-            require(line(db.stdout, 45) == nonce.encode(), "gate refused")
+            permit = decode(line(db.stdout, 45))
+            require(set(permit) == {"nonce","expires"} and permit["nonce"] == nonce, "gate refused")
+            now = datetime.now(timezone.utc)
+            end = min(datetime.fromisoformat(permit["expires"]), now+timedelta(seconds=30),
+                      datetime.fromisoformat(q["expires"].replace("Z","+00:00")))
+            require(now < end, "expired gate")
             live = dict(purpose=LIVE, nonce=nonce, intent=digest(raw),
-                        expires=(datetime.now(timezone.utc)+timedelta(seconds=30)).isoformat())
+                        expires=end.isoformat())
             sig = key.sign(LIVE.encode()+b"\0"+canonical(live)).hex()
             node.stdin.write(canonical(dict(live=live,sig=sig))+b"\n")
             node.stdin.flush()

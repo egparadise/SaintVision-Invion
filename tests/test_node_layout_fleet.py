@@ -106,3 +106,87 @@ def test_five_recheck_before_sign(sample,monkeypatch,changed):
     else:
         fleet.run(*args)
         assert len(calls)==15
+
+def test_virgin_created_only(sample):
+    from uuid import uuid4
+    q,c=fixture(sample,"node2")
+    c.update(status="created",running=False,started="0001-01-01T00:00:00Z",restartCount=0)
+    with pytest.raises(ValueError):
+        ep.documents(q,c,998,[[1,2],[1,3]])
+    q.update(operation=str(uuid4()),founding="b"*64,policy="a"*64)
+    docs=ep.documents(q,c,998,[[1,2],[1,3]])
+    fleet.check(q,docs)
+    for key,bad in (("started","2027-01-01T00:00:00Z"),("restartCount",1),("status","exited"),("running",True)):
+        with pytest.raises(ValueError):
+            ep.documents(q,dict(c,**{key:bad}),998,[[1,2],[1,3]])
+
+
+@pytest.mark.parametrize("reason",["approval","plan","receipt","stopped","leaf"])
+def test_after_challenge_expiry_no_start(sample,monkeypatch,reason,tmp_path):
+    from datetime import datetime,timedelta,timezone
+    import io
+    from contextlib import nullcontext
+    from uuid import uuid4
+    import node_layout_gate as gate
+    import node_first_launch as launch
+    now=datetime.now(timezone.utc)
+    later=(now+timedelta(hours=2)).isoformat()
+    soon=(now+timedelta(seconds=1)).isoformat()
+    def expiry(k):
+        return soon if reason==k else later
+    end=gate.deadline(dict(expires=expiry("approval"),renewal=dict(controlExpiry=expiry("leaf"),
+                      nodeExpiries={"node1":later})),dict(expires=expiry("plan"),approvalMode="single-operator"),
+                      dict(receipt=dict(expires=expiry("receipt"))),dict(expires=expiry("stopped")),now)
+    assert end==now+timedelta(seconds=1)
+    q,c=fixture(sample,"node1")
+    q.update(operation=str(uuid4()),founding="c"*64,policy=ep.digest(b"policy"))
+    docs=ep.documents(q,c,998,[[1,2],[1,3]])
+    grant=launch.first_grant(q,docs["host"])
+    clock=[now]
+    nonce="d"*64
+    calls=[]
+    def signed(raw,*args):
+        d=ep.decode(raw)
+        ep.require(clock[0]<datetime.fromisoformat(d["expires"].replace("Z","+00:00")),"expired")
+        return d
+    def preflight(*args):
+        if calls:
+            clock[0]=now+timedelta(seconds=2)
+        calls.append(1)
+    monkeypatch.setattr(launch,"signed_document",signed)
+    monkeypatch.setattr(launch,"preflight",preflight)
+    monkeypatch.setattr(launch,"read",lambda *a:b"policy")
+    monkeypatch.setattr(launch,"expected_floor",lambda *a:b"floor")
+    monkeypatch.setattr(launch,"boot_lock",lambda *a:nullcontext())
+    monkeypatch.setattr(launch,"inspect_target",lambda *a:(docs["host"],{"status":"created"}))
+    monkeypatch.setattr(launch.secrets,"token_hex",lambda *a:nonce)
+    monkeypatch.setattr(launch.signal,"alarm",lambda *a:None,raising=False)
+    monkeypatch.setattr(launch,"docker_action",lambda *a:pytest.fail("expired start"))
+    monkeypatch.setattr(ep,"publish",lambda *a:None)
+    monkeypatch.setattr(ep,"measure",lambda *a:docs)
+    live=dict(purpose=launch.LIVE,nonce=nonce,intent=ep.digest(ep.canonical(grant)),expires=end.isoformat())
+    monkeypatch.setattr(sys,"stdin",io.TextIOWrapper(io.BytesIO(ep.canonical(dict(live=live,sig="00")))))
+    with pytest.raises(ValueError,match="expired"):
+        launch.launch(q,docs,grant,b"sig")
+    assert len(calls)==2
+
+
+def test_no_mixed_or_missing_completion(sample,tmp_path,monkeypatch):
+    from uuid import uuid4
+    import node_host_boot as boot
+    from node_first_launch import first_grant
+    q,c=fixture(sample,"node1")
+    q.update(operation=str(uuid4()),founding="b"*64,policy="c"*64)
+    binding=ep.documents(q,c,998,[[1,2],[1,3]])["host"]
+    raw=ep.canonical(first_grant(q,binding))
+    monkeypatch.setattr(boot,"secure",lambda p:p)
+    monkeypatch.setattr(boot,"signed_document",lambda data,*a,**kw:ep.decode(data))
+    (tmp_path/"founding-start.json").write_bytes(raw)
+    (tmp_path/"founding-start.sig").write_bytes(b"sig")
+    with pytest.raises(FileNotFoundError):
+        boot.confirm_first(tmp_path,binding)
+    (tmp_path/"founding-start.done").write_bytes(raw)
+    boot.confirm_first(tmp_path,binding)
+    (tmp_path/"initial-created-start.done").write_bytes(raw)
+    with pytest.raises(ValueError):
+        boot.confirm_first(tmp_path,binding)
