@@ -12,7 +12,7 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "approval_target.sql": "0d4e5d13230f5636a4b91658a9ef3519ef17bc2974f8a86b99b1c7fc9517cc21",
+    "approval_target.sql": "42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c",
     "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67",
     "withdrawal_clear_verified_survivors.sql": "3331f40175c7940c4b69de526051467c64631b5319003758c754232fd7000873",
     'approved_kill.sql': 'fbc61b5d39bbbd10e6f2bab115a5fa0da3506fd6dcad77445abd25972d4022bc',
@@ -285,7 +285,7 @@ def install(conn, owner):
         conn.execute(source("fleet_founding.sql"))
         conn.execute(source("approval_target.sql"))
         require(conn.execute("""
-            SELECT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog']
+            SELECT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
               AND p.proowner='sv_founding_target_reader'::regrole AND p.prorettype='boolean'::regtype
               AND has_function_privilege('inv_kernel',p.oid,'EXECUTE')
               AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a

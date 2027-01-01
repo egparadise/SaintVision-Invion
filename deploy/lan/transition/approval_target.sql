@@ -23,7 +23,7 @@ GRANT SELECT (scope,operation,kind,approval)
 
 CREATE FUNCTION sv_transition.approval_target_matches(
     tenant uuid, epoch uuid, previous uuid, digest text, phase text, plan_digest text, new_leaf boolean
-) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $target$
+) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $target$
 DECLARE target_scope text := $1::text || '/' || $2::text;
 BEGIN
     IF $1 IS NULL OR $2 IS NULL OR $3 IS NULL OR $7 IS NULL
