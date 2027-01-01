@@ -49,6 +49,15 @@ def windows():
     if win32security.GetTokenInformation(token,win32security.TokenOwner)!=me:
         ok("select operator as process default owner")
         win32security.SetTokenInformation(token,win32security.TokenOwner,me)
+    import ctypes, socket
+    ip = "192.0.2.5"
+    context,instance = ctypes.c_ulong(),ctypes.c_ulong()
+    code=ctypes.windll.iphlpapi.AddIPAddress(int.from_bytes(socket.inet_aton(ip),"little"),
+        ctypes.c_ulong(0xffffffff),int(os.environ["FIXTURE_INDEX"]),ctypes.byref(context),ctypes.byref(instance))
+    if code:
+        ok("alias failed "+str(code))
+        raise OSError("temporary alias rejected")
+    ok("Windows volatile test address assigned")
     setup=wire("setup")
     tenant=setup["tenant"]
     pub=Path.home()/"SaintVisionIssuance"/"issuance"

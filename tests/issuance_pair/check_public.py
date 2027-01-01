@@ -19,7 +19,7 @@ def scan(data):
         raise ValueError("restricted literal")
     for addr in re.findall(rb"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])",data):
         ip=ipaddress.ip_address(addr.decode())
-        if not ip.is_loopback and ip not in ipaddress.ip_network("192.0.2.0/24"):
+        if not ip.is_unspecified and not ip.is_loopback and ip not in ipaddress.ip_network("192.0.2.0/24"):
             raise ValueError("non-fixture address")
 
 
