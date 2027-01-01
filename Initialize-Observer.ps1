@@ -73,6 +73,9 @@ if ($version -cnotmatch '^3\.14\.[0-9]+$') { Stop-Here '사전 등록의 Python�
 if (-not [IO.Path]::IsPathRooted($Python)) { Stop-Here 'Python은 절대 경로로 적습니다' }
 if (-not (Test-Path -LiteralPath $Python)) {
     if (-not $Installer) { Stop-Here "관측용 Python이 없습니다: $Python. 내려받은 설치 파일을 -Installer로 주세요" }
+    # 같은 3.14가 모든 사용자용으로 다른 곳에 있으면 설치 파일이 그것을 건드린다. 사용자별 설치는 상관없다
+    $other = (Get-Item -LiteralPath 'HKLM:\SOFTWARE\Python\PythonCore\3.14\InstallPath' -ErrorAction SilentlyContinue)
+    if ($other) { Stop-Here "모든 사용자용 Python 3.14가 이미 다른 곳에 있습니다: $($other.GetValue('')). 바꾸지 않고 멈춥니다. 알려 주세요" }
     $sign = Get-AuthenticodeSignature -LiteralPath $Installer
     if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch '(^|, )O=Python Software Foundation(,|$)') { Stop-Here '설치 파일의 서명이 Python Software Foundation의 것이 아닙니다' }
     # 설치 파일의 셋째 숫자는 판 번호이거나, 판 번호에 1000을 곱해 빌드 번호를 더한 값이다
