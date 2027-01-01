@@ -82,7 +82,16 @@ def test_operator_approval_is_bound_to_one_review_and_dispatch(enabled):
     from datetime import datetime, timezone
     from test_approvals import dispatch
 
+    from inv.ids import new_id
+    from inv.leases import Allocation
+    from inv.policy import action_digest
+    from inv.sandbox import SandboxProfile
+    from inv.tooling import ToolGateway, NodePrincipal
+    from test_tool_admission import claim
+
     a = enabled
+    a.workload["command"] = ["/usr/bin/printf", "operator-test"]
+    a.policy["actionDigest"] = action_digest(a.workload)
     row = request(a)
     assert row["approvalMode"] == "single-operator" and row["requiredApprovals"] == 1
     assert row["operatorDecision"] is None and row["risk"] == "normal"
@@ -122,6 +131,26 @@ def test_operator_approval_is_bound_to_one_review_and_dispatch(enabled):
         assert not conn.execute("SELECT 1 FROM inv.approval_votes WHERE approval_id=%s",
                                 (row["approvalId"],)).fetchone()
 
+    # The fixture has no background heartbeat. Add a fresh synthetic worker
+    # after the real minute of waiting rather than extending heartbeat TTL.
+    node, cpu, memory = new_id("nod"), new_id("res"), new_id("res")
+    with psycopg.connect(a.e.owner) as conn:
+        conn.execute("""INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds)
+                        VALUES (%s,%s,'online',%s,0)""", (a.e.tenant, node, a.e.epoch))
+        conn.execute("INSERT INTO inv.resources VALUES(%s,%s,%s,'cpu',10,10),(%s,%s,%s,'memory',10,10)",
+                     (a.e.tenant, cpu, node, a.e.tenant, memory, node))
+    leases = a.e.leases.reserve(a.e.tenant, a.e.project, a.run["runId"],
+                                [Allocation(cpu, 1), Allocation(memory, 1)],
+                                key="approved-resources", ttl_seconds=60)
+    a.proofs = {r["leaseId"]: r["fencingToken"] for r in leases}
+    a.profile = SandboxProfile("restricted:test:1", frozenset({a.workload["imageDigest"]}),
+                               frozenset({"/usr/bin/printf"}))
+    a.gateway = ToolGateway(a.e.db, a.profile)
+    a.e.node = node
+    a.node = NodePrincipal(a.e.tenant, node)
+    a.command = result
+    assert claim(a).may_start
+
 
 def test_protective_decision_is_not_a_suggestion_or_a_resume(enabled):
     a = enabled
@@ -148,3 +177,30 @@ def test_protective_decision_is_not_a_suggestion_or_a_resume(enabled):
             applied = a.client.post(base+"kill-switch", headers=h, json=dict(data, approvalId=row["approvalId"]))
             assert applied.status_code == 202 and applied.json()["applied"] is True
     assert a.client.get(base+"kill-switch", headers=h).json()["killSwitchActive"] is True
+
+
+def test_single_operator_may_reject_without_login_and_old_mode_cannot_approve(enabled):
+    from single_operator_db import change_mode
+    a = enabled
+    row = request(a)
+    url = a.url+"/approvals/"+row["approvalId"]
+    data = dict(actionDigest=row["actionDigest"], decision="reject")
+    assert a.client.post(url+"/decision", headers=a.headers("alice", "other"), json=data).status_code == 403
+    denied = a.client.post(url+"/decision", headers=a.headers(), json=data)
+    assert denied.status_code == 200 and denied.json()["status"] == "rejected"
+    assert denied.json()["operatorDecision"]["decision"] == "reject"
+    with psycopg.connect(a.e.owner) as conn:
+        change_mode(conn, a.e.tenant, "independent-two", row["approvalModeVersion"])
+    observed = a.client.get(url, headers=a.headers()).json()
+    assert observed["approvalMode"] == "single-operator" and observed["operatorDecision"]["decision"] == "reject"
+
+
+def test_old_request_does_not_turn_into_a_two_person_request(enabled):
+    from single_operator_db import change_mode
+    a = enabled
+    row = request(a)
+    with psycopg.connect(a.e.owner) as conn:
+        change_mode(conn, a.e.tenant, "independent-two", row["approvalModeVersion"])
+    url = a.url+"/approvals/"+row["approvalId"]
+    response = a.client.post(url+"/challenge", headers=a.headers("alice"), json={})
+    assert response.status_code == 409 and response.json()["code"] == "AUTH-0083"
