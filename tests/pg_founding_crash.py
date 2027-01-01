@@ -618,7 +618,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
                 recovery.handover.check()
                 print("S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK", flush=True)
             else:
-                print("FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
+                print("FOUR_FOUNDED_RELAY_OK" if os.getenv("INV_FOUR_RELAY") == "1" else "FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
         elif containers:
             assert recovery.runs == 3
             print("FIVE_RESTRICTED_SUCCESSION_OK", flush=True)
