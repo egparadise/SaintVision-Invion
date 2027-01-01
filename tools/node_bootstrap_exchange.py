@@ -77,15 +77,22 @@ def replay(trust, plan, history):
     return certs, leaves
 
 
-def local_state(home):
+def local_state(home, *, pending=None):
     """Only a pending close can continue in another process."""
     names = {p.name for p in home.iterdir()} - BASE
+    if pending is not None:
+        index, request_raw, answer = pending
+        for suffix, expected in (("request", request_raw), ("ack", answer)):
+            name = f"{index}.{suffix}"
+            require(name in names and read(home / name) == expected, "lost or changed pending record")
+            names.remove(name)
     history = []
     while names:
         n = str(len(history))
         require(n + ".request" in names, "lost reservation")
         req = parse(read(home / (n + ".request")))
         names.remove(n + ".request")
+        require("slot" in req, "missing reservation slot")
         if req["slot"] == CLOSE:
             require(names <= {n + ".ack", "closure.json"}, "invalid close state")
             return history, req
@@ -178,8 +185,9 @@ def issue_reserved(trust, home, plan, role, public, now, make, chain, founding):
     append(home / f"{n}.request", canonical(req))
     ack = consent(trust, home, history, req)
     _, current, _ = installation(trust, plan["tenant"])
-    require(clock() < end and canonical(current) == canonical(plan)
-            and read(home / f"{n}.request") == canonical(req), "expired or changed reservation")
+    prior, closing = local_state(home, pending=(n, canonical(req), ack.encode()))
+    require(closing is None and canonical(prior) == canonical(history)
+            and canonical(current) == canonical(plan) and clock() < end, "expired or changed reservation")
     append(home / f"{n}.used", canonical(dict(request=req, ack=ack)))
     try:
         cert = make()
