@@ -378,11 +378,40 @@ def test_refusals_are_audited_as_the_service_principal_never_as_a_user(auth, mon
     assert not any(actor_type == "user" for _, actor_type, _, _ in recorded)
 
 
+# kernel_grant asks this first: does a removal of this member wait?
+MEMBER_REMOVAL_QUEUE = (
+    "SELECT pg_catalog.pg_try_advisory_xact_lock_shared(pg_catalog.hashtextextended( "
+    "'member-remove:' || tenant_id::text || ':' || %s || ':' || user_id, 0)) AS admitted "
+    "FROM inv.business_subjects WHERE subject_id=%s"
+)
+
+
 class _NoGrantConnection(_Connection):
+    person = None
+
     def execute(self, sql, params=()):
+        if " ".join(sql.split()) == MEMBER_REMOVAL_QUEUE and params == (PROJECT, self.person):
+            return _Rows([])
         if "FROM inv.project_grants" in sql:
             return _Rows([])
         return super().execute(sql, params)
+
+
+@pytest.mark.parametrize(
+    "sql, params",
+    [
+        (MEMBER_REMOVAL_QUEUE, (PROJECT, "someone-else")),
+        (MEMBER_REMOVAL_QUEUE, ("another-project", "person")),
+        (MEMBER_REMOVAL_QUEUE + " LIMIT 1", (PROJECT, "person")),
+        ("SELECT user_id FROM inv.business_subjects WHERE subject_id=%s", ("person",)),
+    ],
+)
+def test_the_connection_without_grants_knows_no_other_lookup(sql, params):
+    conn = _NoGrantConnection([])
+    conn.person = "person"
+    assert conn.execute(MEMBER_REMOVAL_QUEUE, (PROJECT, "person")).fetchall() == []
+    with pytest.raises(AssertionError, match="unexpected statement"):
+        conn.execute(sql, params)
 
 
 def test_a_person_with_the_same_sub_is_audited_apart_from_the_observer(auth, monkeypatch):
@@ -402,6 +431,7 @@ def test_a_person_with_the_same_sub_is_audited_apart_from_the_observer(auth, mon
     )
     database = _Database()
     database.conn.__class__ = _NoGrantConnection
+    database.conn.person = person_id = public_subject(auth.issuer, SERVICE_SUBJECT)
     client, _ = _client(auth.service_auth, database, denial_engine=object())
     person = auth.token(SERVICE_SUBJECT)  # the person client, the same IdP subject
     service = auth.service_token()
@@ -413,7 +443,6 @@ def test_a_person_with_the_same_sub_is_audited_apart_from_the_observer(auth, mon
     assert (refused.status_code, refused.json()["code"]) == (403, "AUTH-0064")
     human = client.get(f"/v1/projects/{PROJECT}/nodes", headers=_bearer(person))
     assert (human.status_code, human.json()["code"]) == (403, "AUTH-0030")
-    person_id = public_subject(auth.issuer, SERVICE_SUBJECT)
     assert recorded == [
         ("system", "service:" + person_id, "AUTH-0064"),
         ("user", person_id, "AUTH-0030"),
