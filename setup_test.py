@@ -216,9 +216,9 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     check("여는 열쇠는 꺼지면 사라지는 자리에만", root(f"stat -f -c %T {live_key}").stdout.strip() == "tmpfs" and not root("ls /home/sv-screen/.ssh/authorized_keys 2>/dev/null").stdout)
     owner(SC + "off")
     end(p)
-    for word in ("9", "0", "08", "1.5", "-1", "24", "x", "''", "8 8"):
-        code, out = owner(SC + "on " + word)
-        check("8시간보다 길거나 이상한 시간은 거절: " + word, code and "SCREEN OPEN" not in out and "SCREEN CLOSED" in owner(SC + "check")[1], out)
+    for hours in ("9", "0", "08", "1.5", "-1", "24", "x", "''", "8 8"):
+        code, out = owner(SC + "on " + hours)
+        check("8시간보다 길거나 이상한 시간은 거절: " + hours, code and "SCREEN OPEN" not in out and "SCREEN CLOSED" in owner(SC + "check")[1], out)
     code, out = owner(SC + "on 8")
     made_open = root(f"cat {live_key}").stdout
     left = time.mktime(time.strptime(re.search(r'expiry-time="(\d{14})Z"', made_open)[1], "%Y%m%d%H%M%S")) - time.mktime(time.gmtime())
