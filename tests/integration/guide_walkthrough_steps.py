@@ -1067,7 +1067,23 @@ def _walk(k: Walk, w):
         text.fill(text.input_value() + 'Path("corrected.txt").write_text("yes")\n')
         k.press(req, "파일 저장")
     k.step("05-12-3", req, "파일을 고쳐 저장", repair_file, ["✔ 커널 체크아웃 파일 저장 완료 (Revision:"])
+    checkout_used = req.get_by_label("체크아웃 번호").input_value()
     k.fresh("requester", 280)
+
+    early = req.context.new_page()  # a tab that has the file open from before the resume is prepared
+    early.add_init_script(COLLECT)
+    early.set_default_timeout(25_000)
+
+    def open_before():
+        w.login_actor("requester", early)
+        k.press(early, "개발 에디터 (S06)")
+        early.get_by_label("실행 번호").fill(w.run7)
+        early.get_by_label("체크아웃 번호").fill(checkout_used)
+        k.press(early, "체크아웃 열기")
+        early.get_by_text("main.py", exact=True).first.click()
+        text = early.get_by_test_id("workspace-buffer")
+        text.fill(text.input_value() + "# late\n")
+    k.step("05-4 먼저 연 편집기", early, "재개를 준비하기 전에 같은 파일을 열어 둠", open_before)
 
     def ready_again():
         open_run(req, w.run7)
@@ -1079,6 +1095,15 @@ def _walk(k: Walk, w):
                   ["Workspace 복원·checkout·재개 준비 완료", "두 사람의 승인 후 재개 상태에서 실행하세요.", "재개 상태",
                    "이 재개의 입력으로 고정되어 작업공간 편집이 잠겨 있습니다."]):
         return
+
+    def save_what_was_open():
+        k.press(early, "파일 저장")
+        early.get_by_test_id("editor-save-error-banner").wait_for(timeout=15_000)
+        return {"거절한 글": squash(early.get_by_test_id("editor-save-error-banner").inner_text()),
+                "편집이 남음": early.get_by_test_id("workspace-buffer").input_value().endswith("# late\n")}
+    k.step("05-4 잠긴 뒤 저장", early, "먼저 연 편집기에서 재개를 준비한 뒤 저장", save_what_was_open,
+           ["작업공간의 편집이 잠겨 있어 저장하지 않았습니다.", "의 입력으로 고정되어 있습니다. 그 실행이 멈추고 자원이 반납될 때까지 기다리세요."])
+    early.close()
 
     other = req.context.new_page()  # the requester's second tab, so that the first stays on the Run
     other.add_init_script(COLLECT)
