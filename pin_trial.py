@@ -19,6 +19,8 @@ TOOL.parent.mkdir()
 shutil.copy("observer_start.py", TOOL)
 F = ("tools/external_monotonic_observer.py", "tools/pc5_observer_task.py", "deploy/release/pc5-observer.ps1")
 bad = 0
+# The owner opens Windows PowerShell 5.1 itself; this job was opened by PowerShell 7.
+SHELL = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
 
 
 def ok(name, good, note=""):
@@ -34,7 +36,9 @@ def run(*args):
 
 def task(copy, *args):
     p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                        str(copy / F[2]), *args], capture_output=True)
+                        str(copy / F[2]), *args], capture_output=True, env=SHELL)
+    if p.returncode:
+        print("     ", args[0], (p.stdout + p.stderr).decode("utf-8", "replace")[:600], flush=True)
     return p.returncode, (p.stdout + p.stderr).decode("utf-8", "replace")
 
 
@@ -60,7 +64,7 @@ def block(copy, pin_sha, do, window=None, tool_sha=None):
     file = TEMP / "pasted.ps1"
     file.write_text(text, encoding="utf-8-sig")
     p = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(file)],
-                       capture_output=True)
+                       capture_output=True, env=SHELL)
     return p.returncode, p.stdout.decode("utf-8", "replace") + p.stderr.decode("utf-8", "replace")
 
 

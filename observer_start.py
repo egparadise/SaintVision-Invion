@@ -41,6 +41,11 @@ PYTHON = ("import json, platform, sys; print(json.dumps([platform.python_impleme
           "platform.python_version(), sys.maxsize > 2**32]))")
 
 
+def windows_shell():
+    """Windows PowerShell 5.1 cannot load its own modules with a PowerShell 7 module path."""
+    return {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+
+
 class Stop(Exception):
     pass
 
@@ -58,7 +63,7 @@ def read(path, text):
     try:
         return Path(path).read_bytes()
     except OSError:
-        raise Stop(text + "을 읽지 못했습니다") from None
+        raise Stop(text + ": 읽지 못했습니다") from None
 
 
 def call(args, text, **more):
@@ -142,7 +147,7 @@ def compare(pin, copy):
     out = call(shell + ["[Console]::OutputEncoding=[Text.Encoding]::UTF8; $a=@((Get-ScheduledTask "
                         f"-TaskPath '\\' -TaskName '{TASK}' -ErrorAction Stop).Actions); "
                         "if ($a.Count -ne 1) { exit 3 }; $a[0].Execute"],
-               "관측 예약 작업을 찾지 못했습니다. 먼저 등록하세요")
+               "관측 예약 작업을 찾지 못했습니다. 먼저 등록하세요", env=windows_shell())
     exe = out.decode("utf-8-sig").strip().strip('"')
     need(Path(exe).is_absolute(), "관측 예약 작업의 Python 경로가 절대 경로가 아닙니다")
     version = python_of(exe)
@@ -165,7 +170,7 @@ def start(args):
                "-File", str(script), "Start", "-Candidate", pin["productCommit"], "-ApproveStart"]
     if pin["selfAlias"]:
         command += ["-ApprovedSelfAlias", pin["selfAlias"]]
-    done = subprocess.run(command, stdout=subprocess.PIPE)
+    done = subprocess.run(command, stdout=subprocess.PIPE, env=windows_shell())
     found = re.search(rb"^Running ([0-9a-f]{32})\s*$", done.stdout, re.M)
     need(done.returncode == 0 and found, "관측이 시작됐는지 확인하지 못했습니다. 다시 시작하지 말고 Status를 먼저 보세요")
     window = root / "windows" / found[1].decode()
