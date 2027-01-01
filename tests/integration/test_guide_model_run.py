@@ -102,10 +102,12 @@ def open_run(k, page, run):
 
 
 def fill_form(a, k, page, fail):
-    k.field(page, "모델 ID", a.model["modelId"], "model-run-model-id")
-    k.field(page, "모델 버전", a.model["version"], "model-run-model-version")
-    page.get_by_label("작업 공간").first.select_option(label="work")
-    assert page.get_by_label("실행할 노드").first.input_value() == ""
+    # The window has a second "모델 ID" above the tabs, for looking up records; the guide means the one under the tab.
+    panel = page.get_by_test_id("model-run-panel")
+    panel.get_by_label("모델 ID", exact=True).fill(a.model["modelId"])
+    panel.get_by_label("모델 버전", exact=True).fill(a.model["version"])
+    panel.get_by_label("작업 공간").first.select_option(label="work")
+    assert panel.get_by_label("실행할 노드").first.input_value() == ""
     command(k, page, fail)
 
 
