@@ -129,7 +129,7 @@ class FieldProbe:
         _require(len(rows) == 1, "verified retained backup unavailable")
         completed = rows[0]["completed_at"]
         self.backup = dict(completedAt=completed.isoformat(), freshnessLimitSeconds=None,
-                           ageSeconds=(now() - completed).total_seconds(), missingAfterBackup=0)
+                           ageSeconds=(datetime.now(timezone.utc) - completed).total_seconds(), missingAfterBackup=0)
         return tree, images
 
     def events(self, run_ids):
