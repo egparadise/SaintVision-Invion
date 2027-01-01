@@ -147,7 +147,8 @@ def heartbeat_check(linux, *, initial=False):
             rows=db.execute("""SELECT n.node_id,n.status,n.heartbeat_at>%s
                 FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id)
                 WHERE n.tenant_id=%s AND c.enabled ORDER BY 1""",(after,r.tenant)).fetchall()
-            assert len(rows)==4
+            from four_live import SLOTS
+            assert len(rows)==4 and {row[0] for row in rows}=={linux.ids[slot] for slot in SLOTS}
             if all(status=="online" and (not initial or fresh) for _,status,fresh in rows):
                 break
             if not initial or time.monotonic()>until:

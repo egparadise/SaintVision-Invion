@@ -109,7 +109,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         )
 
     ids = {s: "nod_" + s[-1] * 26 for s in e.SLOTS}
-    hosts = {s: "192.0.2." + s[-1] for s in e.SLOTS}
+    hosts = {s: ("192.0.2." if os.getenv("INV_FOUR_RELAY") == "1" else "127.0.0.") + s[-1] for s in e.SLOTS}
     servers = {}
 
     def listener(slot):
