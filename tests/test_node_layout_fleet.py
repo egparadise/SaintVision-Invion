@@ -30,6 +30,13 @@ def fixture(sample, slot):
     for m in c["Mounts"]:
         m["Source"]=(config if m["Destination"]=="/config" else config/"state").as_posix()
     c["Mounts"].append(dict(Source=ep.SOCK,Destination=ep.SOCK,Type="bind",Propagation="rprivate",RW=True))
+    if slot == "node5":
+        c["HostConfig"].update(Binds=None,Mounts=[dict(Type="bind",Source=ep.SOCK,Target=ep.SOCK)])
+        for m in c["Mounts"][:-1]:
+            sub = "config" if m["Destination"] == "/config" else "config/state"
+            m.update(Type="volume",Name="sv-pc5-fixed",Driver="local",Propagation="",Source=ep.PC5.as_posix())
+            c["HostConfig"]["Mounts"].append(dict(Type="volume",Source=m["Name"],Target=m["Destination"],
+                ReadOnly=not m["RW"], VolumeOptions=dict(NoCopy=True,Subpath=sub)))
     return q,c
 
 
@@ -66,7 +73,7 @@ def test_refuse_before_signing(sample,change):
     if change=="unsafe": c["Config"]["Cmd"].extend(["--extra","data"])
     if change=="env": c["envNames"]=["UNAPPROVED"]
     if change=="root": c["Config"]["User"]="0"
-    if change=="volume": mounts[0]["Type"]="volume"
+    if change=="volume": mounts[0]["Type"]="bind"
     if change=="propagation": mounts[0]["Propagation"]="rslave"
     if change=="wrong_port": q["endpoint"]="https://127.0.0.2:8444"
     with pytest.raises(ValueError):
@@ -191,3 +198,23 @@ def test_no_mixed_or_missing_completion(sample,tmp_path,monkeypatch):
     (tmp_path/"initial-created-start.done").write_bytes(raw)
     with pytest.raises(ValueError):
         boot.confirm_first(tmp_path,binding)
+
+@pytest.mark.parametrize("field",["Name","Source","Driver","ReadOnly","NoCopy","Subpath","Options","linux","signature"])
+def test_volume_only_for_pc5(sample,field):
+    q,c=fixture(sample,"node5")
+    if field=="signature":
+        docs=ep.documents(q,c,998,[[1,2],[1,3]])
+        docs["host"]["volume"]["mounts"][1]["readOnly"]=True
+        with pytest.raises(ValueError):
+            fleet.check(q,docs)
+        return
+    if field=="linux":
+        q["slot"]="node1"
+    elif field=="ReadOnly":
+        c["HostConfig"]["Mounts"][1]["ReadOnly"]=False
+    elif field in ("NoCopy","Subpath","Options"):
+        c["HostConfig"]["Mounts"][1]["VolumeOptions"][field]="unexpected"
+    else:
+        c["Mounts"][0][field]="unexpected"
+    with pytest.raises(ValueError):
+        ep.documents(q,c,998,[[1,2],[1,3]])

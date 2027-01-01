@@ -30,7 +30,11 @@ def inspect_target(root, trust=TRUST, *, admitted_at=None):
     secure(root)
     raw = secure(root/"fixed-host.json").read_bytes()
     binding = signed_document(raw, secure(root/"fixed-host.sig").read_bytes(), PURPOSE, trust, at=admitted_at)
-    require(set(binding) == FIELDS and binding["workerRoot"] == str(root)
+    from node_signed_layout import volume_binding, canonical, PC5_ROOT
+    extra = volume_binding(binding["configSource"])
+    require(bool(extra) == (str(root) == PC5_ROOT + "/worker")
+            and canonical({k:binding[k] for k in extra}) == canonical(extra), "volume identity differs")
+    require(set(binding) == FIELDS | set(extra) and binding["workerRoot"] == str(root)
             and HEX.fullmatch(binding["executable"]), "signed host binding differs")
     config = Path(binding["configSource"])
     state = Path(binding["stateSource"])
