@@ -1,4 +1,5 @@
 """The owners of the narrow functions keep their rights through a restore and rebind."""
+import re
 from uuid import uuid4
 
 import psycopg
@@ -48,6 +49,14 @@ def rights(dsn):
             for owner in (*OWNERS, SINGLE_APPROVAL)}
 
 
+def rebound(held, old, new):
+    """The same rights after a rebind: only the access roles named after the database carry its new number."""
+    single = held[SINGLE_APPROVAL]
+    functions = [(*row[:-1], re.sub(rf"(sv_[a-z_]+_){old}(?=EXECUTE)", rf"\g<1>{new}", row[-1])) for row in single["functions"]]
+    assert functions != single["functions"]
+    return {**held, SINGLE_APPROVAL: {**single, "functions": functions}}
+
+
 def attempt(dsn, role):
     """What a caller gets from the function itself, or from the right to call it."""
     with psycopg.connect(dsn) as conn:
@@ -77,7 +86,7 @@ def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, in
     restore(target, archive)
     assert rights(target) == expected
     assert call(target, tool.rebind, OPERATOR) == oid(target)
-    assert rights(target) == expected
+    assert rights(target) == rebound(expected, oid(source), oid(target))
     assert finding(target)["problems"] == []
     # The kernel still reaches the function, which refuses this stranger itself.
     assert attempt(target, "inv_kernel") == attempt(source, "inv_kernel")

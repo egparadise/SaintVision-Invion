@@ -44,8 +44,8 @@ TARGET_REGISTRY_BLOB = "517116d5829f399014ea4fa7e5a5d5376cd6e220"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
 V2_0090_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
 V2_0090_DIGEST = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
-ALLOWLIST_BLOB = "fb7a8886f6eade9f0e7208ac50a93b9eddbbb5b7"
-ALLOWLIST_CANONICAL_SHA256 = "28cd96d592b3b85d6bc1092070b41e0e32a82697637fca76a47839b39f5ee5c8"
+ALLOWLIST_BLOB = "ef90c8adb180ce6e2b21dc808e1e5bf127ae8b75"
+ALLOWLIST_CANONICAL_SHA256 = "9c0f59f0b4a6308a21023c2163ceb2bfe2479a073cb32e088f5139155fef9e97"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
@@ -63,7 +63,7 @@ REVIEWED_POLICY_DIGESTS = {
 }
 # Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
-    ALLOWLIST_CANONICAL_SHA256: 43,
+    ALLOWLIST_CANONICAL_SHA256: 44,
     V2_0090_DIGEST: 24,
     "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5": 24,
     "d59ccd67d3650244497ad033107466b757e81930b6ce8e36d0e3f08b0aac2c03": 23,
@@ -125,7 +125,7 @@ V2_0090_DEFINER_FILES = [
 ]
 DEFINER_FILES = [
     {"path": "tools/check_definer_functions.py", "blob": "87dfb1d0452f004417c41d7be4b0ac4a34864cbd"},
-    {"path": "tools/definer-policy.json", "blob": "81860948d1fb07d5e3b89f8643cd339838972add"},
+    {"path": "tools/definer-policy.json", "blob": "e53a9ce6c63309b16aca435ce75d234d00e6ff6d"},
 ]
 RLS_FILES = [
     {"path": "tools/collect_rls_evidence.py", "blob": "68622d3435d06c50252b9333125848c0aaa85620"},

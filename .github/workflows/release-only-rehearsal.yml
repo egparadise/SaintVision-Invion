@@ -51,7 +51,7 @@ jobs:
           git worktree add --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
           test "$(git rev-parse HEAD)" = "$PRODUCT"
           git worktree add --detach "$RUNNER_TEMP/restore" "$PRODUCT"
-          (cd "$RUNNER_TEMP/restore" && echo '98df4263beb460bf2597e2d503ef084a8e61539eab163d2e590a60a78ba7b115  tools/pc3_restore.py' | sha256sum -c -)
+          (cd "$RUNNER_TEMP/restore" && echo '383ddb34c3bc658fe4808fc6d30b189e2c97652dae8bfc1cffc24c5d7538b92c  tools/pc3_restore.py' | sha256sum -c -)
           git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
           cd "$RUNNER_TEMP/old74/apps/web"
           npm ci --ignore-scripts
