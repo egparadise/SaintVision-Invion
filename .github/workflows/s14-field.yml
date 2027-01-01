@@ -91,7 +91,14 @@ jobs:
           /usr/sbin/sshd -f /root/relay/sshd.conf
           END
           mkdir -p dist
-          trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test ! -L /opt
+          old_mode=$(stat -c %a /opt)
+          old_owner=$(stat -c %u:%g /opt)
+          echo "temporary /opt original mode=$old_mode owner=$old_owner"
+          trap 'sudo chown "$old_owner" /opt && sudo chmod "$old_mode" /opt && sudo chown -R "$(id -u):$(id -g)" dist' EXIT
+          sudo chown root:root /opt
+          sudo chmod 0755 /opt
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py | tee "$RUNNER_TEMP/founding.log"

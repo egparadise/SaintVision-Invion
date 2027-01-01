@@ -79,6 +79,9 @@ LogLevel VERBOSE
         shutil.copytree(root,tree/root)
     cli=Path("/opt/saintvision/normal/deploy/lan/node_first_release_cli.py")
     shutil.copytree(cycle.pilot.parents[1],cli.parents[2])
+    from node_transition_approval import secure
+    for directory in (cli.parents[2],cli.parents[2]/"tools",cli.parent):
+        secure(directory)
     invocation=shlex.join([sys.executable,"-B",str(cli),"serve","--state",str(cycle.state),"--batch",str(cycle.bundle),"--commits",str(commits)])
     PROGRAM.write_text(f'''#!/bin/sh
 # {batch}
