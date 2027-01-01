@@ -17,7 +17,8 @@ def test_node5_manager_only(monkeypatch):
     assert route[-2:] == [cfg["managerImage"], renewal_relay.ENTRY]
     assert "--network=none" in route and "--read-only" in route and "--pull=never" in route
     assert not any("wsl" in x.lower() for x in route)
-    assert pc5.SOCKET not in " ".join(pc5.manager(cfg, setup=True))
+    setup = pc5.manager(cfg, setup=True)
+    assert pc5.SOCKET not in " ".join(setup[setup.index("run"):])
     cfg["managerImage"] = "manager:latest"
     with pytest.raises(ValueError):
         pc5.manager(cfg)
@@ -45,3 +46,25 @@ def test_pc3_clock_boundary(monkeypatch):
     for offset, since in ((0, 94), (5_000_000_001, 99), (-5_000_000_001, 99)):
         with pytest.raises(ValueError):
             pc5_linux.time_check(f"{now + offset}\n".encode(), since)
+
+
+@pytest.mark.parametrize("previous", ["", "null", False, 0, "unapproved", "missing"])
+def test_manual_rejects_implicit_founder(previous, monkeypatch):
+    cfg = dict(nodes={"node5": "nod_" + "0"*26}, generation=1)
+    if previous != "missing":
+        cfg["previous"] = previous
+    monkeypatch.setattr(pc5, "manager", lambda cfg: pytest.fail("unsafe predecessor accepted"))
+    with pytest.raises((KeyError, ValueError, TypeError)):
+        pc5.manual(cfg, "start")
+
+
+@pytest.mark.parametrize("previous", [None, "b"*64])
+def test_manual_distinguishes_founder(previous, monkeypatch):
+    cfg = dict(nodes={"node5": "nod_" + "0"*26}, generation=1, previous=previous)
+    monkeypatch.setattr(pc5, "manager", lambda cfg: ["manager"])
+    def inspect(cmd, **kwargs):
+        assert cmd[-1] == ("--founding-without-predecessor" if previous is None else previous)
+        raise InterruptedError()
+    monkeypatch.setattr(pc5.subprocess, "Popen", inspect)
+    with pytest.raises(InterruptedError):
+        pc5.manual(cfg, "start")

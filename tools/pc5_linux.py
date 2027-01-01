@@ -66,8 +66,8 @@ def time_check(raw, since):
 
 def manual(action, node, generation, previous):
     require(action in ("start", "status") and NODE.fullmatch(node) and generation.isdecimal()
-            and int(generation) > 0 and HEX.fullmatch(previous), "invalid manual request")
-    args = node, int(generation), previous
+            and int(generation) > 0 and (previous == "--founding-without-predecessor" or HEX.fullmatch(previous)), "invalid manual request")
+    args = node, int(generation), None if previous == "--founding-without-predecessor" else previous
     with exclusive(secure(ROOT) / "leaf-rotation.lock"), boot_lock(ROOT):
         facts, state = target(*args)
         since = time.monotonic()
@@ -96,6 +96,11 @@ def main(entry, *args):
         manual(*args)
     elif entry == PREFIX + "layout-endpoint" and not args:
         os.execv(sys.executable, [sys.executable, "-I", "-B", PREFIX + "tools/node_layout_endpoint.py"])
+    elif entry == PREFIX + "founding-backup-endpoint":
+        require(len(args) == 4 and args[0] == "send" and HEX.fullmatch(args[1])
+                and args[2] == "node5" and args[3] in ("config", "state"), "PC5 backup source only")
+        from node_founding_backup import endpoint
+        endpoint(args)
     elif entry == PREFIX + "worker" and args and args[0] in (
             "inspect-source", "inspect-install", "install", "finalize", "resume-publication",
             "attest-finalized", "observe-floor", "verify-settled"):

@@ -2,6 +2,7 @@
 FROM docker:29-cli AS cli
 FROM python:3.12-slim
 COPY --from=cli /usr/local/bin/docker /usr/bin/docker
+RUN apt-get update && apt-get install -y --no-install-recommends age && rm -rf /var/lib/apt/lists/*
 RUN python -m pip install --no-cache-dir cryptography==50.0.1
 COPY --from=renewal /deploy/lan/ /opt/saintvision/worker/
 COPY tools/ /opt/saintvision/tools/
