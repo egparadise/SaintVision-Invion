@@ -202,6 +202,8 @@ def start_containers(compose, names):
         outcome = "no answer in 90 seconds"
         said = "".join(part.decode(errors="replace") if isinstance(part, bytes) else part or ""
                        for part in (error.stdout, error.stderr))
+    except OSError:
+        outcome, said = "not started", ""
     kinds = [phrase for phrase in COMPOSE_ERRORS if phrase.lower() in said.lower()]
     # "from None": the original exception would carry the text that is withheld here.
     raise RuntimeError("; ".join((
