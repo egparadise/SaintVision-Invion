@@ -13,6 +13,7 @@
 #   remove                                create로 만든 것을 지운다
 #   quiet                                 키를 열기 전에 다른 접속이 없는지 본다. 읽기만 한다
 # 같은 폴더에 SHA256SUMS의 파일과 agent-old.pub, agent-read.pub, relay.pub이 있어야 한다. owner.pub과 issue.pub은 있을 때만 쓴다.
+# 제어 서버(node3)에 screen.pub도 있으면 서명 장비의 승인 화면용 통로(sv-screen)를 함께 만든다.
 # bootstrap.pub과 bootstrap.spki-sha256도 있어야 한다. limit을 여기서 할 때만 ca.pem, scope.json이 더 필요하다. 모두 공개 자료다.
 set -euo pipefail; umask 077
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
@@ -80,9 +81,10 @@ create() {
   [ "$slot" != node3 ] || rules=sudoers-sv-relay-control
   r="$(blob relay.pub)"; local a o='' i=''; a="$(blob agent-read.pub)"; [ ! -e "$SRC/owner.pub" ] || o="$(blob owner.pub)"
   case "$slot" in node2|node3) i="$(blob issue.pub)";; esac
-  [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
-  for u in sv-read sv-relay sv-issue; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
-  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue; do
+  local s=''; [ "$slot" != node3 ] || [ ! -e "$SRC/screen.pub" ] || s="$(blob screen.pub)"
+  [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} ${s:+"$s"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
+  for u in sv-read sv-relay sv-issue sv-screen; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
+  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/ssh/sshd_config.d/00-sv-screen.conf /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue /home/sv-screen; do
     sudo test ! -e "$u" || die "이미 있습니다: $u"; done
   sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null; sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
   [ -z "$i" ] || sudo visudo -cf "$SRC/sudoers-sv-issue-$slot" >/dev/null
@@ -110,6 +112,8 @@ create() {
   fi
   for u in sv-read sv-relay ${i:+sv-issue}; do
     ! id -nG "$u" | tr ' ' '\n' | grep -Eqx 'sudo|admin|docker|lxd|root|adm|disk' || die "$u에 권한 그룹이 있습니다"; done
+  if [ "$slot" = node3 ]; then sudo install -o root -g root -m 0755 "$SRC/sv-screen" /usr/local/sbin/; fi
+  [ -z "$s" ] || sudo /usr/local/sbin/sv-screen add "$addr" "$SRC/screen.pub"
   trap - ERR
   echo 'ACCOUNTS OK'
 }
@@ -175,7 +179,10 @@ limit() {
   sudo install -o root -g root -m 0444 "$SRC/ca.pem" "$SRC/scope.json" "$T/"
   printf '%s' "$slot" | sudo tee "$T/slot" >/dev/null; sudo chmod 0444 "$T/slot"
   sudo install -o root -g root -m 0440 "$SRC/sudoers-sv-relay-renewal" /etc/sudoers.d/sv-relay
-  sudo visudo -c >/dev/null; echo 'RENEWAL ONLY'
+  sudo visudo -c >/dev/null
+  # 승인 화면의 통로는 그대로 둔다. 있으면 제한이 그대로인지만 본다
+  ! id sv-screen >/dev/null 2>&1 || sudo /usr/local/sbin/sv-screen check || die '명령은 줄였지만 화면 통로를 확인하지 못했습니다'
+  echo 'RENEWAL ONLY'
 }
 
 open_locked() { # root로, 잠금을 쥔 채 돈다
@@ -222,12 +229,13 @@ restore() {
 remove() {
   local u o t
   console; sudo -v
+  ! sudo test -e /usr/local/sbin/sv-screen || sudo /usr/local/sbin/sv-screen remove
   sudo rm -f -- /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue; sudo visudo -c >/dev/null
   for u in sv-read sv-relay sv-issue; do
     # sudo로 도는 명령은 실제 사용자만 이 계정이므로 -u와 -U를 둘 다 본다
     for _ in 1 2 3 4 5 6 7 8 9 10; do t=0; sudo pkill -KILL -u "$u" 2>/dev/null || t=$((t+1)); sudo pkill -KILL -U "$u" 2>/dev/null || t=$((t+1)); [ "$t" -lt 2 ] || break; sleep 1; done
     if id "$u" >/dev/null 2>&1; then sudo deluser --quiet "$u"; sudo rm -rf -- "/home/$u"; fi; done
-  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /etc/saintvision/sv-renewal-window
+  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/saintvision/sv-renewal-window
   sudo rm -rf -- /etc/saintvision/sv-approval /usr/local/share/sv-access
   echo 'REMOVED. 이 계정의 열쇠 목록은 바꾸지 않았습니다'
 }
@@ -254,7 +262,7 @@ setup() {
   if [ "$stage" = new ]; then
     check "$addr"
     echo; echo "이 장비($(hostname), $slot)에서 바꿀 것:"
-    echo "  1. 계정을 만듭니다: sv-read(보기만), sv-relay(정해진 명령만)$(case "$slot" in node2|node3) echo ', sv-issue(발급 파일만)';; esac)"
+    echo "  1. 계정을 만듭니다: sv-read(보기만), sv-relay(정해진 명령만)$(case "$slot" in node2|node3) echo ', sv-issue(발급 파일만)';; esac)$([ "$slot" != node3 ] || [ ! -e "$SRC/screen.pub" ] || echo ', sv-screen(승인 화면이 이 PC의 127.0.0.1:8080에만 닿는 통로)')"
     echo "  2. $addr 에서 오는 접속만 받습니다"
     [ ! -e "$SRC/owner.pub" ] || echo "  3. $ME 계정에 사용자 전용 열쇠를 더합니다: $(fingerprint owner.pub)"
     echo "  4. 새 길이 열리는 것을 본 다음, 다시 확인받고 에이전트의 옛 열쇠를 뺍니다: $(fingerprint agent-old.pub)"

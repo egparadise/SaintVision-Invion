@@ -55,7 +55,7 @@ def digest():
 # The hosted image ships one sudo file with a loose mode. A real PC with that is refused, which is what we want.
 sh("sudo sh -c \"chmod 0440 /etc/sudoers.d/*\"; sudo systemctl enable --now ssh; sudo mkdir -p /run/sshd; sudo adduser --quiet --disabled-password --gecos '' owner; sudo usermod -aG sudo owner")
 subprocess.run(["sudo", "chpasswd"], input=f"owner:{word['now']}", text=True, check=True)
-names = ["agent-old", "agent-read", "relay", "other", *(["owner"] if WITH_OWNER else []), *(["issue"] if SLOT in ("node2", "node3") else [])]
+names = ["agent-old", "agent-read", "relay", "other", *(["owner"] if WITH_OWNER else []), *(["issue"] if SLOT in ("node2", "node3") else []), *(["screen"] if SLOT == "node3" else [])]
 for name in names:
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", name, "-f", str(K / name)], check=True)
 sh(f"openssl genpkey -algorithm ed25519 -out {K}/bs.key; openssl pkey -in {K}/bs.key -pubout -out {K}/bootstrap.pub; "
@@ -115,8 +115,8 @@ check("되돌리기도 확인받음", code and "되살리지 않았습니다" in
 code, out = owner(f"bash {D}/sv-access.sh undo", [(r"NO KEYS YET 을 적으세요: ", "NO KEYS YET")])
 check("한 명령으로 되돌림", code == 0 and "UNDO OK" in out, out)
 check("열쇠 목록이 처음과 같음", digest() == before)
-check("계정과 명령이 없음", all(sh(f"id {u}").returncode for u in ("sv-read", "sv-relay", "sv-issue")) and
-      not root("ls -d /usr/local/bin/sv-* /usr/local/sbin/sv-* /usr/local/share/sv-access /etc/sudoers.d/sv-* /etc/saintvision/sv-approval 2>/dev/null").stdout)
+check("계정과 명령이 없음", all(sh(f"id {u}").returncode for u in ("sv-read", "sv-relay", "sv-issue", "sv-screen")) and
+      not root("ls -d /usr/local/bin/sv-* /usr/local/sbin/sv-* /usr/local/share/sv-access /etc/sudoers.d/sv-* /etc/ssh/sshd_config.d/*sv-screen* /etc/saintvision/sv-approval 2>/dev/null").stdout)
 check("옛 열쇠가 다시 됨", "IN" in ssh("agent-old", "owner", "echo IN"))
 code, out = setup([(r"마지막 8글자를 적으세요: ", pin[-8:]), (r"기다리는 중: 새 열쇠", logins), (r"CUT 을 적으세요[^:]*: ", "CUT"), (r"CLOSE 를 적으세요: ", "CLOSE"),
                    *[(a, b) for a, b in ((r"(?i)current password: ?$", lambda: word["now"]), (r"(?i)new password: ?$", "Q7x" + new), (r"(?i)retype new password: ?$", lambda: word.update(now="Q7x" + new) or "Q7x" + new))],
@@ -128,6 +128,117 @@ code, out = owner(f"bash {D}/sv-access.sh undo")
 check("키가 생기면 되돌리지 않음", code and "이미 키가 있습니다" in out and digest() == now, out)
 code, out = setup()
 check("키가 생기면 다시 설정하지 않음", code and "이미 키가 있습니다" in out, out)
+
+# ---- the narrow way for the approval screen: one address, one port, nothing else
+if SLOT == "node3":
+    for port in (8080, 8081):
+        subprocess.Popen(["python3", "-c", f"""
+from http.server import *
+class H(BaseHTTPRequestHandler):
+    def do_GET(s): s.send_response(200); s.end_headers(); s.wfile.write(b'PAGE{port}')
+    def log_message(s, *a): pass
+ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    me = sh("hostname -I").stdout.split()[0]
+    SC = "sudo /usr/local/sbin/sv-screen "
+    base = lambda key: ["ssh", "-F", "none", "-i", str(K / key), *(f"-o{x}" for x in ("IdentitiesOnly=yes", "BatchMode=yes", "StrictHostKeyChecking=no", "UserKnownHostsFile=/dev/null", "ExitOnForwardFailure=yes"))]
+
+    def way(*forward, key="screen", source=None):
+        """Opens the same kind of connection the approval screen uses. Returns the process."""
+        p = subprocess.Popen([*base(key), *(["-b", source] if source else []), "-NT", *forward, f"sv-screen@{HERE}"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        time.sleep(2)
+        return p
+
+    def page(port):
+        return sh(f"curl -s -m 5 http://127.0.0.1:{port}/").stdout
+
+    def end(p):
+        p.kill()
+        return p.communicate()[0]
+
+    def tries(name, *forward, get=18081, **k):
+        p = way(*forward, **k)
+        got = page(get)
+        seen = end(p)
+        check("통로 거절: " + name, "PAGE" not in got, got + seen)
+
+    good = ("-L", "127.0.0.1:18081:127.0.0.1:8080")
+    p = way(*good)
+    check("통로: 정한 곳 하나는 됨", page(18081) == "PAGE8080" and p.poll() is None, end(p) if p.poll() is not None else "")
+    for name, to in (("다른 포트", "127.0.0.1:8081"), ("SSH 포트", "127.0.0.1:22"), ("이 PC의 다른 주소", me + ":8080"), ("다른 이름", "localhost:8080")):
+        q = way("-L", "127.0.0.1:18082:" + to)
+        got = sh("curl -s -m 5 --http0.9 http://127.0.0.1:18082/").stdout
+        check("통로 거절: " + name, got == "", got + end(q)) if q.poll() is None else check("통로 거절: " + name, True)
+        q.kill()
+    for name, args in (("셸", []), ("명령", ["id"]), ("sftp", ["-s", "sftp"]), ("터미널", ["-tt", "id"])):
+        done = subprocess.run([*base("screen"), *([args[0]] if args and args[0].startswith("-") else []), f"sv-screen@{HERE}", *[a for a in args if not a.startswith("-")]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+        check("통로 거절: " + name, done.returncode and not done.stdout, done.stdout + done.stderr)
+    done = sh(f"timeout 20 scp -F none -i {K}/screen -oBatchMode=yes -oStrictHostKeyChecking=no -oUserKnownHostsFile=/dev/null /etc/hostname sv-screen@{HERE}:/tmp/put; ls /tmp/put")
+    check("통로 거절: 파일 전송", "/tmp/put" not in done.stdout, done.stdout + done.stderr)
+    q = way("-R", "127.0.0.1:18083:127.0.0.1:8081")
+    check("통로 거절: 반대 방향", "PAGE" not in page(18083) and q.poll() is not None, end(q))
+    q = way("-D", "127.0.0.1:18084")
+    got = sh("curl -s -m 5 --socks5 127.0.0.1:18084 http://127.0.0.1:8081/").stdout
+    check("통로 거절: 아무 곳이나 가는 전달", "PAGE" not in got, got + end(q))
+    q = way("-L", "127.0.0.1:18085:/run/docker.sock")
+    check("통로 거절: 소켓 파일", sh("curl -s -m 5 http://127.0.0.1:18085/version").stdout == "", end(q))
+    check("통로 거절: 다른 주소에서 옴", "Permission denied" in end(way(*good[:1], "127.0.0.1:18086:127.0.0.1:8080", source="127.0.0.2")))
+    check("통로 거절: 다른 열쇠", "Permission denied" in end(way(*good[:1], "127.0.0.1:18086:127.0.0.1:8080", key="relay")))
+    check("화면 열쇠로 다른 계정에 못 들어감", all("Permission denied" in ssh("screen", u, "id") for u in ("owner", "sv-relay", "sv-read", "sv-issue")))
+
+    code, out = owner(f"sudo bash {D}/sv-keytime.sh check")
+    check("통로가 열려 있으면 키를 쓰지 말라고 함", code == 3 and "sv-screen" in out, out)
+    keep = ssh("other", "owner", "sleep 120", back=True)
+    time.sleep(1)
+    code, out = owner(SC + "off")
+    check("닫으면 열린 통로도 끊김", code == 0 and "SCREEN CLOSED" in out and p.wait(20) is not None and keep.poll() is None, out)
+    check("닫힌 동안 거절", "Permission denied" in end(way(*good)))
+    code, out = owner(SC + "off")
+    check("다시 닫아도 괜찮음", code == 0 and "SCREEN CLOSED" in out, out)
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    check("닫힌 것을 add로 열지 못함", code and "on을 씁니다" in out, out)
+    code, out = owner(SC + "on")
+    p = way(*good)
+    check("다시 열면 됨", code == 0 and "SCREEN OPEN" in out and page(18081) == "PAGE8080", out)
+
+    # narrowing the relay account keeps the way as it is
+    root(f"echo ca > {D}/ca.pem; echo {{}} > {D}/scope.json; chown owner: {D}/*")
+    code, out = owner(f"bash {D}/sv-access.sh limit", [(r"SAME 을 적으세요: ", "SAME")])
+    check("접근을 줄여도 통로는 그대로", code == 0 and "SCREEN OPEN" in out and "RENEWAL ONLY" in out and page(18081) == "PAGE8080", out)
+
+    values = lambda: root(f"for u in owner root sv-relay sv-read; do sshd -T -C user=$u,host={HERE},addr={HERE}; done").stdout
+    was = values()
+    code, out = owner(SC + "remove")
+    check("회수하면 열린 통로도 끊김", code == 0 and "SCREEN REMOVED" in out and p.wait(20) is not None, out)
+    check("회수 뒤 거절", "Permission denied" in end(way(*good)))
+    check("회수 뒤 남은 것 없음", sh("id sv-screen").returncode and not root("ls -d /home/sv-screen /etc/ssh/sshd_config.d/*sv-screen* 2>/dev/null").stdout)
+    check("다른 접속의 설정과 열린 접속은 그대로", was and values() == was and keep.poll() is None)
+    code, out = owner(SC + "remove")
+    check("다시 회수해도 괜찮음", code == 0, out)
+
+    live = "/etc/ssh/sshd_config.d/00-sv-screen.conf"
+    root(f"echo '# mine' > {live}")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    check("이미 있는 다른 설정은 덮어쓰지 않음", code and "다른 내용의 설정" in out and root(f"cat {live}").stdout == "# mine\n" and sh("id sv-screen").returncode, out)
+    root(f"rm {live}; echo 'Bogus yes' > /etc/ssh/sshd_config.d/zz.conf")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    check("지금 설정에 오류가 있으면 시작하지 않음", code and "오류" in out and not root(f"ls {live} 2>/dev/null").stdout, out)
+    root("rm /etc/ssh/sshd_config.d/zz.conf; cp /etc/ssh/sshd_config /root/keep; grep -v ^Include /root/keep > /etc/ssh/sshd_config")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    check("sshd가 읽지 않는 자리면 되돌림", code and "되돌렸고" in out and not root(f"ls {live} 2>/dev/null").stdout and sh("id sv-screen").returncode, out)
+    root("cat /root/keep > /etc/ssh/sshd_config")
+    code, out = owner(SC + f"add {HERE} {D}/relay.pub")
+    check("다른 데 쓰는 열쇠는 거절", code and "화면 전용 열쇠가 아닙니다" in out and sh("id sv-screen").returncode, out)
+    for again in ("나중에 따로 등록", "같은 등록은 그대로"):
+        code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+        check(again, code == 0 and "SCREEN OPEN" in out, out)
+    code, out = owner(SC + f"add 10.9.9.9 {D}/screen.pub")
+    check("다른 주소로 바꾸지 않음", code and "이미 등록되어" in out, out)
+    check("등록하는 동안 열린 접속이 끊기지 않음", keep.poll() is None and "IN" in ssh("other", "owner", "echo IN"))
+    p = way(*good)
+    check("따로 등록한 통로가 됨", page(18081) == "PAGE8080", end(p))
+    end(keep) if keep.stdout else keep.kill()
+    root("pkill -u owner -x sleep; /usr/local/sbin/sv-screen off")
 
 # key time
 root("systemctl start apt-daily.timer cron.service snapd.socket 2>/dev/null; printf '[Service]\\nExecStart=/bin/sleep 9999\\n' > /etc/systemd/system/xrdp-trial.service; systemctl daemon-reload; systemctl start xrdp-trial.service")
