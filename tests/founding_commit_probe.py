@@ -27,6 +27,7 @@ def install():
     containers = os.environ.get("INV_FOUNDING_CONTAINERS") == "1"
     if containers:
         assert os.environ.get("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
+        assert os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
     else:
         paths.TRUST = base / "trust"
         approval.secure = paths.secure = local

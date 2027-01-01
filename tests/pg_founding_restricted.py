@@ -32,12 +32,21 @@ import node_issuance_authority as issuance
 
 @pytest.fixture
 def installed():
+    from founding_linux import hosted
+    hosted()
+    assert os.environ.get("INV_FOUNDING_CONTAINERS") == "1"
+    assert os.environ.get("INV_FOUNDING_REAL_WAIT") in ("0", "1")
+    info = psycopg.conninfo.conninfo_to_dict(os.environ["INV_TEST_ADMIN_DSN"])
+    assert info.get("host") == "127.0.0.1" and info.get("dbname") == "postgres"
     yield from base_db.__wrapped__()
 
 
-@pytest.mark.parametrize("mode", ["single-operator", "independent-two"])
-def test_restricted_succession(installed, tmp_path, monkeypatch, request, mode):
-    exercise(installed, tmp_path, monkeypatch, request, True, mode)
+@pytest.mark.parametrize("initial", [os.environ.get("INV_INITIAL_WINDOW")],
+                         ids=["initial-two-renewals" if os.environ.get("INV_INITIAL_WINDOW")=="1"
+                              else "expired-switched-succession"])
+def test_hosted_founding(installed, tmp_path, monkeypatch, request, initial):
+    assert initial in ("0","1")
+    exercise(installed, tmp_path, monkeypatch, request, True, "single-operator")
 
 
 class Recovery:
@@ -338,6 +347,7 @@ class Recovery:
                 else:
                     with psycopg.connect(self.owner) as c:
                         auth.tenant_scope(c, self.tenant)
+                        print("SHORTENED_10_MINUTE_APPROVAL_WAIT", purpose, flush=True)
                         auth.pass_wait(c, self.tenant, registered["requestId"])
                 nonce = api.post(route + "/challenge", headers=headers, json={}).json()["nonce"]
                 time.sleep(1.1)

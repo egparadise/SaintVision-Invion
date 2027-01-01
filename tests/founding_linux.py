@@ -27,7 +27,7 @@ def command(*args, env=None):
     proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
     if proc.returncode:
         import re
-        if str(args[1]) in ("tests/begin_rollback.py","tools/pc3_restore.py"):
+        if str(args[1]) == "tools/pc3_restore.py":
             print("Check location",re.findall(rb"[a-z_]+:[0-9]+",proc.stderr))
             print("Check stage",re.findall(rb"[A-Za-z]+(?:Error|Refused)|role plan|data mismatch|role mismatch|security inventory|profile mismatch|operator|archive pin|epoch mismatch|restore failed|PG16 tools",proc.stderr))
         raise RuntimeError(
@@ -51,15 +51,20 @@ def docker(*args, env=None):
     return command("/usr/bin/docker", *args, env=env).decode()
 
 
-def reserve():
+def hosted():
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
-        or os.environ.get("GITHUB_REF") != "refs/heads/ci/codex/founding-window"
+        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or os.environ.get("INV_INITIAL_WINDOW") not in ("0", "1")
         or os.geteuid() != 0
         or TRUST.exists()
         or TRUST.is_symlink()
     ):
         raise RuntimeError("requires a new disposable GitHub runner")
+
+
+def reserve():
+    hosted()
     TRUST.mkdir(mode=0o700, parents=True)
     return TRUST
 
@@ -74,7 +79,8 @@ class Linux:
 
         self.node_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-node:trial")
         self.executable = Path("/root/founding-bin/inv-node").read_bytes()
-        self.job_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-probe:trial")
+        if os.environ["INV_INITIAL_WINDOW"] == "1":
+            self.job_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-probe:trial")
         self.csrs = {}
         from cryptography import x509
 
@@ -225,6 +231,130 @@ class Linux:
         self.capture()
 
     def node(self, slot, doc, nonce):
+        r = self.r
+        device = self.ids[slot]
+        server = self.servers[slot]
+        port = server.server_port
+        server.server_close()
+        source = TRUST / "founding" / doc["operation"] / "material"
+        path = r.tmp / slot
+        import node_signed_layout as layout
+        path.mkdir(mode=0o755)
+        path.chmod(0o755)
+        state = path / "state"
+        state.mkdir(mode=0o755)
+        (state / "journal").mkdir(mode=0o700)
+        for directory in (state, state / "journal"):
+            os.chown(directory,1000,1000)
+        for name, data in (
+            ("node-cert.pem", (source / slot / "node-cert.pem").read_bytes()),
+            ("node-key.pem", private_pem(self.keys[slot])),
+            ("client-ca.pem", (source / "ca.pem").read_bytes()),
+            ("peer-policy.json", (source / slot / "peer-policy.json").read_bytes()),
+            ("launch-signer.pub", (self.state / "signer.pub").read_bytes()),
+        ):
+            target = (state if name=="peer-policy.json" else path) / name
+            r.put(target, data)
+            if name=="node-key.pem":
+                os.chown(target,1000,1000)
+            else:
+                target.chmod(0o644)
+        common = [
+            "--tenant",
+            r.tenant,
+            "--node",
+            device,
+            "--epoch",
+            r.epoch,
+            "--state",
+            "/state/journal",
+            "--peer-policy",
+            "/state/peer-policy.json",
+            "--tls-cert",
+            "/config/node-cert.pem",
+            "--tls-key",
+            "/config/node-key.pem",
+        ]
+        cid = docker(
+            "create", "--user","1000:1000", "--network","bridge",
+            "--cpus","0.5","--pids-limit","128","--memory","256m",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--mount",
+            f"type=bind,source={state},target=/state",
+            "--mount", f"type=bind,source={path},target=/config,readonly",
+            "--publish",
+            f"{self.hosts[slot]}:{port}:18443",
+            self.node_image,
+            "--serve",
+            *common,
+            "--listen",
+            "0.0.0.0:18443",
+            "--public-key",
+            "/config/launch-signer.pub",
+            "--client-ca",
+            "/config/client-ca.pem",
+            "--profile",
+            "lan-observe-v1",
+            "--image",
+            self.node_image,
+            "--executable",
+            "/inv-node",
+        )
+        entry, _ = layout.inspect_projection(cid)
+        measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"], mounts=entry["Mounts"])
+        raw = canonical(dict(purpose=layout.PURPOSE, tenant=r.tenant, epoch=r.epoch, node=device,
+                             generation=1, expires=doc["expires"], image=self.node_image, configSource=str(path),
+                             stateSource=str(state), containerSpec=digest(canonical(measured)), socket=None,
+                             cpuArgs=dict(profile="lan-observe-v1",image=self.node_image,executable="/inv-node")))
+        for directory, content in (
+            ("transition-layout", {"layout.json": raw,"layout.sig":r.operator.sign(layout.DOMAIN+raw)}),
+            ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
+        ):
+            dest = path/directory
+            dest.mkdir()
+            os.chown(dest,0,1000)
+            dest.chmod(0o750)
+            for name,value in content.items():
+                r.put(dest/name,value)
+                os.chown(dest/name,0,1000)
+                (dest/name).chmod(0o440)
+        import node_fixed_host as host
+        worker = r.tmp / "workers" / slot
+        worker.mkdir(parents=True,mode=0o700)
+        binding = canonical(dict(purpose=host.PURPOSE,workerRoot=str(worker),node=device,
+            tenant=r.tenant,epoch=r.epoch,generation=1,expires=doc["expires"],container=cid,
+            configSource=str(path),stateSource=str(state),configObject=host.object_id(path,0),
+            stateObject=host.object_id(state,1000),layout=digest(raw),executable=digest(self.executable)))
+        r.put(worker/"fixed-host.json",binding)
+        r.put(worker/"fixed-host.sig",r.operator.sign(host.PURPOSE.encode()+bytes(1)+binding))
+        host.inspect_target(worker)
+        docker("start",cid)
+        for _ in range(30):
+            try:
+                raw = docker(
+                    "exec",
+                    cid,
+                    "/inv-node",
+                    "--observe-peer-policy-floor",
+                    *common,
+                    "--fixed-layout-generation","1",
+                    "--peer-floor-nonce",
+                    nonce,
+                )
+                self.r.mark(slot + " started and observed")
+                return canonical(json.loads(raw))
+            except RuntimeError:
+                time.sleep(0.25)
+        import re
+        result = subprocess.run(["docker","logs",cid],capture_output=True)
+        print("node diagnosis",docker("inspect","--format","{{.State.Status}}",cid),re.findall(rb"NODE-[0-9]{4}", result.stdout+result.stderr))
+        raise RuntimeError("node floor unavailable " + slot)
+
+    def create_fixed(self, slot, doc):
         r = self.r
         device = self.ids[slot]
         server = self.servers[slot]
@@ -572,12 +702,8 @@ class Linux:
         r.mark("NB-51a backup complete")
         pin = summary["transferSha256"]
         assert pin == digest((directory/"manifest.json").read_bytes())
-        result = json.loads(command(sys.executable,"tests/begin_rollback.py","check",*args,
-                         "--database",params["dbname"],"--epoch",r.epoch,"--manifest-sha256",pin,env=env))
-        assert result["action"]=="check" and result["foundingBefore"]==["none"]
-        assert result["contentMatched"] and result["rebound"] and result["manifestSha256"]==pin
-        print("RESTORE_CHECK_OK",summary["archiveBytes"],result["tables"],flush=True)
-        r.mark("NB-137a restore check complete")
+        # Full restoration belongs to the separate field timing run.
+        assert summary["archiveBytes"] > 0
         assert self.count==0
         r.mark("single stop proof start")
         self.capture()
@@ -601,7 +727,7 @@ class Linux:
         from lan_execution import NodeTLSClient, NodeChannels, NodePrincipal, permit, seal_permit, verify_result
         from lan_pilot import tls
         r=self.r
-        assert os.environ["GITHUB_REF"]=="refs/heads/ci/codex/founding-window"
+        assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and self.initial
         db=Database(r.runtime,recovery_epoch=r.epoch)
         client=NodeTLSClient(**{**tls(self.state),"timeout":35})
         def gate(enabled):

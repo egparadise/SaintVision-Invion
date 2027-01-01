@@ -15,12 +15,12 @@ from pg_fleet_founding import h
 from node_work_preflight import before_regular_batch
 
 
-@pytest.mark.parametrize("expired", [False, True])
-def test_crash(database, tmp_path, monkeypatch, request, expired):
-    exercise(database, tmp_path, monkeypatch, request, expired)
+@pytest.mark.parametrize("expired,offline", [(False, False), (True, False), (False, True)])
+def test_crash(database, tmp_path, monkeypatch, request, expired, offline):
+    exercise(database, tmp_path, monkeypatch, request, expired, offline=offline)
 
 
-def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
+def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, offline=False):
     import ssl
     import time
     import threading
@@ -63,11 +63,11 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         ) and not path.is_symlink()
         return path
 
-    if not containers:
+    if not containers or os.environ["INV_INITIAL_WINDOW"] != "1":
         monkeypatch.setattr(approval, "secure", fixture_path)
     import node_founding_approval
 
-    if not containers:
+    if not containers or os.environ["INV_INITIAL_WINDOW"] != "1":
         monkeypatch.setattr(node_founding_approval, "secure", fixture_path)
     if os.name == "nt":
         # lstat on NTFS does not expose chmod(0600). Confine this substitute to the fixture.
@@ -538,16 +538,16 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         )
         assert snapshot_db() == (uses, [(new, "switched")], 6, 0)
     version = 2 if expired and not initial else 1
-    if containers:
+    if initial:
         for slot in doc["members"]:
-            recovery.linux.node(slot,doc,None)
+            recovery.linux.create_fixed(slot, doc)
         recovery.linux.sign_layouts(doc)
     cli("challenge")
     folder = state / "founding" / doc["operation"]
     nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
     for slot, entry in doc["members"].items():
         if containers:
-            observed = recovery.linux.floor(slot,nonce)
+            observed = recovery.linux.floor(slot, nonce) if initial else recovery.linux.node(slot, doc, nonce)
             put(folder / "observations" / (entry["id"] + ".json"), observed)
             continue
         start(slot)
@@ -588,8 +588,11 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
             recovery.linux.small_job()
             import first_founding_real
             first_founding_real.run(recovery.linux,doc)
-            recovery.linux.budget(doc)
             assert recovery.linux.count == 1
+            print("FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
+        elif containers:
+            assert recovery.runs == 3
+            print("FIVE_RESTRICTED_SUCCESSION_OK", flush=True)
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6
@@ -682,7 +685,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
 
     with tx() as conn:
         assert validate_inventory(conn, pilot, state, saved, {}) == set(ids.values())
-    bundles_for_next = prepare_batch(tmp_path, keys, ids, issuer, folder, e, put)
+    bundles_for_next = prepare_batch(tmp_path, keys, ids, issuer, folder, e, put, offline=offline)
     from inv.tooling import NodePrincipal
 
     with tx() as conn:

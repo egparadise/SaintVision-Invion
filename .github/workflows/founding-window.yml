@@ -56,7 +56,7 @@ jobs:
           path: baseline
       - name: Verify real API and five agents
         env:
-          INV_FOUNDING_REAL_WAIT: "1"
+          INV_FOUNDING_REAL_WAIT: "0"
         run: |
           set -euo pipefail
           export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
@@ -69,4 +69,9 @@ jobs:
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
-          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator
+          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_restricted.py | tee "$RUNNER_TEMP/founding.log"
+          grep -F FIVE_FOUNDING_TWO_RENEWALS_OK "$RUNNER_TEMP/founding.log"
+          test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
+          test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
+          grep -F "BACKUP_11_OK MARKERS_15_OK" "$RUNNER_TEMP/founding.log"
+          grep -F 'PC5 stopped SIGKILL rollback refused publication resumed' "$RUNNER_TEMP/founding.log"
