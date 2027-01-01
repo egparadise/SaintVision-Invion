@@ -171,8 +171,8 @@ T='sudo -n /opt/saintvision/renewal-step'
 for a in install finalize; do has "허가 파일 놓기 $a" "$(r relay sv-relay "$T put $SLOT $H $a $N")" "ENTRY renewal-step uid=0 args=[put $SLOT $H $a $N]"; done
 has '다른 노드의 허가 파일은 거절' "$(r relay sv-relay "$T put $SLOT $H install nod_$(printf '7%.0s' {1..26})")" 'refused: approval'
 has '다른 묶음의 허가 파일은 거절' "$(r relay sv-relay "$T put $SLOT $(hash next) install $N")" 'refused: closed'
-if [ $SLOT = node3 ]; then has '제어 서버에서 허가 파일 읽기' "$(r relay sv-relay "$T get $SLOT $H install $N")" "ENTRY renewal-step uid=0 args=[get $SLOT $H install $N]"; else is '제어 서버가 아니면 읽기 거절' "$(r relay sv-relay "$T get $SLOT $H install $N")" refused; fi
-for c in "$T put node5 $H install $N" "$T get node5 $H install $N" "$T put $SLOT $H install $N x" "$T put $SLOT $H begin $N" "$T put $SLOT $H install $N;id" "$T"; do is "거절: $c" "$(r relay sv-relay "$c")" refused; done
+if [ $SLOT = node3 ]; then has '제어 서버에서 허가 파일 읽기' "$(r relay sv-relay "$T get $SLOT $H install $N")" "ENTRY renewal-step uid=0 args=[get $SLOT $H install $N]"; has "서명 장비 노드의 허가 파일도 읽기" "$(r relay sv-relay "$T get node5 $H finalize $n5")" "args=[get node5 $H finalize $n5]"; has "자리와 노드가 다르면 읽기 거절" "$(r relay sv-relay "$T get node5 $H install $N")" "refused: approval"; else is '제어 서버가 아니면 읽기 거절' "$(r relay sv-relay "$T get $SLOT $H install $N")" refused; fi
+for c in "$T put node5 $H install $N" "$T get node6 $H install $N" "$T put $SLOT $H install $N x" "$T put $SLOT $H begin $N" "$T put $SLOT $H install $N;id" "$T"; do is "거절: $c" "$(r relay sv-relay "$c")" refused; done
 held(){ sudo flock /run/sv-round.lock sleep $1 & sleep 1; }
 held 4; has '놓는 중이면 기다렸다가 중단함' "$(acc pause $H)" paused; wait %% 2>/dev/null; has '중단 뒤 허가 파일도 거절' "$(r relay sv-relay "$T put $SLOT $H install $N")" 'refused: closed'
 held 4; has '여는 것도 기다렸다가 함' "$(acc open $H)" "OPEN $SLOT"; wait %% 2>/dev/null

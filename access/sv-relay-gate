@@ -19,7 +19,7 @@ elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (send\ [0-9a
 elif [[ $slot = node4 && $c =~ ^sudo\ -n\ /opt/saintvision/first-release-endpoint\ (fetch|return)\ ([0-9a-f]{64})$ ]]; then
   exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" first-release "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
 elif [[ $c =~ ^"$E"\ worker\ "$slot"\ $tail$ ]]; then :
-elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/renewal-step\ (put)\ ("$slot"\ $tail)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/renewal-step\ (get)\ (node[1-4]\ $tail)$ ) ]]; then
+elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/renewal-step\ (put)\ ("$slot"\ $tail)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/renewal-step\ (get)\ (node[1-5]\ $tail)$ ) ]]; then
   set -- "step-${BASH_REMATCH[1]}" ${BASH_REMATCH[2]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" "$@"
 elif [[ $c =~ ^sv-finish\ ([0-9a-f]{64})$ ]]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" finish "${BASH_REMATCH[1]}"
 elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/(s14-install)\ ("$slot"\ [0-9a-f]{64}\ $node)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/(s14-check)\ (node[1-5]\ [0-9a-f]{64}\ $node)$ ) ]]; then
