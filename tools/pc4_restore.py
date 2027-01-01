@@ -197,7 +197,12 @@ def verify(args, home):
            "--mount", f"type=bind,src={data},dst=/data",
            "--mount", f"type=bind,src={args.copy},dst=/data/snapshot,readonly",
            args.tools, "--directory", "/data/snapshot", "--manifest-sha256", args.pin,
-           "--image", args.postgres, "--expect-renewal", args.profile]
+           "--image", args.postgres]
+    if args.profile == "0074":
+        require(json.loads((args.copy / "manifest.json").read_bytes())["revision"] == "0074_device_withdrawal",
+                "S1 revision required")
+    else:
+        cmd.extend(["--expect-renewal", args.profile])
     if args.ledger_owner:
         cmd.extend(["--ledger-owner", args.ledger_owner])
     with socket.socket(socket.AF_UNIX) as listener, tempfile.TemporaryFile() as out:
@@ -217,6 +222,8 @@ def verify(args, home):
             require(state["Status"] == "exited" and state["ExitCode"] == 0, "tool failed")
             out.seek(0)
             report = json.load(out)
+            if args.profile == "0074":
+                require(report["revision"] == "0074_device_withdrawal", "S1 restored revision differs")
             require(report["manifestSha256"] == args.pin and report["network"] == "none"
                     and report["removed"] is True and report["pinConfirmed"] is True, "restore result")
         finally:
@@ -234,7 +241,7 @@ def main():
     parser.add_argument("--copy", type=Path, required=True)
     parser.add_argument("--pin", required=True)
     parser.add_argument("--ledger-owner")
-    parser.add_argument("--profile", choices=["extended", "migration-only", "no-ledger"], required=True)
+    parser.add_argument("--profile", choices=["0074", "extended", "migration-only", "no-ledger"], required=True)
     args = parser.parse_args()
     require(os.getuid() != 0 and not os.environ.get("DOCKER_HOST") and not os.environ.get("DOCKER_CONTEXT")
             and docker("context", "show").strip() == b"default", "local non-root Docker required")
