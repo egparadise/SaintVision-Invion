@@ -80,7 +80,7 @@ class RealLogin:
 
     def step(self, name: str):
         self.facts["step"] = name
-        print("LOGIN", name, flush=True)
+        print("LOGIN", name, time.strftime("%H:%M:%S"), flush=True)
 
     def _command(self, *args, data=b"", **env) -> bytes:
         done = subprocess.run([str(arg) for arg in args], input=data, capture_output=True, cwd=ROOT,
