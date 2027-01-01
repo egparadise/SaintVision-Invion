@@ -14,7 +14,7 @@ from uuid import uuid4
 
 import psycopg
 import pexpect
-import pytest
+import re
 from tools import five_node_lab_preflight as lab, role_release_manifest as roles
 from tools import run_five_node_release_load as plan
 
@@ -39,6 +39,7 @@ def shell(root):
                PRIVATE=str(root), PYTHON_BIN=sys.executable, TERM="xterm")
     env.pop("PYTHONPATH", None)
     env.pop("INV_TEST_ADMIN_DSN", None)
+    env["NO_PROXY"]="127.0.0.1,localhost"
     child = pexpect.spawn("/bin/bash", ["--noprofile", "--norc", "-i"],
                           env=env, cwd=str(root), encoding="utf-8", echo=True,
                           timeout=90, dimensions=(60, 240))
@@ -50,48 +51,93 @@ def shell(root):
     return child
 
 
-def execute(child, root, mode, run_id, policies=None, event=None):
-    before = set(root.glob("screen-out.*"))
+def execute(child, root, mode, run_id=None):
+    out = root/"screen"
+    journal = out/"draft-journal"
+    action = "clean" if mode in ("clean","again","no-intent","no-progress","contracts","clean-expired") else "prepare"
     block = (HERE/"nb115_block.sh").read_text()
-    assert "구현 승인 뒤 기입" not in block, "draft is not released"
+    assert block.count("<prepare 또는 clean>")==1
+    block = block.replace("<prepare 또는 clean>",action)
+    started=time.monotonic()
+    print("TEST ONLY begin",mode,flush=True)
     paste(child, block)
-    if mode not in ("invalid", "empty"):
-        child.expect(r"번호 ([0-9]{4}): ")
+    prompt = child.expect([r"번호 ([0-9]{4}): ",re.escape(PROMPT)])
+    if prompt==0:
         child.sendline(run_id + " " + child.match.group(1))
-    if mode in ("normal", "interrupt"):
-        assert child.expect_exact(["POLICY_READY", PROMPT]) == 0
-        if mode == "interrupt":
-            child.sendcontrol("c")
-        else:
-            policies()
-            for i in range(10):
-                child.expect_exact(f"SCREEN_READY {i+1}\r\n")
-                event(i)
-    child.expect_exact(PROMPT)
+        if mode=="kill":
+            # Only interrupt after all creations are committed, before policy processing.
+            for _ in range(1800):
+                if (out/"summary.json").exists():
+                    kind=json.loads((out/"summary.json").read_text()).get("failureClass","none")
+                    if re.fullmatch("[A-Za-z_]{1,45}",kind):
+                        print("TEST ONLY refusal",kind,flush=True)
+                    raise AssertionError("stopped before interrupt")
+                f=journal/"progress.json"
+                if f.is_file() and json.loads(f.read_text())["stage"]=="observing":
+                    break
+                time.sleep(.05)
+            else:
+                raise AssertionError("creation not finished")
+            import psutil, signal
+            processes=[pr for pr in psutil.Process(child.pid).children(recursive=True)
+                       if "tools/run_five_node_release_load.py" in pr.cmdline() and "--screen-drafts" in pr.cmdline()]
+            assert len(processes)==1
+            processes[0].send_signal(signal.SIGKILL)
+        child.expect_exact(PROMPT,timeout=310)
+    elapsed = time.monotonic()-started
     output = child.before
     child.sendline("printf '\\nSAME_TERMINAL %s %s\\n' \"$?\" \"$$\"")
     child.expect(r"SAME_TERMINAL ([0-9]+) ([0-9]+)")
     rc, pid = map(int, child.match.groups())
     assert child.isalive() and child.pid == pid
     child.expect_exact(PROMPT)
-    created = set(root.glob("screen-out.*")) - before
-    if mode in ("empty", "invalid"):
-        assert not created and rc != 0 and ("절대 경로의 파일이 아닙니다" if mode=="empty" else "만료 시각이 없습니다") in output
-        print("TEST ONLY",mode,"terminal alive",rc,flush=True)
+    print("TEST ONLY",mode,"terminal alive",rc,"block seconds",round(elapsed,2),flush=True)
+    if mode in ("clean","again"):
+        assert rc==0 and "초안 정리: 끝남" in output
+        r=json.loads((out/"summary.json").read_text())
+        assert r["status"]=="CLEANED" and not r["unconfirmed"] and r["attempted"]==60
         return
-    out, = created
-    result = json.loads((out/"summary.json").read_text())
-    assert result["formalAcceptance"] is False
-    if mode == "repeat":
-        print("TEST ONLY",mode,"terminal alive",rc,flush=True)
-        assert rc == 3 and result["reason"] == "SCREEN_BLOCKED" and not (out/"journal/screen.json").exists()
+    if (out/"summary.json").exists():
+        diagnostic=json.loads((out/"summary.json").read_text())
+        kind=diagnostic.get("failureClass")
+        if kind in {"ManifestError","ValueError","ApprovalError","ConnectorError","FileNotFoundError","PermissionError","KeyError","RuntimeError","TypeError","AttributeError","NotNullViolation","UniqueViolation","UndefinedTable","UndefinedColumn","InvalidTextRepresentation","ContractError"}:
+            print("TEST ONLY refusal",kind,flush=True)
+    if mode!="normal":
+        if mode in ("empty","invalid","repeat"):
+            assert rc==2 and prompt==1
+            label={"empty":"절대 경로의 파일이 아닙니다","invalid":"소유자나 권한이 다르거나 빈 파일","repeat":"이미 시작한 관측"}[mode]
+            assert "중단: "+label in output
+        else:
+            assert prompt==0 and "초안 정리: 끝남" not in output
+            if mode=="kill":
+                assert rc==2 and "이번 실행의 결과가 없습니다" in output
+                assert (journal/"intent.json").exists() and not (journal/"cleanup.json").exists()
+            else:
+                assert rc==3
+            if mode in ("no-intent","no-progress"):
+                assert "초안 정리: 미확인" in output and "담당에게 넘기세요" in output
+            if mode in ("contracts","clean-expired"):
+                assert "초안 정리: 미확인" in output
+            if mode=="contracts":
+                assert "APPROVED_INV_CONTRACTS_UNAVAILABLE" in output
+                assert json.loads((out/"summary.json").read_text())["status"]=="CLEANED"
+            if mode in ("expired","short","server","different-operator"):
+                assert "관측이 시작되지 않았습니다" in output and "SCREEN_BLOCKED" in output
+        if mode in ("empty","invalid","expired","short","server","different-operator"):
+            assert not journal.exists()
+        assert not (out/".this-run.json").exists()
         return
-    raw = json.loads((out/"journal/screen.json").read_text())
-    assert raw["formalAcceptance"] is False
-    if mode == "normal":
+    if mode=="normal":
+        print("TEST ONLY login budget remaining",int(datetime.fromisoformat(json.loads((out/"operator.json").read_text())["expiresAt"]).timestamp()-time.time()),flush=True)
+        result=json.loads((out/"summary.json").read_text())
+        raw=json.loads((journal/"screen.json").read_text())
+        assert raw["formalAcceptance"] is result["formalAcceptance"] is False
+        assert "초안 정리: 끝남" in output
         assert result["complete"] and "전체 인수의 합격 판정이 아닙니다" in output
         assert rc == {"MEETS_TARGET":0,"TARGET_EXCEEDED":1,"UNMEASURED":3}[result["status"]]
-        assert [result["metrics"][k]["observed"] for k in ("read","policy","event")] == [120,30,10]
+        assert [result["metrics"][k]["observed"] for k in ("read","policy","event")] == [120,30,30]
+        assert result["cleanup"]["status"]=="CLEANED" and result["cleanup"]["unconfirmed"]==[]
+        assert elapsed<300
         # Run the same entry point as collect_release_verdict.judge on clean product.
         sp.run([sys.executable, "-B", "-c", """
 import sys,json
@@ -100,31 +146,24 @@ from tools import ac11_field_input as gate
 folder,sha=Path(sys.argv[1]),sys.argv[2]
 assert gate.gate.RepositoryGit(gate.gate.ROOT)._run("rev-parse","HEAD")==sha
 assert not gate.gate.RepositoryGit(gate.gate.ROOT)._run("status","--porcelain")
-for source in [folder,folder/"journal"]:
+for source in [folder,folder/"draft-journal"]:
     try:
         gate.evaluate(source,folder,sha,[],{})
+    except ValueError as err:
+        assert source==folder and str(err)=="AC-11 field contract mismatch"
     except FileNotFoundError as err:
         assert Path(err.filename).name=="approval.json"
     else:
         raise AssertionError("unexpected acceptance")
-for path in [folder/"summary.json",folder/"journal/screen.json"]:
+for path in [folder/"summary.json",folder/"draft-journal/screen.json"]:
     try:
         gate.placement(json.loads(path.read_text()),0,[],None)
     except ValueError as err:
         assert str(err)=="AC-11 field contract mismatch"
     else:
         raise AssertionError("unexpected placement")
-""", str(out), SHA], cwd=REPO, env=child.env, check=True)
+""", str(out), SHA], cwd=REPO, env={k:v for k,v in os.environ.items() if k!="PYTHONPATH"}, check=True)
         print("TEST ONLY collector and placement rejected")
-    else:
-        assert not raw["complete"] and all(m["p95Ms"] is None for m in raw["metrics"].values())
-        if mode == "server":
-            assert rc == 3 and raw["interruptedAt"] == "read"
-            assert raw["samples"][0]["httpStatus"] in (401,403)
-        else:
-            assert rc in (3,130) and raw["interruptedAt"] == "policy"
-            assert raw["failureClass"] == "KeyboardInterrupt"
-    print("TEST ONLY", mode, "terminal alive", rc, flush=True)
 
 
 @contextmanager
@@ -210,7 +249,6 @@ def maintain(a,stop,ready):
 
 from types import SimpleNamespace
 from time import perf_counter as clock, sleep
-import httpx
 from inv.app import create_app
 from inv.control import Control
 from jwt_support import jwt_fixture
@@ -245,22 +283,22 @@ def sample(a, nodes, jobs, path, containers, terminal):
     root = path/"working"
     root.mkdir(mode=0o700)
     workspace = WorkspaceAPI(a.e.db, WorkingGenerations(root), runtime)
-    server = LiveServer(create_app(a.e.db, jwt.auth, workspace=workspace))
+    app=create_app(a.e.db, jwt.auth, workspace=workspace)
+    statuses=[]
+    async def observe(scope,receive,send):
+        async def forward(message):
+            if message["type"]=="http.response.start" and scope["path"]=="/v1/session":
+                statuses.append(message["status"])
+            await send(message)
+        await app(scope,receive,forward)
+    server = LiveServer(observe)
     server.start()
     ids = [j.run["runId"] for j in jobs]
     try:
-        token = jwt.token("trial-operator")
-        base = server.origin + "/v1/projects/" + a.e.project
-        def post(route, body):
-            reply = httpx.post(base + route, json=body, headers={"Authorization":"Bearer "+token,
-                                                             "Idempotency-Key":uuid4().hex})
-            assert reply.status_code in (200,201), reply.status_code
-            return reply.json()
-
-
+        import shutil
         folder = path/"screen"
         folder.mkdir(mode=0o700)
-        execute(terminal,path,"empty",None)
+        execute(terminal,path,"empty")
         m = reduced_manifest()
         m["runId"] = "nb115-test-only-"+uuid4().hex
         m["sourceSha"] = SHA
@@ -273,58 +311,96 @@ def sample(a, nodes, jobs, path, containers, terminal):
         times = dict(approvedBy="test-only",approvedAt="2020-01-01T00:00:00Z",
                      expiresAt="2099-01-01T00:00:00Z",sourceSha=SHA)
         def sign(name, schema, data):
-            signature = base64.b64encode(sign_key.sign(screen.plan._canonical(data))).decode()
+            signature = base64.b64encode(sign_key.sign(plan._canonical(data))).decode()
             put(folder/name, dict(schemaVersion=schema,payload=data,signature=signature))
         sign("http-approval.json", adapter.APPROVAL_SCHEMA, dict(times, tenantId=a.e.tenant,
              projectId=a.e.project,dataClass="synthetic",allowedBaseUrls=[server.origin]))
-        def trigger(index):
-            d = drafts[index]
-            assert post("/runs/"+d["runId"]+"/cancel",dict(expectedVersion=d["version"]))["state"]=="cancelled"
-
-        def prepare_and_cancel():
-            raw = canonical(dict(format="workspace-snapshot:1",workspaceId=a.workload["workspaceId"],
-                directories=[], files=[dict(path="a.txt",executable=False,
-                sha256=hashlib.sha256(b"x").hexdigest(),sizeBytes=1,dataBase64="eA==")]))
-            for d in policies:
-                route = "/runs/"+d["runId"]
-                prepared = post(route+"/start/prepare", dict(workload=a.workload, startId=str(uuid4()),
-                    stepId="first-step", expectedVersion=d["version"], targetNodeId=target.e.node,
-                    snapshotBase64=base64.b64encode(raw).decode()))
-                assert post(route+"/cancel",dict(expectedVersion=prepared["run"]["version"]))["state"]=="cancelled"
-
-
-        for mode in ("server","interrupt","normal"):
-            drafts, policies = [], []
+        raw = canonical(dict(format="workspace-snapshot:1",workspaceId=a.workload["workspaceId"],
+            directories=[], files=[dict(path="a.txt",executable=False,
+            sha256=hashlib.sha256(b"x").hexdigest(),sizeBytes=1,dataBase64="eA==")]))
+        body=dict(workload=a.workload,stepId="first-step",targetNodeId=target.e.node,
+                  snapshotBase64=base64.b64encode(raw).decode())
+        put(folder/"policy-body.json",body)
+        m["screen"]=dict(runs=ids,window=dict(start=m["windows"]["cancellation"]["end"],
+            end="2099-01-01T00:00:00Z"),drafts=dict(operator=jwt.subject("trial-operator"),epoch=str(a.e.epoch),
+            policyCount=30,eventCount=30,bodySha256=plan._digest(body)))
+        def issue(seconds=300,subject="trial-operator"):
+            expires=int(time.time())+seconds
+            token=jwt.token(subject,claims={"exp":expires,"iat":expires-300})
+            put(folder/"operator.json",dict(accessToken=token,expiresAt=datetime.fromtimestamp(expires,timezone.utc).isoformat()))
+        def new():
+            m["runId"]="nb115-test-only-"+uuid4().hex
+            observations(folder,m,at)
+            sign("approval.json",plan.APPROVAL_SCHEMA,dict(times,runId=m["runId"],
+                manifestSha256=plan._digest(m),windows=m["windows"],
+                deviceIds=[d["deviceId"] for d in m["devices"]],requestBudget=plan._request_budget(m)))
+            put(folder/"manifest.json",m)
+            return m["runId"]
+        def verify(expected):
+            with psycopg.connect(a.e.owner) as conn:
+                rows=conn.execute("""SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id IN
+                  (SELECT response->>'runId' FROM inv.idempotency WHERE operation='api.run.create'
+                    AND key LIKE %s)""",(a.e.tenant,"screen-"+plan._digest(m)+"-%")).fetchall()
+                assert len(rows)==60 and all(row[0]==expected for row in rows)
+        rid=new()
+        issue()
+        (folder/"operator.json").chmod(0o644)
+        execute(terminal,path,"invalid",rid)
+        issue(-90)
+        execute(terminal,path,"expired",rid)
+        issue(120)
+        execute(terminal,path,"short",rid)
+        issue(300,"reader")
+        execute(terminal,path,"different-operator",rid)
+        issue()
+        data=json.loads((folder/"operator.json").read_text())
+        put(folder/"operator.json",dict(data,accessToken="bad"))
+        statuses.clear()
+        execute(terminal,path,"server",rid)
+        assert statuses and statuses[-1] in (401,403)
+        print("TEST ONLY http",statuses[-1],flush=True)
+        issue()
+        (folder/"summary.json").unlink(missing_ok=True)
+        print("TEST ONLY stage preflight",flush=True)
+        execute(terminal,path,"kill",rid)
+        verify("draft")
+        journal=folder/"draft-journal"
+        execute(terminal,path,"repeat",rid)
+        for name in ("intent","progress"):
+            file=journal/(name+".json")
+            saved=file.read_bytes()
+            file.unlink()
             try:
-                drafts.extend(post("/runs", {}) for _ in range(10))
-                policies.extend(post("/runs", {}) for _ in range(30))
-                m["runId"] = "nb115-test-only-"+uuid4().hex
-                m["screen"] = dict(runs=ids, eventRuns=[d["runId"] for d in drafts],
-                    policyRuns=[d["runId"] for d in policies],
-                    window=dict(start=m["windows"]["cancellation"]["end"],end="2099-01-01T00:00:00Z"))
-                observations(folder,m,at)
-                sign("approval.json", plan.APPROVAL_SCHEMA, dict(times,runId=m["runId"],
-                    manifestSha256=plan._digest(m),windows=m["windows"],
-                    deviceIds=[d["deviceId"] for d in m["devices"]],requestBudget=plan._request_budget(m)))
-                put(folder/"manifest.json",m)
-                if mode=="server":
-                    put(folder/"token.json",dict(accessToken=token))
-                    execute(terminal,path,"invalid",m["runId"])
-                expires = int(time.time())+300
-                reader = jwt.token("reader",claims={"exp":expires}) if mode!="server" else "test-only-invalid"
-                put(folder/"token.json",dict(accessToken=reader,
-                    expiresAt=datetime.fromtimestamp(expires,timezone.utc).isoformat()))
-                execute(terminal,path,mode,m["runId"],prepare_and_cancel,trigger)
-                if mode=="normal":
-                    execute(terminal,path,"repeat",m["runId"])
+                execute(terminal,path,"no-"+name,rid)
+                verify("draft")
             finally:
-                for item in drafts+policies:
-                    rid = item["runId"]
-                    state = a.e.runs.get(a.e.tenant,rid)
-                    if state["state"] != "cancelled":
-                        assert post("/runs/"+rid+"/cancel",dict(expectedVersion=state["version"]))["state"]=="cancelled"
-                    assert a.e.runs.get(a.e.tenant,rid)["state"]=="cancelled"
-                print("TEST ONLY drafts cleaned",mode,len(drafts)+len(policies),flush=True)
+                file.write_bytes(saved)
+                file.chmod(0o600)
+        issue(-90)
+        execute(terminal,path,"clean-expired",rid)
+        verify("draft")
+        issue()
+        for action in ("clean","again"):
+            execute(terminal,path,action,rid)
+            verify("cancelled")
+        contracts=REPO/"services/control-plane/src/inv/contracts.py"
+        original=contracts.stat().st_mode
+        try:
+            contracts.chmod(0)
+            execute(terminal,path,"contracts",rid)
+        finally:
+            contracts.chmod(original)
+        folder.rename(path/"test-only-interrupted")
+        folder.mkdir(mode=0o700)
+        for file in (path/"test-only-interrupted").iterdir():
+            if file.is_file() and file.name not in ("summary.json","operator.json"):
+                shutil.copy2(file,folder/file.name)
+        rid=new()
+        issue()
+        execute(terminal,path,"normal",rid)
+        verify("cancelled")
+        execute(terminal,path,"repeat",rid)
+        verify("cancelled")
     finally:
         server.stop()
 

@@ -1,7 +1,7 @@
 name: NB115 synthetic terminal only
 on:
   push:
-    branches: [ci/codex/c15-nb115-terminal]
+    branches: [ci/codex/c15-nb115-final]
 permissions:
   contents: read
 jobs:
@@ -22,9 +22,12 @@ jobs:
       INV_LIVE_RENEWAL: '1'
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: bdcfbd7cfea8d9c3f9db02545557ef60a5c303f6
+          ref: 6151cf48bf679191466dc871bc538b53a7010659
           path: trial-product
           persist-credentials: false
       - uses: actions/setup-go@v5
@@ -36,7 +39,7 @@ jobs:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements-test.txt
-      - run: python -m pip install -q -r requirements-test.txt playwright==1.62.0 pexpect==4.9.0
+      - run: python -m pip install -q -r requirements-test.txt playwright==1.62.0 pexpect==4.9.0 psutil
       - run: python -m playwright install --with-deps chromium
       - name: Build the actual Node, PID 1 and synthetic workload
         working-directory: services/node-agent
@@ -53,23 +56,23 @@ jobs:
 
       - name: Disposable interactive Bash test only
         env:
-          TRIAL_PRODUCT: bdcfbd7cfea8d9c3f9db02545557ef60a5c303f6
+          TRIAL_PRODUCT: 6151cf48bf679191466dc871bc538b53a7010659
           TRIAL_REPO: ${{ github.workspace }}/trial-product
           TRIAL_DB_CONTAINER: ${{ job.services.postgres.id }}
           PYTHONDONTWRITEBYTECODE: '1'
         run: |
           set -euo pipefail
           test "$(git -C "$TRIAL_REPO" rev-parse HEAD)" = "$TRIAL_PRODUCT"
-          git diff --exit-code "$TRIAL_PRODUCT" HEAD -- tools services src
+          git diff --quiet "$TRIAL_PRODUCT" HEAD -- tools services src
           sha256sum tests/integration/nb115_*.sh
           mkdir -p dist
-          python -c 'import site, pathlib, os; p=pathlib.Path(os.environ["TRIAL_REPO"]); (pathlib.Path(site.getsitepackages()[0])/"test-only-nb115.pth").write_text(chr(10).join(str(p/k) for k in ("services/control-plane/src","src","tools"))+chr(10))'
+          export RUNNER_ENVIRONMENT="${{ runner.environment }}"
           export TRIAL_SPACE="$(mktemp -d "$HOME/nb115-test-only-XXXXXXXX")"
           trap 'rm -rf -- "$TRIAL_SPACE" "$RUNNER_TEMP/nb115-private"' EXIT
           mkdir -m 700 "$RUNNER_TEMP/nb115-private"
           rc=0
           python -m pytest -q -s --tb=short --disable-warnings tests/integration/nb115_terminal.py --junitxml="$RUNNER_TEMP/nb115-private/report.xml" >"$RUNNER_TEMP/nb115-private/output" 2>&1 || rc=$?
-          grep -E '^(TEST ONLY (drafts cleaned (server|interrupt|normal) 40|collector and placement rejected|(server|interrupt|normal|empty|invalid|repeat) terminal alive [0-9]+)|RELEASED 10)$' "$RUNNER_TEMP/nb115-private/output" || true
+          grep -E '^(TEST ONLY (login budget remaining [0-9]+|begin [a-z-]+|stage [a-z-]+|refusal [A-Za-z_]+|http [0-9]+|collector and placement rejected|[a-z-]+ terminal alive [0-9]+ block seconds [0-9.]+)|RELEASED 10)$' "$RUNNER_TEMP/nb115-private/output" || true
           if [ "$rc" != 0 ]; then
             grep -oE '[a-zA-Z_0-9]+[.]py:[0-9]+:' "$RUNNER_TEMP/nb115-private/output" | tail -12 || true
             exit "$rc"
