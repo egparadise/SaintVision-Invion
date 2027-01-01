@@ -72,7 +72,7 @@ jobs:
           git config --global --add safe.directory /opt/saintvision/repo
           cd /opt/saintvision/repo
           step() { "$@" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }; }
-          touch /var/tmp/field-steps && chmod 666 /var/tmp/field-steps
+          sudo touch /var/tmp/field-steps && sudo chmod 666 /var/tmp/field-steps  # root owns it: a sticky folder refuses root otherwise
           root() { sudo --preserve-env=POSTGRES_PASSWORD,GITHUB_ACTIONS,PYTHONPATH,PYTHONDONTWRITEBYTECODE env PATH="$PATH" HOME=/root /opt/saintvision/venv/bin/python tests/field_c19/restore.py "$1"; }
           step root source
           step /opt/saintvision/venv/bin/python tests/field_c19/restore.py pc4
