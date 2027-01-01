@@ -56,6 +56,7 @@ jobs:
           sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
           docker rm "$cid"
           docker network create founding
+          for n in {1..5}; do sudo ip address add "192.0.2.$n/32" dev lo; done
           export POSTGRES_PASSWORD=$(openssl rand -hex 20)
           export MINIO_ROOT_USER=storage_test MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
           echo "::add-mask::$POSTGRES_PASSWORD"

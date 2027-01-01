@@ -188,19 +188,21 @@ def journey(linux, cycle, doc):
                 receipt = PLANS/batch/action/slot/"issue/accepted.json"
                 assert receipt.is_file()
                 if action=="finalize":
+                    heartbeat_check(linux)
                     receipts.extend(["--finalized-receipt",receipt])
                 print("SECOND_RELAY_VERIFIED",action,slot,flush=True)
             if action=="install":
                 retain_control_certificate(linux.state,r.tmp/"retired-control")
                 field(cycle,"141",PLANS/batch/"commits")
+                from four_restart import restart, heartbeat_check
+                restart(linux,cycle)
         cycle.cp("retire-leaf-rotation-batch","--bundle",cycle.bundle,*receipts)
         with psycopg.connect(r.handover.live.read_text().strip()) as db:
             rows = db.execute("SELECT channel_version,node_id FROM sv_transition.closed_node_steps WHERE operation=%s",
                               (doc["operation"],)).fetchall()
             assert sorted(rows)==sorted((v,n) for v in (1,2,3) for n in linux.ids.values() if v<3 or n!=linux.ids[REMOVED])
+        heartbeat_check(linux)
         r.mark("S3_SECOND_RENEWAL_RETIRED_OK")
-        from four_restart import restart
-        restart(linux,cycle)
     finally:
         for proc in servers:
             proc.terminate()

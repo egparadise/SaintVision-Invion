@@ -77,7 +77,6 @@ def restart(linux, cycle):
     for name in WRITERS:
         if name in docker("ps","-a","--format","{{.Names}}").splitlines():
             docker("stop",name)
-            docker("rm",name)
     for name in ("saintvision-minio","saintvision-postgres"):
         docker("network","disconnect","founding",name)
     Path("/var/lib/saintvision").chmod(0o711)
@@ -116,7 +115,7 @@ def restart(linux, cycle):
     gate = r.tmp/"release_receipt.py"
     r.put(gate,SCRIPT.read_bytes())
     proof=r.tmp/"S12/receipt.json"
-    values=dict(REPO=Path.cwd(),APPROVED_SHA=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),PYTHON_BIN=sys.executable,
+    values=dict(GATE="closed",REPO=Path.cwd(),APPROVED_SHA=sp.check_output(["git","rev-parse","HEAD"],text=True).strip(),PYTHON_BIN=sys.executable,
                 PRIVATE=r.tmp,USE="renewed",APPROVAL=r.tmp/"final/founding.json",STATE=cycle.state,DIR=home,BINDINGS=source,
                 DSN_FILE=dsn,IMAGE=docker("image","inspect","-f","{{.Id}}","founding-api:trial"),API_VOLUME="four-api",
                 WORKER_VOLUME="four-worker",ENV_FILE=env,RECEIPT=proof,RECEIPT_SHA=sha(proof),NB193=gate,NB193_SHA=sha(gate),TENANT=r.tenant)
@@ -128,6 +127,31 @@ def restart(linux, cycle):
             paste(num,values,True)
     finally:
         missing.rename(archive)
-    for num in ("154","155"):
-        paste(num,values,False)
+    paste("154",values,False)
+    for name in WRITERS:
+        if name in docker("ps","-a","--format","{{.Names}}").splitlines():
+            docker("rm",name)
+    paste("155",values,False)
+    heartbeat_check(linux,initial=True)
     print("RESTART_FOUR_READY",flush=True)
+
+def heartbeat_check(linux, *, initial=False):
+    # No verification or explicit probe here. Read DB while only the running observer is polling.
+    import time
+    import psycopg
+    r=linux.r
+    with psycopg.connect(r.owner,autocommit=True) as db:
+        after=db.execute("SELECT clock_timestamp()").fetchone()[0]
+        until=time.monotonic()+50
+        while True:
+            rows=db.execute("""SELECT n.node_id,n.status,n.heartbeat_at>%s
+                FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id)
+                WHERE n.tenant_id=%s AND c.enabled ORDER BY 1""",(after,r.tenant)).fetchall()
+            assert len(rows)==4
+            if all(status=="online" and (not initial or fresh) for _,status,fresh in rows):
+                break
+            if not initial or time.monotonic()>until:
+                print("RESTART_HEALTH_FAIL",[(s,f) for _,s,f in rows],flush=True)
+                raise RuntimeError("four live nodes not observed")
+            time.sleep(1)
+    print("RESTART_HEALTH", "new heartbeats" if initial else "online",len(rows),flush=True)
