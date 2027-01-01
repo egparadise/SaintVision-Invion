@@ -37,6 +37,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Save only the slot test and its isolated SSH setup
+        run: cp tests/four_live.py tests/four_live_setup.sh "$RUNNER_TEMP/"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 931deccec9daa42f78f0bfc7224127d14bf183c7
+      - name: Apply only the test slot selection
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 931deccec9daa42f78f0bfc7224127d14bf183c7
+          cp "$RUNNER_TEMP"/four_live{.py,_setup.sh} tests/
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('tests/first_founding_real.py')
+          text = p.read_text()
+          old = 'del csrs[linux.ids["node5"]]'
+          assert text.count(old) == 1
+          p.write_text(text.replace(old, 'del csrs[linux.ids[os.environ["INV_REMOVED"]]]'))
+          PY
+          test -z "$(git diff --name-only -- ':!tests/four_live.py' ':!tests/four_live_setup.sh' ':!tests/first_founding_real.py')"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -118,6 +138,10 @@ jobs:
               sudo find /root/four -maxdepth 1 -name "*.log" -exec grep -hE '(^FOUR_SETUP|^refused:|^sshd:|^mount:|^sudo:|^bash:|^fatal:|^unshare:|^중단:)' {} + | cut -c1-100 || true
               exit 1
             }
+          grep -F 'RENEWAL_LOGIN_LIFECYCLE_OK' "$RUNNER_TEMP/founding.log"
+          test "$(grep -cF FOUR_WRONG_SCOPE_REFUSED "$RUNNER_TEMP/founding.log")" = 2
+          test "$(grep -cF FOUR_VERIFIED "$RUNNER_TEMP/founding.log")" = 8
+          grep -F "FOUR_REMOVED_SLOT $INV_REMOVED" "$RUNNER_TEMP/founding.log"
           grep -E '^FOUNDING_DRY FOUR_|^FOUR_|^.*passed in' "$RUNNER_TEMP/founding.log" | cut -c1-110
           grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
           test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
