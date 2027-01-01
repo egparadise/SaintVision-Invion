@@ -218,7 +218,10 @@ def test_bootstrap_reject(boot, case):
 
 
 class Database:
-    def __init__(self, now):
+    def __init__(self, now, epoch):
+        self.epoch = epoch
+        self.autocommit = False
+        self.epoch_locks = 0
         self.now = now
         self.writes = []
         self.identity = ("123", "test")
@@ -227,6 +230,10 @@ class Database:
     def execute(self, statement, params=None):
         if "pg_control_system()" in statement:
             return SimpleNamespace(fetchone=lambda: self.identity)
+        if "inv.control_epoch" in statement:
+            assert "WHERE singleton FOR SHARE" in statement
+            self.epoch_locks += 1
+            return SimpleNamespace(fetchone=lambda: (self.epoch,) if self.epoch else None)
         assert "inv.record_bootstrap_closure" in statement
         self.writes.append(params)
         if not self.available:
@@ -236,7 +243,7 @@ class Database:
 
 def test_close_and_retry_after_failed_db_commit_or_restore(boot):
     f = boot
-    db = Database(f.now)
+    db = Database(f.now, f.grant["epoch"])
     start(f)
     with pytest.raises(ValueError, match="actual"):
         auth.close_bootstrap(db, f.tenant, "owner", f.trust)
@@ -256,10 +263,14 @@ def test_close_and_retry_after_failed_db_commit_or_restore(boot):
     result = auth.close_bootstrap(db, f.tenant, "owner", f.trust)
     assert db.writes[0] == db.writes[1]
     assert result["planSha256"] == sha(canonical(f.grant))
+    assert db.epoch_locks == 1
     db.writes.clear()
+    db.epoch = str(uuid4())  # Restoring a database cannot reopen a sealed installation.
     with pytest.raises(ValueError, match="closed"):
         issue(f, initial(f), initial=True)
     assert auth.close_bootstrap(db, f.tenant, "owner", f.trust) == result
+    assert db.epoch_locks == 1
+    assert len(db.writes) == 1
 
 
 def test_changed_certificate_on_both_copies(boot):
@@ -269,7 +280,7 @@ def test_changed_certificate_on_both_copies(boot):
     for home in f.homes:
         (home / "CP-1.der").write_bytes((home / "root-1.der").read_bytes())
     with pytest.raises(ValueError, match="key differs"):
-        auth.close_bootstrap(Database(f.now), f.tenant, "owner", f.trust)
+        auth.close_bootstrap(Database(f.now, f.grant["epoch"]), f.tenant, "owner", f.trust)
 
 
 def test_key_files_require_terminal_and_encryption(monkeypatch, tmp_path):
@@ -326,3 +337,21 @@ def test_interrupted_temporary_counts_and_missing_mirror(boot, monkeypatch):
     (f.homes[1] / "installation.sig").unlink()
     with pytest.raises((ValueError, FileNotFoundError)):
         issue(f, initial(f), initial=True)
+
+
+@pytest.mark.parametrize("case", ["different", "missing", "autocommit"])
+def test_first_close_requires_current_locked_epoch(boot, case):
+    f = boot
+    start(f)
+    issue(f, initial(f), initial=True)
+    db = Database(f.now, f.grant["epoch"])
+    db.available = True
+    if case == "autocommit":
+        db.autocommit = True
+        db.info = SimpleNamespace(transaction_status=SimpleNamespace(name="IDLE"))
+    else:
+        db.epoch = str(uuid4()) if case == "different" else None
+    with pytest.raises(ValueError, match="epoch|transaction"):
+        auth.close_bootstrap(db, f.tenant, "owner", f.trust)
+    assert not db.writes
+    assert all(not (home / "closed").exists() for home in f.homes)
