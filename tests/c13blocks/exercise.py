@@ -41,6 +41,7 @@ def run(i,values=(),ok=True,mark="",env=None,prompts=(),cwd=R):
     child.close()
     rc=child.exitstatus
     print("exit",rc,"marker",mark in out,flush=True)
+    if (rc==0)!=ok or mark not in out:print("diagnostic",re.findall(r"(?:Error|Exception|REFUSED|Violation|FAILED|UNKNOWN|not found|NOT_REGISTERED|REFUSED_INPUT|INCOMPLETE_OBSERVATION)",out)[-5:])
     assert rc is not None and (rc==0)==ok and mark in out
     return next(iter(set(P.glob("ac11.*"))-previous),None),out
 def keys():
@@ -85,6 +86,7 @@ REV="d"*64
 N={name:digest(name.encode()) for name in ("worker1","worker2","worker3","worker4","colocated")}
 def capture():
     import inspect
+    sys.path.insert(0,str(R))
     sys.path.insert(0,str(R/"tests"))
     import test_import_ac11_composite_long_soak as fixture
     ns=vars(fixture).copy()
@@ -159,7 +161,13 @@ def windows():
         script=re.sub(r"<[^<>\n]+>",lambda _:str(next(args)),B["44"])
         script+="\nif ($null -eq $LASTEXITCODE) {exit 77}\nexit $LASTEXITCODE\n"
         ps=put(P/"block.ps1",script.encode("utf-8-sig"))
-        r=sp.run(["powershell.exe","-NoProfile","-File",ps],capture_output=True)
+        args=["powershell.exe","-NoProfile","-File",ps]
+        piped=sp.run(args,capture_output=True)
+        print("redirect",piped.returncode,"encoding",b"UnicodeEncodeError" in piped.stderr)
+        startup=sp.STARTUPINFO()
+        startup.dwFlags |= sp.STARTF_USESHOWWINDOW
+        startup.wShowWindow=sp.SW_HIDE
+        r=sp.run(args,creationflags=sp.CREATE_NEW_CONSOLE,startupinfo=startup)
         print("block 44",r.returncode)
         assert r.returncode==(expected or 77) and not (P/"result").exists()
 def docker(*args):return cmd("docker",*args)
@@ -182,6 +190,7 @@ def db():
         version=db.execute("SELECT version_num FROM public.alembic_version").fetchone()[0]
         db.execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",(epoch,))
         db.execute("INSERT INTO inv.tenants VALUES (%s,'fixture')",(tenant,))
+        db.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'sample','sample')",(tenant,))
         db.execute("INSERT INTO public.nodes(node_id,tenant_id,hostname,os_type,os_version,agent_version,status,enrolled_at,heartbeat_sequence,version) VALUES('trial',%s,'node','linux','test','test','active',now(),0,1)",(tenant,))
     if sys.argv[1]=="inspect":
         inspect(tenant,epoch,version,dsn)
@@ -248,5 +257,7 @@ if __name__=="__main__":
             {"keys":keys,"files":files,"capture":capture,"fetch":fetch,"windows":windows,"db":db,"inspect":db}[sys.argv[1]]()
             print("finished",sys.argv[1])
     except Exception as exc:
+        if isinstance(exc,ModuleNotFoundError):print("diagnostic",exc.name)
+        if isinstance(exc,sp.CalledProcessError):print("diagnostic",exc.cmd[0:2],exc.returncode)
         print("stopped",type(exc).__name__,[x.lineno for x in traceback.extract_tb(exc.__traceback__) if x.filename==__file__])
         sys.exit(1)
