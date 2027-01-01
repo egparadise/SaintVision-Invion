@@ -1,4 +1,6 @@
 """Real kernel, signed HTTP tokens and transition checker over a minimal synthetic ledger."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from base64 import b64decode
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -113,6 +115,32 @@ def test_only_pinned_successor_can_be_reviewed_and_decided(api, transition, sing
     with TestClient(start()) as client:
         assert client.get("/healthz").status_code == 200
         headers = a.headers()
+        # Keep a real target reader open. Other readers must still progress,
+        # while a transition writer must fail fast until the reader commits.
+        key = "hashtextextended(%s,0)"
+        with psycopg.connect(a.e.owner) as reader, psycopg.connect(a.e.owner) as writer:
+            tenant_scope(reader, tenant)
+            reader.execute("SET LOCAL ROLE inv_kernel")
+            assert reader.execute(
+                "SELECT sv_transition.approval_target_matches(%s,%s,%s,%s,%s,%s,%s)",
+                (tenant, epoch, prev["operation"], prev["digest"], prev["phase"],
+                 options["planDigest"], issuance)).fetchone() == (True,)
+            mode = "/v1/operations/approval-mode"
+            for paths in ((mode, mode), ("/v1/session", mode), (mode, "/v1/session") * 4):
+                gate_read = Barrier(len(paths))
+                def fetch(path):
+                    gate_read.wait(timeout=10)
+                    return client.get(path, headers=headers).status_code
+                with ThreadPoolExecutor(max_workers=len(paths)) as pool:
+                    assert list(pool.map(fetch, paths)) == [200] * len(paths)
+                started = time.monotonic()
+                assert writer.execute("SELECT pg_try_advisory_xact_lock(" + key + ")", (scope,)).fetchone() == (False,)
+                assert time.monotonic() - started < 2
+            reader.commit()
+            assert writer.execute("SELECT pg_try_advisory_xact_lock(" + key + ")", (scope,)).fetchone() == (True,)
+            blocked = client.get(mode, headers=headers)
+            assert blocked.status_code == 503 and blocked.json()["code"] == "AUTH-0031"
+        assert client.get(mode, headers=headers).status_code == 200
         path = "/v1/operations/single-documents/"
         assert client.post(a.url+"/runs", headers=headers, json={}).status_code == 404
         assert client.post("/v1/operations/kill-switch", headers=headers, json={}).status_code == 404
@@ -136,7 +164,18 @@ def test_only_pinned_successor_can_be_reviewed_and_decided(api, transition, sing
             signed = approval_token(a, "requester", nonce)
             body = dict(decision="approve", contentDigest=options["documentDigest"], nonce=nonce)
             assert client.post(url+"/decision", headers=headers, json=body).status_code == 403
-            response = client.post(url+"/decision", headers=signed, json=body)
+            ready = Barrier(2)
+            def decide(_):
+                ready.wait(timeout=10)
+                return client.post(url+"/decision", headers=signed, json=body)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                responses = sorted(pool.map(decide, range(2)), key=lambda r: r.status_code)
+            response, refused = responses
+            assert refused.status_code == 403 and refused.json()["code"] == "AUTH-0033"
+            with psycopg.connect(a.e.owner) as conn:
+                tenant_scope(conn, tenant)
+                assert conn.execute("SELECT count(*) FROM inv.single_decisions WHERE tenant_id=%s AND request_id=%s",
+                                    (tenant, request_id)).fetchone() == (1,)
             assert response.status_code == 200 and response.json()["operatorDecision"]["decision"] == "approve"
             if issuance:
                 receipt = url+"/use-receipt"

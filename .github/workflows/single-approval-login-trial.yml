@@ -47,18 +47,71 @@ jobs:
           rc=0
           pg_virtualenv bash -ec '
             export INV_TEST_ADMIN_DSN="host=$PGHOST port=$PGPORT user=$PGUSER password=$PGPASSWORD dbname=postgres"
-            python -m pytest -q --tb=no tests/integration/approval_mode_diagnostic.py
+            python -m pytest -q --tb=no tests/integration/approval_browser.py
           ' </dev/null >/dev/null 2>&1 || rc=$?
           python - "$rc" <<'PY'
           import json, os, sys, re
           from pathlib import Path
           path = Path(os.environ["RUNNER_TEMP"]) / "claims-check.json"
           result = json.loads(path.read_bytes()) if path.is_file() else {}
-          expected = "version installed registered nginx portal_headers private_referer serial_ok held_refused released_ok serial_after sample_7 completed".split()
+          expected = "version installed registered nginx portal reopened ten_minutes cancel_private clean_callback review approved consumed password_otp otp_not_retained before_export downloaded verified proof_private timeout_private expired_private expired_hint cancel_origin cancel_cleared retry_ready portal_headers approval_headers private_referer completed".split()
           for name, flag in result.items():
-              if type(flag) is bool and (name in expected or name in ("login_visible","reread_recovered","tab_reselected","reread_needed","database_present","portal_timeout_guidance","cancel_specific","cancel_hint","cancel_cleared","expired_hint") or re.fullmatch(r"(?:natural|serial|held|paired|boot)_(?:target|domain|short|parallel|ok|after|refused)|two_mode|session_mode|released_ok|document_input|sample_[0-7]|first_[a-z_0-9]{1,18}|second_[a-z_0-9]{1,18}|multiple_requests|panel[a-z_]{0,22}|mode_http_[0-9]{3}|line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
+              if type(flag) is bool and (name in expected or name in ("login_visible","reread_recovered","tab_reselected","reread_needed","database_present","portal_timeout_guidance","cancel_specific","cancel_hint","cancel_cleared","expired_hint") or re.fullmatch(r"first_[a-z_0-9]{1,18}|second_[a-z_0-9]{1,18}|multiple_requests|panel[a-z_]{0,22}|mode_http_[0-9]{3}|line_[0-9]{1,3}|failed_[a-z_]{1,16}|certificates|start|realm|people|discovery", name)):
                   print(name, json.dumps(flag))
           ok = sys.argv[1] == "0" and all(result.get(n) is True for n in expected)
+          ok = ok and not result.get("mode_http_503") and not result.get("reread_needed") and not result.get("tab_reselected")
           print("all_checks", json.dumps(ok))
           sys.exit(0 if ok else 1)
+          PY
+
+  concurrency:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [old, new, original]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check target locking
+        env:
+          CASE: ${{ matrix.kind }}
+          PYTHONPATH: .:src:services/control-plane/src:tools:deploy/lan:tests:tests/integration
+          INV_BROWSER_TEST: '1'
+          INV_ENV: test
+        run: |
+          set -euo pipefail
+          umask 077
+          python -m pip install -q -r requirements-test.txt playwright==1.62.0
+          sudo apt-get install -y -qq postgresql postgresql-common >/dev/null
+          if [[ "$CASE" == old ]]; then
+            sed -i 's/pg_try_advisory_xact_lock_shared(/pg_try_advisory_xact_lock(/' deploy/lan/transition/approval_target.sql
+            echo '42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c  deploy/lan/transition/approval_target.sql' | sha256sum -c -
+          fi
+          export SUITE=tests/integration/approval_tls_trial.py
+          if [[ "$CASE" == original ]]; then export SUITE=tests/integration/test_approval_only_postgres.py; fi
+          rc=0
+          pg_virtualenv bash -ec '
+            export INV_TEST_ADMIN_DSN="host=$PGHOST port=$PGPORT user=$PGUSER password=$PGPASSWORD dbname=postgres"
+            python -m pytest -q --tb=no "$SUITE" --junitxml="$RUNNER_TEMP/tls.xml"
+          ' </dev/null >/dev/null 2>&1 || rc=$?
+          python - "$rc" <<'PY'
+          import sys, re, os, json, pathlib, xml.etree.ElementTree as ET
+          tmp=pathlib.Path(os.environ["RUNNER_TEMP"])
+          p=tmp/"tls-results"
+          flags=p.read_text().splitlines() if p.exists() else []
+          for f in sorted(set(flags)):
+              if re.fullmatch("line_[0-9]+|busy|pinned|old_conflict|passed",f):
+                  print(f,"true")
+          cases=list(ET.parse(tmp/"tls.xml").iter("testcase"))
+          assert len(cases)==3 and all(not list(c) for c in cases) and sys.argv[1]=="0"
+          if os.environ["CASE"]!="original":
+              assert flags.count("pinned")==3 and "busy" in flags
+              assert flags.count("old_conflict" if os.environ["CASE"]=="old" else "passed")==3
+          print("all_checks true")
           PY
