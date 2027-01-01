@@ -49,12 +49,12 @@ NUMBERED = r"\b(sv_overlap_fleet|sv_overlap_operator|sv_kill_proof|sv_overlap_de
 
 
 def own_roles(value, number):
-    """Only this database's own number becomes the same mark. Another database's number stays and differs."""
+    """Only this one number becomes the same mark. Any other database's number stays and differs."""
     return re.sub(NUMBERED % number, r"\1_{databaseOid}", value) if isinstance(value, str) else value
 
 
-def rights(dsn):
-    number = oid(dsn)
+def rights(dsn, number=None):
+    number = number or oid(dsn)
     return {owner: {name: [tuple(own_roles(value, number) for value in row) for row in run(dsn, query.replace("{0}", owner))]
                     for name, query in RIGHTS.items()}
             for owner in (*OWNERS, SINGLE_APPROVAL)}
@@ -91,7 +91,9 @@ def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, in
     target = fresh(A if cluster == "same" else independent)
     call(target, tool.prepare_archive_roles, oid(source))
     restore(target, archive)
-    assert rights(target) == expected
+    # Until the rebind the archive's own number is still there. Afterwards only the restored database's number is right.
+    assert rights(target, oid(source)) == expected
+    assert rights(target) != expected
     assert call(target, tool.rebind, OPERATOR) == oid(target)
     assert rights(target) == expected
     assert finding(target)["problems"] == []
