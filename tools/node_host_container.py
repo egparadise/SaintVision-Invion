@@ -128,6 +128,12 @@ def create_founding(*, slot, address, port, image, command):
     require(NODE.fullmatch(identity["node"]) and all(str(UUID(identity[k])) == identity[k]
             for k in ("tenant","epoch")), "invalid initial identity")
     cpu(command, identity)
+    from node_fixed_host import founding_objects
+    from node_fixed_files import MARKER
+    require(not os.path.lexists(config/"transition-layout")
+            and not os.path.lexists(config/"transition-approval"), "existing signed custody")
+    require({p.name for p in (config/"state"/"journal").iterdir()} <= {MARKER},"nonempty journal")
+    founding_objects(config,create=True)
     name = "saintvision-" + identity["node"].lower()
     return _create(name=name, hostname=name, config=config, address=address, port=port,
                    reference=image, image=image, command=command, previous=None, storage=None)

@@ -6,7 +6,7 @@ import signal
 import stat
 import sys
 
-from node_fixed_files import read
+from node_fixed_files import read, MARKER
 from node_fixed_host import inspect_target, observe
 from node_fixed_runtime import docker_action, expected_floor, wait_for_published_floor
 from node_fixed_backup import signed_document
@@ -64,9 +64,9 @@ def preflight(q, root, entry):
         state = config/"state"
         journal = state/"journal"
         info = journal.lstat()
-        require({p.name for p in state.iterdir()} == {"journal","peer-policy.json"}
+        require({p.name for p in state.iterdir()} == {"journal","peer-policy.json",MARKER}
                 and stat.S_ISDIR(info.st_mode) and info.st_uid == 1000
-                and stat.S_IMODE(info.st_mode) == 0o700 and not any(journal.iterdir()), "prior state")
+                and stat.S_IMODE(info.st_mode) == 0o700 and {p.name for p in journal.iterdir()} == {MARKER}, "prior state")
     else:
         require(entry["status"] == "running" and entry["running"] is True
                 and secure(root/"founding-start.json").is_file(), "no durable first-start intent")

@@ -43,6 +43,21 @@ def archives(linux, doc):
                     b.produce(opts, doc, canonical(doc), slot, role, spool)
                     spool.seek(0)
                     records[name] = b.receive(path, name, spool)
+                    if role != "db":
+                        spool.seek(0)
+                        with tempfile.TemporaryFile() as stream:
+                            subprocess.run([b.AGE, "-d", "-i", str(identity)], stdin=spool, stdout=stream,
+                                           env=b.ENV, check=True, timeout=30)
+                            stream.seek(0)
+                            binding = json.loads((linux.workers[slot]/"fixed-host.json").read_bytes())
+                            with tarfile.open(fileobj=stream) as tar:
+                                targets = [(role, ".sv-founding-id")]
+                                if role == "state":
+                                    targets.append(("journal", "journal/.sv-founding-id"))
+                                for key, member in targets:
+                                    item = tar.getmember(member)
+                                    assert item.isfile() and (item.uid,item.gid,item.mode,item.size)==(0,0,0o400,32)
+                                    assert digest(tar.extractfile(item).read()) == binding[key+"Object"]["markerSha256"]
     assert len(records) == 11
     expires = doc["expires"]
     data = b.draft(path, identity, doc, records, expires)
@@ -50,7 +65,7 @@ def archives(linux, doc):
     signature = relay.sign(data, doc, r.operator, pin, expires)
     (TRUST/"first-release-inventories").mkdir(mode=0o700,exist_ok=True)
     assert b.finish(path, identity, doc, signature) == digest(data)
-    print("BACKUP_11_OK", flush=True)
+    print("BACKUP_11_OK MARKERS_15_OK", flush=True)
 
 
 @contextmanager
