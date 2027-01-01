@@ -358,3 +358,51 @@ def test_project_member_role_lifecycle(linked):
     call(a, "PUT", url, {"roleCode":"approver"}, status=200)
     call(a, "GET", a.base + "/approvals", actor="alice", status=403)
     assert prepared["run"]["state"] == "awaiting_approval"
+
+
+def test_remove_waits_for_readers_without_holding_project(linked):
+    """An old reader can still finish. A new one cannot jump the writer."""
+    from inv.business_auth import kernel_grant, permission
+    from time import monotonic, sleep
+
+    a = linked
+    subject = a.jwt.subject("alice")
+    target = a.base + "/members/" + a.users["alice"]
+    key = uuid4().hex
+    with ThreadPoolExecutor(1) as pool:
+        with a.e.db.transaction(a.e.tenant) as reader:
+            assert kernel_grant(reader, a.project, subject)["enabled"]
+            call(a, "GET", a.base + "/approvals", actor="alice", status=200)
+            pid = reader.execute("SELECT pg_backend_pid() AS pid").fetchone()["pid"]
+            future = pool.submit(call, a, "DELETE", target, key=key)
+            end = monotonic() + 3
+            while not own(a, """SELECT 1 FROM pg_locks
+                WHERE locktype='advisory' AND NOT granted AND %s=ANY(pg_blocking_pids(pid))""", (pid,)):
+                assert not future.done() and monotonic() < end
+                sleep(.01)
+            r = call(a, "GET", a.base + "/approvals", actor="alice", status=503)
+            assert r.json()["retryable"]
+            call(a, "GET", a.base + "/approvals", actor="bob", status=200)
+            assert permission(reader, a.project, subject)["can_approve"]
+        assert future.result(timeout=5).status_code == 200
+    call(a, "DELETE", target, key=key, status=200)
+    call(a, "GET", a.base + "/approvals", actor="alice", status=403)
+    assert own(a, "SELECT count(*) FROM public.audit_events WHERE tenant_id=%s AND action='project.member.removed'",
+               (a.e.tenant,)) == [(1,)]
+
+
+def test_remove_timeout_rolls_back_and_same_key_can_commit(linked):
+    from inv.business_auth import kernel_grant
+
+    a = linked
+    target = a.base + "/members/" + a.users["alice"]
+    key = uuid4().hex
+    with a.e.db.transaction(a.e.tenant) as reader:
+        assert kernel_grant(reader, a.project, a.jwt.subject("alice"))["enabled"]
+        response = call(a, "DELETE", target, key=key, status=503)
+        assert response.json()["code"] == "SYS-0001" and response.json()["retryable"]
+    assert own(a, "SELECT count(*) FROM public.audit_events WHERE tenant_id=%s AND action='project.member.removed'",
+               (a.e.tenant,)) == [(0,)]
+    call(a, "GET", a.base + "/approvals", actor="alice", status=200)
+    call(a, "DELETE", target, key=key, status=200)
+    call(a, "GET", a.base + "/approvals", actor="alice", status=403)
