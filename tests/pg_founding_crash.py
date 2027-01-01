@@ -578,6 +578,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
             and all(r["channelVersion"] == version and r["hashOK"] for r in report["nodes"])
         )
         assert report["approval"] == ("CONSUMED" if recovery.single else "TWO_SIGNATURES")
+        if initial:
+            recovery.linux.small_job()
         if recovery.timed:
             assert recovery.events[-1]["elapsedSeconds"] >= 1200
             assert len([e for e in recovery.events if e["stage"].startswith("issued ")]) == 6

@@ -19,7 +19,7 @@ jobs:
       - name: Install disposable test dependencies
         run: |
           python -m pip install . ./services/control-plane pytest httpx uvicorn
-          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py
+          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -28,6 +28,9 @@ jobs:
           go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
           sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
           docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          mkdir "$RUNNER_TEMP/probe"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" sh -ec 'go build -trimpath -o /out/probe ./tests/probe && go build -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'
+          docker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial "$RUNNER_TEMP/probe"
           docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
           cid=$(docker create founding-node:trial)
           sudo install -d -m 700 /root/founding-bin
@@ -50,7 +53,7 @@ jobs:
         run: |
           set -euo pipefail
           export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
-          export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=0
+          export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_restore --version | grep -F ' 16.'
           echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c

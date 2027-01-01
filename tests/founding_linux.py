@@ -74,6 +74,7 @@ class Linux:
 
         self.node_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-node:trial")
         self.executable = Path("/root/founding-bin/inv-node").read_bytes()
+        self.job_image = docker("image", "inspect", "--format", "{{.Id}}", "founding-probe:trial")
         self.csrs = {}
         from cryptography import x509
 
@@ -267,8 +268,13 @@ class Linux:
             "--tls-key",
             "/config/node-key.pem",
         ]
+        sock="/var/run/docker.sock"
+        gid=os.stat(sock).st_gid
+        assert gid>0
         cid = docker(
             "create", "--user","1000:1000", "--network","bridge",
+            "--name","saintvision-"+device.lower(),"--group-add",str(gid),
+            "--mount",f"type=bind,src={sock},dst={sock}",
             "--cpus","0.5","--pids-limit","128","--memory","256m",
             "--read-only",
             "--cap-drop",
@@ -279,29 +285,19 @@ class Linux:
             f"type=bind,source={state},target=/state",
             "--mount", f"type=bind,source={path},target=/config,readonly",
             "--publish",
-            f"{self.hosts[slot]}:{port}:18443",
-            self.node_image,
-            "--serve",
-            *common,
-            "--listen",
-            "0.0.0.0:18443",
-            "--public-key",
-            "/config/launch-signer.pub",
-            "--client-ca",
-            "/config/client-ca.pem",
-            "--profile",
-            "lan-observe-v1",
-            "--image",
-            self.node_image,
-            "--executable",
-            "/inv-node",
+            f"{self.hosts[slot]}:{port}:8443",
+            self.node_image,"--serve",*common,
+            "--client-ca","/config/client-ca.pem",
+            "--public-key","/config/launch-signer.pub",
+            "--profile","lan-test-v1","--image",self.job_image,"--executable","/probe",
+            "--socket",sock,"--listen","0.0.0.0:8443",
         )
         entry, _ = layout.inspect_projection(cid)
         measured = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"], mounts=entry["Mounts"])
         raw = canonical(dict(purpose=layout.PURPOSE, tenant=r.tenant, epoch=r.epoch, node=device,
                              generation=1, expires=doc["expires"], image=self.node_image, configSource=str(path),
-                             stateSource=str(state), containerSpec=digest(canonical(measured)), socket=None,
-                             cpuArgs=dict(profile="lan-observe-v1",image=self.node_image,executable="/inv-node")))
+                             stateSource=str(state), containerSpec=digest(canonical(measured)), socket=dict(group=gid,source=sock,target=sock,writable=True),
+                             cpuArgs=dict(profile="lan-test-v1",image=self.job_image,executable="/probe")))
         for directory, content in (
             ("transition-layout", {"layout.json": raw,"layout.sig":r.operator.sign(layout.DOMAIN+raw)}),
             ("transition-approval", {name:(TRUST/name).read_bytes() for name in ("operator.pub","operator.spki-sha256")}),
@@ -481,6 +477,11 @@ class Linux:
         plan = json.loads((out / "plan.json").read_bytes())
         if self.initial:
             self.deadline = datetime.fromisoformat(plan["expires"])
+            # Only the unsigned fixture changes. All six signed leaves are checked by production.
+            from datetime import timedelta
+            short = (self.deadline + timedelta(hours=43)).isoformat()
+            plan["renewal"].update(controlExpiry=short,nodeExpiries=dict.fromkeys(self.ids,short))
+            r.put(out/"plan.json",canonical(plan))
             r.mark("S9 plan generated")
         home = TRUST / "founding" / plan["operation"]
         for name in ("plan.json", "legacy.json", "use01b.json"):
@@ -569,3 +570,34 @@ class Linux:
         print("CLOCK_BUDGET",json.dumps(dict(planElapsed=(now-self.deadline).total_seconds()+14400,
                                              planRemaining=(self.deadline-now).total_seconds(),
                                              stopRemaining=(self.stop_end-now).total_seconds())),flush=True)
+
+    def small_job(self):
+        from inv.db import Database
+        from inv.observer_worker import ObservationWorker
+        from lan_execution import NodeTLSClient, NodeChannels, NodePrincipal, permit, seal_permit, verify_result
+        from lan_pilot import tls
+        r=self.r
+        assert os.environ["GITHUB_REF"]=="refs/heads/ci/codex/founding-window"
+        db=Database(r.runtime,recovery_epoch=r.epoch)
+        client=NodeTLSClient(**{**tls(self.state),"timeout":35})
+        def gate(enabled):
+            with psycopg.connect(r.owner) as c:
+                assert c.info.host=="127.0.0.1" and c.info.dbname.startswith("inv_test_")
+                assert c.execute("SELECT count(*) FROM inv.tool_claims").fetchone()==(0,)
+                assert c.execute("UPDATE inv.tenant_controls SET kill_switch=%s,version=version+1 WHERE tenant_id=%s AND kill_switch=%s",(enabled,r.tenant,not enabled)).rowcount==1
+        gate(False)
+        try:
+            ObservationWorker(db,client).once(r.tenant)
+            node=self.ids["node2"]
+            ch=NodeChannels(db).snapshot(NodePrincipal(r.tenant,node))
+            state=dict(tenantId=r.tenant,nodeId=node,epoch=r.epoch)
+            claim,allocations=permit(state,self.job_image,"output")
+            envelope=seal_permit(claim,allocations,self.keys["signer"])
+            result=verify_result(state,envelope,client.exchange(ch,envelope))
+            assert result["receipt"]["exitCode"]==0
+            assert result["stdout"]=="actual-node-output\n" and result["stderr"]=="actual-node-stderr\n"
+            assert client.exchange(ch,envelope,observation_only=True)["receipt"]==result["receipt"]
+            print("CONTAINER_JOB_OK process-started stopped cleaned output-matched receipt-reread",flush=True)
+        finally:
+            gate(True)
+        r.mark("node2 output and gate restored")
