@@ -135,6 +135,8 @@ profile = SandboxProfile(
     frozenset({"/usr/local/bin/python3"}),
     max_timeout_seconds=120,
     allow_terminal=True,
+    max_cpu_millis=500,
+    max_memory_bytes=128 * 1024**2,
     renewable=True,
 )
 realm = tmp_path / "realm"

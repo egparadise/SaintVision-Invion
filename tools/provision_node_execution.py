@@ -22,6 +22,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "services/control-plane/src")]
 from inv.errors import DomainError
 from inv.node_channels import proof
 from inv.node_transport import NodeTLSClient
+from inv.sandbox import SandboxProfile
 from inv.tooling import NodePrincipal
 from saintvision.ids import new_id
 
@@ -92,6 +93,39 @@ def unique(pairs):
     return value
 
 
+def server_profile(path, tenant, node):
+    """Use the target's effective API defaults, including flat destinations."""
+    def parse(data):
+        return SandboxProfile(**dict(data, images=frozenset(data["images"]),
+                                     executables=frozenset(data["executables"])))
+
+    explicit = parse(json.loads(path.read_bytes(), object_pairs_hook=unique)) if path else None
+    config = os.environ.get("INV_API_CONFIG")
+    if not config:
+        require(explicit, "SERVER_PROFILE_REQUIRED")
+        return explicit
+    data = json.loads(Path(config).read_bytes(), object_pairs_hook=unique)
+    require(data["identity"]["tenant_id"] == tenant, "PROFILE_TENANT_DIFFERS")
+    workspace = data["workspace"]
+    targets = [item for item in [workspace, *workspace.get("destinations", [])]
+               if item["nodeId"] == node]
+    require(len(targets) == 1, "UNIQUE_NODE_PROFILE_REQUIRED")
+    profile = parse(targets[0]["profile"])
+    require(not explicit or explicit == profile, "SERVER_PROFILE_DIFFERS")
+    return profile
+
+
+def compare_size(profile, report):
+    require(profile and profile.version == report["profileVersion"], "SERVER_PROFILE_REQUIRED_OR_DIFFERS")
+    cpu = report["limits"]["maxCpuMillisPerExecution"]
+    memory = report["limits"]["maxMemoryBytesPerExecution"]
+    require(profile.max_cpu_millis <= cpu and profile.max_memory_bytes <= memory,
+            f"PROFILE_EXCEEDS_NODE server={profile.max_cpu_millis}mCPU/{profile.max_memory_bytes}B "
+            f"node={cpu}mCPU/{memory}B")
+    return dict(serverCpuMillis=profile.max_cpu_millis, serverMemoryBytes=profile.max_memory_bytes,
+                nodeCpuMillis=cpu, nodeMemoryBytes=memory)
+
+
 def limits_plan(path, report):
     settings = json.loads(path.read_bytes(), object_pairs_hook=unique)
     keys = []
@@ -129,7 +163,7 @@ def capacity_sample(client, channel, deadline):
     raise Refused("NODE_OBSERVATION_BUSY")
 
 
-def provision(conn, tenant, node, client, *, limits=None, resources=None, apply=False, confirm=None, reason=None):
+def provision(conn, tenant, node, client, *, limits=None, profile=None, resources=None, apply=False, confirm=None, reason=None):
     tenant = str(UUID(str(tenant)))
     NodePrincipal(tenant, node)
     identity = tenant, node
@@ -156,6 +190,7 @@ def provision(conn, tenant, node, client, *, limits=None, resources=None, apply=
         if limits:
             kind = "limits"
             after = limits_plan(limits, report)
+            size = compare_size(profile, report)
             old = cur.execute("""SELECT protocol_max,max_concurrent,version FROM inv.node_execution_limits
                 WHERE tenant_id=%s AND node_id=%s""" + lock, identity).fetchone()
             change = not old or any(old[k] != v for k, v in after.items())
@@ -186,6 +221,8 @@ def provision(conn, tenant, node, client, *, limits=None, resources=None, apply=
         plan = dict(before=before, after=after, blocked=blocked, existing=bool(old))
         if resources:
             plan["observedCapacity"] = evidence
+        else:
+            plan["executionSize"] = size
         token = digest([expected, report["profileVersion"], evidence, resources, old, plan])[:24]
         if not apply:
             return dict(plan, confirm=token if change and not blocked else None)
@@ -217,6 +254,7 @@ def main(argv=None):
     for arg in ("tenant", "node", "ca", "cert", "key"):
         parser.add_argument("--" + arg, required=True)
     parser.add_argument("--limits", type=Path)
+    parser.add_argument("--profile", type=Path, help="Server profile JSON for --limits before INV_API_CONFIG exists")
     for arg in ("cpu", "memory"):
         parser.add_argument("--" + arg + "-id")
         parser.add_argument("--" + arg, type=int)
@@ -230,9 +268,11 @@ def main(argv=None):
         values = (a.cpu_id, a.cpu, a.memory_id, a.memory)
         require(all(x is None for x in values) if a.limits else all(values), "INVALID_INPUT")
         resources = None if a.limits else dict(cpu=(a.cpu_id, a.cpu), memory=(a.memory_id, a.memory))
+        require(a.limits or not a.profile, "INVALID_INPUT")
+        profile = server_profile(a.profile, a.tenant, a.node) if a.limits else None
         client = NodeTLSClient(ca_file=a.ca, certificate_file=a.cert, key_file=Path(a.key))
         with psycopg.connect(os.environ["INV_PROVISION_DSN"], autocommit=True) as conn:
-            result = provision(conn, a.tenant, a.node, client, limits=a.limits, resources=resources,
+            result = provision(conn, a.tenant, a.node, client, limits=a.limits, profile=profile, resources=resources,
                                apply=a.apply, confirm=a.confirm, reason=a.reason)
         print(json.dumps(result))
         return int(result["blocked"])

@@ -375,6 +375,8 @@ def test_resume_disconnect_durations_matrix(tmp_path: Path, monkeypatch: pytest.
             frozenset({"/usr/local/bin/python3"}),
             max_timeout_seconds=900,
             allow_terminal=True,
+            max_cpu_millis=500,
+            max_memory_bytes=128 * 1024**2,
             renewable=True,
         )
         stderr_log = node_dir / "inv-node-disc-stderr.log"
