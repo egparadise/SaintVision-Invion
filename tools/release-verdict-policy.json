@@ -3469,6 +3469,10 @@
     {
      "name": "five-node-founding (expired-switched-succession)",
      "minimumPassed": 1
+    },
+    {
+     "name": "five-node-founding (login-handover)",
+     "minimumPassed": 1
     }
    ],
    "reports": [
@@ -3674,6 +3678,17 @@
      "tests": {
       "tests.pg_founding_restricted": [
        "test_hosted_founding[expired-switched-succession]"
+      ]
+     }
+    },
+    {
+     "file": "five\\-node\\-founding\\-login\\-handover\\.xml",
+     "job": "five-node-founding (login-handover)",
+     "artifact": "lane-only-five-node-founding-login-handover",
+     "minimumPassed": 1,
+     "tests": {
+      "tests.pg_founding_handover": [
+       "test_read_only_to_founding_first_renewal"
       ]
      }
     }
