@@ -10631,6 +10631,26 @@
    "reason": "PC5만 정해진 볼륨의 두 하위 폴더를 쓰고, 이름이나 연결 설정이 다르면 서명 전에 거절해야 합니다."
   },
   {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node1\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node2\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node3\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node4\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
+   "test": "tests\\.test_node_layout_fleet::test_signed_renewal_context\\[node5\\]",
+   "reason": "서명할 때와 갱신할 때가 같은 배치 검사를 써서, PC5의 볼륨 배치도 첫 갱신에서 받아들여야 합니다."
+  },
+  {
    "test": "tests\\.test_founding_execution::test_release_image_missing_is_not_a_manual_override",
    "reason": "새 노드의 실행 자원은 승인된 입력과 실제로 잰 값만 등록해야 합니다"
   },
