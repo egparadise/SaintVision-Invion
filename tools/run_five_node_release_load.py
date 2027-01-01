@@ -850,6 +850,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--approval-file", type=Path)
     parser.add_argument("--approval-public-key", type=Path)
     parser.add_argument("--journal", type=Path)
+    parser.add_argument("--screen-field", type=Path, help="observe ten signed runs without starting work")
     parser.add_argument("--placement-field", type=Path, help="private S05 operator input directory")
     parser.add_argument("--recover-only", action="store_true", help="reconcile interrupted reservations only")
     parser.add_argument("--confirm-run", help="exact approved runId for reservation-only execution")
@@ -860,7 +861,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.execute and (args.approval_file is None or args.approval_public_key is None or args.journal is None):
             raise ManifestError("execute requires approval file, approval public key and resource journal")
         manifest = _read_json(args.manifest)
-        if args.placement_field and args.execute:
+        if args.execute and (args.screen_field or "screen" in manifest):
+            try:
+                from tools.screen_load import run
+                _require(args.screen_field and "screen" in manifest, "screen mode required")
+                result = run(manifest, args)
+            except (Exception, KeyboardInterrupt) as exc:
+                result = dict(status="UNMEASURED", reason="SCREEN_BLOCKED",
+                              failureClass=type(exc).__name__, formalAcceptance=False)
+        elif args.placement_field and args.execute:
             from tools.placement_load import run
             result = run(manifest, args)
         elif args.execute:
