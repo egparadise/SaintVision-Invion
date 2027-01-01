@@ -211,11 +211,19 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     code, out = owner(SC + "on")
     check("원래 도구는 2시간", "119분" in out or "120분" in out, out)
     was = root(f"cat {window}").stdout
-    code, out = owner(SC + "on")
+    code, out = owner(SC + "on 8")
     check("다시 열어도 닫히는 시각은 그대로", code == 0 and "그대로입니다" in out and was and root(f"cat {window}").stdout == was and p.poll() is None, out)
     check("여는 열쇠는 꺼지면 사라지는 자리에만", root(f"stat -f -c %T {live_key}").stdout.strip() == "tmpfs" and not root("ls /home/sv-screen/.ssh/authorized_keys 2>/dev/null").stdout)
     owner(SC + "off")
     end(p)
+    for word in ("9", "0", "08", "1.5", "-1", "24", "x", "''", "8 8"):
+        code, out = owner(SC + "on " + word)
+        check("8시간보다 길거나 이상한 시간은 거절: " + word, code and "SCREEN OPEN" not in out and "SCREEN CLOSED" in owner(SC + "check")[1], out)
+    code, out = owner(SC + "on 8")
+    made_open = root(f"cat {live_key}").stdout
+    left = time.mktime(time.strptime(re.search(r'expiry-time="(\d{14})Z"', made_open)[1], "%Y%m%d%H%M%S")) - time.mktime(time.gmtime())
+    check("8시간까지는 됨", code == 0 and ("479분" in out or "480분" in out) and 28700 < left <= 28800, (out, left))
+    owner(SC + "off")
     root(f"cp {tool} /root/whole; sed -i 's/^SECS=.*/SECS=25/' {tool}")
     check("시간만 줄인 사본", root(f"diff /root/whole {tool} | grep -c '^>'").stdout.strip() == "1")
     code, out = owner(SC + "on")
