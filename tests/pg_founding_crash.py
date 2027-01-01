@@ -321,6 +321,7 @@ def test_crash(database, tmp_path, monkeypatch, request, expired, offline):
 
             exe = sys._base_executable
             env["PYTHONPATH"] += os.pathsep + os.pathsep.join(site.getsitepackages())
+        started = time.monotonic()
         with subprocess.Popen(
             [exe, *cmd, "--dsn-file", state / "admin.dsn"],
             env=env,
@@ -349,6 +350,8 @@ def test_crash(database, tmp_path, monkeypatch, request, expired, offline):
                 if not reject and action != "release-lock":
                     return json.loads(out)
             finally:
+                print(f"CLI_TIME action={action} stop={stop or 'none'} reject={int(reject)} "
+                      f"seconds={time.monotonic()-started:.3f}", flush=True)
                 if proc.poll() is None:
                     proc.kill()
 

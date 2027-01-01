@@ -1,0 +1,66 @@
+name: Regular renewal rehearsal
+on:
+  push:
+    branches: [ci/codex/regular-renewal]
+permissions:
+  contents: read
+jobs:
+  renewal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [crash, enroll, package]
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports: [ '5432:5432' ]
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install . ./services/control-plane pytest
+      - name: Run isolated fixtures and report only timings and test outcomes
+        env:
+          SUITE: ${{ matrix.suite }}
+          PGPASSWORD: fixture
+          INV_TEST_ADMIN_DSN: host=127.0.0.1 dbname=postgres user=postgres
+          PYTHONPATH: ${{ github.workspace }}/tools:${{ github.workspace }}/tests:${{ github.workspace }}/deploy/lan:${{ github.workspace }}/contracts/proposed/fleet5-node-ca-r3:${{ github.workspace }}/services/control-plane/src
+        run: |
+          python - <<'PY'
+          import os, re, subprocess, sys, tempfile
+          from pathlib import Path
+          from xml.etree import ElementTree
+          import psycopg
+          with psycopg.connect(os.environ["INV_TEST_ADMIN_DSN"]) as c:
+              print("PostgreSQL", c.info.server_version)
+              assert c.info.server_version // 10000 == 16
+          cases = {"crash": ["tests/pg_founding_crash.py"], "enroll": ["tests/pg_founding_enroll.py"],
+                   "package": ["tests/normal_renewal_package.py", "tests/test_offline_renewal.py"]}
+          suite = os.environ["SUITE"]
+          with tempfile.TemporaryDirectory() as folder:
+              report = Path(folder) / "report.xml"
+              p = subprocess.run([sys.executable, "-m", "pytest", "--noconftest", "-q", "-s", "--tb=short",
+                                  "--junitxml", str(report), *cases[suite]], capture_output=True, text=True)
+              for line in p.stdout.splitlines():
+                  if re.fullmatch(r"[.F]*CLI_TIME action=[a-z-]+ stop=[a-z]+ reject=[01] seconds=[0-9.]+", line):
+                      print(line.lstrip(".F"))
+              tests = list(ElementTree.parse(report).iter("testcase"))
+              for case in tests:
+                  status = next((x for x in ("failure","error","skipped") if case.find(x) is not None), "passed")
+                  print(case.get("name"), status, case.get("time"))
+                  if status != "passed":
+                      detail = case.find(status).text or ""
+                      print(re.findall(r"(?:tests|tools)/[a-z_]+[.]py:[0-9]+|[A-Za-z]+(?:Error|Expired|Exception)", detail)[-12:])
+              assert p.returncode == 0 and len(tests) == {"crash":3, "enroll":7, "package":26}[suite]
+              assert not any(t.find("skipped") is not None for t in tests)
+          PY
