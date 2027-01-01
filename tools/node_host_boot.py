@@ -24,6 +24,24 @@ UNIT = "saintvision-node.service"
 UNIT_PATH = Path("/etc/systemd/system") / UNIT
 
 
+FIRST = "saintvision/founding-first-start/v1"
+
+
+def confirm_first(root, binding, admitted_at=None):
+    require(not any(os.path.lexists(root/n) for n in (
+        "initial-created-start.json", "initial-created-start.done", "initial.json", "initial.sig",
+        "created-start.json", "created-start.sig")), "mixed initial history")
+    raw = secure(root/"founding-start.json").read_bytes()
+    sig = secure(root/"founding-start.sig").read_bytes()
+    grant = signed_document(raw, sig, FIRST, TRUST, at=admitted_at)
+    require(raw == canonical(grant) == secure(root/"founding-start.done").read_bytes()
+            and set(grant) == set("purpose operation founding tenant epoch node slot host container expires".split())
+            and all(grant[k] == binding[k] for k in ("container","tenant","node","epoch","expires"))
+            and grant["host"] == digest(canonical(binding)) and HEX.fullmatch(grant["founding"])
+            and grant["slot"] in ("node1","node2","node3","node4","node5")
+            and binding["generation"] == 1, "unconfirmed founding start")
+
+
 def pin(root, previous, *, admitted_at=None):
     rotation = root/"leaf-rotation.json"
     if os.path.lexists(rotation):
@@ -37,7 +55,12 @@ def pin(root, previous, *, admitted_at=None):
                 "initial predecessor differs")
     cid = binding["container"]
     require(previous != cid, "previous identity differs")
-    stopped(previous)
+    if previous is None:
+        confirm_first(root, binding, admitted_at)
+    else:
+        require(not any(os.path.lexists(root/name) for name in (
+            "founding-start.done","founding-start.json","founding-start.sig")), "mixed founding history")
+        stopped(previous)
     check_policy(cid)
     args = entry["Config"]["Cmd"]
     local_image(args[args.index("--image") + 1])
@@ -189,7 +212,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("request", "admit", "enable", "watch", "pause", "retire", "isolate", "unpause", "resume"))
     parser.add_argument("--worker-root", type=Path)
-    parser.add_argument("--previous")
+    lineage = parser.add_mutually_exclusive_group()
+    lineage.add_argument("--previous")
+    lineage.add_argument("--founding-first", action="store_true")
     parser.add_argument("--document", type=Path)
     parser.add_argument("--signature", type=Path)
     parser.add_argument("--dsn-file", type=Path)
@@ -207,6 +232,7 @@ def main():
     if args.action == "watch":
         watch(root)
     elif args.action == "request":
+        require(args.previous is not None or args.founding_first, "explicit lineage required")
         facts, entry = pin(root, args.previous)
         require(entry["running"] and not entry["restarting"], "live node required")
         print(canonical(facts).decode())

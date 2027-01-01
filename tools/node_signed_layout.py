@@ -122,6 +122,13 @@ def validate(raw, signature, trust, *, node, tenant, epoch, generation, containe
             and secure(trust / "operator.spki-sha256").read_text("ascii").strip() == digest(spki),
             "installed layout approval key differs")
     key.verify(signature, DOMAIN + raw)
+    return check_projection(raw, node=node, tenant=tenant, epoch=epoch, generation=generation,
+                            container=container, socket_gid=socket_gid, admitted_at=admitted_at)
+
+
+def check_projection(raw, *, node, tenant, epoch, generation, container, socket_gid, admitted_at=None):
+    """Check a measurement. Only validate authenticates an installed approval."""
+    require(len(raw) <= 16384, "oversized layout")
     layout = json.loads(raw, object_pairs_hook=unique)
     required = {"purpose", "tenant", "epoch", "node", "generation", "expires", "image",
                 "configSource", "stateSource", "containerSpec", "socket", "cpuArgs"}
