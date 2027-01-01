@@ -75,6 +75,9 @@ jobs:
           - name: Folder Samples
             artifact: folder-samples
             tests: tests/integration/test_card25_records.py::test_row52_folder_samples
+          - name: Real Login Journey
+            artifact: real-login
+            tests: tests/integration/test_card25_real_login.py::test_real_login_journey
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
@@ -210,6 +213,12 @@ jobs:
             LIVE="$INV_PART_WRITER_PROOF" nohup sh "$RUNNER_TEMP/attest.sh" > "$RUNNER_TEMP/attest.log" 2>&1 &
           for _ in $(seq 1 60); do test -s "$INV_PART_WRITER_PROOF" && exit 0; sleep 1; done
           cat "$RUNNER_TEMP/attest.log"; exit 1
+      - name: Prepare the names and certificate tool of the real login server
+        if: matrix.artifact == 'real-login'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libnss3-tools
+          echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts
       - name: Run the screen journey
         env:
           TESTS: ${{ matrix.tests }}
