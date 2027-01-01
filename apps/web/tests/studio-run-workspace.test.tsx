@@ -34,14 +34,18 @@ let root: Root;
 /** What GET .../start answers for each Run. */
 let starts: Record<string, any>;
 let calls: string[];
+/** While set, the reads of a start wait here until the test answers them. */
+let held: { id: string; resolve: (view: any) => void; reject: (error: any) => void }[] | null;
 beforeEach(() => {
   vi.useFakeTimers();
   starts = { run_A: { workspaceId: A, terminal: true }, run_B: { workspaceId: B, terminal: true } };
   calls = [];
+  held = null;
   vi.spyOn(client, 'apiClient').mockImplementation((async (url: string) => {
     calls.push(url);
     const id = url.match(/\/runs\/([^/]+)/)?.[1];
     if (url.endsWith('/start')) {
+      if (held) return new Promise((resolve, reject) => { held!.push({ id: id!, resolve, reject }); });
       if (starts[id!] instanceof Error) throw starts[id!];
       return { startId: 's', workload: starts[id!], approval: null, frozenFiles: [], run: run(id!) };
     }
@@ -136,6 +140,22 @@ describe('Studio', () => {
     expect(calls.some((url) => url.includes(A))).toBe(false);
   });
 
+  it('never shows another reason on the way to the terminal', async () => {
+    const seen = new Set<string | null>();
+    await show(<React.Profiler id="studio" onRender={() => { seen.add(reason()); }}><DeveloperStudio
+      project={{ id: projectId, name: 'P', createdAt: '2026-12-31T00:00:00Z' }} nodes={[]} runs={[]}
+      currentUser={{ id: 'u', name: 'U', role: 'r', tenantId: 'ten' }} initialStep={4} initialRunId="run_B" /></React.Profiler>);
+    expect(terminal()).toBe(`run_B@${B}`);
+    expect([...seen]).toEqual(['이 실행의 작업공간과 터미널 정보를 읽는 중입니다.', null]);
+  });
+
+  it('opens no terminal when the server names no Workspace', async () => {
+    starts.run_B = { workspaceId: '', terminal: true };
+    await studio();
+    expect(terminal()).toBeNull();
+    expect(reason()).toContain('작업공간이 없어');
+  });
+
   it('keeps a Workspace the person chose, says why there is no terminal and lets them change', async () => {
     await studio({ initialWorkspaceId: A });
     expect(terminal()).toBeNull();
@@ -191,6 +211,64 @@ describe('Studio', () => {
     vi.mocked(client.apiClient).mockRejectedValue(refused(503));
     await studio({ runs: [run('run_A', 'failed')] });
     expect(at('studio-execution-status-badge')!.textContent).not.toContain('FAILED');
+  });
+});
+
+describe('a late answer about the start', () => {
+  const view = (id: string, status = 'pending') => ({ startId: 's', workload: starts[id], frozenFiles: [],
+    run: { ...run(id), state: 'awaiting_approval' }, approval: { approvalId: `apr_${id}`, status } });
+  const studio = (initialRunId: string) => show(<DeveloperStudio
+    project={{ id: projectId, name: 'P', createdAt: '2026-12-31T00:00:00Z' }} nodes={[]}
+    runs={['run_A', 'run_B'].map((id) => run(id, 'awaiting_approval'))}
+    approvals={['run_A', 'run_B'].map((id) => ({ id: `apr_${id}`, runId: id, status: 'pending' }) as any)}
+    currentUser={{ id: 'u', name: 'U', role: 'r', tenantId: 'ten' }} initialStep={4} initialRunId={initialRunId} />);
+  const answer = async (read: number, result: any) => {
+    await act(async () => { if (result instanceof Error) held![read].reject(result); else held![read].resolve(result); });
+    await later();
+  };
+  const refresh = async () => { await act(async () => { at('studio-start-approval-refresh')!.click(); }); await later(); };
+  beforeEach(() => {
+    held = [];
+    vi.mocked(client.apiClient).mockImplementation(((real) => async (url: string, ...rest: any[]) => {
+      const id = url.match(/\/runs\/([^/]+)$/)?.[1];
+      return id ? { ...run(id), state: 'awaiting_approval' } : (real as any)(url, ...rest);
+    })(vi.mocked(client.apiClient).getMockImplementation()!) as any);
+  });
+
+  it.each([['an answer', () => view('run_A')], ['a refusal', () => refused(503)]])(
+    'for the Run before (%s) leaves the Run shown now alone', async (_name, late) => {
+      await studio('run_A');
+      await answer(0, view('run_A'));
+      await refresh();
+      await studio('run_B');
+      await answer(2, view('run_B'));
+      expect(terminal()).toBe(`run_B@${B}`);
+      await answer(1, late());
+      expect(held!.map((read) => read.id)).toEqual(['run_A', 'run_A', 'run_B']);
+      expect(terminal()).toBe(`run_B@${B}`);
+      expect(host.textContent).not.toContain('승인 상태를 확인하지 못했습니다');
+    });
+
+  it.each([['an answer', () => view('run_B')], ['a refusal', () => refused(503)]])(
+    'that was asked first (%s) does not replace the newer one', async (_name, late) => {
+      await studio('run_B');
+      await answer(0, view('run_B'));
+      await refresh();
+      await refresh();
+      await answer(2, view('run_B', 'approved'));
+      await answer(1, late());
+      expect(at('studio-start-approval-status')!.textContent).toContain('approved');
+      expect(terminal()).toBe(`run_B@${B}`);
+      expect(host.textContent).not.toContain('승인 상태를 확인하지 못했습니다');
+    });
+
+  it('still says when the last read failed, and keeps what was known', async () => {
+    await studio('run_B');
+    await answer(0, view('run_B'));
+    await refresh();
+    await answer(1, refused(503));
+    expect(host.textContent).toContain('승인 상태를 확인하지 못했습니다');
+    expect(terminal()).toBe(`run_B@${B}`);
   });
 });
 
