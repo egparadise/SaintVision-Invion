@@ -41,6 +41,10 @@ def run(revision, directory):
                     break
             except psycopg.OperationalError:
                 time.sleep(0.25)
+        if revision == "0074_device_withdrawal":
+            with psycopg.connect(owner, autocommit=True) as c:
+                c.execute("CREATE DATABASE saintvision")
+            owner=make_conninfo(owner,dbname="saintvision")
         with psycopg.connect(owner) as conn:
             conn.execute("CREATE ROLE inv_kernel NOLOGIN NOINHERIT")
             try:
@@ -53,6 +57,8 @@ def run(revision, directory):
                 raise AssertionError("mismatched role accepted")
             conn.rollback()
         url = f"postgresql+psycopg://postgres:{password}@127.0.0.1:{port}/postgres"
+        if revision == "0074_device_withdrawal":
+            url=url.rsplit("/",1)[0]+"/saintvision"
         proc = subprocess.run(
             [sys.executable, "-m", "alembic", "upgrade", revision],
             env={**os.environ, "INV_MIGRATION_DSN": url, "INV_DATABASE_URL": url},
@@ -70,6 +76,43 @@ def run(revision, directory):
                 "INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES (%s,%s,'online',%s,0)",
                 (tenant, new_id("nod"), epoch),
             )
+        if revision == "0074_device_withdrawal":
+            import json
+            root = Path(subprocess.check_output(["sudo","-n","mktemp","-d","/root/pc4trial.XXXXXXXX"],text=True).strip())
+            original = root/"backup"
+            copy = directory.parent/"pc4-copy"
+            copy.mkdir(mode=0o700)
+            out = directory.parent/"verified"
+            py = ["sudo","-n","env","PYTHONPATH="+os.environ["PYTHONPATH"],sys.executable,"-B"]
+            config = f"[fixture]\nhost=127.0.0.1\nport={port}\nuser=postgres\ndbname=saintvision\n"
+            for fname, value in (("service",config),("pass",f"127.0.0.1:{port}:*:postgres:{password}\n")):
+                subprocess.run(py+["-c","import os,sys;os.umask(0o077);open(sys.argv[1],'xb').write(sys.stdin.buffer.read())",root/fname],input=value.encode(),check=True)
+            pins=json.loads(subprocess.check_output(py+["tools/founding_snapshot.py","capture","--backup",original,
+                "--service","fixture","--service-file",root/"service","--pass-file",root/"pass","--tenant",tenant,"--epoch",epoch]))
+            os.umask(0o077)
+            for f in ("manifest.json","snapshot.dump"):
+                (copy/f).write_bytes(subprocess.check_output(["sudo","-n","cat",original/f]))
+            assert json.loads((copy/"manifest.json").read_bytes())["sourceHeads"] == [revision]
+            subprocess.run([sys.executable,"-I","tools/pc4_founding_restore.py","--copy",copy,"--original",original,
+                "--pin",pins["manifestSha256"],"--archive",pins["archiveSha256"],"--out",out,
+                "--tools",os.environ["PC4_TOOLS"],"--postgres",os.environ["RESTORE_IMAGE"]],check=True)
+            subprocess.run(py+["-c", """import sys,shutil,os,founding_prepare
+from pathlib import Path
+os.umask(0o077)
+root=Path(sys.argv[1])
+dest=root/'proof'
+dest.mkdir()
+for f in ('witness.json','result.json'):
+    shutil.copyfile(Path(sys.argv[2])/f,dest/f)
+scope,_,result,_=founding_prepare.verified_restore(dest)
+assert scope==dict(tenant=sys.argv[3],epoch=sys.argv[4]) and result['finalHeads']==['0091_single_operator_approval']
+""",root,out,tenant,epoch],check=True)
+            for f in ("manifest.json","snapshot.dump"):
+                (copy/f).unlink()
+            copy.rmdir()
+            assert not copy.exists()
+            print("0074 product capture -> PC4 -> original verified_restore 0091 PASS",flush=True)
+            return
         with psycopg.connect(owner) as conn:
             conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
             snapshot = conn.execute("SELECT pg_export_snapshot()").fetchone()[0]

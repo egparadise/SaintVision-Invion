@@ -41,6 +41,7 @@ jobs:
           docker run --rm --network=none --pull=never "$RESTORE_IMAGE" postgres --version | grep -F '16.15'
           export PC4_TOOLS="$(docker image inspect --format '{{.Id}}' pc4-check)"
           docker tag "$RESTORE_IMAGE" postgres:16
+          python tests/pg_independent_restore_roles.py 0074_device_withdrawal
           python tests/pg_independent_restore_roles.py 0091_single_operator_approval
           python -m pytest -s -q --tb=short --assert=plain 'tests/pg_pc3_restore.py::test_case[0074]' 'tests/pg_pc3_restore.py::test_case[extended]' 'tests/pg_pc3_restore.py::test_case[no-ledger]'
       - name: Verify no disposable resources remain
