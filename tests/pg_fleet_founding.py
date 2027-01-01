@@ -228,6 +228,36 @@ def test_found_disposable(tmp_path, monkeypatch):
             with pytest.raises(ValueError,match="existing fleet history"):
                 fleet.begin(db,doc,*signed(doc,people),snapshot(db,tenant))
         run("begin",doc)
+        def target(operation, phase, plan, fresh, **changes):
+            args = dict(tenant=tenant, epoch=epoch, previous=operation["operation"],
+                        digest=digest(canonical(operation)), phase=phase, plan_digest=plan, new_leaf=fresh)
+            args.update(changes)
+            with db.transaction():
+                db.execute("SET LOCAL ROLE inv_kernel")
+                db.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
+                return db.execute("SELECT sv_transition.approval_target_matches(%s,%s,%s,%s,%s,%s,%s)",
+                                  tuple(args.values())).fetchone()[0]
+        same = doc["planDigest"]
+        assert target(doc,"prepared",same,False)
+        assert target(doc,"prepared",h("next"),True)
+        assert not target(doc,"prepared",same,True)
+        assert not target(doc,"prepared",h("next"),False)
+        for key,value in (("tenant",uid()),("epoch",uid()),("previous",uid()),("digest",h("bad")),
+                          ("digest",""),("plan_digest",""),("new_leaf",None)):
+            assert target(doc,"prepared",same,False,**{key:value}) is False
+        for phase in ("",None,"unknown","complete","switched","superseded"):
+            assert target(doc,phase,same,False) is False
+        with psycopg.connect(dsn,user="founding_ops") as other:
+            fleet.lock_scope(other,doc)
+            assert target(doc,"prepared",same,False) is False
+        with db.transaction(force_rollback=True):
+            db.execute("""INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase)
+                VALUES(%s,%s,%s,%s,%s,'complete')""",(uid(),fleet.scope(doc),h(31),h(32),h(33)))
+            assert target(doc,"prepared",same,False) is False
+        with db.transaction(force_rollback=True):
+            db.execute("UPDATE sv_transition.operations SET phase='switched' WHERE operation=%s",(op,))
+            assert target(doc,"switched",h("next"),True)
+            assert not target(doc,"switched",same,False)
         assert verified_legacy_ids(db,tenant,epoch) == {node(i) for i in range(6,9)}
         assert db.execute("SELECT count(*) FROM inv.node_channel_audit WHERE action='revoke'").fetchone() == (1,)
         assert db.execute("SELECT count(*) FROM sv_transition.founding_members").fetchone() == (5,)
@@ -275,6 +305,8 @@ def test_found_disposable(tmp_path, monkeypatch):
                 run(action,doc)
         cancel["expires"] = (expired+timedelta(minutes=5)).isoformat()
         run("cancel",cancel)
+        assert target(cancel,"superseded",same,False)
+        assert not target(doc,"superseded",same,False)
         with pytest.raises(ValueError):
             run("cancel",cancel)
         following = next_doc(cancel,"succeed")
