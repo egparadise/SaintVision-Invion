@@ -53,3 +53,14 @@ def test_without_the_servers_dates_nothing_is_accepted():
     seen, answers, deadline = screen()
     assert problems(seen, [], deadline) and problems([], answers, deadline)
     assert problems(seen, answers, deadline + timedelta(seconds=1))
+
+
+@pytest.mark.parametrize("seconds, right", [((62, 61, 60, 59), True), ((61, 60, 59, 58), False)])
+def test_a_date_just_behind_the_screens_time_does_not_move_it(seconds, right):
+    """At 5005 ms the screen counts 6005 ms. A Date of 6000 ms is not later, however long the round trip was."""
+    answers = [dict(sent=sent, answered=answered, asksTime=not sent,
+                    date=format_datetime(START + timedelta(seconds=date), usegmt=True))
+               for sent, answered, date in ((0, 10, 0), (4995, 5005, 6))]
+    seen = [dict(at=26_001 + 1000 * i, text=f"{left // 60:02d}:{left % 60:02d}", words=WARNING if left <= 60 else "")
+            for i, left in enumerate(seconds)]
+    assert (problems(seen, answers, DEADLINE) == []) is right

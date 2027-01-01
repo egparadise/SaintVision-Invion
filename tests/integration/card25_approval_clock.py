@@ -39,26 +39,18 @@ def seconds(text):
     return int(digits[1]) * 60 + int(digits[2]) if digits else None
 
 
-def possible_clocks(answers, at):
-    """The answers the screen may be counting from at this moment. More than one only when a Date was so close to
-    the screen's own time that the observed round trip cannot tell whether the screen went on to it."""
-    clocks = []
-    for answer in sorted(answers, key=lambda a: a["answered"]):
-        if answer["answered"] > at or not answer["date"]:
-            continue
-        date = parsedate_to_datetime(answer["date"]).timestamp() * 1000
-        trip = answer["answered"] - answer["sent"]
-        new = (date + 1000 - answer["sent"], trip)
-        if answer["asksTime"]:
-            clocks = [new]
-            continue
-        following = []
-        for clock in clocks:
-            behind = date - (clock[0] + answer["answered"])
-            following += [clock] if behind <= trip else []
-            following += [new] if behind > -trip else []
-        clocks = list(dict.fromkeys(following))
-    return clocks
+def clock_changes(answers):
+    """[when, offset to the server's time, round trip] of each answer the screen counted from, in order.
+
+    The screen's rule: the answer to its own question for the time, then only a Date later than its own time.
+    Should a Date be so close to it that the screen decided otherwise, the time shown differs and the test fails.
+    """
+    changes = []
+    for answer in sorted((a for a in answers if a["date"]), key=lambda a: a["answered"]):
+        date, at = parsedate_to_datetime(answer["date"]).timestamp() * 1000, answer["answered"]
+        if answer["asksTime"] or changes and changes[-1][1] + at < date:
+            changes.append([at, date + 1000 - answer["sent"], at - answer["sent"]])
+    return changes
 
 
 def problems(seen, answers, expires):
@@ -73,13 +65,16 @@ def problems(seen, answers, expires):
                       [row for row in shown if row[0] is None or 57 <= row[0] <= 63]])
     wrong += [["the warning does not belong to the time shown", left, words] for left, words, _ in running
               if words != (WARNING if left <= 60 else "")]
-    before = None
+    changes, clock, before = clock_changes(answers), None, None
     for left, _, at in running:
+        while changes and changes[0][0] <= at:
+            clock = changes.pop(0)
         # Just after a change to the next second a whole second is left, so less than the digits say is an error.
         ticked, before = before == left + 1, left
-        clocks = possible_clocks(answers, at)
-        again = [(deadline - offset - at, trip) for offset, trip in clocks]
-        if not any(left * 1000 - (0 if ticked else trip) <= rest <= left * 1000 + 1000 + trip for rest, trip in again):
-            wrong.append(["the time shown differs from the deadline and the server's Date", left,
-                          [[round(rest), round(trip)] for rest, trip in again]])
+        if clock is None:
+            wrong.append(["a time was shown before the server had told its own", left])
+            continue
+        rest, trip = deadline - clock[1] - at, clock[2]
+        if not left * 1000 - (0 if ticked else trip) <= rest <= left * 1000 + 1000 + trip:
+            wrong.append(["the time shown differs from the deadline and the server's Date", left, round(rest), round(trip)])
     return wrong
