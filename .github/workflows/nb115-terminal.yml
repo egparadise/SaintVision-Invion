@@ -72,7 +72,7 @@ jobs:
           mkdir -m 700 "$RUNNER_TEMP/nb115-private"
           rc=0
           python -m pytest -q -s --tb=short --disable-warnings tests/integration/nb115_terminal.py --junitxml="$RUNNER_TEMP/nb115-private/report.xml" >"$RUNNER_TEMP/nb115-private/output" 2>&1 || rc=$?
-          grep -E '^(TEST ONLY (attempted [0-9]+|login budget remaining [0-9]+|begin [a-z-]+|stage [a-z-]+|refusal [A-Za-z_]+|http [0-9]+|collector and placement rejected|[a-z-]+ terminal alive [0-9]+ block seconds [0-9.]+)|RELEASED 10)$' "$RUNNER_TEMP/nb115-private/output" || true
+          grep -E '^(TEST ONLY (renewal [a-z-]+ [0-9T:+.-]+|attempted [0-9]+|login budget remaining [0-9]+|begin [a-z-]+|stage [a-z-]+|refusal [A-Za-z_]+|http [0-9]+|collector and placement rejected|[a-z-]+ terminal alive [0-9]+ block seconds [0-9.]+)|RELEASED 10)$' "$RUNNER_TEMP/nb115-private/output" || true
           if [ "$rc" != 0 ]; then
             grep -oE '[a-zA-Z_0-9]+[.]py:[0-9]+:' "$RUNNER_TEMP/nb115-private/output" | tail -12 || true
             exit "$rc"

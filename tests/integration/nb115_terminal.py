@@ -311,6 +311,50 @@ def observations(folder,m,at):
                   newestBackup=dict(startedAt=at,encryptedBytes=1))))
 
 
+from threading import Lock
+
+renew_lock=Lock()
+next_sweep=0
+
+
+def refresh(a,folder=None,m=None):
+    global next_sweep
+    with renew_lock:
+        # Bring the next real delivery forward, never extend deadlines in SQL.
+        own(a,"UPDATE inv.execution_sessions SET next_renew_at=clock_timestamp()")
+        expected=10
+        if folder:
+            from tools.screen_load import Observation
+            os.environ["INV_PLACEMENT_READ_DSN"]=a.e.owner
+            try:
+                probe=Observation(dict(m,screen=dict(m["screen"],eventRuns=[],policyRuns=[])),
+                                  plan.validate_manifest(m)[1],folder)
+            finally:
+                del os.environ["INV_PLACEMENT_READ_DSN"]
+            def mark(name):
+                print("TEST ONLY renewal",name,datetime.now(timezone.utc).isoformat(),flush=True)
+            probe.running()
+            mark("ten-current")
+            _,r=a.renewer.sessions.renew(a.e.tenant)
+            mark("issued")
+            try:
+                probe.running()
+            except plan.ManifestError as error:
+                assert str(error)=="running cohort differs"
+                mark("running-cohort-differs")
+            else:
+                mark("accepted-in-flight")
+            assert a.renewer._send(a.e.tenant,r["payload"]["nodeId"],[r])==1
+            mark("acknowledged")
+            probe.running()
+            mark("ten-current")
+            expected-=1
+        confirmed=sum(f.result(timeout=10) for f in a.renewer.sweep(a.e.tenant))
+        assert confirmed==expected
+        next_sweep=time.monotonic()+37
+        print("TEST ONLY stage renewed",flush=True)
+
+
 def maintain(a,stop,ready):
     while not stop.is_set():
         with psycopg.connect(a.e.owner) as conn:
@@ -321,8 +365,10 @@ def maintain(a,stop,ready):
                 'profileVersion','lan-workspace-v1','cpuCapacityMillis',1950,'memoryCapacityBytes',1073741824,
                 'memoryAvailableBytes',134217728,'testOnly',true) FROM inv.node_channels
                 ON CONFLICT(tenant_id,node_id) DO UPDATE SET received_at=excluded.received_at""")
-        for send in a.renewer.sweep(a.e.tenant):
-            send.result(timeout=10)
+        with renew_lock:
+            if time.monotonic()>=next_sweep:
+                for send in a.renewer.sweep(a.e.tenant):
+                    send.result(timeout=10)
         ready.set()
         stop.wait(2)
 
@@ -455,6 +501,7 @@ def sample(a, nodes, jobs, path, containers, terminal):
         execute(terminal,path,"no-journal",rid)
         (folder/"summary.json").unlink(missing_ok=True)
         print("TEST ONLY stage preflight",flush=True)
+        refresh(a,folder,m)
         diagnose(folder)
         execute(terminal,path,"kill",rid)
         verify("draft")
@@ -508,6 +555,7 @@ def sample(a, nodes, jobs, path, containers, terminal):
             if file.is_file() and file.name not in ("summary.json","operator.json"):
                 shutil.copy2(file,folder/file.name)
         rid=new()
+        refresh(a)
         issue()
         execute(terminal,path,"ctrl-c",rid)
         verify("cancelled")
@@ -517,6 +565,7 @@ def sample(a, nodes, jobs, path, containers, terminal):
             if file.is_file() and file.name not in ("summary.json","operator.json"):
                 shutil.copy2(file,folder/file.name)
         rid=new()
+        refresh(a)
         issue()
         execute(terminal,path,"normal",rid)
         verify("cancelled")
