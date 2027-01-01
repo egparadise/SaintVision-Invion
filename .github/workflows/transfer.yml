@@ -1,0 +1,43 @@
+name: Fixed transfer rehearsal
+on:
+  push:
+    branches: [ci/codex/renewal-cohort-ssh]
+permissions:
+  contents: read
+jobs:
+  ssh:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo install -d -m755 /opt/saintvision /run/sshd
+          sudo cp -r tools deploy issuance_transfer.py ssh_trial.py /opt/saintvision/
+          sudo chown -R root:root /opt/saintvision
+          sudo chmod -R go-w /opt/saintvision
+          sudo python3 -m venv /opt/saintvision/env
+          sudo /opt/saintvision/env/bin/python -m pip install cryptography pexpect
+          sudo bash -eu <<'SETUP'
+          umask 077
+          useradd -M -U -d /var/lib/sv-issue -s /bin/sh sv-issue
+          install -d -m755 /var/lib/sv-issue /var/lib/sv-issue/.ssh
+          test "$(id -Gn sv-issue)" = sv-issue
+          ssh-keygen -q -t ed25519 -N '' -f /root/client
+          for slot in node2 node3; do
+            ssh-keygen -q -t ed25519 -N '' -f /root/"$slot"
+            ep=/opt/saintvision/issuance-transfer-$slot
+            printf '#!/bin/sh\nexec /opt/saintvision/env/bin/python -EsB /opt/saintvision/issuance_transfer.py %s\n' "$slot" > "$ep"
+            chmod 755 "$ep"
+            printf 'sv-issue ALL=(root) NOPASSWD: %s ""\n' "$ep" > /etc/sudoers.d/test-$slot
+            chmod 440 /etc/sudoers.d/test-$slot
+            auth=/var/lib/sv-issue/.ssh/authorized_keys-$slot
+            printf 'restrict,from="127.0.0.1",command="/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n %s" %s\n' "$ep" "$(cat /root/client.pub)" > "$auth"
+            chmod 644 "$auth"
+            printf '%s\n' 'Port 22222' "ListenAddress 127.0.0.${slot#node}" "HostKey /root/$slot" "PidFile /run/sshd-$slot.pid" 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'UsePAM yes' 'PermitRootLogin no' 'DisableForwarding yes' 'AllowUsers sv-issue' 'PermitTTY no' 'PermitUserRC no' "AuthorizedKeysFile $auth" >/root/"$slot".cfg
+            /usr/sbin/sshd -f /root/"$slot".cfg -E /root/log-"$slot"
+          done
+          visudo -cf /etc/sudoers
+          /opt/saintvision/env/bin/python -B /opt/saintvision/ssh_trial.py
+          SETUP

@@ -1,0 +1,277 @@
+"""Disposable localhost transport acceptance, never touch a deployed host."""
+import os, sys, json, secrets, time, uuid, subprocess
+from pathlib import Path
+from datetime import datetime, timezone, timedelta
+from unittest.mock import patch
+from contextlib import contextmanager
+import pexpect
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization as fmt
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey as Key
+import issuance_transfer as t
+import node_bootstrap_issuance as init
+from node_issuance_authority import unlock, sign, stamp
+from node_bootstrap_exchange import acknowledge
+
+now=lambda:datetime.now(timezone.utc)
+uid=lambda:str(uuid.uuid4())
+pc2=t.TRUST
+pc5=Path("/root/site-five")
+box=pc2/"issuance/exchange"
+
+
+def key_pem(k,pw):
+    return k.private_bytes(fmt.Encoding.PEM,fmt.PrivateFormat.PKCS8,fmt.BestAvailableEncryption(pw.encode()))
+
+
+def pending(tenant):
+    key=unlock(Path("/root/synthetic.pk8"))
+    def create():
+        return (x509.CertificateBuilder().subject_name(x509.Name([])).issuer_name(x509.Name([]))
+              .public_key(key.public_key()).serial_number(1).not_valid_before(now())
+              .not_valid_after(now()+timedelta(days=30))
+              .add_extension(x509.BasicConstraints(True,1),True)
+              .add_extension(x509.KeyUsage(False,False,False,False,False,True,True,False,False),True)
+              .sign(key,None))
+    init.issue_once(pc2,tenant,"root",key.public_key(),now(),create)
+    print("ISSUED ONCE")
+
+
+def known(name):
+    return (Path("/root")/name).read_text().split()[:2]
+
+
+def setup():
+    pairs={}
+    for n in ("node2","node3"):
+        p=pc5/(n+".known")
+        p.write_text(n+" "+" ".join(known(n+".pub"))+"\n")
+        pairs[n]=dict(host="127.0.0."+n[-1],user="sv-issue",alias=n,port=22222,
+                      knownHosts=str(p),identity="/root/client")
+    (pc5/"issuance-transfer.json").write_bytes(t.canonical(pairs))
+
+
+def fail(callback):
+    try:
+        callback()
+    except (ValueError, subprocess.SubprocessError, BrokenPipeError):
+        return
+    raise AssertionError("unexpected success")
+
+
+def regular_test(owner,tenant,count):
+    import lan_pki as pki
+    import base64
+    r=t.regular
+    epoch, job=uid(), uid()
+    ca=Key.generate()
+    intermediate=Key.generate()
+    def cert(key,parent,index):
+        label=lambda i:x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME,str(i))])
+        return (x509.CertificateBuilder().issuer_name(label(1)).subject_name(label(index))
+                .public_key(key.public_key()).serial_number(index).not_valid_before(now()-timedelta(minutes=1))
+                .not_valid_after(now()+timedelta(days=30))
+                .add_extension(x509.BasicConstraints(True,2-index),True)
+                .add_extension(x509.KeyUsage(False,False,False,False,False,True,True,False,False),True)
+                .sign(parent,None))
+    issuer=cert(intermediate,ca,2)
+    chain=pki.pem(issuer)+pki.pem(cert(ca,ca,1))
+    control=Key.generate()
+    prefix="spiffe://saintvision.ai/tenant/"+tenant+"/"
+    def leaf(key,part,ip=None):
+        return pki.pem(pki.issue(intermediate,issuer,key.public_key(),prefix+part+"/epoch/"+epoch,
+                                 address=ip,valid_for=timedelta(hours=24))).decode()
+    nodes={}
+    keys={"CP":control}
+    for i in range(1,count+1):
+        node="nod_"+str(i)*26
+        k=keys[node]=Key.generate()
+        ip="127.0.0."+str(i)
+        csr=x509.CertificateSigningRequestBuilder().subject_name(x509.Name([
+            x509.NameAttribute(x509.oid.NameOID.COMMON_NAME,node)])).sign(k,None)
+        nodes[node]=dict(current=leaf(k,"node/"+node,ip),channel=1,address=ip,
+            csr=base64.b64encode(csr.public_bytes(fmt.Encoding.PEM)).decode(),policy="1"*64,policyVersion=1)
+    created=now().replace(microsecond=0)
+    body=dict(purpose=r.PURPOSE,tenant=tenant,epoch=epoch,approvalMode=r.ONE,approvalModeVersion=1,
+        control=leaf(control,"control-plane"),nodes=nodes,caDigest=t.digest(chain),safetyHours=48,
+        leafSeconds=518400,overlapSeconds=3600,operation=uid(),requester=None,created=stamp(created),
+        expires=stamp(created+timedelta(hours=4)))
+    body["serials"]=r.serials(body)
+    req=t.canonical(dict(request=body,source=sign(r.SOURCE,body,control)))
+    for trust in (pc2,pc5):
+        folder=trust/"issuance/regular"/tenant
+        folder.mkdir(parents=True)
+        (folder/"ca.pem").write_bytes(chain)
+        (folder/"current.sha256").write_text(r.inventory(body))
+        (trust/"issuance/exchange"/job).mkdir()
+    (pc2/"issuance/renewal-ca.pem").write_bytes(chain)
+    (box/job/"request.json").write_bytes(req)
+    with patch("builtins.input",return_value=t.digest(req)):
+        t.client("request",job)
+    assert (t.EX/job/"request.json").read_bytes()==req
+    (box/job).rename(box/("pc3-"+job))
+    (box/job).mkdir()
+    time.sleep(61)
+    decision=r.confirmation(body,req,now())
+    proof=t.canonical(dict(confirmation=decision,signature=sign(r.CONFIRM,decision,owner)))
+    (t.EX/job/"approval.json").write_bytes(proof)
+    def issue(prompt):
+        if "GET" in prompt:
+            assert (box/job/"request.json").read_bytes()==req
+            assert (box/job/"approval.json").read_bytes()==proof
+            at=now().replace(microsecond=0)
+            leaves={s:r.issue(body,s,k.public_key(),issuer,intermediate,at) for s,k in keys.items()}
+            (box/job/"response.json").write_bytes(t.canonical(dict(requestHash=t.digest(req),leaves=leaves)))
+            return "GET"
+        return t.digest((box/job/"response.json").read_bytes())
+    with patch("builtins.input",side_effect=issue):
+        t.client("issue",job)
+    (box/job).rename(box/("pc2-"+job))
+    (box/("pc3-"+job)).rename(box/job)
+    result=t.parse((t.EX/job/"response.json").read_bytes())
+    for mode in ("missing","extra"):
+        changed=dict(result["leaves"])
+        if mode=="missing":changed.pop(next(k for k in changed if k!="CP"))
+        else:changed["nod_"+"9"*26]=changed["CP"]
+        wrong=t.canonical(dict(result,leaves=changed))
+        fail(lambda:t.renewal(req,proof,wrong))
+        fail(lambda:t.renewal(req,proof,wrong,pc3=True))
+    bad=dict(body,nodes=dict(list(body["nodes"].items())[1:]))
+    bad["serials"]=r.serials(bad)
+    smaller=t.canonical(dict(request=bad,source=sign(r.SOURCE,bad,control)))
+    fail(lambda:t.renewal(smaller,proof))
+    fail(lambda:t.renewal(smaller,proof,pc3=True))
+    t.client("import",job)
+    assert all((box/job/name).read_bytes()==(box/("pc2-"+job)/name).read_bytes() for name in t.NAMES)
+    print(count,"members missing/extra/mismatched refused, all three public renewal files match",flush=True)
+
+
+def main():
+    os.umask(0o077)
+    tenant=uid()
+    root=Key.generate()
+    owner=Key.generate()
+    pw=secrets.token_hex(24)
+    secret=key_pem(root,pw)
+    Path("/root/synthetic.pk8").write_bytes(secret)
+    plan=dict(purpose=init.DOMAIN[:-1].decode(),planId=uid(),tenant=tenant,epoch=uid(),database="fixture",
+              systemIdentifier="99",inventorySha256="1"*64,backupSha256="2"*64,
+              targets={s:dict(spki=init.pin(k.public_key()),count=1) for s,k in
+                      (("root",root),("issuer",Key.generate()),("CP",Key.generate()))},
+              expires=stamp(now()+timedelta(hours=1)))
+    raw=t.canonical(plan)
+    for trust in (pc2,pc5):
+        pub=trust/"issuance"
+        home=pub/"bootstrap"/tenant
+        home.mkdir(parents=True)
+        (pub/"exchange").mkdir()
+        (pub/"bootstrap.pub").write_bytes(owner.public_key().public_bytes(fmt.Encoding.PEM,fmt.PublicFormat.SubjectPublicKeyInfo))
+        for d in (pub,home):
+            (d/"bootstrap.spki-sha256").write_text(init.pin(owner.public_key()))
+        (home/"installation.json").write_bytes(raw)
+        (home/"installation.sig").write_text(sign(init.DOMAIN,plan,owner))
+        (home/"installation.sha256").write_text(t.digest(raw))
+        assert (pub/"exchange").stat().st_mode & 0o777 == 0o700
+    setup()
+    child=pexpect.spawn(sys.executable,["-B",str(Path(__file__).resolve()),"pending",tenant],echo=False,
+                        encoding="utf8",timeout=30)
+    child.expect_exact("Key passphrase:")
+    child.sendline(pw)
+    child.expect_exact("then press Enter:")
+    assert pw not in child.before
+    t.TRUST=pc5
+    t.EX=pc5/"issuance/exchange"
+    path,=box.glob("*.json")
+    token=path.stem
+    packet=path.read_bytes()
+    header=t.canonical(dict(mode="bootstrap",token=token))
+    def ask():
+        with t.connection("node2") as (source,sink):
+            t.send(sink,header)
+            return t.receive(source)
+    def dropped():
+        with t.connection("node2") as (source,sink):
+            t.send(sink,header)
+            assert t.receive(source)==packet
+            print("one fixed connection awaiting reply",flush=True)
+            sink.close()
+            assert source.read()==b""
+    fail(dropped)
+    journal=pc2/"issuance/bootstrap"/tenant
+    assert child.isalive() and not (journal/"0.used").exists()
+    child.sendline("")
+    child.expect_exact("then press Enter:")
+    assert child.isalive() and path.read_bytes()==packet
+    print("issuer waiting for same request after disconnect",flush=True)
+    knownfile=pc5/"node2.known"
+    saved=knownfile.read_bytes()
+    knownfile.write_text("node2 "+" ".join(known("client.pub"))+"\n")
+    fail(ask)
+    knownfile.write_bytes(saved)
+    print("wrong host key refused",flush=True)
+    # Inspect the sender's stdout: no file payload may precede the refusal.
+    def reject_source():
+        def test():
+            with t.connection("node2") as (source,sink):
+                t.send(sink,header)
+                assert source.read()==b""
+        fail(test)
+    savedfile=box/"fixture-original"
+    path.rename(savedfile)
+    path.symlink_to(savedfile)
+    reject_source()
+    path.unlink()
+    os.link(savedfile,path)
+    reject_source()
+    path.unlink()
+    path.write_bytes(secret)
+    reject_source()
+    path.unlink()
+    path.write_bytes(b"x"*65537)
+    reject_source()
+    path.unlink()
+    savedfile.rename(path)
+    print("symlink hardlink renamed key and oversize refused with zero payload",flush=True)
+    answer=acknowledge(pc5,tenant,t.parse(packet),owner).encode()
+    ack=box/(token+".ack")
+    ack.write_bytes(b"different")
+    def conflict():
+        with t.connection("node2") as (source,sink):
+            t.send(sink,header)
+            assert t.receive(source)==packet
+            t.send(sink,answer)
+            assert source.read()==b""
+    fail(conflict)
+    assert ack.read_bytes()==b"different" and not (journal/"0.used").exists()
+    ack.rename(box/"preserved-conflict")
+    print("existing different acknowledgement preserved",flush=True)
+    def answer_input(prompt):
+        if "SHA256" in prompt:return t.digest(packet)
+        assert "SEND" in prompt and (t.EX/path.name).read_bytes()==packet
+        assert acknowledge(pc5,tenant,t.parse(packet),owner).encode()==answer
+        (t.EX/ack.name).write_bytes(answer)
+        return "SEND"
+    with patch("builtins.input",answer_input):
+        t.client("bootstrap",token)
+    assert ack.read_bytes()==answer and not (journal/"0.used").exists()
+    child.sendline("")
+    child.expect_exact("ISSUED ONCE")
+    child.expect(pexpect.EOF)
+    child.close()
+    assert child.exitstatus==0 and (journal/"0.used").exists() and (journal/"0.result").exists()
+    assert len(list(journal.glob("*.used")))==1
+    print("same unsealed issuer completed exactly once after reconnect",flush=True)
+    for count in (4,2,3,5):regular_test(owner,uid(),count)
+
+
+if __name__=="__main__":
+    try:
+        if len(sys.argv)==3:
+            pending(sys.argv[2])
+        else:
+            main()
+    except BaseException as exc:
+        import traceback
+        for frame in traceback.extract_tb(exc.__traceback__):
+            print(Path(frame.filename).name,frame.lineno)
+        sys.exit(type(exc).__name__)
