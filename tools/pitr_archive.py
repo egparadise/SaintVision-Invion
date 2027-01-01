@@ -449,8 +449,10 @@ def offsite_ready(site: Site) -> None:
         pass
 
 
-def send(site: Site) -> int:
-    """Encrypt what the archive holds and the off-site folder does not. Safe to repeat. Counts what is there at the end."""
+def send(site: Site, expected: str | None = None) -> int:
+    """Encrypt what the archive holds and the off-site folder does not. Safe to repeat. Counts what is there at the end.
+
+    ``expected`` names a WAL file that must be there then, sent now or earlier: asked of the folder that was written to."""
     sent = set()
     with offsite_folder(site) as away:
         try:
@@ -478,12 +480,13 @@ def send(site: Site) -> int:
             if sent:
                 flush_handle(away.handle)
                 need(sent <= away.names(), "a file that was sent is not in the off-site folder")
+            need(expected is None or away.holds(expected + ".gz.age"), "the closed WAL file did not reach the off-site folder")
         except OSError:
             raise Refused("the off-site folder could not be written") from None
     return len(sent)
 
 
-def collect(site: Site) -> dict:
+def collect(site: Site, expected: str | None = None) -> dict:
     with only_one(site):
         segment, moved = site.server()["segment"], 0
         for name, closed in sorted(site.files()["spool"].items()):
@@ -496,7 +499,8 @@ def collect(site: Site) -> dict:
                 keep(site, name, segment, closed)
                 moved += 1
         record_gaps(site, segment)
-        return {"moved": moved, "sentOffSite": send(site) if site.offsite else None}
+        need(expected is None or (site.archive / expected).is_file(), "the closed WAL file did not reach the archive")
+        return {"moved": moved, "sentOffSite": send(site, expected) if site.offsite else None}
 
 
 # ------------------------------------------------------------------ status, verify, capacity, prune
@@ -655,11 +659,7 @@ def verify(site: Site, *, switch: bool) -> dict:
                 break
             time.sleep(.5)
     need(segment, "no WAL has been archived yet; wait five minutes or use --switch")
-    moved = collect(site)
-    need((site.archive / segment[:24]).is_file(), "the closed WAL file did not reach the archive")
-    if site.offsite:
-        with offsite_folder(site) as away:
-            need(away.holds(segment[:24] + ".gz.age"), "the closed WAL file did not reach the off-site folder")
+    moved = collect(site, segment[:24])
     return {"verified": True, "segment": segment[:24], **moved}
 
 

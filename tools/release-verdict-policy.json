@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12402,
+     "minimumPassed": 12404,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -221,7 +221,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11913,
+     "minimumPassed": 11915,
      "count": 2
     },
     {

@@ -331,6 +331,35 @@ def test_prune_removes_only_from_the_folder_it_listed(away, monkeypatch):
     assert {p.name for p in found[0].glob("0*")} == {segment(n) + ".gz.age" for n in range(4, 7)}
 
 
+@pytest.mark.parametrize("arrived", [True, False])
+def test_verify_asks_the_folder_that_was_written_to(away, monkeypatch, arrived):
+    """Right after ``send`` the path names another marked folder that says the opposite about the closed file."""
+    last, name = segment(6), segment(6) + ".gz.age"
+    monkeypatch.setattr(tool, "state", lambda server: "on")
+    monkeypatch.setattr(tool.Site, "server", lambda site: {"segment": SIZE, "archiver": {"last": last}, "settings": {
+        "archive_command": {"value": tool.archive_command(site.floor)}, "archive_timeout": {"value": str(tool.ARCHIVE_TIMEOUT)}}})
+    monkeypatch.setattr(tool.Site, "files", lambda site: {"spool": {}})
+    if not arrived:  # it was there when send listed the folder, so it is not sent again, and it is gone at the end
+        (away.offsite / name).write_bytes(b"earlier")
+        monkeypatch.setattr(tool, "WANTED", BeforeTheThird((away.offsite / name).unlink))
+    real = tool.send
+
+    def then_another_folder(*args):
+        try:
+            return real(*args)
+        finally:
+            replaced(away)
+            (away.offsite / tool.OFFSITE_MARK).touch()
+            if not arrived:
+                (away.offsite / name).write_bytes(b"someone else's")
+    monkeypatch.setattr(tool, "send", then_another_folder)
+    if arrived:
+        assert tool.verify(away, switch=False) == {"verified": True, "segment": last, "moved": 0, "sentOffSite": 6}
+    else:
+        with pytest.raises(tool.Refused, match="did not reach the off-site folder"):
+            tool.verify(away, switch=False)
+
+
 def test_the_mark_goes_only_below_a_connection_point(away, tmp_path):
     with pytest.raises(tool.Refused, match="connection point itself"):
         tool.offsite_init(tool.Site(config(tmp_path, offsite="/dev/shm", recipient=KEY)))
