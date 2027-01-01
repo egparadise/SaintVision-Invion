@@ -38,9 +38,19 @@ api['identity'].update(audience=jwt_fix.audience,client_ids=['sv-portal'])
 api['workspace']['profile']={k:v for k,v in profile_dict.items() if k in 'version images executables max_cpu_millis max_memory_bytes max_timeout_seconds allow_terminal'.split()}
 api_config_path.write_text(json.dumps(api))
 setup=inspect.getsource(fu.previous).split('    run(*compose, "stop"')[0].replace('del api["workspace"]','pass').replace('("jwks.json",','("sign.key","ca.pem","client.key","client.pem","jwks.json",').replace('("tenantId", "tls")','("tenantId", "tls","outputRoot")')
+if env['CASE']=='later':
+    setup=setup.replace('    pass\n','    del api["workspace"]\n').replace('"sign.key","ca.pem","client.key","client.pem",','')
 ns=dict(vars(fu))
 exec(setup,ns)
 log('old-build')
+def prev(*args,**kwargs):
+    if 'tools/prepare_server_config.py' in args:
+        args=[args[0],'-c','import sys;sys.path.insert(0,"tools");import prepare_server_config as t;t.prepare(sys.argv[2],sys.argv[4],sys.argv[1],worker_volume=sys.argv[3])',args[3],args[5],args[7],args[9]]
+    r=sp.run(args,**kwargs,capture_output=True,text=True)
+    if r.returncode:
+        log('old-failure',re.findall(r'[A-Za-z]+Error|line [0-9]+|unhealthy|Permission denied|address already in use',r.stderr)[-10:])
+        raise RuntimeError()
+ns['run']=prev
 ns['previous'](root,bundle,jwt_fix,owner_dsn,Path('/root/old74'))
 log('old-verified')
 def readapi():

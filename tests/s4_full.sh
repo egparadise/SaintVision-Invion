@@ -2,14 +2,16 @@
 set -euo pipefail
 [[ $RUNNER_ENVIRONMENT = github-hosted && $GITHUB_ACTIONS = true && $EUID = 0 ]]
 umask 077
-export PRODUCT=d9c9caa4716d0d8c498db29e56b7f8f813d58e47 PRIOR=72af3e4257462a98f6af2e7c55ddae05adbcefed
+export PRODUCT=60644895d135bcac8afde090782a2faa4985cbd7 PRIOR=72af3e4257462a98f6af2e7c55ddae05adbcefed
 export INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
 export DRIVER=$PWD/tests
 export GITHUB_WORKSPACE=/root/s4-repo
+umask 022
 chown -R root:root "$PWD"
 git worktree add --detach "$GITHUB_WORKSPACE" "$PRODUCT"
 git worktree add --detach /root/old74 b9252b79
 git worktree add --detach /root/restore "$PRODUCT"
+umask 077
 cd "$GITHUB_WORKSPACE"
 mkdir -p apps/web/dist
 export PYTHONPATH="$PYTHONPATH:$DRIVER"
