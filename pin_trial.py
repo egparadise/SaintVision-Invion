@@ -189,14 +189,14 @@ shutil.copy(TOOL, field / "observer_start.py")
 shutil.copy(pin2, field / "observer-pin.json")
 code, out = block(fixture, H2, "check")
 ok("블록 check", code == 0 and f"SAME {second}" in out, out)
-before = (ROOT / "request.json").read_bytes()
+ok("아직 요청 없음", not (ROOT / "request.json").exists())
 for name, args in (("블록 도구 해시 다름", ("start", None, "0" * 64)), ("블록 after에 창 번호 없음", ("after",)),
                    ("블록 명령 빈칸", ("<빈칸>",))):
     code, out = block(fixture, H2, *args)
     ok(name, code != 0 and "STARTED" not in out, out)
 code, out = block(fixture, "0" * 64, "start")
 ok("블록 등록 값 해시 다름", code != 0 and "STARTED" not in out, out)
-ok("블록 거절 뒤 새 요청 없음", (ROOT / "request.json").read_bytes() == before)
+ok("블록 거절 뒤 새 요청 없음", not (ROOT / "request.json").exists())
 code, out = block(fixture, H2, "start")
 ok("맞으면 시작", code == 0 and "STARTED " in out, out)
 window = out.split("STARTED ")[-1].split()[0] if "STARTED " in out else "0" * 32
