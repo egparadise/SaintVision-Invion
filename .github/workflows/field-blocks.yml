@@ -1,85 +1,33 @@
-name: Field blocks word for word
+name: Why the gateway test could not start its containers
 on:
   push:
-    branches: [ci/claude/field-blocks-docfix1]
+    branches: [ci/claude/role-gateway-pull]
 permissions:
   contents: read
-env:
-  PRODUCT: 17d75f6a6254f92a21f70d2dc54fefe45b324167
-  MINIO_IMAGE: docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
 jobs:
-  release:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
-      REHEARSE_RETRY: '0'
-      PRIOR: 72af3e4257462a98f6af2e7c55ddae05adbcefed
-      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
-      FIELD_BLOCKS: ${{ github.workspace }}/field/field_blocks
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix: {n: [1, 2, 3, 4, 5, 6, 7, 8]}
     steps:
-      - uses: actions/checkout@v4
-        with: {ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167, fetch-depth: 0, persist-credentials: false}
-      - name: A separate clean candidate folder owned by root
+      - name: The same compose file, from no image, again and again
         run: |
-          test "$(git rev-parse HEAD)" = "$PRODUCT"
-          sudo mkdir -p /opt/field && sudo cp -R "$GITHUB_WORKSPACE" /opt/field/candidate && sudo chown -R root:root /opt/field
-          sudo install -d -m 0755 /opt/field/wrong
-          printf '#!/bin/sh\ntouch /opt/field/wrong/called\necho "the other python" >&2\nexit 96\n' | sudo tee /opt/field/wrong/python >/dev/null
-          sudo chmod 0755 /opt/field/wrong/python
-      - uses: actions/checkout@v4
-        with: {path: field, persist-credentials: false}
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - name: Images, packages and earlier sources
-        run: |
-          python tools/ci_images.py postgres:16-alpine python:3.12-slim pgvector/pgvector:pg16 "$MINIO_IMAGE" & images=$!
-          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0 & packages=$!
-          { sudo "$(command -v python)" -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/python -m pip install -q -r requirements-backend.txt; } & venv=$!
-          git worktree add -q --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
-          git worktree add -q --detach "$RUNNER_TEMP/restore" "$PRODUCT"
-          git fetch -q origin caaf7b692bd828b22bc2f09a146ae7d32dbb3616
-          git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
-          wait "$images"; wait "$packages"; wait "$venv"
-      - name: The terminal tells success, failure and an unanswered question apart
-        run: sudo --preserve-env=PATH "$(command -v python)" -B field/field_blocks/selftest.py
-      - name: Release blocks in one upgrade, model switch, return and power cut
-        run: |
-          export PATH="/usr/lib/postgresql/16/bin:$PATH" INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
-          mkdir -p apps/web/dist
-          python field/field_blocks/overlay.py
-          bash tests/release_journey.sh failed-upgrade
-  node:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    env:
-      FIELD_HOME: /var/lib/field-blocks
-    steps:
-      - uses: actions/checkout@v4
-        with: {ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167, fetch-depth: 0, path: product, persist-credentials: false}
-      - uses: actions/checkout@v4
-        with: {path: field, persist-credentials: false}
-      - uses: actions/setup-python@v5
-        with: {python-version: '3.12'}
-      - uses: actions/setup-go@v5
-        with: {go-version-file: product/services/node-agent/go.mod, cache-dependency-path: product/services/node-agent/go.sum}
-      - name: Node image, renewal package and a permanent Python
-        run: |
-          python -B product/tools/ci_images.py alpine:3.21 golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0 & images=$!
-          mkdir image && cp product/deploy/lan/Dockerfile.node image/Dockerfile
-          (cd product/services/node-agent && CGO_ENABLED=0 go build -trimpath -o "$GITHUB_WORKSPACE/image/inv-node" ./cmd/inv-node)
-          wait "$images"; docker build -q -t field-node:1 image
-          python -B product/tools/package_normal_renewal.py --repository product --output bundle.tar
-          sudo "$(command -v python)" -m venv /opt/saintvision/venv
-          sudo /opt/saintvision/venv/bin/python -m pip install -q cryptography 'psycopg[binary]'
-          sudo install -d -m 0755 "$FIELD_HOME" "$FIELD_HOME/normal"
-          sudo tar -xf bundle.tar -C "$FIELD_HOME/normal" --no-same-owner
-          sudo cp -R product "$FIELD_HOME/product"; sudo cp -R product "$FIELD_HOME/operating"
-          sudo chown -R root:root "$FIELD_HOME" /opt/saintvision; sudo chmod -R go-w "$FIELD_HOME" /opt/saintvision
-          echo "BUNDLE_PIN=$(sha256sum "$FIELD_HOME/normal/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
-      - name: Node blocks
-        run: |
-          sudo install -d -m 0755 /opt/field/wrong
-          printf '#!/bin/sh\ntouch /opt/field/wrong/called\necho "the other python" >&2\nexit 96\n' | sudo tee /opt/field/wrong/python >/dev/null
-          sudo chmod 0755 /opt/field/wrong/python
-          echo "package list $BUNDLE_PIN"
-          sudo --preserve-env=PATH,RUNNER_ENVIRONMENT,FIELD_HOME,BUNDLE_PIN env NODE_BINARY=/bin/true /opt/saintvision/venv/bin/python -B field/field_blocks/node.py
+          python3 - <<'PY'
+          import json, subprocess, time
+          image = "nginx:1.27-alpine"
+          names = ["control-plane", "minio", "observer", "postgres", "worker"]
+          services = {n: dict(container_name="saintvision-" + n, image=image, network_mode="none", entrypoint=["sleep", "600"]) for n in names}
+          services["gateway"] = dict(container_name="role-gateway-x", image=image, restart="unless-stopped", ports=["127.0.0.1:443:8443"])
+          json.dump(dict(services=services), open("compose.json", "w"))
+          compose = ["docker", "compose", "-p", "synthetic-role-release", "-f", "compose.json"]
+          bad = 0
+          for n in range(12):
+              subprocess.run(["docker", "rmi", "-f", image], capture_output=True)
+              start = time.monotonic(); r = subprocess.run([*compose, "up", "-d"], capture_output=True, text=True); took = time.monotonic() - start
+              if r.returncode: bad += 1; print(f"FAILED {n} after {took:.1f}s\n" + r.stderr[-900:], flush=True)
+              else: print(f"up {n} {took:.1f}s", flush=True)
+              subprocess.run([*compose, "down", "-t", "0"], capture_output=True)
+          print(f"RESULT {bad} of 12 failed")
+          PY
