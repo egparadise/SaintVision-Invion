@@ -144,5 +144,8 @@ if __name__ == "__main__":
     try:
         main(*sys.argv[1:])
     except Exception as exc:
+        import traceback
+        for frame in traceback.extract_tb(exc.__traceback__):
+            print(Path(frame.filename).name, frame.lineno, file=sys.stderr)
         print("PC5 refused", type(exc).__name__, file=sys.stderr)
         sys.exit(1)

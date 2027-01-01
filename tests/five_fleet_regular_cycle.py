@@ -35,7 +35,7 @@ def checked_json(program, *args):
             mounts = {root, root.parents[2] / "nodes/node5/config", Path("/etc/saintvision/node-transition-approval")}
             for i, item in enumerate(args):
                 if item in ("--bundle", "--fleet-check", "--commit-receipt", "--first-release",
-                            "--first-release-signature", "--renewal-batch", "--stop-exchange"):
+                            "--first-release-signature", "--first-batch-manifest", "--renewal-batch", "--stop-exchange"):
                     mounts.add(Path(args[i+1]))
             docker = ["/usr/bin/docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
                       "--cap-drop=ALL", "--cap-add=CHOWN", "--cap-add=FOWNER", "--cap-add=DAC_OVERRIDE",

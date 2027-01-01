@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   ssh:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
@@ -105,7 +106,6 @@ jobs:
           docker image inspect node:fixture --format '{{.Id}}' > /tmp/node-id
           sudo env PATH="$PATH" PYTHONPATH=tools python tests/pc5_founding_live.py
   fleet:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -151,6 +151,7 @@ jobs:
             result=$?
             if test -f /var/tmp/sv-survivor-checkpoints; then sudo cat /var/tmp/sv-survivor-checkpoints; fi
             python tests/transition_failure_location.py "$RUNNER_TEMP/private-interruption.log"
+            sudo cat /var/tmp/pc5-steps || true
             exit "$result"
           }
           sudo cat /var/tmp/pc5-steps
