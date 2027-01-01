@@ -3,7 +3,7 @@ name: Guide walkthrough (trial)
 # One run, one job, only on this trial branch. It decides nothing about a release.
 on:
   push:
-    branches: [ci/claude/c15-full-walk]
+    branches: [ci/claude/c15-full-walk2]
 
 concurrency:
   group: guide-walkthrough-${{ github.ref }}
