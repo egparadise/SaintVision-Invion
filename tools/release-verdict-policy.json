@@ -131,7 +131,7 @@
    "junit": [
     {
      "file": "core-tests\\.xml",
-     "minimumPassed": 12384,
+     "minimumPassed": 12398,
      "artifact": "saintvision-core-evidence"
     },
     {
@@ -221,7 +221,7 @@
    "junit": [
     {
      "file": "backend-tests\\.xml",
-     "minimumPassed": 11895,
+     "minimumPassed": 11909,
      "count": 2
     },
     {
@@ -4862,6 +4862,62 @@
   {
    "test": "tests\\.contribution_split_crash::test_isolate_during_unanswered_start",
    "reason": "Require control-host and worker enrollment, confirmation and recovery checks."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[other\\-process\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[wrong\\-main\\-pid\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[other\\-unit\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[inactive\\-unit\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[ipv4\\-wildcard\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[ipv6\\-wildcard\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[target\\-loopback\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[non\\-loopback\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[two\\-listeners\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_unknown_owner_refused\\[shared\\-socket\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_self_hosted_refused_before_any_command",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_only_listen_address_can_change\\[False\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_only_listen_address_can_change\\[True\\]",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
+  },
+  {
+   "test": "tests\\.test_hosted_gateway_port::test_owner_changed_during_probe",
+   "reason": "GitHub 임시 실행기의 443 포트 소유자 확인과 시험용 관문 주소 제한을 검사합니다."
   }
  ],
  "exceptions": [
