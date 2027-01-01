@@ -39,6 +39,8 @@ CORE_ONLY = (
     "test_business_resume_browser::test_only_the_holder_releases_a_lock_and_only_after_the_resume_has_ended[empty_resources]",
     "test_business_resume_browser::test_another_member_ends_a_run_whose_holder_left_an_edit_lock[empty_resources]",
     "test_business_resume_browser::test_a_failed_business_run_claims_no_unmeasured_reason",
+    "test_studio_self_resume::test_studio_self_resume[False]",
+    "test_studio_self_resume::test_studio_self_resume[True]",
     "test_next_core_resume_journey::test_final_ui_full_journey_official_cli",
     "test_next_core_resume_journey::test_fresh_install_full_journey",
     "test_next_core_resume_journey::test_unlabeled_image_refuses_checkpoint_run_on_screen",

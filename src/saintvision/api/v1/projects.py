@@ -9,7 +9,7 @@ membership revoked a moment ago is gone — neither of which a set fixed at
 sign-in can express. It is also the same row the execution kernel reads, so the
 screen and the kernel cannot disagree about who may do what.
 
-Integrated creation records a request-only grant. Assignment still requires
+Integrated creation may include a mode-bound approval grant. Assignment still requires
 separate node authorization.
 """
 
@@ -18,6 +18,7 @@ from __future__ import annotations
 import datetime as dt
 
 from fastapi import APIRouter, Depends, Header, Request, Response
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from ...config import Settings
@@ -136,6 +137,11 @@ def create_project(
                 created_by_user_id=principal.user_id,
                 now=now,
             )
+            detail = {"projectId": body["projectId"], "code": payload.code}
+            if session.info.get("integrated") and session.scalar(
+                text("SELECT current_setting('inv.new_project_approval',true)")
+            ) == body["projectId"]:
+                detail["singleOperatorApprovalGranted"] = True
             record_event(
                 session,
                 now=now,
@@ -145,7 +151,7 @@ def create_project(
                 outcome="allow",
                 tenant_id=principal.tenant_id,
                 trace_id=getattr(request.state, "trace_id", None),
-                detail={"projectId": body["projectId"], "code": payload.code},
+                detail=detail,
             )
             finish(body, 201)
     response.headers["Location"] = f"/v1/projects/{body['projectId']}"
