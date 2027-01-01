@@ -48,9 +48,9 @@ function Test-AdminOnly($Path) { # 드라이브 뿌리까지 올라가며 관리
 function Read-Config($Name) { # 배포 사본의 파일. 사전 등록의 해시와 같고 BOM이 없어야 한다
     $path = Join-Path $Copy "fieldtrial\observer-$Name"
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { Stop-Here "파일이 없습니다: $path" }
-    if ((Get-Sha $path) -cne (Get-Row "$Name의 SHA-256")) { Stop-Here "$Name이 사전 등록의 해시와 다릅니다" }
+    if ((Get-Sha $path) -cne (Get-Row "${Name}의 SHA-256")) { Stop-Here "${Name}이 사전 등록의 해시와 다릅니다" }
     $bytes = [IO.File]::ReadAllBytes($path)
-    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) { Stop-Here "$Name에 BOM이 있습니다. 다시 만들고 사전 등록도 고칩니다" }
+    if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB) { Stop-Here "${Name}에 BOM이 있습니다. 다시 만들고 사전 등록도 고칩니다" }
     , $bytes
 }
 function Write-New($Path, [byte[]]$Bytes) {
