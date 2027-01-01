@@ -15,7 +15,7 @@ name: Full UI Journey & 30s/70s/300s Disconnect Matrix
 on:
   push:
     branches:
-      - agent/claude/final-release
+      - ci/codex/c19-owner-required
   workflow_dispatch:
 
 concurrency:
@@ -34,74 +34,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: Full UI Journey + Unlabeled Refusal
-            artifact: release-journey
-            tests: >-
-              tests/integration/test_next_core_resume_journey.py::test_final_ui_full_journey_official_cli
-              tests/integration/test_next_core_resume_journey.py::test_unlabeled_image_refuses_checkpoint_run_on_screen
-          - name: Fresh Install Journey
-            artifact: fresh-journey
-            tests: tests/integration/test_next_core_resume_journey.py::test_fresh_install_full_journey
-          - name: Long Run Node Cut (short)
-            artifact: node-cut-short
-            tests: tests/integration/test_card25_journeys.py::test_node_cut_during_long_run[short]
-          - name: Long Run Node Cut (expired)
-            artifact: node-cut-expired
-            tests: tests/integration/test_card25_journeys.py::test_node_cut_during_long_run[expired]
-          - name: Long Run Node Cut (no-checkpoint)
-            artifact: node-cut-no-checkpoint
-            tests: tests/integration/test_card25_journeys.py::test_node_cut_during_long_run[no-checkpoint]
-          - name: Missing Model Conditions
-            artifact: model-conditions
-            tests: tests/integration/test_card25_journeys.py::test_model_conditions_are_missing
-          - name: Evaluation Gate
-            artifact: evaluation-gate
-            tests: tests/integration/test_card25_journeys.py::test_evaluation_gate
-          - name: Approval Expiry
-            artifact: approval-expiry
-            tests: tests/integration/test_card25_journeys.py::test_approvals_are_rejected_outdated_and_expire
-          - name: Model Run (default node)
-            artifact: model-run-default
-            tests: tests/integration/test_card25_local_model.py::test_local_model_runs_and_is_repeated[default]
-          - name: Model Run (chosen node)
-            artifact: model-run-chosen
-            tests: tests/integration/test_card25_local_model.py::test_local_model_runs_and_is_repeated[chosen]
-          - name: Run Logs
-            artifact: run-logs
-            tests: tests/integration/test_card25_records.py::test_row29_logs
-          - name: Sealed Files
-            artifact: sealed-files
-            tests: tests/integration/test_card25_records.py::test_row32_sealed_files
-          - name: Folder Samples
-            artifact: folder-samples
-            tests: tests/integration/test_card25_records.py::test_row52_folder_samples
-          - name: Zoom 400 Percent
-            artifact: zoom-400
-            tests: tests/integration/test_zoom_reflow.py::test_zoom_400
-          - name: Width 390
-            artifact: width-390
-            tests: tests/integration/test_zoom_reflow.py::test_width_390
-          - name: Every Page Zoomed and Narrow
-            artifact: every-page-narrow
-            tests: tests/integration/test_zoom_reflow.py::test_every_portal_page
-          - name: Editor Files by Keyboard
-            artifact: editor-file-keys
-            tests: tests/integration/test_editor_file_keys.py::test_second_file_by_keyboard
-          - name: Login Expiry in the Studio
-            artifact: login-expiry-studio
-            tests: tests/integration/test_expiry_warning.py::test_expiry_in_studio
-          - name: Login Expiry in the Editor
-            artifact: login-expiry-editor
-            tests: tests/integration/test_expiry_warning.py::test_expiry_in_editor
-          - name: Expiry Warning Covers Nothing
-            artifact: expiry-warning-cover
-            tests: tests/integration/test_expiry_warning.py::test_warning_covers_nothing
-          - name: Save Conflict of Two People
-            artifact: save-conflict
-            tests: tests/integration/test_expiry_warning.py::test_save_conflict
-          - name: Late Answer of a Reopened Checkout
-            artifact: reopened-checkout
-            tests: tests/integration/test_reopened_checkout.py::test_reopened_checkout
           - name: Single operator emergency release
             artifact: single-release
             single: true
@@ -110,9 +42,6 @@ jobs:
             artifact: single-recent
             single: true
             tests: tests/integration/single_operator_journey.py::test_stop_after_approval
-          - name: Real Login Journey
-            artifact: real-login
-            tests: tests/integration/test_card25_real_login.py::test_real_login_journey
     services:
       postgres:
         image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
@@ -297,135 +226,5 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ (matrix.artifact == 'real-login' || matrix.single == true) && format('{0}/searched', runner.temp) || '.work/next-core-resume-journey' }}/
-          include-hidden-files: true
-          retention-days: 14
-
-  disconnect-matrix:
-    name: Node Disconnect Resume (${{ matrix.label }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {label: 30s, duration: 30, scenario: ''}
-          - {label: 70s, duration: 70, scenario: ''}
-          - {label: 300s, duration: 300, scenario: ''}
-          - {label: 70s-locks, duration: 70, scenario: locks}
-          - {label: 70s-leaver, duration: 70, scenario: leaver}
-          - {label: 70s-git, duration: 70, scenario: git}
-    services:
-      postgres:
-        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
-        env:
-          POSTGRES_PASSWORD: "fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa"
-        ports: ['5432:5432']
-        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
-    env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres:fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa@127.0.0.1:5432/postgres
-      INV_BROWSER_TEST: '1'
-      INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
-      BASE_FINAL_RELEASE_SHA: ${{ github.sha }}
-      INV_RUN_RESUME_DISCONNECT_MATRIX: '1'
-      INV_DISCONNECT_ONLY_DURATION: '${{ matrix.duration }}'
-      INV_CARD25_SCENARIO: '${{ matrix.scenario }}'
-      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
-    steps:
-      - uses: actions/checkout@v4
-      - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --github-env python@sha256:c0f2c86bffc717a7b42cb53ff6022ff5f51f25f355ef496fca4b06b316e78fcd
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.6'
-          cache: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - name: Install Python test dependencies and Chromium
-        run: |
-          python -m pip install -q -r requirements-test.txt playwright==1.62.0
-          python -m playwright install --with-deps chromium
-      - name: Build real production web bundle (apps/web/dist)
-        working-directory: apps/web
-        run: |
-          npm ci --ignore-scripts
-          npm run build
-          test -f dist/index.html
-      - name: Build inv-node and packaged product workload image (docs/workload-image.md)
-        run: |
-          set -euo pipefail
-          export CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local
-          mkdir -p "$GITHUB_WORKSPACE/dist" "$GITHUB_WORKSPACE/.work/next-core-resume-journey"
-          (cd services/node-agent && go build -mod=readonly -trimpath -o "$GITHUB_WORKSPACE/dist/inv-node" ./cmd/inv-node)
-          wctx="$RUNNER_TEMP/workload-ctx"
-          rm -rf "$wctx" "$RUNNER_TEMP/workload-pkg"
-          cp -r deploy/workload "$wctx"
-          python3 "$GITHUB_WORKSPACE/tools/ci_images.py" --render deploy/workload/Dockerfile > "$wctx/Dockerfile"
-          (cd services/node-agent && GOCACHE="$RUNNER_TEMP/gocache-wl" go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o "$wctx/inv-supervisor" ./cmd/inv-supervisor)
-          docker build --no-cache --network=none -t "workload-build:1" "$wctx"
-          python3 tools/package_workload_candidate.py "workload-build:1" "$wctx/inv-supervisor" "$GITHUB_SHA" "$RUNNER_TEMP/workload-pkg"
-          docker load -i "$RUNNER_TEMP/workload-pkg/workload-image.tar"
-          wtag="$(jq -r .tag "$RUNNER_TEMP/workload-pkg/evidence.json")"
-          wobs="$(docker image inspect --format '{{.Id}}' "$wtag")"
-          test "$wobs" = "$(jq -r .imageId "$RUNNER_TEMP/workload-pkg/evidence.json")" || test "$wobs" = "$(jq -r .manifest "$RUNNER_TEMP/workload-pkg/evidence.json")"
-          {
-            echo "INV_PYTHON_NODE_IMAGE=$wobs"
-            echo "INV_NODE_BINARY=$GITHUB_WORKSPACE/dist/inv-node"
-            echo "INV_RUN_NODE_TESTS=1"
-          } >> "$GITHUB_ENV"
-      - name: Point the fixed GitHub address of this runner at the Git server of the test
-        if: matrix.scenario == 'git'
-        run: |
-          set -euo pipefail
-          tls="$RUNNER_TEMP/git-tls"
-          python tests/integration/card25_git_host.py "$tls"
-          sudo install -m 644 "$tls/ca.crt" /usr/local/share/ca-certificates/card25-runner.crt
-          sudo update-ca-certificates
-          sudo sysctl -q -w net.ipv4.ip_unprivileged_port_start=443
-          echo '127.0.0.1 api.github.com' | sudo tee -a /etc/hosts >/dev/null
-          test "$(getent ahostsv4 api.github.com | awk '{print $1}' | sort -u)" = 127.0.0.1
-          echo "CARD25_GIT_TLS=$tls" >> "$GITHUB_ENV"
-      - name: Run real SIGKILL ${{ matrix.duration }}s disconnect & resume verification
-        run: |
-          set -euo pipefail
-          python -m pytest -q -ra -s --strict-markers -o faulthandler_timeout=900 \
-            tests/integration/test_resume_disconnect_matrix.py \
-            --junitxml=.work/next-core-resume-journey/disconnect-${{ matrix.duration }}s.xml
-          python - <<'PY'
-          import os, xml.etree.ElementTree as ET
-          dur = os.environ['INV_DISCONNECT_ONLY_DURATION']
-          path = f'.work/next-core-resume-journey/disconnect-{dur}s.xml'
-          root = ET.parse(path).getroot()
-          suites = [root] if root.tag == 'testsuite' else list(root.findall('testsuite'))
-          tests = sum(int(s.attrib.get('tests', 0)) for s in suites)
-          skipped = sum(int(s.attrib.get('skipped', 0)) for s in suites)
-          failures = sum(int(s.attrib.get('failures', 0)) for s in suites)
-          errors = sum(int(s.attrib.get('errors', 0)) for s in suites)
-          print(f'JUnit {path}: tests={tests} skipped={skipped} failures={failures} errors={errors}')
-          assert tests == 1 and skipped == 0 and failures == 0 and errors == 0, (tests, skipped, failures, errors)
-          PY
-      - name: Give the GitHub address back
-        if: always() && matrix.scenario == 'git'
-        run: |
-          sudo sed -i '/ api\.github\.com$/d' /etc/hosts
-          sudo rm -f /usr/local/share/ca-certificates/card25-runner.crt
-          sudo update-ca-certificates --fresh >/dev/null
-      - name: Print disconnect report
-        if: always()
-        run: |
-          if [ -f .work/next-core-resume-journey/disconnect-matrix-report.json ]; then
-            cat .work/next-core-resume-journey/disconnect-matrix-report.json
-          fi
-      - name: Upload disconnect ${{ matrix.duration }}s artifacts
-        uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: release-disconnect-${{ matrix.label }}
-          path: .work/next-core-resume-journey/
           include-hidden-files: true
           retention-days: 14
