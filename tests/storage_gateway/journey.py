@@ -24,7 +24,7 @@ import pytest
 from sqlalchemy import text as sql
 from sqlalchemy.engine import make_url
 
-from common import PRIVATE, PY, REPO, Site, note, run
+from common import PRIVATE, PY, REPO, Site, block, note, run
 from jwt_support import jwt_fixture
 from login_keys import LoginServer
 import test_model_deployment_real_pg as deployment
@@ -83,6 +83,22 @@ def mc(lines, feed=""):
                           input=feed, text=True, capture_output=True, timeout=60)
     assert not done.returncode, "mc " + done.stderr[-200:]
     return done.stdout
+
+
+SHIM = r"""#!/bin/bash
+# In front of docker on this disposable machine only. Writes names of inherited secrets, never values, and breaks a renewal on request.
+if [ -e /run/nb188-watch ]; then compgen -e | grep -E '^(MINIO_ROOT_|POSTGRES_|INV_)' | sed "s/^/$1 $2 /" >>/run/nb188-inherited; fi
+fault="$(cat /run/nb188-fault 2>/dev/null)"
+case "$fault:$*" in
+  first:*" nginx -t") rm /run/nb188-fault; exit 1;;
+  mismatch:*" nginx -s reload") /usr/bin/docker "$@"; echo deny >/run/nb188-fault; exit 1;;
+  deny:*" nginx -"*) exit 1;;
+  kill:*" nginx -s reload") rm /run/nb188-fault; /usr/bin/docker "$@"; code=$?; pkill -9 -f -- '-I -B - rotate'; exit $code;;
+esac
+exec /usr/bin/docker "$@"
+"""
+WATCH, LEAKED, FAULT = Path("/run/nb188-watch"), Path("/run/nb188-inherited"), Path("/run/nb188-fault")
+NGINX = "nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
 
 
 class Loop:
@@ -159,6 +175,7 @@ def test_storage(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, 
         note("FAIL", type(error).__name__, *places, re.sub(r"(password|secret)\S*", "<hidden>", str(error))[:400])
         raise
     finally:
+        Path("/usr/local/bin/docker").unlink(missing_ok=True)
         for stop in ("pitr", "gateway"):
             (BOX / (stop + ".stop")).touch()
         subprocess.run(["systemctl", "disable", "--now", "sv-upload-writer.timer", "sv-upload-maintain.timer"], capture_output=True)
@@ -279,7 +296,28 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         out = t.ok("NB-188b", authority("sign", new / "request.csr", digest), "STORAGE_CERT_READY", word=WORDS)
         at, cert, ca = re.search(r"STORAGE_CERT_READY (\S+) CERT_SHA256=([0-9a-f]{64}) CA_SHA256=([0-9a-f]{64})", out).groups()
         return dict(cert=at + "/fullchain.pem", ca=at + "/ca.pem", certsum=cert, casum=ca)
-    with Site(pc3=True, hide=hide) as t:
+    shim = Path("/usr/local/bin/docker")
+    assert Path("/usr/bin/docker").exists() and not shim.exists()
+    put(shim, SHIM.encode(), 0o755)
+
+    class Pasted(Site):
+        """Look at what the blocks' own commands inherit, only while one of them runs and before the timers exist."""
+        watching = True
+
+        def paste(self, text, **kw):
+            if self.watching and ("storage-gateway.json" in text or "storage-account.json" in text):
+                WATCH.touch()
+            try:
+                return super().paste(text, **kw)
+            finally:
+                WATCH.unlink(missing_ok=True)
+
+    def running_now():
+        return run("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=sv-upload-tls")
+
+    def foreign():
+        return run("docker", "run", "-d", "--label", "com.docker.compose.project=sv-upload-tls", "--network", "none", "--entrypoint", "sleep", NGINX, "900")
+    with Pasted(pc3=True, hide=hide) as t:
         login.pinned(t)
         # 1. The writing account and the bucket.
         t.no("gateway before the account", "NB-188c", gate("check", "/none"), "GAP 서버가 저장소 관리자 계정을 씀", 3)
@@ -292,6 +330,21 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         assert not files()
         out = t.ok("NB-188a", account("check"), "STORAGE_ACCOUNT_USABLE")
         assert "ACCOUNT_NOW new bucket no policy no pitr yes" in out and not files()
+        # What undo may remove: only what is proved to be made here and is still the same.
+        book, both = SHARED / "storage-account.json", "STORAGE_ACCOUNT_UNDONE policy kept, not proved ours, bucket kept, not proved ours"
+        t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY new")
+        t.ok("NB-188a", account("undo"), "STORAGE_ACCOUNT_UNDONE policy removed, bucket removed")
+        t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY new")
+        put(book, dict(json.loads(book.read_bytes()), created={}))
+        t.ok("NB-188a", account("undo"), both)
+        assert "already" in mc("mc --json mb local/saintvision-objects || true"), "making an existing bucket must fail"
+        mc("mc admin policy remove local saintvision-product; mc rb local/saintvision-objects")
+        t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY new")
+        run("docker", "cp", REPO / "deploy/intranet/storage/product-policy.json", "saintvision-minio:/tmp/product.json")
+        mc("mc rb local/saintvision-objects; mc mb local/saintvision-objects; mc admin policy create local saintvision-product /tmp/product.json")
+        t.ok("NB-188a", account("undo"), both)
+        mc("mc admin policy remove local saintvision-product; mc rb local/saintvision-objects")
+        note("UNDO keeps a bucket and a policy it cannot prove, and removes its own")
         t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY new")
         mine = json.loads(held.read_bytes())
         writer = (mine["accessKeyId"], mine["secretAccessKey"])
@@ -299,6 +352,13 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         assert set(mine) == {"accessKeyId", "secretAccessKey"} and oct(held.stat().st_mode)[-3:] == "600" and oct(SHARED.stat().st_mode)[-3:] == "700"
         kept = files()
         t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY same")
+        # Both writes outside the limits succeed (the administrator sends them): only these two names are removed again.
+        text, asked = block("NB-188a", account("apply")), "client(bucket).put(path, data, digest)"
+        assert text.count(asked) == 1
+        code, out, _ = t.paste(text.replace(asked, 'S3Client(S3Config(DIRECT, bucket, ADMIN["MINIO_ROOT_USER"], ADMIN["MINIO_ROOT_PASSWORD"], "us-east-1")).put(path, data, digest)'))
+        assert code == 1 and out.count("PROBE_REMOVED") == 2 and "PROBE_LEFT" not in out and "WRITER_SCOPE" not in out, (code, out[-300:])
+        assert "nb188-probe" not in mc("mc ls -r --versions local/saintvision-objects; mc ls -r --versions local/saintvision-pitr")
+        note("OUTSIDE WRITES that succeed are removed with every version, and the block stops")
         put(held, dict(mine, accessKeyId="another"))
         t.no("another account in the file", "NB-188a", account("apply"), "GAP 쓰기 계정은 있으나", 3)
         put(held, kept[str(held)][0])
@@ -318,7 +378,10 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
             note("GO-CLIENT", tag, "accepted" if accepted else "refused", "" if accepted else why)
             assert accepted == fine and (fine or "x509: " in why), (tag, why)
         # 4. The gateway.
-        t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE")
+        t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE 관문은 아직 돌지 않음")
+        other = foreign()
+        t.no("a gateway of someone else", "NB-188c", gate("apply", one, got), "GAP 이 블록이 켜지 않은 관문이", 3)
+        run("docker", "rm", "-f", other)
         t.no("another hash", "NB-188c", gate("apply", one, got, certsum="0" * 64), "해시와 다릅니다")
         loose = issue("synthetic root", days=365)
         wide = issue(NAME, loose, days=90, key=ser.load_pem_private_key((one / "key.pem").read_bytes(), None))
@@ -328,12 +391,36 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
             t.no("the port is taken", "NB-188c", gate("apply", one, got), "GAP 127.0.0.1:9444를", 3)
         put(SHARED / "tls.env", b"INV_UPLOAD_CA=/other\n")
         t.no("another tls.env", "NB-188c", gate("apply", one, got), "이미 있는 파일이 다릅니다", 3)
+        (SHARED / "tls.env").chmod(0o644)
+        t.no("a secret file others can read", "NB-188c", gate("apply", one, got), "비밀 파일이 0600이 아님: tls.env", 3)
         (SHARED / "tls.env").unlink()
         assert files() == kept
+        put(SHARED / "storage-ca.pem", Path(got["ca"]).read_bytes(), 0o644)
         t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
-        with_gateway = files()
+        # Undo first tells its own things from others, and changes nothing when it cannot.
+        whole, running, pages = files(), run("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=sv-upload-tls"), SHARED / "trust.pem"
+        put(SHARED / "tls/extra", b"x")
+        t.no("a stranger's file in the folder", "NB-188c", gate("undo", "/none"), "GAP tls 폴더에 이 블록이 만들지 않은 것이 있음: extra", 3)
+        (SHARED / "tls/extra").unlink()
+        put(pages, whole[str(pages)][0] + b"\n", 0o644)
+        t.no("a file changed later", "NB-188c", gate("undo", "/none"), "GAP 만든 뒤에 바뀐 파일: trust.pem", 3)
+        put(pages, whole[str(pages)][0], 0o644)
+        other = foreign()
+        t.no("a second gateway", "NB-188c", gate("undo", "/none"), "GAP 이 블록이 켠 관문이 아님", 3)
+        run("docker", "rm", "-f", other)
+        assert files() == whole and run("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=sv-upload-tls") == running
+        t.ok("NB-188c", gate("undo", "/none"), "kept storage-ca.pem")
+        assert sorted(p.name for p in SHARED.iterdir() if not p.name.startswith("undone-")) == ["object-store.json", "storage-account.json", "storage-ca.pem"]
+        assert not run("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=sv-upload-tls")
         t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
-        assert files() == with_gateway and "GATEWAY_CERTIFICATE" in t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE")
+        with_gateway, ledger = files(), SHARED / "storage-gateway.json"
+        put(ledger, dict(json.loads(ledger.read_bytes()), gateway=None))  # stopped between the start and the record
+        t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
+        assert files() == with_gateway
+        t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE running until")
+        assert not LEAKED.exists(), sorted(set(LEAKED.read_text().splitlines()))
+        t.watching = False
+        note("INHERITED: no command started by NB-188a or NB-188c saw a secret variable")
         secure = Loop("gateway", f"https://{NAME}:9444", BUCKET, "saintvision/product", writer, trust)
         # 5. Uploads on, with the approved blocks.
         def values(step, tag="on", env=now, at=source):
@@ -389,12 +476,43 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         # 7. The next certificate while everything keeps working.
         two = Path("/etc/saintvision/gateway-two")
         fresh = issued(t, two)
-        t.no("a certificate for another key", "NB-188c", gate("rotate", two, got), "새 키와 짝이 아닙니다", 2)
+        t.no("a certificate for another key", "NB-188c", gate("rotate", two, got), "이 PC의 키와 짝이 아닙니다", 2)
         before = files()
         t.ok("NB-188c", gate("rotate", two, fresh), "GATEWAY_ROTATED")
-        assert {p for p, v in files().items() if before[p] != v} == {str(SHARED / "tls/key.pem"), str(SHARED / "tls/fullchain.pem")}
+        assert {p for p, v in files().items() if before[p] != v} == {str(SHARED / "tls/key.pem"), str(SHARED / "tls/fullchain.pem"), str(ledger)}
         assert fresh["certsum"] == sha256((SHARED / "tls/fullchain.pem").read_bytes()).hexdigest()
         t.no("the same folder twice", "NB-188c", gate("rotate", two, fresh), "이미 쓴 폴더입니다", 3)
+        # A renewal that breaks half way. The result is told only from the disk, the key and what is really served.
+        def parts(out):
+            return {k: re.search(k + r" ([0-9a-f]{64})", out)[1] for k in ("GATEWAY_DISK", "GATEWAY_SERVED", "GATEWAY_BEFORE", "GATEWAY_WANTED")}
+        good = files()
+        three = Path("/etc/saintvision/gateway-three")
+        new = issued(t, three)
+        FAULT.write_text("first")
+        seen = parts(t.no("the tool went back", "NB-188c", gate("rotate", three, new), "GATEWAY_KEPT_BEFORE", 1))
+        assert seen["GATEWAY_DISK"] == seen["GATEWAY_SERVED"] == seen["GATEWAY_BEFORE"] != seen["GATEWAY_WANTED"] and files() == good and not FAULT.exists()
+        four = Path("/etc/saintvision/gateway-four")
+        new = issued(t, four)
+        FAULT.write_text("mismatch")
+        for label in ("going back failed", "asked again, still apart"):
+            seen = parts(t.no(label, "NB-188c", gate("rotate", four, new), "맞지 않습니다", 4))
+            assert seen["GATEWAY_DISK"] == seen["GATEWAY_BEFORE"] and seen["GATEWAY_SERVED"] == seen["GATEWAY_WANTED"] != seen["GATEWAY_DISK"]
+        t.no("check says so", "NB-188c", gate("check", "/none"), "GAP 디스크의 인증서와 키, 실제로 내는 인증서가", 3)
+        FAULT.unlink()
+        run("docker", "exec", running_now(), "nginx", "-s", "reload")
+        time.sleep(3)
+        t.no("back on the former pair", "NB-188c", gate("rotate", four, new), "GATEWAY_KEPT_BEFORE", 1)
+        assert files() == good
+        five = Path("/etc/saintvision/gateway-five")
+        new = issued(t, five)
+        FAULT.write_text("kill")
+        t.no("the block was killed", "NB-188c", gate("rotate", five, new))
+        t.no("unknown result", "NB-188c", gate("check", "/none"), "GAP 끝을 확인하지 못한 교체가 있음", 3)
+        time.sleep(5)
+        t.ok("NB-188c", gate("rotate", five, new), "GATEWAY_ROTATED")
+        assert new["certsum"] == sha256((SHARED / "tls/fullchain.pem").read_bytes()).hexdigest()
+        t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE running until")
+        note("RENEWAL broken three ways: kept, apart, unknown, each told from disk and served certificate")
         second = send("second.bin")
         assert read(first) and read(second)
         names = listed()
@@ -443,8 +561,8 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
                 break
             time.sleep(1)
         t.ok("NB-188c", gate("undo", "/none"), "GATEWAY_UNDONE")
-        t.ok("NB-188a", account("undo"), "STORAGE_ACCOUNT_UNDONE bucket kept, not empty")
-        assert not any(os.path.lexists(SHARED / n) for n in ("tls.env", "audit.env", "tls", "storage-ca.pem", "trust.pem", "object-store.json", "storage-gateway.json", "storage-account.json"))
+        t.ok("NB-188a", account("undo"), "STORAGE_ACCOUNT_UNDONE policy removed, bucket kept, not empty")
+        assert not any(os.path.lexists(SHARED / n) for n in ("tls.env", "audit.env", "tls", "trust.pem", "object-store.json", "storage-gateway.json", "storage-account.json"))
         assert writer[0] not in mc("mc admin user list local") and stored() == kept_objects
         note("UNDONE, every uploaded object is unchanged in the storage:", len(kept_objects))
         t.no("undone already", "NB-188c", gate("undo", "/none"), "이 블록이 만든 기록이 없습니다", 3)
