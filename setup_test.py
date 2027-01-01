@@ -193,7 +193,7 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
 
     code, out = owner(f"sudo bash {D}/sv-keytime.sh check")
     check("통로가 열려 있으면 키를 쓰지 말라고 함", code == 3 and "sv-screen" in out, out)
-    keep = ssh("other", "owner", "sleep 120", back=True)
+    keep = ssh("other", "owner", "sleep 1500", back=True)     # longer than this whole part
     time.sleep(1)
     code, out = owner(SC + "off")
     check("닫으면 열린 통로도 끊김", code == 0 and "SCREEN CLOSED" in out and p.wait(20) is not None and keep.poll() is None, out)
@@ -218,7 +218,7 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     end(p)
     for hours in ("9", "0", "08", "1.5", "-1", "24", "x", "''", "8 8"):
         code, out = owner(SC + "on " + hours)
-        check("8시간보다 길거나 이상한 시간은 거절: " + hours, code and "SCREEN OPEN" not in out and "SCREEN CLOSED" in owner(SC + "check")[1], out)
+        check("8시간보다 길거나 이상한 시간은 거절: " + hours, code and not re.search(r"(?m)^SCREEN OPEN", out) and "SCREEN CLOSED" in owner(SC + "check")[1] and not root(f"ls {live_key} {window} 2>/dev/null").stdout, out)
     code, out = owner(SC + "on 8")
     made_open = root(f"cat {live_key}").stdout
     left = time.mktime(time.strptime(re.search(r'expiry-time="(\d{14})Z"', made_open)[1], "%Y%m%d%H%M%S")) - time.mktime(time.gmtime())
