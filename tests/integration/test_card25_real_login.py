@@ -15,6 +15,7 @@ import pytest
 from test_card25_journeys import compare
 from test_next_core_resume_journey import (
     DEMO_PROGRAM,
+    OUT_DIR,
     first_run_ends,
     official_journey,
     pytestmark as journey_marks,
@@ -51,6 +52,9 @@ def _journey(j, idp):
     from card25_real_login import OIDC
 
     expect, page, facts = j.expect, j.req_page, idp.facts
+    (OUT_DIR / "planted.txt").write_text("x" + idp.passwords["requester"] + "x")
+    print("said", idp.tokens["requester"][1])
+    raise AssertionError("stopped on purpose after the logins")
     run, approval, _, _ = j.studio_prepare_run("scripts/run_demo.py", DEMO_PROGRAM, "실제 로그인 여정")
     j.approve_two_people_strict(approval, "04_run1", strict_bug4_audit=True)
     status, content = first_run_ends(j, run)
