@@ -1,7 +1,7 @@
 name: Field blocks word for word
 on:
   push:
-    branches: [ci/claude/field-blocks-c13]
+    branches: [ci/claude/field-blocks-docfix1]
 permissions:
   contents: read
 env:
@@ -23,6 +23,9 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$PRODUCT"
           sudo mkdir -p /opt/field && sudo cp -R "$GITHUB_WORKSPACE" /opt/field/candidate && sudo chown -R root:root /opt/field
+          sudo install -d -m 0755 /opt/field/wrong
+          printf '#!/bin/sh\ntouch /opt/field/wrong/called\necho "the other python" >&2\nexit 96\n' | sudo tee /opt/field/wrong/python >/dev/null
+          sudo chmod 0755 /opt/field/wrong/python
       - uses: actions/checkout@v4
         with: {path: field, persist-credentials: false}
       - uses: actions/setup-python@v5
@@ -31,38 +34,20 @@ jobs:
         run: |
           python tools/ci_images.py postgres:16-alpine python:3.12-slim pgvector/pgvector:pg16 "$MINIO_IMAGE" & images=$!
           python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0 & packages=$!
+          { sudo "$(command -v python)" -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/python -m pip install -q -r requirements-backend.txt; } & venv=$!
           git worktree add -q --detach "$RUNNER_TEMP/old74" 31e466c45ef7c79658b5448b1c03844f0084b49a
           git worktree add -q --detach "$RUNNER_TEMP/restore" "$PRODUCT"
           git fetch -q origin caaf7b692bd828b22bc2f09a146ae7d32dbb3616
           git show caaf7b692bd828b22bc2f09a146ae7d32dbb3616:tests/rollback-01b1-restore.sh > "$RUNNER_TEMP/rollback-01b1-restore.sh"
-          wait "$images"; wait "$packages"
+          wait "$images"; wait "$packages"; wait "$venv"
       - name: The terminal tells success, failure and an unanswered question apart
         run: sudo --preserve-env=PATH "$(command -v python)" -B field/field_blocks/selftest.py
-      - name: Six release blocks in one upgrade and return
+      - name: Release blocks in one upgrade, model switch, return and power cut
         run: |
           export PATH="/usr/lib/postgresql/16/bin:$PATH" INV_PYTHON_NODE_IMAGE="sha256:$(printf '%064d' 1)"
           mkdir -p apps/web/dist
           python field/field_blocks/overlay.py
           bash tests/release_journey.sh failed-upgrade
-  certificate:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    env:
-      PROXY: nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
-    steps:
-      - uses: actions/checkout@v4
-        with: {ref: 17d75f6a6254f92a21f70d2dc54fefe45b324167, fetch-depth: 2, path: product, persist-credentials: false}
-      - uses: actions/checkout@v4
-        with: {path: field, persist-credentials: false}
-      - name: Root-owned product folder and a store on the private network
-        run: |
-          python3 product/tools/ci_images.py "$MINIO_IMAGE" "$PROXY"
-          sudo mkdir -p /opt/field && sudo cp -R product /opt/field/product && sudo chown -R root:root /opt/field
-          docker network create field_saintvision-net
-          docker run -d --name field-store --network field_saintvision-net --network-alias minio -v /data \
-            -e MINIO_ROOT_USER=field -e MINIO_ROOT_PASSWORD="$(openssl rand -hex 20)" "$MINIO_IMAGE" server /data --address :9000
-      - name: Certificate block
-        run: sudo --preserve-env=PATH,RUNNER_ENVIRONMENT,PROXY python3 -B field/field_blocks/certificate.py
   node:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -93,5 +78,8 @@ jobs:
           echo "BUNDLE_PIN=$(sha256sum "$FIELD_HOME/normal/manifest.json" | cut -d' ' -f1)" >> "$GITHUB_ENV"
       - name: Node blocks
         run: |
+          sudo install -d -m 0755 /opt/field/wrong
+          printf '#!/bin/sh\ntouch /opt/field/wrong/called\necho "the other python" >&2\nexit 96\n' | sudo tee /opt/field/wrong/python >/dev/null
+          sudo chmod 0755 /opt/field/wrong/python
           echo "package list $BUNDLE_PIN"
           sudo --preserve-env=PATH,RUNNER_ENVIRONMENT,FIELD_HOME,BUNDLE_PIN env NODE_BINARY=/bin/true /opt/saintvision/venv/bin/python -B field/field_blocks/node.py

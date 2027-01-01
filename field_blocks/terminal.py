@@ -3,6 +3,9 @@ import fcntl, json, os, pathlib, pty, re, select, struct, sys, termios, time
 
 BLOCKS = json.loads((pathlib.Path(__file__).parent / "blocks.json").read_text(encoding="utf-8"))
 failures = []
+# A login terminal of the field PC: the python found first is not the permanent one, and it says so when called.
+WRONG = pathlib.Path("/opt/field/wrong/python")
+LOGIN_PATH = f"{WRONG.parent}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 
 def block(name, values=()):
@@ -27,10 +30,10 @@ def finish():
 
 
 class Terminal:
-    """Nothing is inherited except the command path, as after a new login."""
+    """Nothing is inherited, as after a new login."""
     def __init__(self, **environment):
         assert os.geteuid() == 0
-        env = dict(PATH=os.environ["PATH"], HOME="/root", TERM="xterm", LC_ALL="C.UTF-8", HISTFILE="/dev/null", **environment)
+        env = dict(PATH=LOGIN_PATH, HOME="/root", TERM="xterm", LC_ALL="C.UTF-8", HISTFILE="/dev/null", **environment)
         self.pid, self.fd = pty.fork()
         if not self.pid:
             os.chdir("/root")
@@ -66,6 +69,11 @@ class Terminal:
         while select.select([self.fd], [], [], .3)[0]: os.read(self.fd, 65536)
         os.write(self.fd, b"\r")
         return self.read(limit, answer)
+
+    def untouched(self):
+        """The block left the command path alone and never reached the other python."""
+        _, out = self.paste('printf "PATH=%s\\n" "$PATH"', limit=20)
+        return f"\nPATH={LOGIN_PATH}\n" in out and not (WRONG.parent / "called").exists()
 
     def close(self):
         os.close(self.fd); os.waitpid(self.pid, 0)

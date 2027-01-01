@@ -1,16 +1,30 @@
-"""Lines 2629, 2677, 1946. Real inv-node, Docker and systemd. Root, disposable runner only."""
+"""Lines 2637, 2687, 2695, 2698, 1951. Real inv-node, Docker and systemd. Root, disposable runner only."""
 import argparse, json, os, pathlib, secrets, subprocess, sys, time
 
 ROOT = pathlib.Path(os.environ["FIELD_HOME"])
 PRODUCT, NORMAL = ROOT / "product", ROOT / "normal"
 sys.path.insert(0, str(PRODUCT / "tools"))
 import node_five_fleet_harness as fleet
-from terminal import Terminal, block, check, finish
+from terminal import Terminal, block, check as said, finish
 
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.geteuid() == 0
 SHA, PYTHON = "17d75f6a6254f92a21f70d2dc54fefe45b324167", "/opt/saintvision/venv/bin/python"
 UNIT = pathlib.Path("/etc/systemd/system/saintvision-node.service"); assert not UNIT.exists()
 LAN = NORMAL / "deploy/lan"
+
+
+def check(name, ok, output=""):
+    said(name, ok, output)
+    for t in TERMINALS: said("     command path unchanged, no other python used", t.untouched())
+    TERMINALS.clear()
+
+
+TERMINALS = []
+plain = Terminal.paste
+def paste(self, text, **more):
+    if "PATH=%s" not in text and self not in TERMINALS: TERMINALS.append(self)
+    return plain(self, text, **more)
+Terminal.paste = paste
 
 
 def run(*args, ok=True):
@@ -29,6 +43,21 @@ h = fleet.Harness(argparse.Namespace(root=PRODUCT, work=ROOT / "work", output=RO
 h.work.mkdir(mode=0o755); h.cpu_image_id = docker("image", "inspect", "-f", "{{.Id}}", "alpine:3.21"); h.setup_pki()
 slot = "node1"; config = h.work / "nodes" / slot / "config"; address, port, node = h.node_addresses[slot], "18443", h.node_ids[slot]
 image = docker("image", "inspect", "-f", "{{.Id}}", "field-node:1"); command = h.node_arguments(slot)
+
+
+def found(name, *expect, code=0, text="", setup=None):
+    """NB-130 is pasted alone, in a terminal of its own."""
+    t = Terminal(); setup and t.paste(setup); rc, out = t.paste(block("find-node")); lines = [l.strip() for l in out.splitlines()]
+    rows = [l for l in lines if '"/inv-node' in l and l.split(" ")[0] in ("created", "running", "exited", "restarting", "paused", "dead")]
+    check("find: " + name, rc == code and text in out and len(rows) == len(expect) and all(any(r.startswith(f"{s} {c} {n} ") for r in rows) for s, c, n in expect), (rc, out))
+
+
+NO_NODE, NO_DOCKER = "\n중단: 노드 컨테이너를 찾지 못했습니다", "\n중단: Docker에 물어보지 못했습니다"
+print("== 2687: which container is the node", flush=True)
+found("nothing there at all", code=2, text=NO_NODE)
+docker("run", "-d", "--name", "inv-node-lookalike", "--network", "none", "alpine:3.21", "sleep", "900")
+found("only another container with such a name", code=2, text=NO_NODE); docker("rm", "-f", "inv-node-lookalike")
+found("Docker does not answer", code=2, text=NO_DOCKER, setup="export DOCKER_HOST=unix:///nonexistent")
 gid = os.stat("/var/run/docker.sock").st_gid
 before = docker("create", "--name", "field-before", "--restart=unless-stopped", "--user", "1000:1000", "--group-add", gid,
                 "--mount", f"type=bind,src={config},dst=/config,readonly", "--mount", f"type=bind,src={config/'state'},dst=/state",
@@ -40,7 +69,7 @@ def serving(cid):
     assert state(cid).startswith("running") and '"listening"' in docker("logs", cid), docker("logs", cid)[-600:]
 
 
-serving(before)
+serving(before); found("one that runs", ("running", before, "field-before"))
 OLD, NEW, PRIVATE = ROOT / "worker-old", ROOT / "worker-new", ROOT / "private"
 for d in (OLD, NEW, PRIVATE): d.mkdir(mode=0o700)
 plan = PRIVATE / "plan.json"
@@ -56,29 +85,35 @@ def node_terminal():
     return t
 
 
-print("== 2629: replace the node container", flush=True)
+print("== 2637: replace the node container", flush=True)
 after = lambda: docker("ps", "-aq", "--no-trunc", "--filter", "name=^field-after$")
 t = node_terminal()
-rc, out = t.paste(block("create-node")); check("refused: no plan given", rc not in (0, None) and not after(), (rc, out))
-t.paste(f"umask 077; PLAN='{plan}'")
-rc, out = t.paste(block("create-node")); check("refused: the old node still runs", rc not in (0, None) and not after() and state(before) == "running unless-stopped", (rc, out))
+rc, out = t.paste(block("create-node")); check("refused: the plan is not filled in", rc not in (0, None) and not after(), (rc, out))
+create = block("create-node", {"<이 노드의 검토를 마친 생성 계획 JSON 절대 경로>": str(plan)})
+rc, out = t.paste(create); check("refused: the old node still runs", rc not in (0, None) and not after() and state(before) == "running unless-stopped", (rc, out))
 docker("update", "--restart=no", before); docker("stop", before); check("old node stopped as the text says", state(before) == "exited no")
-plan.chmod(0o622); rc, out = t.paste(block("create-node")); check("refused: others can write the plan", rc not in (0, None) and not after(), (rc, out)); plan.chmod(0o600)
-rc, out = t.paste(block("create-node")); cid = after()
+plan.chmod(0o622); rc, out = t.paste(create); check("refused: others can write the plan", rc not in (0, None) and not after(), (rc, out)); plan.chmod(0o600)
+rc, out = t.paste(create); cid = after()
 check("created, and its number is shown", rc == 0 and len(cid) == 64 and cid in out, (rc, out))
 check("created but not started, Docker does not restart it", bool(cid) and state(cid) == "created no" and state(before) == "exited no")
-rc, out = t.paste(block("create-node")); check("refused: the name is taken; the new one is kept", rc not in (0, None) and after() == cid, (rc, out))
+rc, out = t.paste(create); check("refused: the name is taken; the new one is kept", rc not in (0, None) and after() == cid, (rc, out))
 serving(cid); check("the new node serves", state(cid) == "running no")
 
-print("== 2677: is the node really stopped", flush=True)
+found("the old one stopped, the new one runs", ("exited", before, "field-before"), ("running", cid, "field-after"))
+
+print("== 2698: is the node really stopped", flush=True)
 NONE = "\n실행 중인 작업 컨테이너 없음"
 def stopped(name, good, expect=None):
     rc, out = t.paste(block("stopped"))
     check(name, (rc == 0 and "\nexited no" in out and NONE in out) if good else (rc not in (0, None) and NONE not in out and (not expect or expect in out)), (rc, out))
 stopped("refused: no container number", False)
-t.paste(f"NODE_CONTAINER={cid}"); stopped("refused: the node runs", False, "\nrunning no")
+t.paste(block("node-number")); stopped("refused: the number is not filled in", False)
+number = lambda c: t.paste(block("node-number", {"<위에서 정한 64자 번호>": c}))
+number("0" * 64); stopped("refused: no such container", False)
+number(before); rc, out = t.paste(block("stopped")); print("     with the old number while the new node runs: exit", rc, "(the text says to use the number that is not stopped)", flush=True)
+number(cid); stopped("refused: the node runs", False, "\nrunning no")
 
-print("== 1946: emergency isolation", flush=True)
+print("== 1951: emergency isolation", flush=True)
 # The service file is the product's own. The activation papers of a full enrolment are not made here,
 # so the service keeps restarting while the real node runs: isolation has to end both.
 (OLD / "fixed-host.json").write_text(json.dumps(dict(node=node, workerRoot=str(OLD)))); (OLD / "boot-container").write_text(cid)
@@ -116,7 +151,9 @@ run("systemctl", "start", UNIT.name, ok=False); time.sleep(3); check("starting t
 run("systemctl", "stop", UNIT.name); run("systemctl", "reset-failed", UNIT.name, ok=False)
 rc, out = t2.paste(block("isolate", {SIDE: "old"}), answer=yes); check("isolating again gives the same answer", rc == 0 and '"containerStopped": true' in out and state(cid) == "exited no", (rc, out))
 
-print("== 2677 after isolation", flush=True)
+print("== 2687 and 2698 after isolation", flush=True)
+found("both stopped", ("exited", before, "field-before"), ("exited", cid, "field-after"))
+for c in (before, cid): number(c); stopped("each number in turn: stopped, no work", True)
 stopped("stopped and no work", True)
 job = docker("run", "-d", "--network", "none", "--name", "inv-" + secrets.token_hex(24), "alpine:3.21", "sleep", "300")
 stopped("refused: a work container still runs", False, "\n실행 중인 작업 컨테이너 발견"); docker("rm", "-f", job)
