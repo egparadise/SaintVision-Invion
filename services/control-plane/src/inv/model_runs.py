@@ -253,7 +253,13 @@ class ModelRuns:
         if "targetNodeId" in workload and "nodeIds" in data:
             raise DomainError("VAL-0003", "Specify one target or a candidate pool", 422)
         root = self.workspace.runtime
-        nodes = data.get("nodeIds", [node] if node else [root.node.node_id, *root.destinations])
+        if "nodeIds" in data:
+            nodes = data["nodeIds"]
+        elif node:
+            nodes = [node]
+        else:
+            # Configured runtimes share a pool that already includes the default.
+            nodes = list(dict.fromkeys((root.node.node_id, *root.destinations)))
         if not isinstance(nodes, list) or not 1 <= len(nodes) <= 32:
             raise DomainError("VAL-0003", "Bounded model node pool required", 422)
         for candidate in nodes:
