@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApprovalCallback } from '../src/features/auth/ApprovalCallback';
 import { APPROVAL_STORAGE_KEY, APPROVED_CONTAINMENT_KEY, approvalLoginUrl, runTarget, type ApprovalTarget } from '../src/features/auth/approvalLogin';
 import { ApprovalModePanel } from '../src/features/admin/ApprovalModePanel';
-import { ContainmentApprovalPanel } from '../src/features/admin/ContainmentApprovalPanel';
+import { APPROVAL_POLL_MS, ContainmentApprovalPanel } from '../src/features/admin/ContainmentApprovalPanel';
 import { ApprovalDetail } from '../src/features/approvals/ApprovalDetail';
 import { ApprovalCenter } from '../src/features/approvals/ApprovalCenter';
 import { GitReview } from '../src/features/editor/GitReview';
@@ -626,7 +626,24 @@ describe('stopping and starting again by one operator', () => {
       expect(q('containment-stop-already')).not.toBeNull();
     });
 
-    it('says that it is not applied yet while it waits for the server', async () => {
+    it('makes a new request with the next press once the lost one was seen as used', async () => {
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+      try {
+        trouble = { at: 'use', how: 'after' };
+        await panel();
+        await click(q('containment-propose'));
+        expect(failed()).not.toBeNull();
+        trouble = null;
+        await act(async () => { vi.advanceTimersByTime(APPROVAL_POLL_MS); }); await settle();
+        expect(failed()).toBeNull(); expect(q('containment-status')!.textContent).toBe(`차단됨 · ${MODE}`);
+        Object.assign(server, { stopped: false, version: 3 });
+        await click(q('containment-propose'));
+        expect(server).toMatchObject({ applied: 2, stopped: true }); expect(server.requests.size).toBe(2);
+        expect(q('containment-approval-id')!.textContent).toBe(second);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('claims neither outcome while it waits for the server', async () => {
       let answer: () => void = () => undefined;
       const real = vi.mocked(fetch).getMockImplementation()!;
       vi.mocked(fetch).mockImplementation(async (url: any, init: any) => {
@@ -635,7 +652,7 @@ describe('stopping and starting again by one operator', () => {
       });
       await panel();
       await click(q('containment-propose'));
-      expect(q('containment-stopping')!.textContent).toContain('아직 적용되지 않았습니다'); expect(text()).not.toContain('차단됨');
+      expect(q('containment-stopping')!.textContent).toContain('적용 여부를 확인하는 중'); expect(text()).not.toMatch(/차단됨|차단되지 않았습니다/);
       await act(async () => answer()); await settle();
       expect(q('containment-stopping')).toBeNull(); expect(q('containment-status')!.textContent).toContain('차단됨');
     });

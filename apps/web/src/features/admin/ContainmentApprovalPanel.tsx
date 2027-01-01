@@ -191,6 +191,10 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     shown.current = next?.approval ?? null;
     setLoaded(next);
     setNow(Date.now());
+    // Once the request is seen as used, its failure is over: the next press is a new one.
+    if (next?.approval.status === 'consumed') {
+      setStopFailure((current) => current?.held?.approval.approvalId === next.approval.approvalId ? null : current);
+    }
     if (next) callbacks.current.onApproval(next.approval);
   }, []);
 
@@ -477,10 +481,8 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   // A used request of one operator says what it did in its status; being used is no fault of it.
   const stale = approval && !(facts && approval.status === 'consumed') ? approvalStaleReason(approval, versions, now) : null;
   const applied = approval?.status === 'consumed' && loaded?.control ? stillApplies(approval.operation, loaded.control) : null;
-  // A later read that shows the request as used settles what was open.
-  const failure = stopFailure && !(approval && approval.status === 'consumed' && approval.approvalId === stopFailure.held?.approval.approvalId) ? stopFailure : null;
-  const unsure = failure?.held?.uncertain === true;
-  const singleStatus = approval && facts && (unsure && failure?.held?.approval.approvalId === approvalId ? '적용됐는지 확인하지 못했습니다' : approval.status === 'consumed'
+  const unsure = stopFailure?.held?.uncertain === true;
+  const singleStatus = approval && facts && (unsure && stopFailure?.held?.approval.approvalId === approvalId ? '적용됐는지 확인하지 못했습니다' : approval.status === 'consumed'
     ? (applied === null ? '적용했다는 답을 받았습니다. 대상의 지금 상태는 아직 확인하지 못했습니다'
       : applied ? APPLIED_LABEL[approval.operation] ?? '적용됨' : '적용됐지만 그 뒤에 상태가 다시 바뀌었습니다')
     : approval.status === 'rejected' ? '거절됨'
@@ -571,17 +573,17 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
           </Button>
         </div>
         {stopping && <p role="status" data-testid="containment-stopping" style={note}>
-          {OPERATION_LABEL[stopping.operation]}: 서버에 요청하고 있습니다. 아직 적용되지 않았습니다.
+          {OPERATION_LABEL[stopping.operation]}: 서버에 요청하고 적용 여부를 확인하는 중입니다.
         </p>}
-        {failure && (
+        {stopFailure && (
           <div role="alert" data-testid="containment-stop-failed" data-uncertain={unsure} className="containment-stop-failed">
             <strong data-testid="containment-stop-failed-title">
-              {failure.already ? (unsure ? '이번 요청이 적용됐는지 확인하지 못했습니다' : '이번 요청은 적용되지 않았습니다') : STOP_FAILED[failure.input.operation]![unsure ? 'unsure' : 'not']}
+              {stopFailure.already ? (unsure ? '이번 요청이 적용됐는지 확인하지 못했습니다' : '이번 요청은 적용되지 않았습니다') : STOP_FAILED[stopFailure.input.operation]![unsure ? 'unsure' : 'not']}
             </strong>
-            <span>대상: {nodeName(failure.input.nodeId)}</span>
-            <span data-testid="containment-stop-failed-reason">이유: {failure.reason}</span>
-            {failure.already
-              ? <span data-testid="containment-stop-already">대상을 다시 읽어 보니 지금은 {STOP_FAILED[failure.input.operation]!.already}입니다.</span>
+            <span>대상: {nodeName(stopFailure.input.nodeId)}</span>
+            <span data-testid="containment-stop-failed-reason">이유: {stopFailure.reason}</span>
+            {stopFailure.already
+              ? <span data-testid="containment-stop-already">대상을 다시 읽어 보니 지금은 {STOP_FAILED[stopFailure.input.operation]!.already}입니다.</span>
               : unsure && <span>적용된 것으로 여기지 말고 결과를 확인하세요. 다시 눌러도 두 번 적용되지 않습니다.</span>}
             <Button size="sm" variant="danger" data-testid="containment-stop-retry" disabled={!actor || busy} onClick={retryStop}>
               {unsure ? '결과 확인하고 이어서 적용' : '다시 시도'}
@@ -661,7 +663,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
               <SingleOperatorApproval key={facts.requestId} target={{ kind: 'containment', approvalId: approval.approvalId }} facts={facts}
                 digest={approval.contentDigest} expiresAt={approval.expiresAt} reviewed={loaded?.control != null} />
             )}
-            {facts && !stale && !(unsure && failure?.held?.approval.approvalId === approvalId) && !mustConfirmUse && (approval.status === 'pending' || (protective && approval.status === 'approved')) && (
+            {facts && !stale && !(unsure && stopFailure?.held?.approval.approvalId === approvalId) && !mustConfirmUse && (approval.status === 'pending' || (protective && approval.status === 'approved')) && (
               <div style={row}>
                 {protective && <Button size="sm" variant="danger" data-testid="containment-apply-now" disabled={!actor || busy} onClick={applyNow}>
                   {OPERATION_LABEL[approval.operation]} 지금 적용
