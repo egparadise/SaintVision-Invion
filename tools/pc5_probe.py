@@ -123,7 +123,10 @@ def prove(docker, manager, image, port, existing):
         require((result["nodeId"], result["tenantId"], result["recoveryEpoch"]) ==
                 (record["node"],record["tenant"],record["epoch"])
                 and abs((datetime.now(timezone.utc)-seen).total_seconds())<=5, "wrong heartbeat or clock")
-        require(docker("stop","--time","15",cid)==cid and container()["State"]["Status"]=="exited",
+        docker("stop","--timeout","15",cid)
+        require(docker("wait",cid)=="0", "unclean shutdown")
+        stopped = container()["State"]
+        require(stopped["Status"]=="exited" and stopped["Running"] is False and stopped["ExitCode"]==0,
                 "trial stop failed")
 
     try:

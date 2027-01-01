@@ -99,13 +99,15 @@ class Fixture:
                               for target,sub,ro in (("/config","config",True),("/state","config/state",False))])
             return json.dumps([dict(Id=CID,Name="/"+NAME,Image=IMAGE,Config=dict(User="1000:1000",
                     Labels={} if fault=="container-label" else self.labels),Path="/inv-node",HostConfig=host,
-                    State=dict(Status=self.state,Running=self.state=="running"),
+                    State=dict(Status=self.state,Running=self.state=="running",ExitCode=0),
                     NetworkSettings=dict(Ports={"8443/tcp":[dict(HostIp="0.0.0.0" if fault=="public" else "127.0.0.1",
                     HostPort="42233")]},Networks={NAME:{}}))])
         if cmd[0]=="start":
             self.started+=1
             self.state="running"
             return CID
+        if cmd[0]=="wait":
+            return "0"
         if cmd[0]=="stop":
             self.state="exited"
             return CID
