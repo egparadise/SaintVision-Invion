@@ -22,11 +22,12 @@ jobs:
         run: |
           set -euo pipefail
           sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
-          sudo git -c safe.directory='*' clone -q --no-hardlinks "$PWD" /opt/saintvision/repo
+          sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
+          test -z "$(sudo find /opt/saintvision/repo -perm /022 ! -type l -print -quit)"
           test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
           sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
-          sudo python3 -m venv /opt/saintvision/venv
-          sudo /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
+          sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv'
+          sudo sh -c 'umask 022; exec "$@"' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
           /opt/saintvision/venv/bin/python -V
       - name: A disposable database
         if: matrix.part == 'keys'
