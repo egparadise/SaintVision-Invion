@@ -5,6 +5,7 @@ SQL here only reads. The one fault put in is a lost answer: the real server comm
 the browser does not get the reply.
 """
 import json
+import re
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -17,14 +18,7 @@ from card25_git_host import git, push
 from card25_stop_attempts import checked, get
 
 expect.set_options(timeout=20_000)
-
-# The sentences of the product's lock and Git screens. Only these lines and git_refusal_on_screen() change
-# when the product's wording does; every other check is about what the server did.
 HELD = "실행이 멈추고 자원이 반납되면 풀 수 있습니다."
-UNBOUND_OWN = "내가 건 편집 잠금이 남아 있습니다"
-PREPARE_FAILED = "재개 준비 실패"
-ALREADY_LOCKED = "편집이 이미 잠겨 있습니다"
-CANCEL_ENDS_RESUME = "다시 재개할 수 없습니다"
 
 
 def read(c, query, *values):
@@ -85,7 +79,7 @@ def prepare_and_lose_the_lock_answer(c, page, run):
     page.route("**/v1/workspaces/*/edit-lock", lost)
     try:
         page.get_by_test_id("resume-prepare").click()
-        expect(page.get_by_text(PREPARE_FAILED)).to_be_visible()
+        expect(page.get_by_text("재개 준비 실패")).to_be_visible()
     finally:
         page.unroute("**/v1/workspaces/*/edit-lock")
     (status, lock), = answers
@@ -93,8 +87,7 @@ def prepare_and_lose_the_lock_answer(c, page, run):
     return lock["lockId"]
 
 
-def edit_main(c, page, line, status):
-    """Open the current attempt's files, add a line to main.py and save."""
+def open_main(page):
     page.get_by_test_id("run-open-editor").click()
     button = page.get_by_role("button", name="현재 차수의 파일 열기")
     expect(button).to_be_enabled()
@@ -102,8 +95,39 @@ def edit_main(c, page, line, status):
         button.click()
     assert opened.value.status == 200, opened.value.text()
     checkout = opened.value.json()["checkoutId"]
-    page.get_by_text("main.py", exact=True).first.click()
-    buffer = page.get_by_test_id("workspace-buffer")
+    # The list adds "(충돌)" to a file whose kept edit met a changed one.
+    page.get_by_text(re.compile(r"^main\.py( \(충돌\))?$")).first.click()
+    return checkout, page.get_by_test_id("workspace-buffer")
+
+
+def says(text, *words, never=()):
+    for word in words:
+        assert word in text, (word, text)
+    for word in never:
+        assert word not in text, (word, text)
+    return text
+
+
+def save_refused_by_lock(c, page, line, *words):
+    """The screen names the lock the server told about, not a change, and keeps the edit."""
+    checkout, problem = edit_main(c, page, line, 409)
+    assert (problem["code"], problem["detail"]) == ("GRAPH-0003", "Workspace editing is stopped for approval")
+    banner = page.get_by_test_id("editor-save-error-banner")
+    expect(banner).to_be_visible()
+    shown = says(banner.inner_text(), "편집이 잠겨 있어", "그대로 있습니다", *words, never=["바뀌었습니다"])
+    assert page.get_by_test_id("workspace-buffer").input_value().endswith(line)
+    kept = call(c, "requester", "GET", f"/v1/projects/{c.project}/runs/{page_run(page)}/checkouts/{checkout}/files")
+    assert kept.status_code == 200 and line.strip() not in decoded(kept.json())["main.py"]
+    return checkout, shown
+
+
+def page_run(page):
+    return page.get_by_label("실행 번호").input_value()
+
+
+def edit_main(c, page, line, status):
+    """Open the current attempt's files, add a line to main.py and save."""
+    checkout, buffer = open_main(page)
     buffer.fill(buffer.input_value() + line)
     with page.expect_response(
             lambda r: r.url.endswith(f"/checkouts/{checkout}/files") and r.request.method == "POST") as saved:
@@ -119,7 +143,7 @@ def unbound_lock(c, run, last_line):
     lock = prepare_and_lose_the_lock_answer(c, page, run)
     checked(locks(c, run), (before[0] + 1, before[1] + 1), before)
     own = page.get_by_test_id("resume-unbound-lock")
-    expect(own).to_contain_text(UNBOUND_OWN)
+    expect(own).to_contain_text("내가 건 편집 잠금이 남아 있습니다")
     result = {"lock": lock, "holderSees": own.inner_text(), "lockedShot": snap(c, page, "lock_unbound.png")}
 
     open_run(c, other, run)
@@ -129,15 +153,9 @@ def unbound_lock(c, run, last_line):
     result["otherReleaseRefused"] = not_the_holder(c, "DELETE", f"/v1/edit-locks/{lock}")
     checked(locks(c, run), (before[0] + 1, 1), (before[0] + 1, 0))
 
-    checkout, problem = edit_main(c, page, "# refused while locked\n", 409)
-    assert problem["code"] == "GRAPH-0003", problem
-    alert = page.get_by_test_id("editor-save-error-banner")
-    expect(alert).to_be_visible()
-    result["saveRefused"] = {"code": problem["code"], "shown": alert.inner_text()}
+    checkout, result["saveRefused"] = save_refused_by_lock(
+        c, page, "# refused while locked\n", "내가 재개를 준비하며", "편집 잠금 풀기")
     snap(c, page, "lock_save_refused.png")
-    path = f"/v1/projects/{c.project}/runs/{run}/checkouts/{checkout}/files"
-    kept = call(c, "requester", "GET", path)
-    assert kept.status_code == 200 and "refused while locked" not in decoded(kept.json())["main.py"]
 
     open_run(c, page, run)
     with page.expect_response(lambda r: "/v1/edit-locks/" in r.url) as unlocked:
@@ -149,7 +167,38 @@ def unbound_lock(c, run, last_line):
     checked(reopened(c, run)[-1], (lock, c.subject("requester"), "holder"),
             (lock, c.subject("approver1"), "holder"))
     saved_in, view = edit_main(c, page, "# saved after release" + last_line, 200)
-    assert saved_in == checkout and "saved after release" in decoded(view)["main.py"]
+    # The edit that was refused is still there after leaving the editor, and is saved with the new line.
+    says(decoded(view)["main.py"], "# refused while locked\n# saved after release")
+    assert saved_in == checkout
+
+    # Someone else saves the same file meanwhile: only now does the screen say that it changed.
+    buffer = page.get_by_test_id("workspace-buffer")  # Still open from the save above.
+    original = call(c, "requester", "GET", f"/v1/projects/{c.project}/runs/{run}/checkouts/{checkout}/files").json()
+    main, = (f for f in original["snapshot"]["files"] if f["path"] == "main.py")
+    import base64
+    other = call(c, "requester", "POST", f"/v1/projects/{c.project}/runs/{run}/checkouts/{checkout}/files", {
+        "expectedRevision": original["revision"], "expectedSha256": original["sha256"], "changes": [{
+            "path": "main.py", "expectedSha256": main["sha256"], "executable": False,
+            "dataBase64": base64.b64encode(base64.b64decode(main["dataBase64"]) + b"# another tab\n").decode()}]})
+    assert other.status_code == 200, other.text
+    buffer.fill(buffer.input_value() + "# stale edit\n")
+    with page.expect_response(
+            lambda r: r.url.endswith(f"/checkouts/{checkout}/files") and r.request.method == "POST") as stale:
+        page.get_by_test_id("editor-save-btn").click()
+    assert stale.value.status == 409
+    banner = page.get_by_test_id("editor-save-error-banner")
+    expect(banner).to_be_visible()
+    result["reallyChanged"] = says(banner.inner_text(), "서버의 체크아웃이 그사이 바뀌었습니다", never=["잠겨"])
+    assert buffer.input_value().endswith("# stale edit\n")
+    snap(c, page, "lock_really_changed.png")
+    open_run(c, page, run)
+    open_main(page)
+    conflict = page.get_by_test_id("editor-conflict")
+    expect(conflict).to_be_visible()
+    result["conflict"] = conflict.inner_text()
+    page.get_by_test_id("conflict-discard").click()
+    expect(conflict).to_have_count(0)
+    assert page.get_by_test_id("workspace-buffer").input_value().endswith("# another tab\n")
     result["savedAfterRelease"] = {"checkout": checkout, "revision": view["revision"]}
     open_run(c, page, run)
     return result
@@ -235,15 +284,19 @@ def holder_leaves(c, run):
     snap(c, member, "leaver_after_removal.png")
 
     open_run(c, page, run)
+    _, result["saveRefused"] = save_refused_by_lock(
+        c, page, "# refused by another lock\n", "내가 건 편집 잠금은 확인되지 않습니다", "서버가 알려 주지 않습니다")
+    snap(c, page, "leaver_save_refused.png")
+    open_run(c, page, run)
     page.get_by_test_id("resume-prepare").click()
-    expect(page.get_by_text(ALREADY_LOCKED)).to_be_visible()
+    expect(page.get_by_text("편집이 이미 잠겨 있습니다")).to_be_visible()
     expect(page.get_by_test_id("resume-unbound-lock")).to_have_count(0)
     checked(locks(c, run), (2, 1), (3, 2))
     snap(c, page, "leaver_still_locked.png")
     result["otherReleaseRefused"] = refused(call(c, "requester", "DELETE", f"/v1/edit-locks/{second}"), 403)
     assert result["otherReleaseRefused"] == "AUTH-0045"
     page.get_by_role("button", name="Run 취소").click()
-    expect(page.get_by_test_id("cancel-ends-resume")).to_contain_text(CANCEL_ENDS_RESUME)
+    expect(page.get_by_test_id("cancel-ends-resume")).to_contain_text("다시 재개할 수 없습니다")
     with page.expect_response(lambda r: r.url.endswith(f"/runs/{run}/cancel")) as cancelled:
         page.get_by_role("button", name="즉시 취소 실행").click()
     assert cancelled.value.status == 200, cancelled.value.text()
@@ -337,13 +390,6 @@ def history(c, name):
             "shot": snap(c, page, name)}
 
 
-def git_refusal_on_screen(c, page):
-    """What the person reads after the remote refused the third publication."""
-    notice = page.get_by_role("alert").first
-    expect(notice).to_be_visible()
-    return {"shown": notice.inner_text(), "shot": snap(c, page, "git_refused.png")}
-
-
 def publications(c, run):
     """Two real publications, one that the remote refuses, and the history of exactly the first two."""
     page, done = c.pages["requester"], []
@@ -366,6 +412,20 @@ def publications(c, run):
         base = commit
     result["published"] = done
 
+    # A member without the Git permission is told so, and nothing is proposed.
+    member = c.fresh_page("member")
+    open_run(c, member, run)
+    open_main(member)
+    member.get_by_test_id("git-propose").click()
+    member.get_by_test_id("git-remote-alias-input").fill("sample")
+    member.get_by_test_id("commit-base-input").fill(base)
+    with member.expect_response(lambda r: r.url.endswith("/git") and r.request.method == "POST") as barred:
+        member.get_by_test_id("commit-submit-btn").click()
+    assert barred.value.status == 403 and barred.value.json()["code"] == "AUTH-0071", barred.value.text()
+    result["notAllowed"] = says(member.get_by_test_id("git-commit-error").inner_text(), "권한이 없습니다",
+                                never=["원격 브랜치", "알 수 없습니다"])
+    snap(c, member, "git_not_allowed.png")
+
     # Someone else pushes after the approvals. Only the real server can tell, and it must refuse.
     operation, _ = propose(c, run, base, "# publication 3\n")
     clone = Path(c.git_root) / "clone2"
@@ -375,11 +435,16 @@ def publications(c, run):
     assert view["result"] is None, view["result"]
     checked(head(c), other, base)
     expect(page.get_by_test_id("git-result")).to_have_count(0)
+    unconfirmed = says(page.get_by_test_id("git-unconfirmed").inner_text(), "게시 절차를 시작했지만 결과를 확인하지 못했습니다",
+                       "이유는 서버가 알려 주지 않습니다", never=["권한", "거절", "보냈"])
+    snap(c, page, "git_unconfirmed.png")
     with page.expect_response(lambda r: r.url.endswith("/reconcile")) as asked:
         page.get_by_role("button", name="원격 Git 결과 확인").click()
     assert asked.value.status == 409, asked.value.text()
-    result["refusedByRemote"] = {"operationId": operation, "apply": view["phase"],
-                                 "reconcile": asked.value.json()["code"], **git_refusal_on_screen(c, page)}
+    result["refusedByRemote"] = {"operationId": operation, "apply": view["phase"], "unconfirmed": unconfirmed,
+                                 "reconcile": asked.value.json()["code"],
+                                 "shown": says(page.get_by_role("alert").first.inner_text(), "지금 커밋은 이 게시의 결과가 아닙니다",
+                                               "서버가 알려 주지 않습니다", never=["권한", "제안 번호"]), "shot": snap(c, page, "git_refused.png")}
 
     listed = history(c, "git_history.png")
     got = [(i["operationId"], i["commit"], i["runId"], i["repository"], i["branch"]) for i in listed["server"]]
