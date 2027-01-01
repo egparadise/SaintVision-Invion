@@ -155,7 +155,7 @@ def lock_identity(conn, doc, raw, action, rows):
     # derived from the committed founding, never from a caller-supplied path.
     if action == "begin":
         require(not current(conn, doc), "existing fleet history")
-        return doc["operation"]
+        return doc["operation"]+"/"+digest(raw)
     tip, = current(conn, doc)
     operation, checksum, phase, origin, _, previous = tip
     require(digest(bytes(previous)) == checksum, "stored approval differs")
@@ -170,7 +170,7 @@ def lock_identity(conn, doc, raw, action, rows):
         (origin,scope(doc))).fetchall()
     require(digest(bytes(first[0])) == first[1] and parse(bytes(first[0]))["operation"] == origin,
             "origin approval differs")
-    return origin
+    return origin+"/"+first[1]
 
 
 def execute_locked(conn, action, state_dir, raw, signatures, trust, *, locks):
@@ -222,9 +222,48 @@ def inspect_scope(conn, doc):
     return dict(legacy=evidence if not tips else None,predecessor=prior,count=len(rows))
 
 
+def reclaim_lock(conn, state_dir, raw, proof, trust):
+    """No business writes. Only the pre-commit and terminal crash gaps qualify."""
+    from node_transition import transition_lock
+    from node_founding_approval import PURPOSE, verify_authority
+    doc = parse(raw)
+    require(doc["purpose"] == PURPOSE and doc["predecessor"] is None, "origin required")
+    if doc["approvalMode"] == "independent-two":
+        verify_authority(doc,raw,proof,trust)
+    else:
+        require(doc["approvalMode"] == "single-operator" and proof == b"{}", "unexpected evidence")
+    lock_scope(conn,doc)
+    marker = state_dir/"leaf-rotation.lock"
+    require(marker.is_file() and not marker.is_symlink(), "no abandoned founding lock")
+    tips = current(conn,doc)
+    if not tips:
+        require(conn.execute("""SELECT 1 FROM sv_transition.operations WHERE operation=%s
+            OR split_part(scope,'/',1)=%s""",(doc["operation"],doc["tenant"])).fetchone() is None,
+            "existing operation")
+        require(pins(snapshot(conn,doc["tenant"])) == doc["legacy"], "pre-commit census differs")
+        check_evidence(doc,trust)
+    else:
+        tip, = tips
+        require(tip[2] == "complete" and tip[3] == doc["operation"] and digest(bytes(tip[5])) == tip[1],
+                "unfinished or different founding")
+        origin, = conn.execute("""SELECT approval,signatures FROM sv_transition.fleet_foundings
+            WHERE scope=%s AND operation=%s AND kind='begin'""",(scope(doc),doc["operation"])).fetchall()
+        require(bytes(origin[0]) == raw and canonical(origin[1]) == proof, "origin record differs")
+        verified_legacy_ids(conn,doc["tenant"],doc["epoch"])
+        archive, checksum = conn.execute("""SELECT archive,digest FROM sv_transition.transition_closures
+            WHERE operation=%s""",(tip[0],)).fetchone()
+        require(archive and digest(bytes(archive)) == checksum, "closure differs")
+        done = conn.execute("""SELECT node_id,certificate_sha256,evidence_digest FROM sv_transition.closed_node_steps
+            WHERE operation=%s""",(tip[0],)).fetchall()
+        require(len(done) == 5 and set(done) == {(m["id"],m["leaf"],checksum)
+                for m in parse(bytes(tip[5]))["members"].values()}, "closure cohort differs")
+    with transition_lock(marker,operation_id=doc["operation"]+"/"+digest(raw)):
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action",choices=("inspect","status","begin","succeed","cancel","enroll","resume","challenge","close"))
+    parser.add_argument("action",choices=("inspect","status","release-lock","begin","succeed","cancel","enroll","resume","challenge","close"))
     for name in ("approval","dsn-file","state"):
         parser.add_argument("--"+name, type=Path, required=True)
     parser.add_argument("--signatures", type=Path)
@@ -245,6 +284,11 @@ def main():
         print(json.dumps(result,sort_keys=True))
         return
     proof = secure(args.signatures).read_bytes()
+    if args.action == "release-lock":
+        with psycopg.connect(dsn) as conn:
+            reclaim_lock(conn,directory,raw,proof,TRUST)
+        print("Abandoned founding lock removed")
+        return
     read_approval(raw,proof,TRUST)
     with ExitStack() as locks:
         with psycopg.connect(dsn) as conn:

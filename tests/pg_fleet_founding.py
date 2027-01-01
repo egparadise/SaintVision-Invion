@@ -118,6 +118,20 @@ def windows_lock_fixture(monkeypatch):
     monkeypatch.setattr(transition,"transition_lock",locked)
 
 
+def leave_lock(marker,identity):
+    import subprocess
+    crash = subprocess.run([sys.executable,"-c", """
+import os, sys, pytest
+from pathlib import Path
+from pg_fleet_founding import windows_lock_fixture
+windows_lock_fixture(pytest.MonkeyPatch())
+from node_transition import transition_lock
+with transition_lock(Path(sys.argv[1]),operation_id=sys.argv[2]):
+    os._exit(27)
+""",str(marker),identity],cwd=ROOT/"tests",timeout=30)
+    assert crash.returncode == 27 and marker.read_bytes() == ("node-transition/v1 "+identity+"\n").encode()
+
+
 def test_found_disposable(tmp_path, monkeypatch):
     dsn = os.environ["FOUNDING_TEST_DSN"]
     tenant, epoch, op, kill, req = (uid() for _ in range(5))
@@ -179,7 +193,19 @@ def test_found_disposable(tmp_path, monkeypatch):
                    **{k:h(k) for k in ("searchDigest","provenanceDigest","backupDigest","restoreReceiptDigest",
                        "controlExecutable","planDigest","caDigest","controlCertificate","controlSpki","signerSpki")})
 
+        deadline = doc["expires"]
+        doc["expires"] = "2001-01-01T00:00:00Z"
         home = materials(doc,tmp_path)
+        identity = op+"/"+digest(canonical(doc))
+        marker = tmp_path/"leaf-rotation.lock"
+        leave_lock(marker,identity)
+        with psycopg.connect(dsn,user="founding_ops") as conn:
+            fleet.reclaim_lock(conn,tmp_path,*signed(doc,people),tmp_path)
+        assert not marker.exists()
+        doc["expires"] = deadline
+        doc["operation"] = op = uid()
+        home = materials(doc,tmp_path)
+        identity = op+"/"+digest(canonical(doc))
         def run(action, proposal):
             with ExitStack() as locks, psycopg.connect(dsn,user="founding_ops") as conn:
                 return fleet.execute_locked(conn,action,tmp_path,*signed(proposal,people),tmp_path,locks=locks)
@@ -223,7 +249,7 @@ def test_found_disposable(tmp_path, monkeypatch):
         from node_transition import transition_lock
         marker = tmp_path/"leaf-rotation.lock"
         cancel = next_doc(doc,"cancel")
-        with transition_lock(marker,operation_id=op):
+        with transition_lock(marker,operation_id=identity):
             with pytest.raises(OSError):
                 run("cancel",cancel)
             assert marker.exists()
@@ -232,17 +258,7 @@ def test_found_disposable(tmp_path, monkeypatch):
             run("cancel",cancel)
         assert marker.read_bytes() == b"unrelated"
         marker.unlink()
-        import subprocess
-        crash = subprocess.run([sys.executable,"-c", """
-import os, sys, pytest
-from pathlib import Path
-from pg_fleet_founding import windows_lock_fixture
-windows_lock_fixture(pytest.MonkeyPatch())
-from node_transition import transition_lock
-with transition_lock(Path(sys.argv[1]),operation_id=sys.argv[2]):
-    os._exit(27)
-""",str(marker),op],cwd=ROOT/"tests",timeout=30)
-        assert crash.returncode == 27 and marker.read_bytes() == ("node-transition/v1 "+op+"\n").encode()
+        leave_lock(marker,identity)
         bad = dict(cancel,predecessor=dict(cancel["predecessor"],checkpoint=h("changed")))
         with pytest.raises(ValueError,match="checkpoint"):
             run("cancel",bad)
@@ -273,3 +289,19 @@ with transition_lock(Path(sys.argv[1]),operation_id=sys.argv[2]):
                 conn.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
                              (tenant,node(i),epoch))
             assert verified_legacy_ids(conn,tenant,epoch) == {node(i) for i in range(6,9)}
+
+        with db.transaction():
+            final = following["operation"]
+            db.execute("UPDATE sv_transition.operations SET phase='switched' WHERE operation=%s",(final,))
+            db.execute("INSERT INTO sv_transition.transition_closures VALUES(%s,%s,%s,%s)",
+                       (final,h(88),b"fixture",digest(b"fixture")))
+            for m in following["members"].values():
+                db.execute("INSERT INTO sv_transition.closed_node_steps VALUES(%s,%s,%s,1,%s)",
+                           (final,m["id"],m["leaf"],digest(b"fixture")))
+            db.execute("UPDATE sv_transition.operations SET phase='complete' WHERE operation=%s",(final,))
+        leave_lock(marker,identity)
+        with psycopg.connect(dsn,user="founding_ops") as conn:
+            fleet.reclaim_lock(conn,tmp_path,*signed(doc,people),tmp_path)
+        from lan_pilot import exclusive_file
+        with exclusive_file(marker):
+            assert marker.exists()
