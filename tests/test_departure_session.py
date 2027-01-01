@@ -56,3 +56,22 @@ def test_no_secret_before_witness(session, monkeypatch):
     monkeypatch.setattr(session,"credentials",lambda _: pytest.fail("login read"))
     with pytest.raises(ValueError,match="wrong database"),session.departure_connection(args,state,journal,members,pilot):
         pytest.fail("unexpected admission")
+
+
+@pytest.mark.parametrize("persisted", [False, True])
+def test_withdrawal_refused_under_membership_lock(session, monkeypatch, persisted):
+    import node_departure_receipt as receipt
+    import node_renewal_survivors as departure
+    state = dict(tenantId="organization", epoch="generation")
+    calls = []
+    def execute(sql, params=()):
+        if "membership_withdrawals" in sql:
+            assert calls == ["locked"] and params == ("organization","generation")
+            calls.append("withdrawn")
+            return SimpleNamespace(fetchone=lambda: (1,))
+    monkeypatch.setattr(receipt,"draft_mode",lambda *_: {})
+    monkeypatch.setattr(departure,"history",lambda *_: calls.append("locked") or {})
+    with pytest.raises(ValueError, match="permanent withdrawal history"):
+        departure.authorize(SimpleNamespace(execute=execute),None,None,state,None,(None,None,None),
+                            None,None,apply=True,persisted=persisted,exceptional=True)
+    assert calls == ["locked","withdrawn"]

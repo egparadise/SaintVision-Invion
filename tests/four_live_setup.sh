@@ -1,12 +1,14 @@
 #!/bin/bash
 # Hosted, disposable Ubuntu runner only. One real sshd and private mounts per slot.
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo FOUR_SETUP_FAILED_LINE "$LINENO" >&2' ERR
 test "$GITHUB_ACTIONS" = true && test "$RUNNER_ENVIRONMENT" = github-hosted && test "$(id -u)" = 0 || exit 1
 umask 077
 D=/opt/saintvision
 lab=/root/four
 if [ "$1" = init ]; then
     mkdir -p "$D/repo" "$lab" /run/sshd /var/lib/sv-renewal-archive
+    chmod 755 /run/sshd
     cp -R tools deploy services "$D/repo/"
     chmod -R go-w "$D/repo"
     python -m venv --system-site-packages "$D/venv"
@@ -42,5 +44,10 @@ mount --bind "$dir/keys" /home/sv-relay/.ssh
 mount --bind "$dir/archive" /var/lib/sv-renewal-archive
 mount --bind /etc/saintvision/node-transition-approval "$dir/settings/node-transition-approval"
 mount --rbind "$dir/settings" /etc/saintvision
-test -e /etc/saintvision/sv-approval/slot || echo SAME | sudo -u trial-owner -H bash "$D/access/sv-access.sh" limit
+if ! test -f /etc/saintvision/sv-approval/slot; then
+  cd "$D/access"
+  echo SAME | sudo -u trial-owner -H bash ./sv-access.sh limit
+fi
+echo FOUR_SETUP_READY
+
 exec /usr/sbin/sshd -D -e -f /dev/null -o ListenAddress=127.0.0.1 -o UsePAM=yes -o PasswordAuthentication=no -o DisableForwarding=yes -o PidFile="$dir/sshd.pid" -o AllowUsers=sv-relay -h "$dir/host" -p "$2"

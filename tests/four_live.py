@@ -47,6 +47,16 @@ def pending_fixture(r, removed):
         full = work.snapshot(db,r.tenant,removed)
         assert full != empty
         with db.transaction(force_rollback=True):
+            db.execute("""INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
+                VALUES(%s,%s,%s,%s,%s,1,now()+interval '1 hour',%s)""",(r.tenant,project,run,resource,new_id("lse"),uuid4()))
+            try:
+                work.snapshot(db,r.tenant,removed)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("mixed generation was accepted")
+        r.mark("FOUR_MIXED_GENERATION_REFUSED")
+        with db.transaction(force_rollback=True):
             work.close_work(db,r.tenant,removed,full)
             assert db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(r.tenant,run)).fetchone()==("failed",)
         assert work.snapshot(db,r.tenant,removed)==full

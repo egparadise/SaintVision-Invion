@@ -99,7 +99,7 @@ jobs:
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" tests/pg_founding_restricted.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
               grep -E '(^FOUNDING_DRY FOUR_|^FOUR_|[.]py:[0-9]+:|^[a-zA-Z_/]+[.]py:[0-9]+: in |^E +[a-zA-Z_.]+Error:$|^worker-error|^worker-frame|^fleet-child|^FAILED |^STOP |^open refusal class)' "$RUNNER_TEMP/founding.log" | cut -c1-106 | tail -40
-              sudo grep -hE '(^refused:|^sshd:|^mount:|^sudo:|^bash:|^fatal:)' /root/four/*.log | cut -c1-100 || true
+              sudo grep -hE '(^FOUR_SETUP|^refused:|^sshd:|^mount:|^sudo:|^bash:|^fatal:|^unshare:|^중단:)' /root/four/*.log | cut -c1-100 || true
               exit 1
             }
           grep -E '^FOUNDING_DRY FOUR_|^FOUR_|^.*passed in' "$RUNNER_TEMP/founding.log" | cut -c1-110
