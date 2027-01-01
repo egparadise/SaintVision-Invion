@@ -2033,6 +2033,13 @@ def test_final_ui_full_journey_official_cli(monkeypatch, tmp_path):
                             model_id = mod_r.value.json()["modelId"]
                             expect(app1_page.get_by_test_id("model-create-notice")).to_be_visible(timeout=10_000)
                             created_model = mod_r.value.json()
+                            with app1_page.expect_response(
+                                lambda r: r.request.method == "GET" and r.url.split("?")[0] == mod_r.value.url
+                            ) as model_list:
+                                app1_page.get_by_test_id("model-list-load").click()
+                            assert model_list.value.status == 200
+                            listed_model, = (m for m in model_list.value.json()["items"] if m["modelId"] == model_id)
+                            assert listed_model["name"] == created_model["name"]
                             expect(app1_page.get_by_test_id("model-list")).to_have_value(model_id)
                             expect(app1_page.get_by_test_id("model-list").locator("option:checked")).to_have_text(
                                 f"{created_model['name']} ({model_id})")
