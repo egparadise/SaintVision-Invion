@@ -535,7 +535,8 @@ def create_functions():
                                           THEN 'authorization' ELSE 'operation' END)) IS NOT TRUE THEN
         RAISE EXCEPTION 'single approval document differs' USING ERRCODE='SA084';
       END IF;
-      IF d->'approvalModeVersion'<>to_jsonb(m.version) THEN
+      -- As text from json, because jsonb would take 1.0 or 1e0 for the integer the tools require.
+      IF convert_from(p_document,'UTF8')::json->>'approvalModeVersion' IS DISTINCT FROM m.version::text THEN
         RAISE EXCEPTION 'approval mode changed' USING ERRCODE='SA083';
       END IF;
       t:=clock_timestamp(); who:=coalesce(d->>'requester',session_user);
@@ -558,6 +559,10 @@ def create_functions():
       IF NOT EXISTS (SELECT FROM inv.single_documents d WHERE d.tenant_id=p_tenant AND d.purpose=p_purpose
                      AND d.operation=p_operation AND d.sha256=p_sha256) THEN
         RAISE EXCEPTION 'single approval document differs' USING ERRCODE='SA084';
+      END IF;
+      -- A plan has no work row to check later, so a wrong reference would spend it for nothing.
+      IF p_use_ref IS DISTINCT FROM (CASE WHEN p_purpose='leaf-issuance' THEN p_sha256 ELSE p_operation::text END) THEN
+        RAISE EXCEPTION 'single approval use differs' USING ERRCODE='SA084';
       END IF;
       u:=inv.consume_single(p_tenant,'document',p_purpose||'/'||p_operation::text,p_use_ref);
       RETURN QUERY SELECT u.request_id,u.approval_mode_version,d.operator_person_id,d.decided_at,u.used_at
@@ -751,7 +756,8 @@ def create_triggers():
       SELECT * INTO STRICT m FROM inv.lock_approval_mode(t);
       IF m.mode IS DISTINCT FROM coalesce(d->>'approvalMode','independent-two')
          OR ((d ? 'approvalModeVersion' OR m.mode='single-operator')
-             AND d->'approvalModeVersion' IS DISTINCT FROM to_jsonb(m.version)) THEN
+             AND (jsonb_typeof(d->'approvalModeVersion')='number'
+                  AND convert_from(NEW.approval,'UTF8')::json->>'approvalModeVersion'=m.version::text) IS NOT TRUE) THEN
         RAISE EXCEPTION 'approval mode changed' USING ERRCODE='SA083';
       END IF;
       IF m.mode='single-operator' THEN

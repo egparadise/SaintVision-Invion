@@ -522,12 +522,19 @@ def test_a_document_is_approved_used_once_and_tied_to_its_work(s):
     refused("SA083", s.owner, REGISTER, (s.t, "node-departure", operation, raw))
     enable(s)
     refused("SA083", s.owner, REGISTER, (s.t, "node-departure", operation, document(s, "node-departure", operation, 2)))
+    for written in (b"1.0", b"1e0"):
+        same_number = raw.replace(b'"approvalModeVersion":1', b'"approvalModeVersion":' + written)
+        assert same_number != raw
+        refused("SA083", s.owner, REGISTER, (s.t, "node-departure", operation, same_number))
+    refused("SA084", s.owner, REGISTER, (s.t, "node-departure", operation, raw.replace(b'Version":1', b'Version":"1"')))
     refused("SA084", s.owner, REGISTER, (s.t, "node-departure", str(uuid4()), raw))
     refused("SA084", s.owner, REGISTER, (s.t, "founding-begin", operation, raw))
     request, sha = s.owner.execute(REGISTER, (s.t, "node-departure", operation, raw)).fetchone()
     assert sha == hashlib.sha256(raw).hexdigest()
     refused("SA084", s.owner, CONSUME, (s.t, "node-departure", operation, sha, operation))
     approve(s, request)
+    for wrong in (sha, str(uuid4())):
+        refused("SA084", s.owner, CONSUME, (s.t, "node-departure", operation, sha, wrong))
     refused("SA084", s.owner, CONSUME, (s.t, "node-departure", operation, "0" * 64, operation))
     refused("SA084", s.owner, CONSUME, (s.t, "node-withdrawal", operation, sha, operation))
     refused("SA084", s.owner, CONSUME, (s.t, "node-departure", operation, sha, operation))  # used without its work row
@@ -551,6 +558,8 @@ def test_an_issuance_plan_is_used_without_a_work_row_but_only_once(s):
     raw = document(s, "leaf-issuance", operation)
     request, sha = s.owner.execute(REGISTER, (s.t, "leaf-issuance", operation, raw)).fetchone()
     approve(s, request)
+    for wrong in (operation, "0" * 64, sha.upper(), "", None):
+        refused("SA084", s.owner, CONSUME, (s.t, "leaf-issuance", operation, sha, wrong))
     s.owner.execute(CONSUME, (s.t, "leaf-issuance", operation, sha, sha))
     refused("SA084", s.owner, CONSUME, (s.t, "leaf-issuance", operation, sha, sha))
     restore(s)  # the proof is history: it stays readable
@@ -559,8 +568,13 @@ def test_an_issuance_plan_is_used_without_a_work_row_but_only_once(s):
 
 
 def test_two_person_departure_documents_work_only_in_the_default_mode(s):
-    with s.owner.transaction(force_rollback=True):
-        departure(s.owner, s, str(uuid4()), b"{}")
+    for approval in (b"{}", b'{"approvalModeVersion":0}'):
+        with s.owner.transaction(force_rollback=True):
+            departure(s.owner, s, str(uuid4()), approval)
+    for approval in (b'{"approvalModeVersion":0.0}', b'{"approvalModeVersion":"0"}', b'{"approvalModeVersion":null}'):
+        with pytest.raises(psycopg.Error) as caught, s.owner.transaction():
+            departure(s.owner, s, str(uuid4()), approval)
+        assert caught.value.sqlstate == "SA083"
     enable(s)
     with pytest.raises(psycopg.Error) as caught, s.owner.transaction():
         departure(s.owner, s, str(uuid4()), b"{}")
