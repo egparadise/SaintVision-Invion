@@ -1,7 +1,7 @@
 name: Supplement screen acceptance
 on:
   push:
-    branches: [ci/claude/card25-formal-check]
+    branches: [agent/claude/final-release]
   workflow_dispatch:
 
 concurrency:

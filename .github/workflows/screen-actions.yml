@@ -2,7 +2,6 @@ name: Screen actions on a real Node
 on:
   push:
     branches:
-      - ci/claude/card25-formal-check
       - agent/claude/final-release
       - agent/claude/next-release
   workflow_dispatch:
