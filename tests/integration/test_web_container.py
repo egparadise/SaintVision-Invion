@@ -101,7 +101,8 @@ def secure(response):
 
 
 def test_studio_callback_and_mounted_auth_config_have_security_headers(web):
-    for path in ['/studio', '/callback?code=synthetic-code&state=synthetic-state', '/auth-config.js']:
+    for path in ['/studio', '/callback?code=synthetic-code&state=synthetic-state',
+                 '/approval-callback?code=synthetic-code&state=synthetic-state', '/auth-config.js']:
         result = web.client.get(path)
         assert result.status_code == 200; secure(result)
         if path == '/auth-config.js':
@@ -164,7 +165,7 @@ def test_built_studio_page_uses_mounted_config_without_caching_credentials(web):
             page.evaluate("fetch('/auth-config.js').then(r => r.text())")
             page.evaluate("fetch('/v1/session', {headers:{Authorization:'Bearer synthetic-proxy-test'}}).then(r => r.json())")
             cached = page.evaluate('async () => (await Promise.all((await caches.keys()).map(async key => (await (await caches.open(key)).keys()).map(r => r.url)))).flat()')
-            assert not any('/auth-config.js' in url or '/v1/' in url or '/callback' in url for url in cached)
+            assert not any('/auth-config.js' in url or '/v1/' in url or '/callback' in url or '/approval-callback' in url for url in cached)
             assert page.evaluate('localStorage.length + sessionStorage.length') == 0
             (ROOT/'.work').mkdir(exist_ok=True)
             page.screenshot(path=str(ROOT/'.work/web-container-studio.png'), full_page=True)
@@ -195,6 +196,7 @@ def test_canonical_run_events_are_not_buffered(web):
 def test_callback_secrets_are_absent_from_http_and_https_access_logs(web):
     marker = 'synthetic-never-log-' + uuid4().hex
     web.client.get('/callback?code=' + marker)
+    web.client.get('/approval-callback?code=' + marker)
     web.client.get('/studio?state=' + marker, headers={'Referer': web.https + '/callback?code=' + marker})
     result = httpx.get(web.http + '/callback?code=' + marker, trust_env=False)
     assert result.status_code == 301
