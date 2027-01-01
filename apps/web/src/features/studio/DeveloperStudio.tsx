@@ -1,3 +1,4 @@
+import { mayEdit, takeStudio, trackStudio, waitingFor } from '@/features/editor/expiryDrafts';
 import { ResumeProgress } from '@/features/runs/ResumeProgress';
 import { ResumeSource } from '@/features/runs/ResumeSource';
 import { workspaceProblem } from '@/shared/api/workspaceProblem';
@@ -138,6 +139,28 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
   const [isEnqueueingStart, setIsEnqueueingStart] = useState(false);
   const [withTerminal, setWithTerminal] = useState(false);
   const terminal = terminalSupport(startReadiness?.profile);
+  const [lostDraft, setLostDraft] = useState(false);
+  const [restored, setRestored] = useState(false);
+  const [submitted, setSubmitted] = useState<{files: StudioFile[]; objective: string} | null>(null);
+  React.useLayoutEffect(() => {
+    if (!selectedWorkspaceId || (!files.length && !newFilePath && !runObjective)) return;
+    if (submitted?.files === files && submitted.objective === runObjective && !newFilePath) return;
+    return trackStudio({ project: selectedProjectId, workspace: selectedWorkspaceId, files,
+      active: activeFilePath, path: newFilePath, objective: runObjective, base: baseContents });
+  }, [files, activeFilePath, newFilePath, runObjective, baseContents, selectedProjectId, selectedWorkspaceId, submitted]);
+
+  const discardStudio = () => {
+    setFiles([]); setActiveFilePath(null); setNewFilePath(''); setBaseContents({});
+    setRunObjective(''); setRestored(false); setSubmitted(null);
+  };
+  const selectWorkspace = (id: string) => {
+    if (id !== selectedWorkspaceId) {
+      if ((files.length || newFilePath || runObjective) &&
+          !window.confirm('다른 작업공간을 선택하면 이 편집 내용은 사라집니다. 버리고 전환할까요?')) return;
+      discardStudio();
+    }
+    setSelectedWorkspaceId(id);
+  };
   const startReadinessRequest = useRef(0);
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
   const [isExecuting, setIsExecuting] = useState(false);
@@ -514,12 +537,24 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     try {
       const value = await apiClient<WorkspaceStartReadiness>(`/v1/projects/${encodeURIComponent(selectedProjectId)}/start-readiness?workspaceId=${encodeURIComponent(selectedWorkspaceId)}`);
       if (request !== startReadinessRequest.current) return;
+      if (waitingFor(selectedProjectId, selectedWorkspaceId)) {
+        const allowed = value.projectId === selectedProjectId && value.workspaceId === selectedWorkspaceId
+          && await mayEdit(selectedProjectId);
+        if (request !== startReadinessRequest.current) return;
+        const draft = takeStudio(selectedProjectId, selectedWorkspaceId);
+        if (draft && !allowed) setLostDraft(true);
+        if (allowed && draft) {
+          setFiles(draft.files); setActiveFilePath(draft.active); setNewFilePath(draft.path);
+          setBaseContents(draft.base); setRunObjective(draft.objective); setRestored(true);
+        }
+      }
       setStartReadiness(value);
       if (!terminalSupport(value.profile).available) setWithTerminal(false);
       setStartReadinessError(null);
       setSelectedNodeId(value.profile.nodeId);
     } catch (error: any) {
       if (request !== startReadinessRequest.current) return;
+      if ([403, 404].includes(error?.problem?.status) && takeStudio(selectedProjectId, selectedWorkspaceId)) setLostDraft(true);
       setStartReadiness(null);
       setStartReadinessError(error?.problem?.detail || error?.message || '실행 준비 상태를 확인하지 못했습니다.');
     } finally {
@@ -610,6 +645,8 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       rememberStartIds(owner, operation);
       const prepared = await submitWorkspaceStart(operation);
       forgetStartIds(owner);
+      setSubmitted({ files, objective: runObjective });
+      setRestored(false);
       setActiveRunId(prepared.run.runId);
       onRunPrepared?.(prepared.run.runId);
       setLiveRun(observedRun(prepared.run));
@@ -1033,6 +1070,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+      {lostDraft && <p role="alert">작업공간 또는 권한이 달라져 저장 전 편집을 버렸습니다.</p>}
+      {restored && <div role="status" data-testid="studio-restored">
+        로그인 만료 전 편집을 복원했습니다. 서버에 저장하거나 실행을 요청하지 않았습니다.
+        <button type="button" onClick={discardStudio}>복원한 편집 버리기</button>
+      </div>}
       {/* Top Banner & Stepper Bar */}
       <div
         style={{
@@ -1334,11 +1376,11 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
                     tabIndex={0}
                     aria-pressed={isWspSelected}
                     aria-label={`워크스페이스 ${wsp.name} 선택`}
-                    onClick={() => setSelectedWorkspaceId(wsp.workspaceId)}
+                    onClick={() => selectWorkspace(wsp.workspaceId)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        setSelectedWorkspaceId(wsp.workspaceId);
+                        selectWorkspace(wsp.workspaceId);
                       }
                     }}
                     style={{
@@ -1932,7 +1974,17 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
       )}
 
       {/* STEP 3: 코드 편집 & 실행 설정 */}
-      {currentStep === 3 && (
+      {currentStep === 3 && waitingFor(selectedProjectId, selectedWorkspaceId) && (
+        <div role="status">저장 전 편집을 열기 위해 권한을 확인합니다. {startReadinessError}
+          <button type="button" disabled={isCheckingStart} onClick={() => void loadStartReadiness()}>권한 다시 확인</button>
+          <button type="button" disabled={isCheckingStart} onClick={() => {
+            takeStudio(selectedProjectId, selectedWorkspaceId);
+            discardStudio();
+            setStartReadinessError(null);
+          }}>저장 전 편집 버리기</button>
+        </div>
+      )}
+      {currentStep === 3 && !waitingFor(selectedProjectId, selectedWorkspaceId) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
           <div
             style={{

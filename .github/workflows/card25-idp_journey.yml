@@ -1,0 +1,24 @@
+name: Expiry full web suite
+on:
+  push:
+    branches: [ci/codex/card25-expiry-3]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build and test
+        working-directory: apps/web
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          npm run test -- --reporter=dot
