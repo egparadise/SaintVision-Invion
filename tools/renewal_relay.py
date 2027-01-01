@@ -83,11 +83,13 @@ def ssh(site):
             "-p", str(port), user + "@" + host, "sudo", "-n", ENTRY]
 
 
-def routes(cfg):
+def routes(cfg, slots=SLOTS):
     require(set(cfg["nodes"]) == set(SLOTS) and len(set(cfg["nodes"].values())) == 5
             and all(NODE.fullmatch(n) for n in cfg["nodes"].values())
             and set(cfg["hosts"]) == set(SLOTS[:-1]), "five distinct fixed slots required")
-    cmds = {s: ssh(cfg["hosts"][s]) for s in SLOTS[:-1]}
+    cmds = {s: ssh(cfg["hosts"][s]) for s in SLOTS[:-1] if s in slots or s == "node3"}
+    if "node5" not in slots:
+        return cmds
     if os.name == "nt" or "managerImage" in cfg:
         from pc5_manager import manager
         cmds["node5"] = [*manager(cfg), ENTRY]
@@ -136,9 +138,30 @@ def phase(cmds, role, slot, batch, action, node):
     return raw.strip()
 
 
+def approved_slots(cfg, batch, action):
+    require(HEX.fullmatch(batch) and action in ("install", "finalize"), "wrong roster request")
+    cp = ssh(cfg["hosts"]["node3"])
+    raw = subprocess.run([*cp, "roster", batch, action], stdin=subprocess.DEVNULL,
+                         capture_output=True, check=True, timeout=45).stdout
+    proof = decode(raw)
+    active, closed = proof["active"], proof["closed"]
+    require(proof == dict(batch=batch, action=action, active=active, closed=closed)
+            and canonical(proof) == raw and type(active) is list and type(closed) is list
+            and 2 <= len(active) <= len(SLOTS) and all(NODE.fullmatch(n) for n in active + closed)
+            and active == sorted(set(active)) and closed == sorted(set(closed))
+            and not set(active).intersection(closed), "invalid PC3 roster")
+    slots = tuple(s for s in SLOTS if cfg["nodes"][s] in active)
+    require({cfg["nodes"][s] for s in slots} == set(active)
+            and all(cfg["nodes"][s] in closed for s in SLOTS if s not in slots), "unconfirmed exclusion")
+    return slots
+
+
 def run(cfg, batch, action):
-    cmds = routes(cfg)
-    for slot in SLOTS:
+    slots = approved_slots(cfg, batch, action)
+    cmds = routes(cfg, slots)
+    for slot in slots:
+        if slot != slots[0]:
+            require(approved_slots(cfg, batch, action) == slots, "membership changed")
         print(slot, "pending", flush=True)
         start = time.monotonic()
         node = cfg["nodes"][slot]

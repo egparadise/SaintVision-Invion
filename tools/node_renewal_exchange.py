@@ -83,10 +83,10 @@ def exchange(pilot, args, state, active, csrs):
                 "returned certificate revoked")
         # The existing journal and every proposal carry this binding, including crash replay.
         batch_id = digest(canonical([PURPOSE, digest(raw), digest(response)]))[:32]
-        yield dict(issuer=issuer, ca=ca, leaves=leaves, previous=old, request=b, batch=batch_id)
+        yield dict(connection=conn, issuer=issuer, ca=ca, leaves=leaves, previous=old, request=b, batch=batch_id)
 
 
-def match_batch(offline, manifest, bundles):
+def match_material(offline, manifest, bundles):
     leaves = offline["leaves"]
     body = offline["request"]
     require(manifest["batchId"] == offline["batch"] and set(bundles) == set(leaves)-{"CP"}
@@ -104,6 +104,10 @@ def match_batch(offline, manifest, bundles):
                 and digest(files["previous-peer-policy.json"]) == expected["policy"]
                 and proposal["currentChannelVersion"] == expected["channel"],
                 "batch certificate or channel differs")
+
+
+def match_batch(offline, manifest, bundles):
+    match_material(offline, manifest, bundles)
     check_time(manifest["overlapExpiresAt"], len(bundles), len(bundles), initial=True)
 
 

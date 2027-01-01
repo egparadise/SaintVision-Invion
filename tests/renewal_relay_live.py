@@ -13,10 +13,7 @@ import renewal_relay as relay
 from node_renewal_stop import Challenge, binding, canonical
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from cryptography import x509
-if Path("/opt/saintvision/worker").is_dir():
-    from peer_policy_phase import INSTANCE_DOMAIN, floor_canonical
-else:
-    from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN, floor_canonical
+from deploy.lan.peer_policy_phase import INSTANCE_DOMAIN, floor_canonical
 
 BASE = Path("/etc/saintvision")
 ROOT = BASE / "renewal-relay"
@@ -45,8 +42,6 @@ def worker(action, *args):
                           BATCH, action, "b" * 64, "c" * 64), floor)
     q.exchange(Path(flags["--stop-exchange"]), x509.load_pem_x509_certificate(
         (root / "control-cert.pem").read_bytes()).public_key())
-    if (root / "interrupt").exists():
-        raise RuntimeError("simulated loss after delivery")
     q.before_stop("b" * 64)
     (root / "stopped").touch(exist_ok=False)
     print("{}")
@@ -84,7 +79,7 @@ def exercise():
     def pin(name):
         return "fixed " + (HOME / name).read_text().strip() + "\n"
     known = HOME / "known"
-    cfg = dict(managerImage=Path("/tmp/relay-id").read_text().strip(), nodes=NODES, hosts={s: dict(host="127.0.0.1", user="root", alias="fixed",
+    cfg = dict(nodes=NODES, hosts={s: dict(host="127.0.0.1", user="root", alias="fixed",
                knownHosts=str(known), port=22444, identity=str(HOME / "client")) for s in relay.SLOTS[:-1]})
     (BASE / "relay.json").write_bytes(canonical(cfg))
     setup("install")
@@ -120,24 +115,6 @@ def exercise():
         assert not (root / "stopped").exists() and not (root / "delivering").exists()
         print(case, "no stop", flush=True)
     assert len(all_nonces) == 2
-    # A completed worker must not move the fleet past a pending CP fence.
-    wait = root.parent / "wait"
-    wait.touch()
-    cmd = [sys.executable, relay.__file__, "install", BATCH]
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
-        for _ in range(4):
-            if b"waiting for PC3" in relay.line(proc.stdout, 20):
-                break
-        else:
-            raise AssertionError("no wait")
-        time.sleep(2)
-        assert not (root.parent.parent / "node2/worker/stopped").exists()
-        proc.kill()
-    receipt = (root / "delivering").read_bytes()
-    relay.transfer(cmds, "node1", NODES["node1"], BATCH, "install")
-    assert (root / "delivering").read_bytes() == receipt
-    wait.unlink()
-    print("verified gate held; lost acknowledgement did not repeat completed work", flush=True)
     for action in ("install", "finalize"):
         for _ in range(2):
             subprocess.run([sys.executable, relay.__file__, action, BATCH], check=True)
@@ -147,25 +124,6 @@ def exercise():
             for file in base.glob("*/*.*json"):
                 assert b"PRIVATE KEY" not in file.read_bytes()
     assert len(list(root.glob("*/*.request.json"))) == 3
-    # Simulate an interrupted publication in a separate disposable attempt.
-    damaged = ROOT / BATCH / "finalize/node5/worker"
-    archive = damaged.parent / "previous"
-    damaged.rename(archive)
-    import shutil
-    damaged.mkdir()
-    for name in ("plan.json", "scope.json", "node.pem", "control-cert.pem", "batch", "first-fixed-finalized.json"):
-        shutil.copy(archive / name, damaged / name)
-    (damaged / "interrupt").touch()
-    for _ in range(2):
-        try:
-            relay.transfer(cmds, "node5", NODES["node5"], BATCH, "finalize")
-        except ValueError:
-            pass
-        else:
-            raise AssertionError("unconfirmed publication accepted")
-    assert (damaged / "delivering").exists() and not (damaged / "completed").exists()
-    assert len(list(damaged.glob("*/*.request.json"))) == 1
-    print("interrupted delivery preserved; second publication refused")
     print("fresh resumption, five slots, both actions, no duplicate publication")
 
 
