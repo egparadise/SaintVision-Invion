@@ -51,6 +51,40 @@ def shell(root):
     return child
 
 
+def diagnose(folder):
+    # Read-only rerun of the real probe. Print only source line coordinates.
+    env={k:v for k,v in os.environ.items() if k!="PYTHONPATH"}
+    env.update(INV_RELEASE_INSPECTION_DSN=(folder/"release.dsn").read_text(),
+               INV_PLACEMENT_READ_DSN=(folder/"read.dsn").read_text())
+    sp.run([sys.executable,"-B","-c","""
+import json,sys,traceback
+from pathlib import Path
+from tools.run_five_node_release_load import screen_contracts,validate_manifest
+screen_contracts()
+from tools.screen_load import Observation
+f=Path(sys.argv[1])
+m=json.loads((f/"manifest.json").read_text())
+_,t=validate_manifest(m)
+m["screen"].update(policyRuns=[],eventRuns=[])
+try:
+    Observation(m,t,f).preflight()
+except Exception as e:
+    for frame in traceback.extract_tb(e.__traceback__):
+        if frame.filename.endswith(".py"):
+            print(Path(frame.filename).name+":"+str(frame.lineno)+":",flush=True)
+else:
+    print("TEST ONLY stage probe-confirmed",flush=True)
+""",str(folder)],env=env,cwd=REPO,check=True)
+    for name in ("intent","progress","cleanup","screen"):
+        target=folder/"draft-journal"/(name+".json")
+        if target.exists():
+            print("TEST ONLY stage",name,flush=True)
+            if name=="progress":
+                data=json.loads(target.read_text())
+                print("TEST ONLY stage",data["stage"],flush=True)
+                print("TEST ONLY attempted",data["attempted"],flush=True)
+
+
 def execute(child, root, mode, run_id=None):
     out = root/"screen"
     journal = out/"draft-journal"
@@ -80,6 +114,7 @@ def execute(child, root, mode, run_id=None):
                     kind=json.loads((out/"summary.json").read_text()).get("failureClass","none")
                     if re.fullmatch("[A-Za-z_]{1,45}",kind):
                         print("TEST ONLY refusal",kind,flush=True)
+                    diagnose(out)
                     raise AssertionError("stopped before interrupt")
                 f=journal/"progress.json"
                 if f.is_file() and json.loads(f.read_text())["stage"]=="observing":
@@ -342,6 +377,8 @@ def sample(a, nodes, jobs, path, containers, terminal):
         async def forward(message):
             if message["type"]=="http.response.start" and scope["path"]=="/v1/session":
                 statuses.append(message["status"])
+            if message["type"]=="http.response.start" and message["status"]>=400:
+                print("TEST ONLY http",int(message["status"]),flush=True)
             await send(message)
         await app(scope,receive,forward)
     server = LiveServer(observe)
@@ -418,6 +455,7 @@ def sample(a, nodes, jobs, path, containers, terminal):
         execute(terminal,path,"no-journal",rid)
         (folder/"summary.json").unlink(missing_ok=True)
         print("TEST ONLY stage preflight",flush=True)
+        diagnose(folder)
         execute(terminal,path,"kill",rid)
         verify("draft")
         journal=folder/"draft-journal"
