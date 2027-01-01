@@ -62,6 +62,7 @@ CORE_ONLY = (
     "test_expiry_warning::test_expiry_in_editor",
     "test_expiry_warning::test_warning_covers_nothing",
     "test_expiry_warning::test_save_conflict",
+    "test_reopened_checkout::test_late_answer_of_a_reopened_checkout",
     "test_start_browser::test_the_button_two_approvals_a_real_node_and_the_result",
     "test_start_browser::test_the_screen_offers_only_sizes_the_server_allows",
     "test_start_browser::test_a_lost_response_does_not_make_a_second_run[runs-same_page]",
