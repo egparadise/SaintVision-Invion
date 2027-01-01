@@ -2706,6 +2706,10 @@
      "minimumPassed": 1
     },
     {
+     "name": "Editor Files by Keyboard",
+     "minimumPassed": 1
+    },
+    {
      "name": "Real Login Journey",
      "minimumPassed": 1
     },
@@ -3032,6 +3036,17 @@
      "tests": {
       "tests.integration.test_zoom_reflow": [
        "test_every_portal_page"
+      ]
+     }
+    },
+    {
+     "file": "journey\\.xml",
+     "minimumPassed": 1,
+     "artifact": "editor-file-keys",
+     "job": "Editor Files by Keyboard",
+     "tests": {
+      "tests.integration.test_editor_file_keys": [
+       "test_second_file_by_keyboard"
       ]
      }
     },
@@ -4444,7 +4459,8 @@
       "tests/integration/test_live_renewal.py": "long-run-node.yml",
       "tests/integration/test_live_renewal_load.py": "long-run-node.yml",
       "tests/integration/test_model_run_browser.py": "product-browser.yml",
-      "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml"
+      "tests/integration/test_zoom_reflow.py": "next-core-resume-journey.yml",
+      "tests/integration/test_editor_file_keys.py": "next-core-resume-journey.yml"
      }
     }
    ]
@@ -5968,6 +5984,10 @@
   {
    "test": "tests\\.integration\\.test_zoom_reflow::test_every_portal_page",
    "reason": "모든 화면과 대화상자가 400%와 390px에서 가려지거나 화면 밖으로 나가지 않아야 합니다"
+  },
+  {
+   "test": "tests\\.integration\\.test_editor_file_keys::test_second_file_by_keyboard",
+   "reason": "편집기의 두 번째 파일을 키보드만으로 열고 고쳐 저장할 수 있어야 합니다"
   },
   {
    "test": "tests\\.integration\\.test_screen_actions::test_cancel_overlap_and_capacity",

@@ -84,6 +84,9 @@ jobs:
           - name: Every Page Zoomed and Narrow
             artifact: every-page-narrow
             tests: tests/integration/test_zoom_reflow.py::test_every_portal_page
+          - name: Editor Files by Keyboard
+            artifact: editor-file-keys
+            tests: tests/integration/test_editor_file_keys.py::test_second_file_by_keyboard
           - name: Real Login Journey
             artifact: real-login
             tests: tests/integration/test_card25_real_login.py::test_real_login_journey
