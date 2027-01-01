@@ -2450,6 +2450,9 @@ export const ResourceExplorer: React.FC<ResourceExplorerProps> = ({
                 </div>
               </div>
 
+              <p style={{ fontSize: '0.75rem', color: 'var(--color-text-secondary)' }}>
+                실행마다 계획을 한 번만 만들 수 있습니다. 요구량이 0인 자원은 여유를 확인하지 않으니 필요한 양을 먼저 입력하세요.
+              </p>
               <button
                 type="button"
                 data-testid="create-plan-btn"
