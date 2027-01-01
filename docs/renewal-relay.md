@@ -34,7 +34,7 @@ sudo python3 -c 'import pathlib,sys,os; os.umask(0o077); p=pathlib.Path(sys.argv
 
 PC3에 발급 중계로 받은 issuance/exchange/작업UUID의 request.json, approval.json, response.json과 기존 상태의 원본 요청을 마감까지 유지한다. 매 자리 직전 PC3는 쓰기 잠금 아래 운영 배치와 저널, 요청과 승인 서명, 발급 결과, DB의 이탈 마감과 활성 명단을 다시 확인한다. PC5는 고정 SSH로 받은 명단과 배치 해시 및 단계를 확인한다. 확인은 20초 정지 요청을 만들기 전에 끝난다.
 
-relay.json의 다섯 자리 대응표를 유지한다. 승인 원문에서 제외된 자리에 마감된 이탈 또는 검증된 영구 철회 기록이 없으면 중단한다. PC5 노드가 빠져도 PC5에서 같은 두 명령을 실행하며 관리 컨테이너는 호출하지 않는다. PC3의 제어 역할은 계속 필요하다. 응답이 없는 활성 노드를 건너뛰지 않는다.
+relay.json의 다섯 자리 대응표를 유지한다. 승인 원문에서 제외된 자리에 마감된 정식 이탈 기록이 없으면 중단한다. PC5 노드가 빠져도 PC5에서 같은 두 명령을 실행하며 관리 컨테이너는 호출하지 않는다. PC3의 제어 역할은 계속 필요하다. 응답이 없는 활성 노드를 건너뛰지 않는다.
 
 ## 배치별 현장 준비와 순서
 
@@ -58,3 +58,18 @@ python tools/first_release_relay.py HASH
 ```
 
 PC5에서 화면에 표시된 별도 서명 명령을 다른 터미널에서 실행한다. 운영자가 내용을 확인하고 서명하면 중계가 같은 요청에 묶인 봉인 응답만 PC4로 돌려준다. 서명키나 암호를 중계에 입력하지 않는다. 전송 성공 뒤 PC4 issue의 최종 허가 결과를 확인한다. 전송이 끊겼다면 동일한 유효 요청에만 같은 명령을 반복한다. 이미 응답이 있다면 다시 서명하지 않는다. 5분 이내의 원래 기한이 지나거나 PC4 대기 작업이 끝났다면 새 issue부터 시작한다.
+
+## 창설 뒤 정식 이탈
+
+**영구 퇴역 명령을 실행하지 않는다.** 이 판의 창설 운영 계정은 영구 퇴역 이력이 있으면 남은 노드의 갱신을 진행할 수 없다. 기존 퇴역 이력이 있거나 장비 정지를 확인하지 못했으면 여기서 중단한다.
+
+PC3에서 배정을 닫고 해당 장비의 물리 정지와 격리, 인증서 해지 및 직전 회차의 마감을 확인한다. STOPPED는 승인한 실제 노드 ID다. 설치 담당자는 보호된 임시 디렉터리에 root 소유 0600 일반 파일 LOGIN을 준비한다. 첫 줄은 기존 설치 계정명, 둘째 줄은 암호다. 접속 대상은 기존 창설 상태에서만 읽는다. 명령줄이나 환경, 셸 기록에 암호를 넣지 않는다. 이 명령은 설치 계정을 쓰므로 행 보안이 적용되지 않는다. 아래 세 명령에만 일시적으로 사용하고 작업을 마치거나 중단하면 임시 파일을 제거한다. 정지 확인은 현장 운영자가 책임진다.
+
+~~~sh
+python "$PILOT" --state "$STATE" authorize-renewal-departure --bundle "$BUNDLE" --departure "$COMMITS" --revocations "$REVOKED" --installation-login "$LOGIN" --stopped-node "$STOPPED" --inspect --requester "$PERSON" --automatic-cause "$CAUSE"
+# 원문을 확인하고 기존 승인 절차를 마친 뒤 같은 폴더의 approval.json을 사용한다.
+python "$PILOT" --state "$STATE" authorize-renewal-departure --bundle "$BUNDLE" --departure "$COMMITS" --revocations "$REVOKED" --installation-login "$LOGIN" --stopped-node "$STOPPED" --check
+python "$PILOT" --state "$STATE" authorize-renewal-departure --bundle "$BUNDLE" --departure "$COMMITS" --revocations "$REVOKED" --installation-login "$LOGIN" --stopped-node "$STOPPED" --apply --confirm "$CONFIRM"
+~~~
+
+자동 격리 사유를 직접 확인한 경우에만 CAUSE를 제공한다. 수동 격리이면 해당 옵션을 생략한다. CONFIRM은 check에서 확인한 원문 해시다. 적용 중 끊기면 같은 원문과 해시를 유지해 다시 확인하고 적용한다. 이탈 마감이 확인된 뒤 다음 갱신은 원래 제한 접속과 각 장치의 정지 작업자만 사용한다.

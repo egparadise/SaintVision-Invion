@@ -1085,7 +1085,7 @@
      p = commands.add_parser(
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
-@@ -4227,20 +4909,39 @@
+@@ -4227,20 +4909,41 @@
          "stage-leaf-rotation-batch",
          help="CAS one restarted Node channel without switching the shared Control Plane leaf",
      )
@@ -1102,6 +1102,8 @@
      p.add_argument("--bundle", type=Path, required=True)
      p.add_argument("--output", type=Path, required=True)
 +    p = commands.add_parser("authorize-renewal-departure")
++    p.add_argument("--installation-login", type=Path)
++    p.add_argument("--stopped-node")
 +    for name in ("bundle", "departure", "revocations"):
 +        p.add_argument("--" + name, type=Path, required=True)
 +    p.add_argument("--previous-archive", type=Path)

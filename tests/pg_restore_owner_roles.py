@@ -1,4 +1,6 @@
 """The owners of the narrow functions keep their rights through a restore and rebind."""
+import re
+import sys
 from uuid import uuid4
 
 import psycopg
@@ -43,9 +45,22 @@ RIGHTS = {
 }
 
 
-def rights(dsn):
-    return {owner: {name: run(dsn, query.replace("{0}", owner)) for name, query in RIGHTS.items()}
-            for owner in (*OWNERS, SINGLE_APPROVAL)}
+# These roles carry the number of the database they serve at the end of their name.
+NUMBERED = r"(?<=[{,])(sv_overlap_fleet|sv_overlap_operator|sv_kill_proof|sv_overlap_departure)_%d(?=EXECUTE[,}])"
+
+
+def own_roles(grants, number):
+    """Only these whole role names with this one number become the same mark. Any other number or name stays and differs."""
+    return re.sub(NUMBERED % number, r"\1_{databaseOid}", grants)
+
+
+def rights(dsn, number=None):
+    number = number or oid(dsn)
+    found = {owner: {name: run(dsn, query.replace("{0}", owner)) for name, query in RIGHTS.items()}
+             for owner in (*OWNERS, SINGLE_APPROVAL)}
+    for held in found.values():     # only the list of who may execute a function, never another column
+        held["functions"] = [(*row[:4], own_roles(row[4], number)) for row in held["functions"]]
+    return found
 
 
 def attempt(dsn, role):
@@ -60,9 +75,28 @@ def attempt(dsn, role):
     return "accepted", ""
 
 
+def test_only_the_whole_role_name_with_its_own_number_is_marked():
+    for role in ("sv_overlap_fleet", "sv_overlap_operator", "sv_kill_proof", "sv_overlap_departure"):
+        assert own_roles(f"{{inv_kernelEXECUTE,{role}_16385EXECUTE}}", 16385) == f"{{inv_kernelEXECUTE,{role}_{{databaseOid}}EXECUTE}}"
+        for other in (f"{role}_16386EXECUTE", f"{role}_163850EXECUTE", f"{role}_16385_archiveEXECUTE", f"x{role}_16385EXECUTE",
+                      f"{role}_16385SELECT"):
+            assert own_roles(f"{{{other},inv_kernelEXECUTE}}", 16385) == f"{{{other},inv_kernelEXECUTE}}"
+    assert own_roles("{sv_overlap_clock_16385EXECUTE}", 16385) == "{sv_overlap_clock_16385EXECUTE}"
+
+
+def test_other_columns_are_compared_as_they_are(monkeypatch):
+    text = "{sv_kill_proof_16385EXECUTE}"
+    monkeypatch.setattr(sys.modules[__name__], "run", lambda dsn, query: [(text,) * 5])
+    for held in rights("unused", 16385).values():
+        assert held.pop("functions") == [(text,) * 4 + ("{sv_kill_proof_{databaseOid}EXECUTE}",)]
+        assert all(rows == [(text,) * 5] for rows in held.values())
+
+
 @pytest.mark.parametrize("cluster", ["same", "independent"])
 def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, independent, cluster):  # noqa: F811
     expected = rights(source)
+    held = str(expected[SINGLE_APPROVAL]["functions"])
+    assert "_{databaseOid}EXECUTE" in held and not re.search(r"sv_\w*_\d+", held)
     for owner, functions in OWNERS.items():
         held = expected[owner]
         assert {row[0] for row in held["functions"]} == functions and all(row[1] is True for row in held["functions"])
@@ -75,7 +109,10 @@ def test_function_owners_are_unchanged_by_restore_and_rebind(source, archive, in
     target = fresh(A if cluster == "same" else independent)
     call(target, tool.prepare_archive_roles, oid(source))
     restore(target, archive)
-    assert rights(target) == expected
+    # Until the rebind the archive's own number is still there. Afterwards only the restored database's number is right.
+    assert rights(target, oid(source)) == expected
+    if oid(target) != oid(source):      # two clusters may hand out the same number
+        assert rights(target) != expected
     assert call(target, tool.rebind, OPERATOR) == oid(target)
     assert rights(target) == expected
     assert finding(target)["problems"] == []
