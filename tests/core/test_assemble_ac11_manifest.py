@@ -610,7 +610,7 @@ def test_the_lane_reads_the_axis_map_rather_than_hardcoding_the_axes():
 
 
 #: The registered long-soak target, read from the canonical registry rather than restated.
-LONG_SOAK_TARGET = "s11-ac11-composite-long-soak-v0"
+LONG_SOAK_TARGET = "s11-ac11-composite-long-soak-v1"
 REPO = Path(__file__).resolve().parents[2]
 TARGET_REGISTRY = REPO / "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
 
@@ -664,6 +664,7 @@ def test_the_registered_long_soak_target_is_not_lowered_to_fit_a_hosted_runner()
         "observer": "external-monotonic-v1",
         "faultInjection": "controlled-v1",
         "windowClass": "physical-24h",
+        "caseWindowPolicy": "separate-preregistered-v1",
     }
 
 

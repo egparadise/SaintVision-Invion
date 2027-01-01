@@ -40,7 +40,7 @@ DEFAULT_ALLOWLIST = (
     ROOT / ALLOWLIST_REPO_PATH
 )
 TARGET_REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
-TARGET_REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
+TARGET_REGISTRY_BLOB = "517116d5829f399014ea4fa7e5a5d5376cd6e220"
 V1_ALLOWLIST_BLOB = "273a1a876880e928a5a9fd3761e1805378fe3ece"
 ALLOWLIST_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
 ALLOWLIST_CANONICAL_SHA256 = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
@@ -72,7 +72,7 @@ HISTORICAL_DEFINER_SIGNATURES = 15
 SCAN_ALLOWLIST_REPO_PATH = (
     "docs/vault/30_Development/Evidence/s11-security-dependency-sast-allowlist-v1.json"
 )
-SCAN_ALLOWLIST_BLOB = "b5b4265e935cd1db04fef8ada795d0df1377bd09"
+SCAN_ALLOWLIST_BLOB = "8ccc38d2bc0fd654ebc2123af3277c05b90bb75a"
 #: The importer that may write this axis's envelopes, pinned by path here and by blob in
 #: the reviewed allowlist above (#313 F-R3).
 SECURITY_IMPORTER_REPO_PATH = "tools/import_ac11_security_scan.py"
@@ -104,8 +104,8 @@ REQUIRED_AXES = (
 )
 
 REQUIRED_TARGET_BY_AXIS = {
-    "actual-pitr-rpo-rto-retention": "s11-st-actual-pitr-archive-failure-v0",
-    "long-soak": "s11-ac11-composite-long-soak-v0",
+    "actual-pitr-rpo-rto-retention": "s11-st-actual-pitr-archive-failure-v1",
+    "long-soak": "s11-ac11-composite-long-soak-v1",
     "accessibility-e2e": "s11-accessibility-user-device-v1",
 }
 

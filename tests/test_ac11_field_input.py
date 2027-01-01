@@ -129,6 +129,29 @@ def test_each_axis_is_mandatory_and_bound(sample, axis, mutation):
         sample.rows()
 
 
+@pytest.mark.parametrize("change", ["old-names", "one-old-name", "no-fault-place", "fault-on-operational", "copy-as-archive"])
+def test_faults_on_the_copy_are_never_operational_backup_results(sample, change):
+    """The three faults come from a copy; the smokes and 35 days stay operational."""
+    row = sample.axes[field.PITR]
+    assert row["environment"]["archiveKind"] == "operational"
+    assert row["environment"]["faultArchiveKind"] == "operational-copy"
+    assert set(row["raw"]["faults"]) == set(field.FAULTS)
+    assert all(name.endswith("/physical/operational-copy") for name in field.FAULTS)
+    sample.rows()
+    if change in ("old-names", "one-old-name"):
+        names = list(field.FAULTS)[: 1 if change == "one-old-name" else None]
+        for name in names:
+            row["raw"]["faults"][name.removesuffix("-copy")] = row["raw"]["faults"].pop(name)
+    elif change == "no-fault-place":
+        del row["environment"]["faultArchiveKind"]
+    elif change == "fault-on-operational":
+        row["environment"]["faultArchiveKind"] = "operational"
+    else:
+        row["environment"]["archiveKind"] = "operational-copy"
+    with pytest.raises((ValueError, KeyError)):
+        sample.rows()
+
+
 def test_unapproved_is_closed(sample, monkeypatch):
     monkeypatch.setattr(field, "RECOVERY_TRIALS", None)
     with pytest.raises(field.Pending, match="RECOVERY"):

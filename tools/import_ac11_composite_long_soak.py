@@ -31,10 +31,10 @@ EMITTED_AXES: tuple[str, ...] = (
 )
 #: One source for the name: the envelope's axis is the axis this importer declares.
 AXIS = EMITTED_AXES[0]
-TARGET_ID = "s11-ac11-composite-long-soak-v0"
+TARGET_ID = "s11-ac11-composite-long-soak-v1"
 DRY_RUN_PURPOSE = "s11-ac11-composite-long-soak-dry-run"
 REGISTRY_PATH = "docs/vault/30_Development/Evidence/s11-ac11-target-registry-v0.json"
-REGISTRY_BLOB = "d53b11f8b0e32e70911f30c6c73c24d7ed4e104c"
+REGISTRY_BLOB = "517116d5829f399014ea4fa7e5a5d5376cd6e220"
 CASE_IDENTITIES_SHA256 = "d4638030330f8c2ba857e63976cc050bf2d631491d59472fab225142eccd49c3"
 FAULT_CLASSES_SHA256 = "62aa166b06ac2b91adef51b5af10d2d2939da5e8a9e008e2a4104b8865cfd27b"
 STORAGE_PHYSICAL_SHA256 = "f6fef83126954555b004e2ca48a34fb81fdb0bbca57b4f8147f402dcef4f90ec"
@@ -600,11 +600,12 @@ def import_report(
     if not failed:
         # The preregistration keeps planned faults (power, switch, NTP, WAN) out of the 24-hour
         # external observer window, yet this report binds its executed physical fault cases to
-        # that same window. Until the owner registers a separate case window, a report whose
-        # cases and observer window coincide cannot be a pass; a failing one stays MEASURED_FAIL.
+        # that same window. Target v1 separates the two windows, but nothing here verifies the
+        # approved case window or its own external observer samples yet, so no report can be a
+        # pass; a failing one stays MEASURED_FAIL.
         raise EvidenceImportError(
             "planned physical fault cases share the 24-hour external observer window; "
-            "a pass needs a separately registered case window (owner decision pending)"
+            "a pass needs a separately registered case window whose original evidence this importer verifies"
         )
     return {
         "schemaVersion": SCHEMA_VERSION, "runPurpose": "ac11-axis-evidence", "axis": AXIS,
