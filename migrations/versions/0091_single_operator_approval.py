@@ -1054,11 +1054,25 @@ def reconnect_transition():
         EXECUTE format('GRANT EXECUTE ON FUNCTION inv.consume_single_document(uuid,text,uuid,text,text) TO %I',operator_role);
       END IF;
       FOR r IN SELECT DISTINCT pg_get_userbyid(p.proowner) AS owner,p.prosrc LIKE '%inv.single_use_proof(%' AS proof,
-                 p.prosrc LIKE '%inv.lock_approval_mode(%' AS locks
+                 p.prosrc LIKE '%inv.lock_approval_mode(%' AS locks,
+                 p.prosrc LIKE '%inv.containment_approvals%' AS reads
                FROM pg_proc p WHERE p.pronamespace='sv_transition'::regnamespace AND p.prosrc LIKE '%approval_mode%' LOOP
-        EXECUTE format('GRANT SELECT(approval_mode,approval_mode_version) ON inv.containment_approvals TO %I',r.owner);
+        -- An owner that reads the whole table already has the new columns.
+        IF r.reads AND NOT (has_column_privilege(r.owner,'inv.containment_approvals','approval_mode','SELECT')
+            AND has_column_privilege(r.owner,'inv.containment_approvals','approval_mode_version','SELECT')) THEN
+          EXECUTE format('GRANT SELECT(approval_mode,approval_mode_version) ON inv.containment_approvals TO %I',r.owner);
+        END IF;
         IF r.proof THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO %I',r.owner); END IF;
         IF r.locks THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid) TO %I',r.owner); END IF;
+      END LOOP;
+      -- Two roles the installer names after the database hold a right that no function body of theirs shows:
+      -- the recovery login and the reader of renewal departures.
+      FOR r IN SELECT a.rolname AS name,v.locks FROM pg_database d
+               CROSS JOIN (VALUES ('operator',true),('departure',false)) v(part,locks)
+               JOIN pg_roles a ON a.rolname='sv_overlap_'||v.part||'_'||d.oid::text
+               WHERE d.datname=current_database() LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO %I',r.name);
+        IF r.locks THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid) TO %I',r.name); END IF;
       END LOOP;
     END $reconnect$;""")
 
