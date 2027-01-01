@@ -945,6 +945,9 @@ def test_default_values_reach_the_server(monkeypatch, tmp_path):
                             @section
                             def storage_form_as_opened():
                                 page.locator("#tab-storage").click()
+                                expect(tid("storage-node-select")).to_have_value(node_id)
+                                os_type = next(item["osType"] for item in api("GET", "nodes")["items"] if item["nodeId"] == node_id)
+                                print("OBSERVED OS", os_type, flush=True)
                                 form = {name: tid(name).input_value() for name in (
                                     "storage-node-select", "storage-path-input", "storage-capacity-input")}
                                 report["storageForm"] = form
@@ -953,7 +956,8 @@ def test_default_values_reach_the_server(monkeypatch, tmp_path):
                                     st, d = press("storage", page, tid("register-contribution-btn"), "POST", "/storage/contributions")
                                     assert st == 201, d
                                 assert not form["storage-path-input"] and not form["storage-capacity-input"]
-                                assert "/srv/" in tid("storage-path-input").get_attribute("placeholder")
+                                hint = {"linux": "예: /srv/storage", "windows": r"예: C:\SaintVision\StorageData", "unknown": "선택한 노드의 절대 경로"}[os_type]
+                                expect(tid("storage-path-input")).to_have_attribute("placeholder", hint)
                                 expect(tid("register-contribution-btn")).to_be_disabled()
                             @section
                             def storage_with_a_linux_path():
@@ -987,6 +991,8 @@ def test_default_values_reach_the_server(monkeypatch, tmp_path):
                             @section
                             def plan_switch_to_single():
                                 strategy = page.locator("select:has(option[value=single_node])")
+                                other = api("POST", f"projects/{project_id}/runs", {})
+                                tid("plan-run-id-input").fill(other["runId"])
                                 strategy.select_option("sharded")
                                 shards = page.locator('input[type="number"]:visible').nth(3)
                                 expect(shards).to_have_value("2")
