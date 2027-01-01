@@ -1,127 +1,46 @@
-name: Field observation tool trial
+name: Disposable interactive checks
 on:
   push:
     branches: [ci/codex/c15-terminal-audit]
 permissions:
   contents: read
-concurrency:
-  group: field-observe-${{ github.ref }}
-  cancel-in-progress: false
 jobs:
-  check:
-    runs-on: ubuntu-latest
-    timeout-minutes: 24
+  terminal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.12']
-    services:
-      postgres:
-        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports: ['5432:5432']
-        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+        target: [source]
     env:
-      INV_TEST_ADMIN_DSN: postgresql://postgres@127.0.0.1:5432/postgres
-      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration:.
+      INV_ENV: test
+      PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 20
-          persist-credentials: false
-      - run: |
-          cp -r tests/terminal_trial "$RUNNER_TEMP/trial"
-          git checkout --detach c34b6577cce419c1d336641d18ff825305efff36
-      - uses: actions/checkout@v4
-        with:
-          ref: 90dac2092be1c6bd1dcc71a08f09e844d3a6d583
-          path: reference
-          persist-credentials: false
-          sparse-checkout: tests/integration
-      - run: |
-          cp reference/tests/integration/{observe_five_nodes.py,test_observe_live.py,test_observe_units.py} tests/integration/
-          cp "$RUNNER_TEMP"/trial/{commands.json,termtest.py} tests/integration/
-          echo '1ee07a02c77791cb5320de902ea1d66a56b274229ac4ea268f518f0f5d8c72ae  tests/integration/observe_five_nodes.py' | sha256sum -c
-          python "$RUNNER_TEMP/trial/observation.py"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
-          cache: pip
-          cache-dependency-path: requirements-test.txt
-      - run: python -m pip install -q ${{ matrix.python == '3.12' && '-r requirements-test.txt' || 'pytest "psycopg[binary]==3.3.5"' }}
-      - if: matrix.python == '3.12'
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/web/package-lock.json
-      - if: matrix.python == '3.12'
-        run: |
-          python -m pip install -q playwright==1.62.0
-          python -m playwright install --with-deps chromium
-          cd apps/web && npm ci --ignore-scripts && npx vite build
-      - run: sha256sum tests/integration/observe_five_nodes.py
-      - run: |
-          python -m pip install pexpect
-          xvfb-run -a python -m pytest -q -s --tb=short tests/integration/test_observe_live.py::test_healthy_five_nodes_read_from_two_places >"$RUNNER_TEMP/observation" 2>&1 || {
-            grep -E '^terminal |^start |^tests/integration/(termtest|test_observe_live).py:[0-9]+|^E +[A-Za-z]+Error:' "$RUNNER_TEMP/observation" | sed -E "s/^E +([A-Za-z]+Error):.*/\1/" | cut -c1-78 || true
-            exit 1
-          }
-          grep -E '^terminal [0-9]+ [0-9]+ same PID$' "$RUNNER_TEMP/observation"
-          grep -q 'terminal 3043 0 same PID' "$RUNNER_TEMP/observation"
-  restore:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          fetch-depth: 20
-      - run: |
-          cp -r tests/terminal_trial "$RUNNER_TEMP/trial"
-          git checkout --detach c34b6577cce419c1d336641d18ff825305efff36
-      - uses: actions/checkout@v4
-        with:
-          ref: e6235b4eb96063e94ab4378f6af5b65cebf81bbe
-          persist-credentials: false
-          path: trial-reference
-          sparse-checkout: tests
-      - run: |
-          cp trial-reference/tests/{pg_pc3_restore.py,isolated_commands.json} tests/
-          cp "$RUNNER_TEMP"/trial/{commands.json,termtest.py} tests/
-          python "$RUNNER_TEMP/trial/restore.py"
+          fetch-depth: 24
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: |
-          python tools/ci_images.py postgres:16
-          python -m pip install -q pexpect -r requirements-test.txt
-          echo "/usr/lib/postgresql/16/bin" >> "$GITHUB_PATH"
-          echo "RESTORE_IMAGE=$(docker image inspect --format '{{.Id}}' postgres:16)" >> "$GITHUB_ENV"
-      - name: Verify three independent source databases
-        shell: bash
+      - name: Prepare isolated environment
         run: |
           set -euo pipefail
-          test ! -e /etc/saintvision/node-transition-approval
-          git worktree add --detach "$RUNNER_TEMP/verified" c34b6577cce419c1d336641d18ff825305efff36
-          sudo install -d /opt/saintvision/venv/bin
-          sudo ln -s "$(command -v python)" /opt/saintvision/venv/bin/python
-          for phase in 0074 no-ledger migration-only; do
-            echo "Checking $phase"
-            source_id=$(docker run --pull=never -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=fixture "$RESTORE_IMAGE")
-            timeout 60 bash -c 'until pg_isready -h 127.0.0.1 -p 5432 -U postgres; do sleep 1; done'
-            python tests/pg_pc3_restore.py "$phase" 2>"$RUNNER_TEMP/private" || {
-              grep -E 'File .*pg_pc3_restore.py|^AssertionError: \(' "$RUNNER_TEMP/private" || true
-              exit 1
-            }
-            docker rm -fv "$source_id"
-            if [ -d /etc/saintvision/node-transition-approval ]; then
-              sudo mv /etc/saintvision/node-transition-approval "$RUNNER_TEMP/public-trust-$phase"
-            fi
-          done
-        env:
-          PYTHONPATH: src:services/control-plane/src:tools
-          PGPASSWORD: fixture
-          INV_MIGRATION_DSN: postgresql+psycopg://postgres:fixture@127.0.0.1:5432/postgres
-          INV_DATABASE_URL: postgresql+psycopg://postgres:fixture@127.0.0.1:5432/postgres
+          cp -r tests/terminal_trial "$RUNNER_TEMP/trial"
+          git checkout -q --detach c34b6577cce419c1d336641d18ff825305efff36
+          python -m pip install -q pexpect -r requirements-backend.txt -r requirements-docs.txt . ./services/control-plane
+          echo "PYTHONPATH=$RUNNER_TEMP/trial:$PWD/tests:$PWD:$PWD/src:$PWD/services/control-plane/src" >> "$GITHUB_ENV"
+          python tools/ci_images.py postgres:16
+      - if: matrix.target == 'source'
+        run: |
+          set -euo pipefail
+          docker run --rm -d --name trial-db -p 127.0.0.1:54961:5432 --label com.docker.compose.project=terminaltrial --label com.docker.compose.service=postgres -v terminaldata:/var/lib/postgresql/data -e POSTGRES_DB=saintvision -e POSTGRES_HOST_AUTH_METHOD=trust postgres:16 >/dev/null
+          trap 'docker stop trial-db >/dev/null' EXIT
+          for i in {1..50}; do docker exec trial-db pg_isready -h 127.0.0.1 -U postgres >/dev/null && break; sleep 1; done
+          export FIELD_VENV="$(sudo mktemp -d /field-venv.XXXXXXXX)"
+          sudo chown "$(id -u):$(id -g)" "$FIELD_VENV"
+          /usr/bin/python3.12 -m venv --without-pip --symlinks "$FIELD_VENV"
+          python -m pip --python "$FIELD_VENV/bin/python" install 'psycopg[binary]' cryptography >/dev/null
+          python -u "$RUNNER_TEMP/trial/termtest.py" 2>"$RUNNER_TEMP/error" || {
+            grep -E 'File .*termtest.py|^AssertionError: \([0-9]+,' "$RUNNER_TEMP/error" || true
+            exit 1
+          }
