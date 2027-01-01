@@ -1,7 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { goToApprovalLogin, type ApprovalTarget } from '@/features/auth/approvalLogin';
 import { singleRefusal, startConfirmation } from '@/shared/api/approvalConfirmation';
-import { APPROVAL_MODE_URL } from '@/shared/api/approvalMode';
 import { ApiError } from '@/shared/api/client';
 import { problemText } from '@/shared/api/problemText';
 import { requireServerTime, serverNow } from '@/shared/api/serverClock';
@@ -56,11 +55,16 @@ interface Props {
 
 /** The wait of one pending request and the way to its separate login. Nothing is approved here. */
 export function SingleOperatorApproval({ target, facts, digest, expiresAt, reviewed, onLeave = goToApprovalLogin }: Props) {
-  const { trusted, failed, retry } = useServerClock(undefined, APPROVAL_MODE_URL);
+  const { trusted, failed, retry } = useServerClock(undefined, true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const busyRef = useRef(false);
   useSecondTick();
+  useEffect(() => { // Back from the login without a reload: it can be started again.
+    const back = (event: PageTransitionEvent) => { if (event.persisted) { busyRef.current = false; setBusy(false); } };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
   const wait = Date.parse(facts.notBefore) + AHEAD_MS - serverNow();
   const left = Date.parse(expiresAt) - serverNow();
   const phase = !trusted ? 'unknown' : left <= 0 ? 'expired' : wait > 0 ? 'waiting' : 'ready';

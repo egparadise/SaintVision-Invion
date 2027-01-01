@@ -11,12 +11,21 @@ import { singleOperatorFacts, type SingleOperatorFacts } from './singleOperator'
 const part = encodeURIComponent;
 type Decidable = Exclude<ApprovalTarget, { kind: 'measurement' }>;
 
-const base = (target: Decidable): string => {
+// Each call says its method and its path in full, so that the check against the server's routes can read them.
+const challengePath = (target: Decidable): string => {
   switch (target.kind) {
-    case 'run': return `/v1/projects/${part(target.item.projectId ?? '')}/approvals/${part(target.item.id)}`;
-    case 'containment': return `/v1/operations/containment-approvals/${part(target.approvalId)}`;
-    case 'git': return `/v1/projects/${part(target.projectId)}/git/${part(target.operationId)}`;
-    case 'document': return `/v1/operations/single-documents/${part(target.documentId)}`;
+    case 'run': return `/v1/projects/${part(target.item.projectId ?? '')}/approvals/${part(target.item.id)}/challenge`;
+    case 'containment': return `/v1/operations/containment-approvals/${part(target.approvalId)}/challenge`;
+    case 'git': return `/v1/projects/${part(target.projectId)}/git/${part(target.operationId)}/challenge`;
+    case 'document': return `/v1/operations/single-documents/${part(target.documentId)}/challenge`;
+  }
+};
+const decisionPath = (target: Decidable): string => {
+  switch (target.kind) {
+    case 'run': return `/v1/projects/${part(target.item.projectId ?? '')}/approvals/${part(target.item.id)}/decision`;
+    case 'containment': return `/v1/operations/containment-approvals/${part(target.approvalId)}/decision`;
+    case 'git': return `/v1/projects/${part(target.projectId)}/git/${part(target.operationId)}/votes`;
+    case 'document': return `/v1/operations/single-documents/${part(target.documentId)}/decision`;
   }
 };
 
@@ -49,7 +58,7 @@ export function isSingleDocument(view: SingleDocumentView, documentId: string): 
 
 /** The text on the screen has to be the text the approval is for, so its digest is worked out here again. */
 export async function fetchSingleDocument(documentId: string, options: RequestOptions = {}): Promise<SingleDocumentView> {
-  const view = await apiClient<SingleDocumentView>(base({ kind: 'document', documentId }), { ...options, expectedStatus: 200 });
+  const view = await apiClient<SingleDocumentView>(`/v1/operations/single-documents/${part(documentId)}`, { ...options, method: 'GET', expectedStatus: 200 });
   if (!isSingleDocument(view, documentId) || await sha256(view.document) !== view.contentDigest) {
     throw new Error('문서 내용과 해시가 맞지 않아 표시하지 않습니다.');
   }
@@ -70,18 +79,19 @@ const bearer = (token: string): RequestOptions => ({ headers: { Authorization: `
 /** Reads the request with the approval's own token and refuses anything but the request and digest from before the login. */
 export async function readConfirmation(tx: ApprovalTransaction, token: string): Promise<Confirmation> {
   const target = tx.target as Decidable;
-  const options: RequestOptions = { ...bearer(token), asksTime: true, expectedStatus: 200 };
+  const options: RequestOptions = { ...bearer(token), method: 'GET', asksTime: true, expectedStatus: 200 };
   let content: ConfirmationContent;
   if (target.kind === 'run') {
-    const raw = await apiClient<ApprovalReviewView>(`${base(target)}/review`, options);
+    const raw = await apiClient<ApprovalReviewView>(
+      `/v1/projects/${part(target.item.projectId ?? '')}/approvals/${part(target.item.id)}/review`, options);
     const review = same(() => checkApprovalReview(raw, { ...target.item, status: raw.approval.status }));
     content = { kind: 'run', review, changes: await fetchResumeChanges(review, bearer(token)) };
   } else if (target.kind === 'containment') {
-    const approval = await apiClient<unknown>(base(target), options);
+    const approval = await apiClient<unknown>(`/v1/operations/containment-approvals/${part(target.approvalId)}`, options);
     if (!isContainmentApproval(approval) || approval.approvalId !== target.approvalId) throw new ChangedRequestError();
     content = { kind: 'containment', approval: approval as ContainmentApprovalView };
   } else if (target.kind === 'git') {
-    const view = await apiClient<RemoteGitView>(base(target), options);
+    const view = await apiClient<RemoteGitView>(`/v1/projects/${part(target.projectId)}/git/${part(target.operationId)}`, options);
     if (view.operationId !== target.operationId || view.projectId !== target.projectId ||
         view.proposal.operationId !== view.operationId || view.proposal.projectId !== view.projectId) throw new ChangedRequestError();
     content = { kind: 'git', view };
@@ -101,7 +111,7 @@ function confirmed(tx: ApprovalTransaction, content: ConfirmationContent): Confi
 
 /** Asks for the one-use value of a request shown with this digest; an earlier one of the same operator ends with it. */
 export async function startConfirmation(target: Decidable, requestId: string): Promise<ApprovalChallenge | SingleChallenge> {
-  const answer = await apiClient<ApprovalChallenge | SingleChallenge>(`${base(target)}/challenge`, {
+  const answer = await apiClient<ApprovalChallenge | SingleChallenge>(challengePath(target), {
     method: 'POST', body: '{}',
   });
   if (answer?.requestId !== requestId || !answer.login || (target.kind === 'run' && (answer as ApprovalChallenge).approvalId !== target.item.id)) {
@@ -113,7 +123,7 @@ export async function startConfirmation(target: Decidable, requestId: string): P
 /** The server takes the value inside the verified token; the one in the body only has to be the same. */
 export async function approveConfirmed(tx: ApprovalTransaction, shown: Confirmation, token: string, idempotencyKey: string): Promise<void> {
   const target = tx.target as Decidable;
-  const answer = await apiClient<unknown>(`${base(target)}/${target.kind === 'git' ? 'votes' : 'decision'}`, {
+  const answer = await apiClient<unknown>(decisionPath(target), {
     ...bearer(token), method: 'POST', idempotencyKey,
     body: JSON.stringify({
       decision: 'approve', nonce: tx.nonce,
@@ -155,7 +165,7 @@ const canonicalJson = (value: unknown): string => JSON.stringify(value, (_key, i
 /** The product's signed proof that an issuance plan was approved and used, as the text of the file to carry on. */
 export async function fetchUseProof(view: SingleDocumentView): Promise<string> {
   const proof = await apiClient<{ receipt?: Record<string, unknown>; productSignature?: unknown }>(
-    `${base({ kind: 'document', documentId: view.documentId })}/use-receipt`, { expectedStatus: 200 });
+    `/v1/operations/single-documents/${part(view.documentId)}/use-receipt`, { expectedStatus: 200 });
   if (!proof || Object.keys(proof).sort().join() !== 'productSignature,receipt' ||
       typeof proof.productSignature !== 'string' || !/^[A-Za-z0-9+/]{86}==$/.test(proof.productSignature) ||
       proof.receipt?.planSha256 !== view.contentDigest || proof.receipt?.requestId !== view.requestId) {
@@ -166,7 +176,7 @@ export async function fetchUseProof(view: SingleDocumentView): Promise<string> {
 
 /** Refusing needs neither the wait nor the separate login. */
 export async function rejectSingle(target: Exclude<Decidable, { kind: 'run' }>, contentDigest: string): Promise<unknown> {
-  return apiClient<unknown>(`${base(target)}/${target.kind === 'git' ? 'votes' : 'decision'}`, {
+  return apiClient<unknown>(decisionPath(target), {
     method: 'POST', body: JSON.stringify({ decision: 'reject', contentDigest }),
   });
 }
