@@ -282,7 +282,7 @@ def holder_leaves(c, run):
 
     open_run(c, page, run)
     _, result["saveRefused"] = save_refused_by_lock(
-        c, page, "# refused by another lock\n", "내가 건 잠금은 아니며", "서버가 알려 주지 않습니다")
+        c, page, "# refused by another lock\n", "내가 건 편집 잠금은 확인되지 않습니다", "서버가 알려 주지 않습니다")
     snap(c, page, "leaver_save_refused.png")
     open_run(c, page, run)
     page.get_by_test_id("resume-prepare").click()
@@ -432,8 +432,8 @@ def publications(c, run):
     assert view["result"] is None, view["result"]
     checked(head(c), other, base)
     expect(page.get_by_test_id("git-result")).to_have_count(0)
-    unconfirmed = says(page.get_by_test_id("git-unconfirmed").inner_text(), "결과를 확인하지 못했습니다",
-                       "이유는 서버가 알려 주지 않습니다", never=["권한", "거절"])
+    unconfirmed = says(page.get_by_test_id("git-unconfirmed").inner_text(), "게시 절차를 시작했지만 결과를 확인하지 못했습니다",
+                       "이유는 서버가 알려 주지 않습니다", never=["권한", "거절", "보냈"])
     snap(c, page, "git_unconfirmed.png")
     with page.expect_response(lambda r: r.url.endswith("/reconcile")) as asked:
         page.get_by_role("button", name="원격 Git 결과 확인").click()
