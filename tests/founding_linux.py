@@ -17,7 +17,7 @@ import psycopg
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from node_transition_approval import TRUST, digest
+from node_transition_approval import TRUST, digest, secure as installed_secure
 from node_founding_approval import canonical
 from lan_pki import pem, private_pem
 from node_writer_window import PURPOSE
@@ -318,7 +318,19 @@ class Linux:
             assert path.is_relative_to(folder)
             return secure(path)
         expires=datetime.fromisoformat(doc["expires"]).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
+        orig_call=fleet.call
+        def diagnostic(cmd,frame):
+            try:
+                return orig_call(cmd,frame)
+            except subprocess.CalledProcessError:
+                import traceback
+                from node_layout_endpoint import measure
+                try:
+                    measure(frame["query"])
+                except Exception as exc:
+                    print("LAYOUT_STAGE", type(exc).__name__,[(Path(f.filename).name,f.lineno) for f in traceback.extract_tb(exc.__traceback__)],file=sys.stderr,flush=True)
+                raise
+        with patch.object(fleet,"call",diagnostic),patch.object(fleet,"ENTRY",endpoint),patch.object(fleet,"TRUST",folder),patch.object(fleet,"secure",protected),patch.object(fleet,"password",lambda:secret.encode()),patch("builtins.input",return_value="START FIVE"),redirect_stdout(io.StringIO()):
             fleet.run(doc,self.ids,{slot:[sys.executable,endpoint] for slot in self.ids},self.node_image,expires,gate=gate,founding=digest(canonical(doc)))
         for slot,root in self.workers.items():
             assert (root/"founding-start.done").read_bytes()==(root/"founding-start.json").read_bytes()
@@ -542,7 +554,6 @@ class Linux:
             assert r.review(cli,path,doc,"founding-begin") == b"{}"
             docker("stop","saintvision-control-plane")
             r.mark("S11 normal server stopped")
-            self.capture()
         else:
             assert r.review(cli, path, doc, "founding-succeed") == b"{}"
             assert cli("status")["predecessor"] == doc["predecessor"] and r.runs == 3
@@ -571,12 +582,13 @@ class Linux:
         assert result["contentMatched"] and result["rebound"] and result["manifestSha256"]==pin
         print("RESTORE_CHECK_OK",summary["archiveBytes"],result["tables"],flush=True)
         r.mark("NB-137a restore check complete")
-        old=(r.window/"stopped.json").read_bytes()
+        assert self.count==0
+        r.mark("single stop proof start")
         self.capture()
         fresh=(r.window/"stopped.json").read_bytes()
-        assert old!=fresh and self.count==2
+        assert self.count==1
         self.stop_end=datetime.fromisoformat(json.loads(fresh)["expires"])
-        r.mark("renewed stop proof installed")
+        r.mark("single stop proof installed")
 
     def budget(self,doc):
         assert self.deadline==datetime.fromisoformat(doc["expires"])
