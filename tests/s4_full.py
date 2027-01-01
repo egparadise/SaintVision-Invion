@@ -137,7 +137,12 @@ log('targets-verified')
 old=Path('/etc/saintvision/upload/previous.env')
 old.parent.mkdir(parents=True)
 settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_LOGIN_','INV_RELEASE_BACKUP','INV_MIGRATION','INV_RELEASE_EXECUTE','INV_RELEASE_APPROVED','INV_RELEASE_SOURCE'))}
-settings.update(INV_CONFIG_VOLUME='prior_api',INV_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_CONFIG_VOLUME='prior_api',INV_ROLLBACK_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_LOCAL_MODELS='0',INV_LOCAL_MODELS='0')
+available=json.loads(run('docker','image','inspect','-f','{{json .RepoDigests}}',env['INV_MINIO_IMAGE']))
+expected=env['INV_MINIO_IMAGE']
+if expected not in available:
+    assert expected.startswith('docker.io/') and expected.removeprefix('docker.io/') in available
+    settings['INV_MINIO_IMAGE']=expected.removeprefix('docker.io/')
+settings.update(GITHUB_ACTIONS='true',INV_CONFIG_VOLUME='prior_api',INV_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_CONFIG_VOLUME='prior_api',INV_ROLLBACK_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_LOCAL_MODELS='0',INV_LOCAL_MODELS='0')
 def render(v):return ''.join(k+'='+shlex.quote(str(x))+'\n' for k,x in v.items()).encode()
 put(old,render(settings))
 live=root/'login/admin.dsn'
@@ -157,7 +162,9 @@ def block(n,**v):
     values['ENV_FILE']=old
     values.update(v)
     s=''.join((driver/'founding_blocks'/('NB-'+key+'.bash')).read_text() for key in ['T0','T1',n])
-    s=re.sub(r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
+    s=re.sub(r"([A-Z_0-9]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
+    if n=='193' and env['INV_MINIO_IMAGE'].startswith('mirror.gcr.io/'):
+        s=s.replace('NB_MC=docker.io/', 'NB_MC=mirror.gcr.io/')
     s=s.replace('S4DB',database)
     s=s.replace('{{C19_PC3_RESTORE_SHA256}}',h.sha(Path('tools/pc3_restore.py')))
     args=[Path('/root/restore'),sys.executable,values.get('BACKUP'),a.role] if n=='51a' else [Path('/root/restore'),sys.executable,values.get('BACKUP'),env['INV_POSTGRES_IMAGE_ID'],values.get('PIN'),a.role] if n=='51b' else [Path('/root/restore'),sys.executable,values.get('BACKUP')] if n=='54a' else [Path('/root/restore'),values.get('BACKUP')] if n=='54b' else []
@@ -172,6 +179,7 @@ cfg=dict(OLD_ENV=old,IMAGE=env['BACKEND'],ORIGIN=origin,POLICY='journey-policy:1
 put(cfg['PRODUCT'],Ed25519PrivateKey.generate().private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
 legacy=root/'previous.json'
 m=json.loads(legacy.read_bytes())
+m['services']['minio']['repoDigest']=settings['INV_MINIO_IMAGE']
 m.update(sourceSha=env['PRODUCT'],alembicVersion=h.HEAD)
 ids={}
 for service in ['control-plane','worker','observer']:
@@ -204,10 +212,41 @@ if mode=='later':
     put(marker,b'x')
     assert 'STOP 01b existing workspace data' in phase('pins',reject=True)
     marker.unlink()
-assert 'S0_DECISION SPACE='+mode in block('184',STEP='check',**cfg)
+assert 'S0_DECISION SPACE='+mode+' BUSINESS=keep STORE=local' in block('184',STEP='check',**cfg)
 
 
 assert 'ENV_COMPLETE' in block('184',STEP='env',**cfg)
+assert 'saintvision-observer' not in run('docker','ps','-a','--format','{{.Names}}').splitlines()
+log('observer-absent')
+nb=root/'release_receipt.py'
+put(nb,(driver/'founding_blocks/receipt.in').read_bytes().replace(b'S4DB',database.encode()))
+assert h.sha(nb)=='e01ed75fe61229887a6564fb3b039ce4d497eafcae000653c683bee61f39f807'
+put(Path('/root/.pg_service.conf'),a.service.read_bytes())
+put(Path('/root/.pgpass'),a.password.read_bytes())
+custody=Path('/root/custody')
+custody.mkdir()
+identity=custody/'identity'
+run('age-keygen','-o',identity)
+recipient=run('age-keygen','-y',identity).strip()
+def frozen():
+    inputs=dict(NB193=nb,SERVICE='trial',RECIPIENT=recipient,STAGE='S4')
+    out=block('193',STEP='copy',D='none',SET='none',REMOTE='none',**inputs)
+    assert 'MINIO_RESTORE_OK' in out
+    entry,=[r.split() for r in out.splitlines() if r.startswith('COPY_TO_CUSTODIAN ')]
+    _,path,pin,_,stamp=entry
+    folder=Path(path).parent
+    assert folder.parent==root and stamp==h.sha(folder/'set.json')
+    dest=custody/folder.name
+    dest.mkdir()
+    shutil.copyfile(path,dest/'release.tar.age')
+    proof=block('193custody',STORE=dest,IDENTITY=identity,PIN=pin)
+    remote,=[line.split()[0] for line in proof.splitlines() if line.startswith(pin+' ')]
+    verified=block('193',STEP='finish',D=folder,SET=stamp,REMOTE=remote,**inputs)
+    receipt=folder/'receipt.json'
+    assert 'RELEASE_RECEIPT_OK S4 '+str(receipt)+' '+h.sha(receipt) in verified
+    if mode=='later':
+        for k in ('working','objects','restore'):assert run('tar','tf',folder/(k+'.tar')).strip()==k+'/'
+    return receipt
 log('pre-stop')
 start=last=now()
 assert 'WRITERS_STOPPED_OK' in block('135',STEP='stop',MIGRATED='no',CONFIRMED='YES')
@@ -219,23 +258,9 @@ pin=h.sha(backup/'manifest.json')
 block('54b',OWNER='',PIN=pin,IMAGE=env['INV_POSTGRES_IMAGE_ID'],TOOL_PYTHON=sys.executable,BACKUP=copy)
 result,=root.glob('out.*/restore-result.json')
 assert json.loads(result.read_bytes())['manifestSha256']==pin
-block('12e')
+fields['RECEIPT']=frozen()
+card.write_bytes(render(fields))
 log('backup-ok')
-def frozen(receipt):
-    folder,=[p for p in root.glob('workspace.*') if not (p/'receipt.json').exists()]
-    folder.rename(receipt.parent)
-    meta=json.loads(Path(env['INV_RELEASE_BACKUP_RECEIPT']).read_bytes())
-    store=receipt.parent/'store.tar'
-    with store.open('xb') as dst:sp.run(['docker','run','--rm','-v',env['INV_MINIO_VOLUME']+':/data:ro','postgres:16-alpine','tar','-C','/data','-cf','-','.'],stdout=dst,check=True)
-    assert run('tar','tf',store).strip()
-    for k in ('working','objects','restore'):
-        file=receipt.parent/(k+'.tar')
-        if mode=='later':assert run('tar','tf',file).strip()==k+'/'
-        meta['workspaceData'][k]=dict(state='backed-up',archiveSha256=h.sha(file))
-    meta['backupCompletedAt']=datetime.now(timezone.utc).isoformat()
-    put(receipt,json.dumps(meta).encode())
-    log('archives')
-frozen(receipt)
 assert 'S4_CONFIG_READY' in block('184',STEP='make',**cfg)
 phase('ready')
 assert 'BASE_PROFILE_OK' in phase('upgrade','APPROVE_0074_TO_0091')
@@ -269,7 +294,10 @@ if env['CASE']!='rollback':
     sys.exit(0)
 with socket.create_server(('127.0.0.1',8080)):
     err=phase('start','WRITERS_STOPPED_OK',reject=True)
-    assert any(m in err.lower() for m in ('address already in use','port is already allocated','failed to bind host port'))
+    state=json.loads(run('docker','inspect','-f','{{json .State}}','saintvision-control-plane'))
+    assert state['Status']=='created' and not state['Running'] and state['Error']
+    log('failed-start-created')
+    assert any(m in (err+state['Error']).lower() for m in ('address already in use','port is already allocated','failed to bind host port'))
 rollback=now()
 assert 'WRITERS_STOPPED_OK' in block('135',STEP='stop',MIGRATED='yes',CONFIRMED='YES')
 hold=root/'held'
@@ -287,9 +315,7 @@ fresh=root/'fresh'
 block('54a',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,OWNER='',BACKUP=fresh)
 fp=h.sha(fresh/'manifest.json')
 block('54b',OWNER='',PIN=fp,IMAGE=env['INV_POSTGRES_IMAGE_ID'],TOOL_PYTHON=sys.executable,BACKUP=fresh)
-block('12e')
-newreceipt=root/'workspace.final/receipt.json'
-frozen(newreceipt)
+newreceipt=frozen()
 block('01',RECEIPT=newreceipt,MANIFEST=legacy,RECREATE='postgres minio')
 for _ in range(90):
     try:
