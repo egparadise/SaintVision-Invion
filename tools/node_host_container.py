@@ -163,9 +163,9 @@ def _create(*, name, hostname, config, address, port, reference, image, command,
                  "--user", "1000:1000", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                  "--restart=no", "--log-driver=json-file", "--log-opt=max-size=5m", "--log-opt=max-file=3",
                  "--memory", "128m", "--cpus", "0.5", "--pids-limit", "64", "--group-add", str(gid),
-                 "--mount", f"type=bind,src={config},dst=/config,readonly",
-                 "--mount", f"type=bind,src={state},dst=/state",
-                 "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
+                 "--mount", f"type=bind,src={config},dst=/config,readonly,bind-propagation=rprivate",
+                 "--mount", f"type=bind,src={state},dst=/state,bind-propagation=rprivate",
+                 "--mount", "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock,bind-propagation=rprivate",
                  *mounts, "-p", f"{ip}:{port}:8443", reference, *command)
     check_policy(cid)
     require(docker("inspect", "--format", "{{.Image}} {{.State.Status}} {{json .Config.Entrypoint}}", cid)

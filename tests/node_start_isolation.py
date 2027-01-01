@@ -152,3 +152,47 @@ def test_expired_while_waiting_never_starts(target, path, monkeypatch):
             pending.result(timeout=5)
     assert actions == ([] if path == "initial" else ["stop"])
     host.stopped(cid)
+
+
+def test_founding_and_replacement_projection(monkeypatch):
+    """Check real, unstarted containers with the same projection as the signing endpoint."""
+    from uuid import uuid4
+    import node_layout_endpoint as ep
+
+    assert os.environ["SV_ISOLATION_FIXTURE"] == "github-hosted" and os.geteuid() == 0
+    parent = Path(__file__).resolve().parents[2]
+    assert parent.parent == Path("/var/lib") and parent.name.startswith("sv-five-fleet-")
+    base = parent / ("bind-" + os.urandom(8).hex())
+    base.mkdir(mode=0o700)
+    monkeypatch.setattr(ep, "LINUX", base)
+    config, worker = ep.paths("node1")
+    worker.mkdir(mode=0o700, parents=True)
+    config.mkdir()
+    state = config / "state"
+    state.mkdir()
+    os.chown(state, 1000, 1000)
+    image = host.docker("image", "inspect", "--format", "{{.Id}}", "sv-bind-check:trial")
+    q = dict(slot="node1", node="nod_"+"A"*26, tenant=str(uuid4()), epoch=str(uuid4()),
+             operation=str(uuid4()), founding="1"*64, policy="2"*64, executable="3"*64, leaf="4"*64,
+             image=image, expires="2099-01-01T00:00:00Z", endpoint="https://127.0.0.2:18443")
+    command = ["--serve","--node",q["node"],"--tenant",q["tenant"],"--epoch",q["epoch"],
+               "--state","/state/journal","--tls-cert","/config/node-cert.pem","--tls-key","/config/node-key.pem",
+               "--client-ca","/config/client-ca.pem","--peer-policy","/state/peer-policy.json",
+               "--public-key","/config/launch-signer.pub","--socket",ep.SOCK,"--listen","0.0.0.0:8443",
+               "--profile","fixture","--image",image,"--executable","/inv-node"]
+    plan = dict(address="127.0.0.2", port=18443, image=image, command=command)
+    ids = []
+    try:
+        ids.append(host.create_founding(slot="node1", **plan))
+        for first in (True, False):
+            if not first:
+                ids.append(host.create(name=base.name, hostname=base.name, config=config,
+                                       reference=image, previous=ids[0], **plan))
+            entry, gid = ep.layout.inspect_projection(ids[-1])
+            assert entry["status"] == "created"
+            assert all(m["BindOptions"]["Propagation"] == "rprivate" for m in entry["HostConfig"]["Mounts"])
+            docs = ep.documents(q, entry, gid, [ep.host.object_id(config,0), ep.host.object_id(state,1000)])
+            assert docs["host"]["container"] == ids[-1]
+    finally:
+        for cid in reversed(ids):
+            host.docker("rm", cid)
