@@ -1,7 +1,7 @@
 ﻿<#
 PC5 24시간 관측의 준비를 한 번에 한다. 관측은 시작하지 않는다. 사용자가 PC5 관리자 PowerShell에서 직접 실행한다.
   1. 채운 사전 등록 사본의 해시를 대조한다
-  2. 관리자만 바꿀 수 있는 64비트 Python 3.14가 등록한 판과 같은지 본다. 없고 -Installer를 주면 서명을 확인해 모든 사용자용으로 설치한다
+  2. 관리자만 바꿀 수 있는 64비트 Python 3.14가 등록한 판과 같은지 본다. 없고 -Installer를 주면 python.org의 서명된 꾸러미 세 개를 풀어 둔다. 다른 Python은 건드리지 않는다
   3. 대상과 조회 설정, CA를 사전 등록의 해시와 대조하고, 창설한 다섯 노드와 같은지 화면에 보여 준다
   4. 조회 계정의 비밀값을 화면에서 받아 관측 계정만 읽는 파일에 둔다
   5. 제품의 등록 명령을 부르고, 제품의 검사로 설정 두 파일을 다시 본다
@@ -72,18 +72,32 @@ if ($version -cnotmatch '^3\.14\.[0-9]+$') { Stop-Here '사전 등록의 Python�
 # 2. Python
 if (-not [IO.Path]::IsPathRooted($Python)) { Stop-Here 'Python은 절대 경로로 적습니다' }
 if (-not (Test-Path -LiteralPath $Python)) {
-    if (-not $Installer) { Stop-Here "관측용 Python이 없습니다: $Python. 내려받은 설치 파일을 -Installer로 주세요" }
-    # 같은 3.14가 모든 사용자용으로 다른 곳에 있으면 설치 파일이 그것을 건드린다. 사용자별 설치는 상관없다
-    $other = (Get-Item -LiteralPath 'HKLM:\SOFTWARE\Python\PythonCore\3.14\InstallPath' -ErrorAction SilentlyContinue)
-    if ($other) { Stop-Here "모든 사용자용 Python 3.14가 이미 다른 곳에 있습니다: $($other.GetValue('')). 바꾸지 않고 멈춥니다. 알려 주세요" }
-    $sign = Get-AuthenticodeSignature -LiteralPath $Installer
-    if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch '(^|, )O=Python Software Foundation(,|$)') { Stop-Here '설치 파일의 서명이 Python Software Foundation의 것이 아닙니다' }
-    # 설치 파일의 셋째 숫자는 판 번호이거나, 판 번호에 1000을 곱해 빌드 번호를 더한 값이다
-    $made = [version](Get-Item -LiteralPath $Installer).VersionInfo.ProductVersion; $want = [int]$version.Split('.')[2]
-    if ($made.Major -ne 3 -or $made.Minor -ne 14 -or ($made.Build -ne $want -and [math]::Floor($made.Build / 1000) -ne $want)) { Stop-Here "설치 파일이 등록한 판 $version 이 아닙니다" }
-    "관측용 Python $version 을 설치합니다: $(Split-Path $Python)"
-    $done = Start-Process -FilePath $Installer -Wait -PassThru -ArgumentList '/quiet', 'InstallAllUsers=1', "TargetDir=`"$(Split-Path $Python)`"", 'PrependPath=0', 'AssociateFiles=0', 'Shortcuts=0', 'Include_launcher=0', 'Include_test=0', 'Include_doc=0', 'Include_tcltk=0'
-    if ($done.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $Python)) { Stop-Here "Python을 설치하지 못했습니다($($done.ExitCode))" }
+    if (-not $Installer) { Stop-Here "관측용 Python이 없습니다: $Python. python.org의 core.msi, exe.msi, lib.msi가 든 폴더를 -Installer로 주세요" }
+    # python.org 설치 프로그램은 쓰지 않는다. 같은 3.14를 쓰는 사용자의 Python을 바꿀 수 있다. 서명된 꾸러미를 풀기만 하고 아무것도 등록하지 않는다
+    $home314 = Split-Path $Python; $fresh = $home314 + '.new'
+    if (Test-Path -LiteralPath $home314) { Stop-Here "폴더가 이미 있는데 Python이 없습니다: $home314. 알려 주세요" }
+    $read = New-Object -ComObject WindowsInstaller.Installer
+    $held = @(foreach ($part in @(('core.msi', 'Core Interpreter'), ('exe.msi', 'Executables'), ('lib.msi', 'Standard Library'))) {
+        $msi = Join-Path (Resolve-Path -LiteralPath $Installer) $part[0]
+        if (-not (Test-Path -LiteralPath $msi -PathType Leaf)) { Stop-Here "파일이 없습니다: $msi" }
+        # 확인한 뒤 풀 때까지 다른 프로그램이 바꾸지 못하게 연 채로 둔다
+        $lock = [IO.File]::Open($msi, 'Open', 'Read', 'Read')
+        $sign = Get-AuthenticodeSignature -LiteralPath $msi
+        if ($sign.Status -ne 'Valid' -or $sign.SignerCertificate.Subject -notmatch '(^|, )O=Python Software Foundation(,|$)') { Stop-Here "$($part[0])의 서명이 Python Software Foundation의 것이 아닙니다" }
+        $db = $read.OpenDatabase($msi, 0); $view = $db.OpenView("SELECT Value FROM Property WHERE Property='ProductName'"); $view.Execute()
+        $name = $view.Fetch().StringData(1); $view.Close()
+        if ($name -cne "Python $version $($part[1]) (64-bit)") { Stop-Here "$($part[0])이 등록한 판 $version 의 것이 아닙니다: $name" }
+        , @($msi, $lock)
+    })
+    if (Test-Path -LiteralPath $fresh) { Test-AdminOnly $fresh; Remove-Item -LiteralPath $fresh -Recurse -Force } # 지난번에 풀다 만 것
+    "관측용 Python $version 을 풉니다: $home314"
+    foreach ($one in $held) {
+        $done = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') -Wait -PassThru -ArgumentList '/a', "`"$($one[0])`"", '/qn', '/norestart', "TARGETDIR=`"$fresh`""
+        $one[1].Dispose()
+        if ($done.ExitCode -ne 0) { Stop-Here "$(Split-Path $one[0] -Leaf)을 풀지 못했습니다($($done.ExitCode))" }
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $fresh 'python.exe'))) { Stop-Here 'Python이 풀리지 않았습니다' }
+    Rename-Item -LiteralPath $fresh -NewName (Split-Path $home314 -Leaf)
 }
 Test-AdminOnly $Python
 $seen = & $Python -I -B -c "import platform,sys; print(platform.python_implementation(), platform.python_version(), sys.maxsize > 2**32)"

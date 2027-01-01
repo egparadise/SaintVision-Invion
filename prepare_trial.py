@@ -39,8 +39,17 @@ for f in ("tools/external_monotonic_observer.py", "tools/pc5_observer_task.py", 
     (COPY / f).write_bytes(subprocess.run(["git", "-C", str(PRODUCT), "show", "HEAD:" + f], capture_output=True, check=True).stdout)
 FIELD.mkdir()
 shutil.copy("Initialize-Observer.ps1", FIELD)
-installer = TEMP / "python setup.exe"
-urllib.request.urlretrieve(f"https://www.python.org/ftp/python/{VERSION}/python-{VERSION}-amd64.exe", installer)
+installer = TEMP / "python 꾸러미"
+
+
+def packages(folder, version, only=("core", "exe", "lib")):
+    folder.mkdir(exist_ok=True)
+    for part in only:
+        urllib.request.urlretrieve(f"https://www.python.org/ftp/python/{version}/amd64/{part}.msi", folder / (part + ".msi"))
+    return folder
+
+
+packages(installer, VERSION)
 names = ["NODE-A", "NODE-B", "NODE-C", "NODE-D", "NODE-E"]
 ids = ["nod_" + c * 26 for c in "ABCDE"]
 ca = str(ROOT / "ca.pem")
@@ -120,39 +129,40 @@ code, out = block(place(version="3.12.10"))
 ok("3.14가 아닌 등록 거절", code and "3.14가 아닙니다" in out and untouched(), out)
 code, out = block(place())
 ok("Python이 없으면 설치 파일을 달라고 함", code and "관측용 Python이 없습니다" in out and untouched(), out)
-show = """$k='HKLM:/SOFTWARE/Microsoft/Windows/CurrentVersion/Uninstall','HKLM:/SOFTWARE/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall'
-Get-ChildItem $k | Get-ItemProperty | Where-Object DisplayName -like 'Python 3.14*' | ForEach-Object { $_.DisplayName + ' | ' + $_.DisplayVersion + ' | ' + $_.PSChildName }"""
+KEYS = """$k='HKLM:/SOFTWARE/Microsoft/Windows/CurrentVersion/Uninstall','HKLM:/SOFTWARE/WOW6432Node/Microsoft/Windows/CurrentVersion/Uninstall','HKCU:/SOFTWARE/Microsoft/Windows/CurrentVersion/Uninstall'
+Get-ChildItem $k | Get-ItemProperty | Where-Object DisplayName -like 'Python 3*' | ForEach-Object { $_.PSChildName + $_.DisplayName + $_.DisplayVersion }
+Get-ChildItem HKLM:/SOFTWARE/Python,HKCU:/SOFTWARE/Python -Recurse | Get-ItemProperty | Out-String"""
 ps = lambda text: subprocess.run(["powershell.exe", "-NoProfile", "-Command", text], capture_output=True, text=True, env={k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}).stdout
-there = ps(show)
-print("the image's own Python 3.14:", there or "none", ps("(Get-Item HKLM:/SOFTWARE/Python/PythonCore/3.14/InstallPath -EA 0).GetValue('')"))
-if ps("Test-Path HKLM:/SOFTWARE/Python/PythonCore/3.14/InstallPath").strip() == "True":
-    code, out = block(place(), setup=installer)
-    ok("다른 곳의 모든 사용자용 3.14를 건드리지 않음", code and "이미 다른 곳에" in out and untouched() and ps(show) == there, out)
-for line in there.splitlines():        # the PC this is for has none; take the image's away
-    if re.fullmatch(r"\{[0-9A-Fa-f-]{36}\}", line.split(" | ")[2].strip()):
-        print("removed", line.split(" | ")[0], subprocess.run(["msiexec.exe", "/x", line.split(" | ")[2].strip(), "/qn", "/norestart"]).returncode)
-if subprocess.run(["reg", "query", r"HKLM\SOFTWARE\Python\PythonCore\3.14"], capture_output=True).returncode == 0:
-    subprocess.run(["reg", "delete", r"HKLM\SOFTWARE\Python\PythonCore\3.14", "/f"], check=True)
-print("left:", ps(show) or "none")
 mine = TEMP / "mine.exe"        # and has one for its user only, as that PC does
 urllib.request.urlretrieve("https://www.python.org/ftp/python/3.14.7/python-3.14.7-amd64.exe", mine)
 print("per-user 3.14.7:", subprocess.run([mine, "/quiet", "InstallAllUsers=0", "Include_launcher=0", "Include_test=0", "Include_doc=0"]).returncode)
 MINE = Path(os.environ["LOCALAPPDATA"]) / "Programs/Python/Python314/python.exe"
 assert MINE.exists()
-fake = TEMP / "fake.exe"
-fake.write_bytes(installer.read_bytes()[:-4096] + os.urandom(4096))
+before = ps(KEYS)
+assert "3.14.7" in before
+fake = TEMP / "fake"
+shutil.copytree(installer, fake)
+raw = bytearray((fake / "lib.msi").read_bytes())
+raw[len(raw) // 2:len(raw) // 2 + 16] = os.urandom(16)
+(fake / "lib.msi").write_bytes(raw)
 code, out = block(place(), setup=fake)
 ok("서명이 깨진 설치 파일 거절", code and "서명이" in out and untouched(), out)
+mixed = TEMP / "mixed"
+shutil.copytree(installer, mixed)
+packages(mixed, "3.14.7", ["lib"])
+code, out = block(place(), setup=mixed)
+ok("한 꾸러미만 다른 판이어도 거절", code and "lib.msi" in out and "등록한 판" in out and untouched(), out)
+(mixed / "lib.msi").unlink()
+code, out = block(place(), setup=mixed)
+ok("꾸러미가 빠지면 거절", code and "파일이 없습니다" in out and untouched(), out)
 code, out = block(place(version="3.14.0"), setup=installer)
 ok("등록과 다른 판의 설치 파일 거절", code and "등록한 판" in out and untouched(), out)
 code, out = block(place(bom=True), setup=installer)
 ok("설치한 뒤 BOM 있는 설정 거절", code and "BOM" in out and not ROOT.exists(), out)
-if "1603" in out:
-    for log in sorted(Path(os.environ["TEMP"]).glob("Python 3.14*.log"), key=os.path.getmtime)[-3:]:
-        print(log.name, "\n".join(x for x in log.read_text("utf-8", "replace").splitlines() if "rror" in x or "Detected" in x)[-3000:])
+ok("다른 Python의 등록은 하나도 바뀌지 않음", ps(KEYS) == before)
 ok("사용자별 3.14.7은 그대로", "3.14.7" in subprocess.run([MINE, "-V"], capture_output=True, text=True).stdout)
 python = Path(os.environ["ProgramFiles"]) / "SaintVisionPython314/python.exe"
-ok("모든 사용자용 Python이 생김", python.exists() and VERSION in subprocess.run([python, "-V"], capture_output=True, text=True).stdout)
+ok("관측용 Python이 생김", python.exists() and VERSION in subprocess.run([python, "-V"], capture_output=True, text=True).stdout)
 other = dict(reader, nodes=dict(zip(names, ids[:4] + ["nod_" + "F" * 26])))
 code, out = block(place(r=other))
 ok("창설한 노드와 다르면 거절", code and "다섯 노드와 다릅니다" in out and not ROOT.exists(), out)
