@@ -13,7 +13,7 @@ from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 import pytest
 
-from terminal import Terminal, block, expect, last_json
+from terminal import Terminal, block, expect, last_json, note
 from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 from test_node_catalogue_integration import current, inventory, observe
@@ -39,6 +39,7 @@ def site_terminal(dsn, private):
     return t
 
 
+@pytest.mark.parametrize("postgres", ["head"], indirect=True, scope="function")
 def test_nb07_installs_the_departure_extension(env, postgres, monkeypatch):
     monkeypatch.syspath_prepend(str(ROOT / "tools"))
     import install_renewal_departures as extension
@@ -65,6 +66,8 @@ def test_nb07_installs_the_departure_extension(env, postgres, monkeypatch):
                 sql.Identifier(c.info.dbname), sql.Identifier(operator)))
             c.execute(sql.SQL("GRANT USAGE ON SCHEMA inv TO {}").format(sql.Identifier(operator)))
             guards.install(c, operator)
+            # The site case for this block: 0090 exists, its additional SQL does not.
+            extension.install(c, remove=True)
             c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(weak), sql.Literal(password)))
         assert not ready()
         paste("with a blank answer", 2, "DSN이 비었습니다", dsn="")
@@ -113,7 +116,7 @@ def test_reviewed_node_link(env):
     review = json.loads(subprocess.run(
         [sys.executable, "tools/link_business_node.py", "--tenant", str(env.tenant), "--node", n.node_id],
         cwd=ROOT, env=dict(os.environ, INV_NODE_OPERATOR_DSN=env.owner), capture_output=True, check=True).stdout)
-    assert review["reason"] and not review["linked"]
+    assert review["reason"] == "ready" and not review["linked"], review["reason"]
     with terminal(env.owner, INV_NODE_OPERATOR_DSN=env.owner) as t:
         def paste(label, code, *words, confirm=review["confirmation"]):
             return expect("node link " + label, t.paste(block("link-node", {
@@ -241,11 +244,16 @@ def test_wal_position_and_archive(servers):
             return lines[0], int(done), int(failed), last
 
         def until(want, label):
+            seen = []
             for _ in range(60):
                 row = paste(label)
+                if row not in seen:
+                    seen.append(row)
                 if want(row):
+                    note("ok   wal-position", label, seen)
                     return row
                 time.sleep(1)
+            note("FAIL wal-position", label, seen)
             raise AssertionError(label)
         t._run("psql -X -At service=source", 20)
         c.execute("CREATE TABLE field_wal AS SELECT generate_series(1,1000) AS n")

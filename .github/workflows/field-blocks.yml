@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ci/claude/field-blocks-first-record
+      - ci/claude/field-blocks-db
 permissions:
   contents: read
 env:
@@ -12,6 +13,7 @@ env:
 jobs:
   fleet:
     name: fleet (${{ matrix.case }})
+    if: github.ref_name == 'ci/claude/field-blocks-first-record'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -156,7 +158,9 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install -q --break-system-packages pytest
-          FIELD_SHA="$FULL_SHA" FIELD_PACKAGE="$RUNNER_TEMP/package" PYTHONPATH=tests/field \
-            python3 -m pytest -v -ra --tb=short --rootdir=tests/field -c /dev/null tests/field/test_field_image.py \
+          cp -R tests/field "$RUNNER_TEMP/field"
+          cd "$RUNNER_TEMP/field"
+          FIELD_SHA="$FULL_SHA" FIELD_PACKAGE="$RUNNER_TEMP/package" PYTHONPATH=. \
+            python3 -m pytest -v -ra --tb=short test_field_image.py \
             || { result=$?; cat /var/tmp/field-steps || true; exit "$result"; }
           cat /var/tmp/field-steps
