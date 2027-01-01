@@ -282,6 +282,14 @@ def test():
     cli('s14',*make(1),ok=False)
     assert 'signed' not in flags
     args=make(300)
+    sg.review(request,digest(request))
+    import s14
+    try:
+        with __import__('unittest.mock').mock.patch("builtins.input",return_value="NO"):
+            s14.client(root,'sign','node1',batch,digest(request))
+    except ValueError as e:
+        print("sign preflight",str(e)[:85],flush=True)
+        if str(e)!="not confirmed":raise
     console(cmd('s14',*args),[('with SIGN','SIGN\r'),('key password',password+'\r'),('Sealed response delivered',None)],True)
     assert flags['signed']==digest((root/('first-'+digest(request))/'response.json').read_bytes())
     print('S14 301s and expired refused, 300s valid encrypted response verified',flush=True)
@@ -294,4 +302,6 @@ try:
 except BaseException as exc:
     for f in traceback.extract_tb(exc.__traceback__):print(Path(f.filename).name,f.lineno)
     print(type(exc).__name__,flush=True)
+    for path in root.glob("first-*/**/*"):
+        print(path.name,"confirmed owner",win.secure(path)==path,flush=True)
     os._exit(1)
