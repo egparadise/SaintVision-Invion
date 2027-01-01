@@ -286,7 +286,13 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
         )
         if active:
             env["INV_EXPIRED"] = "1"
-        if path is not None:
+        if action in ("prepared", "switched", "complete", "table"):
+            cmd = [tools / "node_founding_status.py", "--approval", approval_path]
+            if action != "table":
+                cmd.append("--json")
+            if action in ("prepared", "switched"):
+                cmd.extend(["--expect", action])
+        elif path is not None:
             cmd = [
                 tools / "node_authority.py",
                 action,
@@ -333,6 +339,13 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
                         time.sleep(0.02)
                 out, err = proc.communicate(timeout=20)
                 assert not stop and ready.exists() and proc.returncode == int(reject), (action, err)
+                if action in ("prepared", "switched", "complete", "table"):
+                    assert not err and runtime.encode() not in out
+                    assert all(
+                        m["leaf"].encode() not in out and m["id"].encode() not in out
+                        for m in doc["members"].values()
+                    )
+                    return out.decode() if action == "table" else json.loads(out)
                 if not reject and action != "release-lock":
                     return json.loads(out)
             finally:
@@ -411,7 +424,10 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
     if not expired:
         boundary("begin", (uses, [(op, "prepared")], 1, 0))
         assert cli("status")["predecessor"]["phase"] == "prepared"
+        assert cli("prepared")["ok"]
         boundary("enroll", (uses, [(op, "switched")], 6, 0))
+        assert cli("complete", reject=True)["errors"] == ["PHASE"]
+        assert cli("switched")["ok"]
         cli("resume")
     else:
         cli("begin")
@@ -459,6 +475,54 @@ def test_crash(database, tmp_path, monkeypatch, request, expired):
     else:
         boundary("close", (uses, [(op, "complete")], 6, 5))
     assert cli("status")["predecessor"]["phase"] == "complete"
+    result = cli("complete")
+    assert (
+        result["ok"] and result["archiveOK"] and result["approval"] == result["issuance"] == "CONSUMED"
+    )
+    assert len(result["nodes"]) == 5 and result["retired"] == [dict(node=legacy[:12], verified=True)]
+    assert all(row["channelVersion"] == version and row["hashOK"] for row in result["nodes"])
+    assert "RETIRED" in cli("table")
+    if not expired:
+        # Only the disposable fixture owner changes rows. The real CLI still uses the operator DSN.
+        assert db.info.dbname.startswith("inv_test_") and db.info.host == "127.0.0.1"
+
+        def damage(query, args):
+            with db.transaction():
+                db.execute("SET LOCAL session_replication_role=replica")
+                return db.execute(query, args).fetchone()
+
+        row = damage(
+            "DELETE FROM sv_transition.closed_node_steps WHERE operation=%s AND node_id=%s RETURNING *",
+            (op, ids["node3"]),
+        )
+        try:
+            missing = cli("complete", reject=True)
+            assert "node3" in missing["errors"] and missing["nodes"][2]["closedRows"] == 0
+        finally:
+            damage(
+                "INSERT INTO sv_transition.closed_node_steps VALUES (%s,%s,%s,%s,%s) RETURNING 1", row
+            )
+        update = "UPDATE sv_transition.closed_node_steps SET evidence_digest=%s WHERE operation=%s AND node_id=%s RETURNING 1"
+        damage(update, ("a" * 64, op, ids["node3"]))
+        try:
+            altered = cli("complete", reject=True)
+            assert altered["errors"] == ["node3"] and not altered["nodes"][2]["hashOK"]
+        finally:
+            damage(update, (row[4], op, ids["node3"]))
+        channel = damage(
+            "DELETE FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s RETURNING *",
+            (tenant, ids["node2"]),
+        )
+        try:
+            assert cli("complete", reject=True)["errors"] == ["node2"]
+        finally:
+            damage(
+                "INSERT INTO inv.node_channels VALUES ("
+                + ",".join(["%s"] * len(channel))
+                + ") RETURNING 1",
+                channel,
+            )
+        assert cli("complete") == result
     if expired:
         approval_path = origin
         assert (state / "leaf-rotation.lock").exists()
