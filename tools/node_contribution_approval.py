@@ -1,4 +1,9 @@
-"""Offline authorization of one measured contribution and its first channel."""
+"""Offline authorization of one measured contribution and its first channel.
+
+Offline signers cannot read the current approval mode. PC3 checks it under the
+tenant lock before new enrollment or activation. Existing signatures remain
+verifiable for inspection, cancellation and rollback in either mode.
+"""
 import argparse
 import json
 from pathlib import Path
@@ -16,6 +21,24 @@ PURPOSE = "saintvision/contribution-enrollment/v1"
 STAGE = PURPOSE + "/stage"
 VOTE = PURPOSE + "/approve"
 DOCUMENTS = ("layout", "host", "start")
+
+
+class ContributionModeRefused(ValueError):
+    """Only fixed, non-sensitive diagnostics are exposed by the enrollment CLI."""
+
+
+def require_independent(cur, tenant):
+    """PC3 only. Hold this transaction until the protected change ends."""
+    try:
+        cur.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
+        row = cur.execute("SELECT mode,version FROM inv.lock_approval_mode(%s)", (tenant,)).fetchone()
+        mode, version = row["mode"], row["version"]
+    except Exception as error:
+        raise ContributionModeRefused("approval mode unavailable") from error
+    if mode == "single-operator":
+        raise ContributionModeRefused("single-operator does not allow new contribution enrollment or activation")
+    if mode != "independent-two" or type(version) is not int or version < 0:
+        raise ContributionModeRefused("approval mode unavailable")
 
 
 def load(path):

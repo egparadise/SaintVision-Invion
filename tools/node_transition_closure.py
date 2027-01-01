@@ -112,7 +112,9 @@ def verify_device_finalization(conn,state,value,manifest,files):
     node = proposal["nodeId"]
     require((proposal["tenantId"], proposal["recoveryEpoch"], value.get("nodeId")) ==
             (state["tenantId"], state["epoch"], node), "retirement evidence scope differs")
-    row = conn.execute("SELECT fixed FROM sv_transition.renewal_layouts WHERE scope=%s AND node_id=%s FOR SHARE",
+    # Unique per scope and node, immutable_renewal_layouts prevents any later
+    # edit or removal. FOR SHARE would require UPDATE on this insert-only ledger.
+    row = conn.execute("SELECT fixed FROM sv_transition.renewal_layouts WHERE scope=%s AND node_id=%s",
                        (scope,node)).fetchone()
     require(row is not None and type(row[0]) is bool, "signed layout selection missing for managed device")
     version = "4" if row[0] else "3"
@@ -298,7 +300,7 @@ def main():
             "only close requires a directory of returned signed observations")
     program = secure(Path(__file__).resolve().with_name("lan_pilot.py"))
     require(digest(program.read_bytes()) ==
-            "1624309f086f7c64bfbfae747d64c9e20b0ca302d262d1ac0a8567b488d7056c",
+            "4ea0fdea9d06d0892970523838b4890b861d0a91450391bf15adedd920330428",
             "installed normal renewal pilot revision differs")
     import lan_pilot as pilot
 

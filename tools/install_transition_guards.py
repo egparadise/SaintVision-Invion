@@ -12,35 +12,39 @@ from psycopg import sql
 WITHDRAWAL_OWNER = "sv_withdrawal_guard_owner"
 SQL_DIR = Path(__file__).resolve().parents[1] / "deploy/lan/transition"
 PINS = {
-    "withdrawal_clear_verified_survivors.sql": "14f5b445f78833e0d78cd74389fefaa9f5abd9e42572af0d1664c3a3d75dda3f",
-    'approved_kill.sql': '02432a69c9556ac92b3962898a5cbfcf7221ae5f62d451851551266a9cbbdcd2',
-    "device_withdrawal.sql": "5eb60c452da9c98de7b7d25de689a0563780e8b27b8f72038ff5908498c5cdb2",
-    "node_overlap_attempts.sql": "9402887b9065c27b6e9f78fd703434644a94fbe6b1bb88137305ec2d2662a268",
+    "approval_target.sql": "42342eb500e366b64cae54d0e92d1414a8f8937b2077eade1aeadc63ca79ad7c",
+    "fleet_founding.sql": "c74b010c8e3ddf1854d75019c63a491ba525114872eb5d50c3826cd95ddb8c67",
+    "withdrawal_clear_verified_survivors.sql": "3331f40175c7940c4b69de526051467c64631b5319003758c754232fd7000873",
+    'approved_kill.sql': 'fbc61b5d39bbbd10e6f2bab115a5fa0da3506fd6dcad77445abd25972d4022bc',
+    "device_withdrawal.sql": "bf67be225edaed1c0677aed577c566b71b37302932786805c6070f63c26a754d",
+    "node_overlap_attempts.sql": "bb8ac019107a7f68bdb53d01c6bab9622cb1af553fd113f8a24b8e071061cb1c",
     "ledger.sql": "4c06fe62bd5df7ebf13b91706acab6228e1b6467eb3733c2fa130566e13ecabf",
-    "registration_guard.sql": "5cd44824d0d2bcb80413323bbd443bf58af673e3b95e5bdb1652b5ecd466efdb",
+    "registration_guard.sql": "5ad1a4cf72e0817e1cb5bc7440abaa520e7bed89bab8eaf3bf249ace62114401",
     "device_resume_binding.sql": "48289b221081ecf2acc227608b1c0bc0f9f49b398b0a0467887cd3d9edca4afb",
     "preserve_registration.sql": "0c5b00c254f8636139d744dbda450ecb5009720def7dd455ec77fcf80635b094",
-    "resume_guard_privileges.sql": "f056370a9f875a1a8d00cf1e50f4246df20bc52bb705e24c4ed292bdf0dfdb48",
+    "resume_guard_privileges.sql": "b8683eb46200050f631d575ed5bd44dd3eca7f52f3a1a01eebcea304594071cc",
 }
 READER = "sv_transition_registration_reader"
-TABLES = (
+FOUNDING = ("legacy_registrations", "fleet_foundings", "founding_members")
+TABLES = (*FOUNDING,
     "installation_authority", "operations", "renewal_layouts", "reservations", "preimages",
     "membership_additions", "membership_cancellations", "transition_closures",
     "closed_node_steps", "successor_batches", "preserved_registrations", "membership_succession",
 )
 # Maintenance commands retain only their existing data access after transfer of DDL ownership.
 WRITABLE = {
+    **dict.fromkeys(FOUNDING, "SELECT, INSERT"),
     "renewal_layouts": "SELECT, INSERT", "operations": "SELECT, INSERT, UPDATE", "reservations": "SELECT, INSERT, UPDATE",
     "preimages": "SELECT, INSERT", "membership_additions": "SELECT, INSERT, UPDATE",
     "membership_cancellations": "SELECT, INSERT", "transition_closures": "SELECT, INSERT, UPDATE",
     "closed_node_steps": "SELECT, INSERT", "successor_batches": "SELECT, INSERT, UPDATE",
     "preserved_registrations": "SELECT, INSERT", "membership_succession": "SELECT, INSERT",
 }
-TARGETS = ("inv.nodes", "inv.node_channels", "inv.containment_approvals", "inv.containment_votes",
+TARGETS = ("inv.execution_sessions", "inv.nodes", "inv.node_channels", "inv.containment_approvals", "inv.containment_votes",
            "inv.node_channel_audit", "inv.resources", "inv.tool_claims", "inv.execution_deliveries",
            "inv.project_nodes", "inv.node_resource_snapshots", "inv.resource_leases", "inv.tenant_controls",
            "inv.node_stop_receipts", "inv.result_commitments", "inv.result_completions")
-TRIGGERS = ("preserve_unlinked_row", "preserve_unlinked_nodes_truncate", "transition_guard_registration",
+TRIGGERS = ("founding_fence", "founding_lease", "founding_no_truncate", "preserve_unlinked_row", "preserve_unlinked_nodes_truncate", "transition_guard_registration",
             "transition_guard_truncate", "bind_channel_close", "bind_resume_request", "verify_r3_resume_vote",
             "withdrawal_fence","withdrawal_clear","withdrawal_claim","withdrawal_snapshot",
             "withdrawal_stop","withdrawal_result","withdrawal_completion")
@@ -102,6 +106,8 @@ def preflight(conn, owner):
            AND NOT pg_catalog.has_schema_privilege(%s,n.oid,'CREATE')
         FROM pg_catalog.pg_namespace n WHERE nspname='inv'
     """, (owner,)).fetchone() == (True,), "untrusted application namespace")
+    require(conn.execute("SELECT to_regprocedure('inv.require_single_document_use()') IS NOT NULL").fetchone()
+            == (True,), "install migration 0091 first")
     # The idle proof of a post-overlap publication reads this table of migration 0075.
     require(conn.execute("SELECT pg_catalog.to_regclass('inv.execution_sessions') IS NOT NULL").fetchone() == (True,),
             "application schema is older than 0075; migrate before the installation")
@@ -135,9 +141,10 @@ def install_kill_reader(conn, operator):
 
 def grant_kill_reader(conn, reader):
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(reader))
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO {}").format(reader))
     for table, columns in {
         "tenant_controls": "tenant_id,version,kill_switch",
-        "containment_approvals": "tenant_id,approval_id,consumed_request_id,operation,recovery_epoch,status,gate_version,expected_version,requester_person_id",
+        "containment_approvals": "tenant_id,approval_id,consumed_request_id,operation,recovery_epoch,status,gate_version,expected_version,requester_person_id,approval_mode,approval_mode_version,content_digest",
         "containment_requests": "tenant_id,request_id,operation,response",
         "containment_votes": "tenant_id,approval_id,person_id,decision",
     }.items():
@@ -166,6 +173,7 @@ def install_withdrawal(conn, operator):
     else:
         conn.execute(sql.SQL("CREATE ROLE {} NOLOGIN NOINHERIT").format(role))
     conn.execute(source("device_withdrawal.sql"))
+    conn.execute(sql.SQL("GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO {}").format(role))
     conn.execute(sql.SQL("GRANT USAGE ON SCHEMA inv,sv_transition TO {}").format(role))
     for table in ("sv_transition.replacement_enrollments","sv_transition.replacement_readiness",
                   "sv_transition.membership_withdrawals","sv_transition.withdrawal_releases",
@@ -176,7 +184,8 @@ def install_withdrawal(conn, operator):
     conn.execute(sql.SQL("GRANT UPDATE(used_by) ON sv_transition.withdrawal_releases TO {}").format(role))
     conn.execute(sql.SQL("GRANT SELECT,UPDATE ON SEQUENCE sv_transition.withdrawal_clock_us TO {}").format(role))
     conn.execute(sql.SQL("GRANT SELECT(tenant_id,node_id,enabled),UPDATE(enabled) ON inv.project_nodes TO {}").format(role))
-    for function in ("check_withdrawal_clear(uuid,bigint)", "withdrawal_guard()",
+    conn.execute(sql.SQL("GRANT UPDATE(offered) ON inv.resources TO {}").format(role))
+    for function in ("detach_legacy()", "check_withdrawal_clear(uuid,bigint)", "withdrawal_guard()",
                      "withdrawn_command_guard()", "withdrawal_now()"):
         conn.execute(sql.SQL("ALTER FUNCTION sv_transition.{} OWNER TO {}").format(sql.SQL(function), role))
     login = sql.Identifier(operator)
@@ -205,6 +214,7 @@ OVERLAP_OWNERS = (
         "SELECT(tenant_id,node_id,recovery_epoch,enabled,version,certificate_sha256,certificate_not_after),"
         "UPDATE(lock_sentinel) ON inv.node_channels",
         # overlap_require_idle proves the approved stop and reads the work a device still holds.
+        "EXECUTE ON FUNCTION inv.lock_approval_mode(uuid)",
         "EXECUTE ON FUNCTION sv_transition.approved_kill(uuid,uuid)",
         "SELECT(tenant_id,node_id,status,recovery_epoch),UPDATE(node_id) ON inv.nodes",
         "SELECT(tenant_id,resource_id,released_at) ON inv.resource_leases",
@@ -272,6 +282,27 @@ def install(conn, owner):
         # The transaction created this fresh namespace and its complete contents from
         # pinned bytes. No other session can see or alter them before commit.
         conn.execute(sql.SQL("ALTER SCHEMA sv_transition OWNER TO {}").format(sql.Identifier(dba)))
+        conn.execute(source("fleet_founding.sql"))
+        conn.execute(source("approval_target.sql"))
+        require(conn.execute("""
+            SELECT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+              AND p.proowner='sv_founding_target_reader'::regrole AND p.prorettype='boolean'::regtype
+              AND has_function_privilege('inv_kernel',p.oid,'EXECUTE')
+              AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+                              WHERE a.grantee NOT IN (p.proowner,'inv_kernel'::regrole)
+                                 OR (a.grantee<>p.proowner AND a.is_grantable))
+            FROM pg_proc p WHERE oid=
+             'sv_transition.approval_target_matches(uuid,uuid,uuid,text,text,text,boolean)'::regprocedure
+        """).fetchone() == (True,), "founding target reader differs")
+        grant_rights(conn,owner,(
+            "USAGE ON SCHEMA inv",
+            "EXECUTE ON FUNCTION inv.lock_approval_mode(uuid),inv.single_use_proof(uuid,text,text),"
+            "inv.register_single_document(uuid,text,uuid,bytea),inv.consume_single_document(uuid,text,uuid,text,text)",
+        ))
+        require(conn.execute("""SELECT count(*) FROM pg_trigger WHERE tgname='single_document_use'
+            AND tgrelid='sv_transition.fleet_foundings'::regclass AND tgenabled='O'
+            AND tgfoid='inv.require_single_document_use()'::regprocedure AND tgtype=5""").fetchone()
+            == (1,), "founding consumption guard absent")
         for name in TABLES:
             conn.execute(sql.SQL("ALTER TABLE {} OWNER TO {}").format(
                 sql.Identifier("sv_transition",name), sql.Identifier(dba)))
@@ -285,9 +316,18 @@ def install(conn, owner):
             conn.execute(source(name))
         conn.execute(sql.SQL("GRANT SELECT,INSERT ON TABLE sv_transition.preservation_revisions TO {}").format(
             sql.Identifier(owner)))
+        require(conn.execute("""
+            SELECT has_column_privilege(%s, 'sv_transition.founding_members','node_id','SELECT')
+               AND NOT has_column_privilege(%s, 'sv_transition.founding_members','leaf_digest','SELECT')
+               AND (SELECT count(*) FROM pg_trigger WHERE tgfoid='sv_transition.guard_legacy()'::regprocedure
+                    AND tgenabled='O' AND NOT tgisinternal)=22
+        """, (READER, READER)).fetchone() == (True,), "founding guard installation differs")
         from node_first_record_install import install as install_first_record
         install_kill_reader(conn, owner)
         install_withdrawal(conn, owner)
+        for grant in ("SELECT ON inv.node_channel_audit", "SELECT(offered) ON inv.resources",
+                      "SELECT(tenant_id,node_id,enabled) ON inv.project_nodes"):
+            conn.execute(sql.SQL("GRANT {} TO {}").format(sql.SQL(grant), sql.Identifier(owner)))
         # Its read role inventories every application relation installed so far. The
         # overlap block below needs that role and grants it the later relations itself.
         install_first_record(conn, owner)
@@ -299,7 +339,8 @@ def install(conn, owner):
         # These eight objects did not exist when the cutover reader was provisioned.
         # Its existing backup contract includes every user table and sequence.
         reader = sql.Identifier("sv_cutover_read_" + str(db_oid))
-        conn.execute(sql.SQL("GRANT SELECT ON sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
+        conn.execute(sql.SQL("GRANT SELECT ON sv_transition.fleet_foundings,sv_transition.founding_members,sv_transition.legacy_registrations,"
+                             "sv_transition.membership_withdrawals,sv_transition.withdrawal_releases,"
                              "sv_transition.replacement_enrollments,sv_transition.replacement_readiness,"
                              "sv_transition.overlap_attempts,sv_transition.overlap_withdrawal_closures TO {}").format(reader))
         conn.execute(sql.SQL("GRANT SELECT ON SEQUENCE sv_transition.withdrawal_clock_us,"
@@ -308,6 +349,8 @@ def install(conn, owner):
         conn.execute(sql.SQL("CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE "
                              "NOREPLICATION NOBYPASSRLS").format(recovery))
         grant_rights(conn, "sv_overlap_operator_" + str(db_oid), OVERLAP_OPERATOR)
+        grant_rights(conn,"sv_overlap_operator_"+str(db_oid),(
+            "EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text),inv.lock_approval_mode(uuid)",))
         if conn.execute("SELECT to_regclass('inv.renewal_departures') IS NOT NULL").fetchone()[0]:
             from install_renewal_departures import install as install_departures
             install_departures(conn)

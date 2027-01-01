@@ -52,6 +52,43 @@ def verify_custodians(root, purpose, raw, requester, signatures):
         seen.add(pin)
 
 
+MODE_FIELDS = {"approvalMode", "approvalModeVersion"}
+
+
+def single_document(raw):
+    require(0 < len(raw) <= 32768, "invalid approval size")
+    doc = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(doc, dict), "approval object required")
+    if MODE_FIELDS.isdisjoint(doc):
+        return False
+    require(doc.get("approvalMode") == "single-operator"
+            and type(doc.get("approvalModeVersion")) is int and doc["approvalModeVersion"] > 0,
+            "invalid single approval mode or version")
+    return True
+
+
+def draft_mode(conn, tenant):
+    from node_authority import lock_mode
+    mode, version = lock_mode(conn, tenant)
+    if mode == "independent-two":
+        return {}
+    return dict(approvalMode=mode, approvalModeVersion=version)
+
+
+def recorded_use(conn, doc, raw, signatures, purpose):
+    from node_authority import verify_document_use
+    require(conn is not None and signatures == {}, "single approval requires its ledger and no signatures")
+    verify_document_use(conn, doc, raw, purpose)
+
+
+def recorded_receipt(conn, raw, signatures, confirmed):
+    if not single_document(raw):
+        return receipt_for(raw, signatures, confirmed)
+    doc, value = unsigned_receipt(raw, confirmed, single=True)
+    recorded_use(conn, doc, raw, signatures, "node-withdrawal")
+    return doc, value
+
+
 def receipt_for(raw, signatures, confirmed, *, trust=None):
     require(len(raw) <= 32768 and isinstance(signatures, dict)
             and set(signatures) == {"requester", "approvals"} and isinstance(signatures["approvals"], dict)
@@ -62,7 +99,7 @@ def receipt_for(raw, signatures, confirmed, *, trust=None):
     return doc, value
 
 
-def unsigned_receipt(raw, confirmed):
+def unsigned_receipt(raw, confirmed, *, single=False):
     """Check every property of the document except its signatures. This alone authorizes nothing."""
     require(len(raw) <= 32768, "oversized withdrawal document")
     doc = json.loads(raw, object_pairs_hook=unique)
@@ -70,6 +107,9 @@ def unsigned_receipt(raw, confirmed):
     # A withdrawal from a later batch also signs its connection to the previous withdrawal.
     # A device which left through a regular departure also signs the reference to its closed record.
     fields = FIELDS | {"lineage", "departure"} & set(doc)
+    if single:
+        require(single_document(raw), "single withdrawal required")
+        fields |= MODE_FIELDS
     require("lineage" not in doc or isinstance(doc["lineage"], str) and HEX.fullmatch(doc["lineage"]),
             "invalid withdrawal lineage digest")
     if purpose == INTERRUPTED_PURPOSE:
@@ -183,7 +223,7 @@ def verify_withdrawal_rows(rows, tenant, epoch, conn=None, facts=None):
     for (raw, sigs, confirmed, stored, work, origin, _, grant, node, slot, generation), (_, records) in zip(
             rows, documents, strict=True):
         require(confirmed is not None, "pending withdrawal in this scope")
-        doc, value = receipt_for(bytes(raw), sigs, confirmed)
+        doc, value = recorded_receipt(conn, bytes(raw), sigs, confirmed)
         observations(doc, records, confirmed)
         if chain and chain[-1]["originalCommitSha256"] != origin:
             require(all(row["originalCommitSha256"] != origin for row in chain), "withdrawal returned to an older batch")

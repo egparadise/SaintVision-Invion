@@ -16,7 +16,7 @@ from inv.runs import event, public
 from node_withdrawal_lineage import verify_origin
 from node_withdrawal_membership import verify_recovery_binding
 from node_departure_receipt import (PURPOSE, canonical, digest, read_withdrawals, receipt_for, referenced_departures,
-                                    require, stamp, unique, unsigned_receipt)
+                                    require, single_document, stamp, unique, unsigned_receipt)
 
 NOT_CLOSED = "DEPARTURE_NOT_CLOSED: record and close the regular departure of this device first"
 
@@ -152,13 +152,13 @@ def apply(conn,raw,signatures,*,tenant,epoch,original_commit_sha256,original_mem
 
 
 def rehearse(conn, raw, *, tenant, epoch, original_commit_sha256, original_members, records):
-    """Run the whole admission, including the database guards, and always roll it back.
+    """Rehearse admission. A single-operator draft has no decision to consume yet.
 
     The document is not signed yet, so nothing from here can be kept.
     """
     require(not conn.autocommit, "transaction required")
     with conn.transaction(force_rollback=True):
-        _apply(conn, raw, None, tenant, epoch, original_commit_sha256, original_members, records)
+        _apply(conn, raw, None, tenant, epoch, original_commit_sha256, original_members, records, rehearsal=True)
 
 
 def require_departure(conn, doc):
@@ -176,7 +176,7 @@ def require_departure(conn, doc):
         require(row is None, "a departed device requires an ordinary withdrawal")
 
 
-def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, original_members, records):
+def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, original_members, records, *, rehearsal=False):
     facts=[]
     chain=read_withdrawals(conn,tenant=tenant,epoch=epoch,facts=facts)
     for old in chain:
@@ -192,8 +192,17 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
                          (tenant,)).fetchone()
     require(control==(True,), "closed assignment required")
     now=conn.execute("SELECT sv_transition.withdrawal_now()").fetchone()[0]
-    # Only rehearse() passes no signatures, inside a transaction which cannot commit.
-    doc,row=unsigned_receipt(raw,now) if signatures is None else receipt_for(raw,signatures,now)
+    from node_departure_receipt import draft_mode
+    single = single_document(raw)
+    if single:
+        require(rehearsal or signatures == {}, "single withdrawal cannot have detached signatures")
+        doc, row = unsigned_receipt(raw, now, single=True)
+        fields = draft_mode(conn, tenant)
+        require(fields and fields.items() <= doc.items(), "withdrawal mode changed")
+    else:
+        from node_authority import require_two
+        require_two(conn, tenant)
+        doc, row = unsigned_receipt(raw, now) if rehearsal else receipt_for(raw, signatures, now)
     check_clock(conn, doc)
     require(row["originalCommitSha256"]==original_commit_sha256 and doc["original"]==original_members
             and row["tenant"]==str(tenant) and row["epoch"]==str(epoch), "trusted CP checkpoint differs")
@@ -231,6 +240,12 @@ def _apply(conn, raw, signatures, tenant, epoch, original_commit_sha256, origina
                             if slot not in doc["previouslyRemoved"]},live_versions,previous=chain[-1] if chain else None)
     work=snapshot(conn,tenant,node)
     require(digest(canonical(work))==doc["workDigest"], "approved work changed")
+    if single:
+        if rehearsal:
+            return row
+        from node_authority import authorize_operation
+        from node_transition_approval import TRUST
+        authorize_operation(conn, doc, raw, None, TRUST, "node-withdrawal", None)
     conn.execute("""INSERT INTO sv_transition.membership_withdrawals
         (authorization_id,tenant,epoch,original_commit,generation,removed_node,removed_slot,approval,signatures,
          confirmed_at,receipt,work_snapshot,evidence_records) VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",

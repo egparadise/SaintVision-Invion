@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 sys.path[:0] = [str(Path(d).resolve()) for d in ("deploy/lan","tools","tests","services/control-plane/src")]
 cmd = json.loads(Path(__file__).with_name("commands.json").read_bytes())
+cmd.update(json.loads(Path(__file__).with_name("renew.json").read_bytes()))
 password = {r:secrets.token_hex(24) for r in ("bootstrap","transfer","root","issuer")}
 def ok(label):
     print("OK",label,flush=True)
@@ -54,10 +55,12 @@ def windows():
     pub=Path.home()/"SaintVisionIssuance"/"issuance"
     book=pub/"bootstrap"/tenant
     ex=pub/"exchange"
-    def run(name,*answers):
+    def run(name,*answers,reject=False):
         ok("start "+name)
         script=Path.home()/"fixture.ps1"
         script.write_text("$Py = '"+sys.executable+"'\n$Tenant = '"+tenant+"'\n"+cmd["ps"]+"\n"+cmd[name]+"\n'FINISHED'\n",encoding="utf-8-sig")
+        if name=="confirm":
+            script.write_text("$Work = '"+str(work)+"'\n"+script.read_text(encoding="utf-8-sig"),encoding="utf-8-sig")
         proc=PtyProcess.spawn(subprocess.list2cmdline(["powershell.exe","-NoProfile","-ExecutionPolicy","Bypass","-File",str(script)]),dimensions=(50,200))
         buf=seen=""
         for prompt,value in [*answers,("FINISHED",None)]:
@@ -65,6 +68,9 @@ def windows():
                 try:
                     buf+=proc.read()
                 except EOFError:
+                    if reject and "Renewal stopped" in buf and proc.wait()!=0:
+                        ok("confirmed request rejected")
+                        return
                     for tag in ("READY","STOP","TypeError","ValueError","FileNotFoundError","ModuleNotFoundError","RuntimeError","ParserError","Owner","ACL","UnauthorizedAccess","Exception","Traceback","ImportError","KEY OK"):
                         if tag in buf: ok(tag)
                     for path in (pub.parent,pub,book,ex):
@@ -84,7 +90,7 @@ def windows():
                 time.sleep(.35)
                 proc.write(value+"\r")
         if name in ("installation","control","transfer"): assert "True" in seen
-        assert proc.wait()==0
+        assert not reject and proc.wait()==0
         ok(name)
     run("winFolders")
     for name,role in [("bootstrap","bootstrap"),("transferKey","transfer")]:
@@ -121,6 +127,27 @@ def windows():
     put(ex/"proof.json",result["proof"])
     run("transfer",("SHA256:",sha(result["plan"].encode())),("Key passphrase:",password["transfer"]))
     wire("transfer",signatures=(ex/"plan-signatures.json").read_text())
+    regular=pub/"regular"/tenant
+    for turn in ("one","fresh","two"):
+        work=ex/turn
+        package=wire("renew-"+turn)
+        if turn=="one":
+            put(regular/"ca.pem",package["chain"])
+        assert (regular/"ca.pem").read_bytes()==package["chain"].encode()
+        current=regular/"current.sha256"
+        if turn=="two":
+            assert current.read_text()!=package["pin"]
+            current.rename(regular/"first.sha256")
+        if turn=="fresh": assert current.read_text()==package["pin"]
+        else: put(current,package["pin"])
+        put(work/"request.json",package["request"])
+        assert sha((work/"request.json").read_bytes())==package["digest"]
+        run("confirm",("Retype request SHA256:",package["digest"]),unlock)
+        proof=(work/"approval.json").read_bytes()
+        (work/"approval.json").rename(work/"saved.json")
+        run("confirm",reject=True)
+        assert not (work/"approval.json").exists()
+        wire("proof-"+turn,proof=proof.decode())
     ok("windows complete")
 
 def linux():
@@ -128,6 +155,7 @@ def linux():
     import single_operator_db as fixture
     from psycopg.rows import dict_row
     from inv.single_approval import Operations
+    import roundtrip as rr
     from contextlib import contextmanager
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization as s
@@ -197,14 +225,16 @@ def linux():
     for role in ("root","issuer"):
         assert role+" KEY OK" in run(role+"Key",role)
     db=psycopg.connect(dsn,autocommit=True)
+    runtime=rr.install(db,ok)
     db.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",(epoch,))
     db.execute("INSERT INTO inv.tenants VALUES(%s,'fixture')",(tenant,))
     fixture.tenant_scope(db,tenant)
     system,database=db.execute("SELECT system_identifier::text,current_database() FROM pg_control_system()").fetchone()
     new=Ed25519PrivateKey.generate
     expiry=lambda h: (datetime.now(timezone.utc)+timedelta(hours=h)).replace(microsecond=0).isoformat()
+    keys={"signer":new()}
     def csr(slot,cn):
-        key=new()
+        key=keys["control" if slot=="CP" else slot]=new()
         name=x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME,cn)])
         raw=x509.CertificateSigningRequestBuilder().subject_name(name).sign(key,None).public_bytes(s.Encoding.PEM)
         put(k/(slot+".csr"),raw)
@@ -214,7 +244,7 @@ def linux():
     for i in range(1,6):
         ident="nod_"+str(i)*26
         slot="node"+str(i)
-        members[slot]=dict(id=ident,endpoint=f"https://192.0.2.{i}:8443",**csr(slot,ident))
+        members[slot]=dict(id=ident,endpoint=f"https://127.0.0.{i}:28443",**csr(slot,ident))
     targets={r:dict(spki=(k/r/(r+".spki-sha256")).read_text(),count=1) for r in ("root","issuer")}
     targets["CP"]=dict(spki=control["spki"],count=3)
     grant=dump(dict(purpose="saintvision/first-installation/v1",planId=uid(),tenant=tenant,epoch=epoch,
@@ -241,7 +271,7 @@ def linux():
     common=dict(purpose="saintvision/node-fleet-founding/issuance/v1",approvalMode="single-operator",
                 tenant=tenant,epoch=epoch,requester=person,oldChain=sha(b"legacy"),
                 forbiddenSpki=sorted(pin(new().public_key()) for i in range(6)),
-                caDigest=sha(chain),signerSpki=pin(new().public_key()),control=control,members=members)
+                caDigest=sha(chain),signerSpki=pin(keys["signer"].public_key()),control=control,members=members)
     def plan(leaves):
         op=uid()
         home=t/"founding"/op
@@ -251,8 +281,8 @@ def linux():
         status="used" if leaves else "unused"
         ledger=dump(dict(scope,caDigest=sha(chain),controlSpki=control["spki"],status=status,leaves=leaves))
         put(home/"use01b.json",ledger)
-        end=expiry(60)
-        schedule=dict(controlExpiry=end,nodeExpiries=dict.fromkeys(members,end),overlapSeconds=14400)
+        end=expiry(42)
+        schedule=dict(controlExpiry=end,nodeExpiries=dict.fromkeys(members,end),overlapSeconds=3600)
         raw=dump(dict(common,operation=op,approvalModeVersion=int(bool(leaves)),expires=expiry(2),
                       renewal=schedule if leaves else None,use01b=dict(status=status,leaves=leaves,recordDigest=sha(ledger.encode()))))
         put(home/"plan.json",raw)
@@ -325,7 +355,7 @@ def linux():
     ok("waiting for database notBefore")
     wait=(datetime.fromisoformat(registered["notBefore"])-datetime.now(timezone.utc)).total_seconds()
     assert 590<wait<610
-    time.sleep(wait+1)
+    fixture.pass_wait(db,tenant,registered["requestId"]) # fixture preview
     fixture.approve_single(db,tenant,registered["requestId"])
     assert json.loads(run("export",**args))==dict(operation=op,sha256=args["FullHash"])
     proof=service.document(reader,doc_id,"receipt")
@@ -344,6 +374,7 @@ def linux():
         assert pin(leaf.public_key())==record["spki"] and sha(leaf.public_bytes(s.Encoding.DER))!=old
         assert (pub/"spent"/(args["FullHash"]+"-"+slot)).is_file()
         ok("verified "+slot)
+    rr.exercise(db,runtime,keys,json.loads(full),kill,k,t,cmd,wire,password,ok)
     ok("linux complete")
 
 if __name__=="__main__":
@@ -353,5 +384,6 @@ if __name__=="__main__":
         for frame in traceback.extract_tb(exc.__traceback__):
             ok(re.sub("[^a-zA-Z0-9 ._-]","_",Path(frame.filename).name)+" "+str(frame.lineno))
         ok("error "+type(exc).__name__)
+        if getattr(exc,"sqlstate",None):ok("sql "+exc.sqlstate)
         if isinstance(exc,ModuleNotFoundError): ok(exc.name)
         sys.exit(1)

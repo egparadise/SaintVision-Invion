@@ -83,8 +83,10 @@ def check_window(conn, spec):
 def approved_kill(conn, tenant, epoch):
     """Pin the current consumed product kill to its tenant gate version."""
     row = conn.execute(
-        "SELECT gate_version,approval_id::text FROM sv_transition.approved_kill(%s,%s)",
-        (tenant, epoch),
+        "SELECT gate_version,approval_id::text FROM sv_transition.approved_kill(%s,%s) k "
+        "JOIN inv.lock_approval_mode(%s) m ON m.mode='independent-two' AND k.gate_mode=m.mode "
+        "AND k.gate_mode_version=m.version",
+        (tenant, epoch, tenant),
     ).fetchall()
     require(len(row)==1, "current two-person kill confirmation required")
     return list(row[0])

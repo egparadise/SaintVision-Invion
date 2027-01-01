@@ -9,8 +9,8 @@ DO $$ DECLARE body text; BEGIN
  SELECT encode(sha256(convert_to(prosrc,'UTF8')),'hex') INTO body FROM pg_catalog.pg_proc
  WHERE oid=to_regprocedure('sv_transition.check_withdrawal_clear(uuid,bigint)');
  IF body IS NULL THEN RAISE EXCEPTION 'install device_withdrawal.sql first'; END IF;
- IF body NOT IN ('86ed13e06f47e8fd6a3479026188dd608d73081c537316076d3549b3ac26b708',
-                 '93b325647c6539316e7beea4a401605ca823461c5b16f6309bbf81f11c8afbfc')
+ IF body NOT IN ('99cdddce4a27c1aec26ae8d04f53f60979026111ada49e400d6ca7e09acf0d0a',
+                 'e841dcd25ce235b8b76be0a0a40e1eadd6f6dc28d87e6da67648e6df7f63bad5')
  THEN RAISE EXCEPTION 'installed withdrawal check is not a known revision'; END IF;
 END $$;
 CREATE OR REPLACE FUNCTION sv_transition.check_withdrawal_clear(p_tenant uuid,p_previous bigint)
@@ -45,9 +45,14 @@ BEGIN
  WHERE a.tenant_id=p_tenant AND a.recovery_epoch=w.epoch AND a.operation='clear' AND r.operation='clear'
  AND a.status='consumed' AND a.expected_version=p_previous AND a.gate_version=p_previous
  AND a.expires_at>clock_timestamp() AND a.xmin=pg_current_xact_id()::xid AND r.xmin=pg_current_xact_id()::xid
- AND (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
-      WHERE v.tenant_id=p_tenant AND v.approval_id=a.approval_id AND v.decision='approve'
-      AND v.person_id<>a.requester_person_id)=2;
+ AND ((a.approval_mode='independent-two' AND
+       (SELECT count(DISTINCT v.person_id) FROM inv.containment_votes v
+        WHERE v.tenant_id=p_tenant AND v.approval_id=a.approval_id AND v.decision='approve'
+        AND v.person_id<>a.requester_person_id)=2)
+      OR (a.approval_mode='single-operator' AND EXISTS (
+          SELECT FROM inv.single_use_proof(p_tenant,'containment',a.approval_id::text) u
+          WHERE u.used_now AND u.decision='approve' AND u.digest=a.content_digest
+          AND u.approval_mode_version=a.approval_mode_version AND u.use_ref=a.consumed_request_id::text)));
  IF EXISTS(SELECT FROM inv.node_channels c WHERE c.tenant_id=p_tenant AND c.enabled AND NOT EXISTS(
      SELECT FROM jsonb_array_elements(proof.members) m WHERE c.node_id=m->>'nodeId'))
  THEN RAISE EXCEPTION 'unrecognized active channel'; END IF;

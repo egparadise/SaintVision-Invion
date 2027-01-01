@@ -1,5 +1,14 @@
 --- a/lan_pilot.py
 +++ b/lan_pilot.py
+@@ -20,7 +20,7 @@
+ import tarfile
+ import time
+ import zipfile
+-from contextlib import contextmanager, nullcontext
++from contextlib import ExitStack, contextmanager, nullcontext
+ from datetime import datetime, timedelta, timezone
+ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+ from pathlib import Path
 @@ -147,7 +147,58 @@
 
 
@@ -401,7 +410,69 @@
              }
          )
      )
-@@ -2994,12 +3280,109 @@
+@@ -2051,6 +2337,7 @@
+     current_policy_raw,
+     current_node_raw,
+     shared_control_raw=None,
++    offline=None,
+ ):
+     # Normal :3 never derives P from C or from a host policy mirror alone.
+     if (type(leaf_valid_seconds) is not int or not 60 <= leaf_valid_seconds <= 518400
+@@ -2089,27 +2376,37 @@
+     intermediate.public_key().verify(current_node.signature, current_node.tbs_certificate_bytes)
+     _validate_current_control_leaf(current_control, intermediate, state=state, now=now)
+     lifetime = timedelta(seconds=leaf_valid_seconds)
+-    next_node = issue(
+-        ca_key,
+-        intermediate,
+-        public_key,
+-        node_uri(principal, state["epoch"]),
+-        address=node["nodeIP"],
+-        now=now,
+-        valid_for=lifetime,
+-    )
+-    if shared_control_raw is None:
+-        next_control = issue(
++    if offline is not None:
++        slot = node["nodeId"]
++        if (offline["previous"][slot] != current_node or offline["previous"]["CP"] != current_control
++                or offline["request"]["nodes"][slot]["channel"] != current_version
++                or offline["request"]["nodes"][slot]["policy"] != _rotation_digest(current_policy_raw)):
++            raise ValueError("Renewal source changed during import")
++        next_node, next_control = offline["leaves"][slot], offline["leaves"]["CP"]
++        if next_node.public_key().public_bytes_raw() != public_key.public_bytes_raw():
++            raise ValueError("Returned leaf key differs")
++    else:
++        next_node = issue(
+             ca_key,
+             intermediate,
+-            control_key.public_key(),
+-            f'spiffe://saintvision.ai/tenant/{state["tenantId"]}/control-plane/epoch/{state["epoch"]}',
++            public_key,
++            node_uri(principal, state["epoch"]),
++            address=node["nodeIP"],
+             now=now,
+             valid_for=lifetime,
+         )
+-    else:
+-        next_control = x509.load_pem_x509_certificate(shared_control_raw)
+-        _validate_current_control_leaf(next_control, intermediate, state=state, now=now)
++        if shared_control_raw is None:
++            next_control = issue(
++                ca_key,
++                intermediate,
++                control_key.public_key(),
++                f'spiffe://saintvision.ai/tenant/{state["tenantId"]}/control-plane/epoch/{state["epoch"]}',
++                now=now,
++                valid_for=lifetime,
++            )
++        else:
++            next_control = x509.load_pem_x509_certificate(shared_control_raw)
++            _validate_current_control_leaf(next_control, intermediate, state=state, now=now)
+     if (next_control.public_key().public_bytes_raw() != control_key.public_key().public_bytes_raw()
+             or fingerprint(next_control) in revocations
+             or current_control.public_key().public_bytes_raw() != control_key.public_key().public_bytes_raw()):
+@@ -2994,12 +3291,109 @@
      )
 
 
@@ -512,10 +583,133 @@
      csrs = {}
      for csr_path in args.csr:
          raw = csr_path.read_bytes()
-@@ -3011,6 +3394,179 @@
-         raise ValueError("The rotation batch must include every active Node")
-     output = args.output.resolve()
-     with exclusive_file(path / "leaf-rotation.lock"):
+@@ -3029,6 +3423,8 @@
+             for node in active:
+                 _plain_cp_floor(path, state, node, _channel_row(conn, state, node), floor_observations[node["nodeId"]], nonce, preflight_now)
+         journal = _load_batch_journal(path)
++        if not journal:
++            raise ValueError("a prior signed batch journal is required")
+         if output.exists():
+             raw, manifest, bundles = _batch_material(output)
+             if set(bundles) != set(csrs):
+@@ -3038,32 +3434,10 @@
+                 next_node = x509.load_pem_x509_certificate(bundles[node_id][2]["node-cert.pem"])
+                 if public.public_bytes_raw() != next_node.public_key().public_bytes_raw():
+                     raise ValueError("Existing rotation batch CSR binding differs")
+-            if journal:
+-                if journal["phase"] == "finalized" and journal["batchId"] != manifest["batchId"]:
+-                    _finalized_predecessor(path, state, journal, candidate=(raw, manifest, bundles))
+-                    journal = _write_batch_journal(
+-                        path,
+-                        manifest_raw=raw,
+-                        manifest=manifest,
+-                        bundle=output,
+-                        phase="prepared",
+-                        staged=[],
+-                    )
+-                else:
+-                    if journal["phase"] == "finalized":
+-                        _finalized_predecessor(path, state, journal)
+-                    _assert_batch_journal(
+-                        journal, manifest_raw=raw, manifest=manifest, bundle=output
+-                    )
+-            else:
+-                journal = _write_batch_journal(
+-                    path,
+-                    manifest_raw=raw,
+-                    manifest=manifest,
+-                    bundle=output,
+-                    phase="prepared",
+-                    staged=[],
+-                )
++            if journal["batchId"] != manifest["batchId"]:
++                prepare_receipt(pilot,args,path,state,journal,output)
++                journal = _write_batch_journal(path,manifest_raw=raw,manifest=manifest,bundle=output,phase="prepared",staged=[])
++            finish(pilot,args,path,state,output)
+             print(
+                 json.dumps(
+                     {
+@@ -3078,7 +3452,7 @@
+             )
+             return
+         if journal:
+-            _finalized_predecessor(path, state, journal)
++            predecessor(pilot,args,path,state,journal)
+         batch_id = uuid4().hex
+         batch_now = datetime.now(timezone.utc)
+         temporary = output.with_name(output.name + ".next")
+@@ -3149,10 +3523,239 @@
+             manifest_raw = _canonical_json(manifest)
+             atomic_write(temporary / "batch.json", manifest_raw)
+             if journal:
+-                _finalized_predecessor(path, state, journal, candidate=_batch_material(temporary))
++                predecessor(pilot,args,path,state,journal, candidate=_batch_material(temporary))
+             output.parent.mkdir(parents=True, exist_ok=True)
+             os.replace(temporary, output)
+             getattr(args, "_kill", lambda _point: None)("after-batch-publication")
++            prepare_receipt(pilot,args,path,state,journal,output)
++            journal = _write_batch_journal(
++                path,
++                manifest_raw=manifest_raw,
++                manifest=manifest,
++                bundle=output,
++                phase="prepared",
++                staged=[],
++            )
++            finish(pilot,args,path,state,output)
++        finally:
++            if temporary.exists():
++                shutil.rmtree(temporary)
++    print(
++        json.dumps(
++            {
++                "prepared": True,
++                "idempotentReplay": False,
++                "batchId": batch_id,
++                "nodeCount": len(rows),
++                "batchDigest": journal["batchDigest"],
++                "privateKeyTransferred": False,
++            }
++        )
++    )
++
++
++
++def request_leaf_renewal(args):
++    if args.request.exists():
++        raise ValueError("Fresh request output required")
++    args.output = args.request
++    prepare_leaf_rotation_batch(args)
++
++
++def import_leaf_renewal(args):
++    args.ca_key = args.ca_key_password_file = None
++    prepare_leaf_rotation_batch(args)
++
++
++def prepare_leaf_rotation_batch(args):
++    """Issue one shared next CP leaf and exact per-Node public bundles."""
++    path, state = args.state, load(args.state)
++    active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
++    if len(active) < 2:
++        raise ValueError("A leaf rotation batch requires at least two active Nodes")
++    from node_fleet_preflight import before_prepare, check_sources
++    before_prepare(args, len(active))
++    check_sources(sys.modules[__name__], args, state, active)
++    from node_work_preflight import before_regular_batch
++    csrs = {}
++    for csr_path in args.csr:
++        raw = csr_path.read_bytes()
++        node = node_from_csr(state, raw)
++        if node["nodeId"] in csrs:
++            raise ValueError("Each active Node CSR must be supplied exactly once")
++        csrs[node["nodeId"]] = csr_path
++    if set(csrs) != {node["nodeId"] for node in active}:
++        raise ValueError("The rotation batch must include every active Node")
++    output = args.output.resolve()
++    with exclusive_file(path / "leaf-rotation.lock"), ExitStack() as lifetime:
++        before_regular_batch(state, [node["nodeId"] for node in active], leaf_seconds=args.leaf_valid_seconds,
++                             pilot=sys.modules[__name__], path=path, revocations=args.revocations)
 +        # Every selected member must prove its actual floor matches CP-recorded
 +        # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
 +        observation_dir = getattr(args, "peer_floor_observations", None)
@@ -534,10 +728,18 @@
 +            for node in active:
 +                _plain_cp_floor(path, state, node, _channel_row(conn, state, node), floor_observations[node["nodeId"]], nonce, preflight_now)
 +        journal = _load_batch_journal(path)
-+        if not journal:
-+            raise ValueError("a prior signed batch journal is required")
++        offline = None
++        if getattr(args, "command", None) in ("request-leaf-renewal", "import-leaf-renewal"):
++            from node_renewal_exchange import exchange, match_batch, publication_window
++            if journal and not output.exists():
++                _finalized_predecessor(path, state, journal)
++            offline = lifetime.enter_context(exchange(sys.modules[__name__], args, state, active, csrs))
++            if offline is None:
++                return
 +        if output.exists():
 +            raw, manifest, bundles = _batch_material(output)
++            if offline is not None:
++                match_batch(offline, manifest, bundles)
 +            if set(bundles) != set(csrs):
 +                raise ValueError("Existing rotation batch is not an exact active-Node retry")
 +            for node_id, csr_path in csrs.items():
@@ -545,10 +747,38 @@
 +                next_node = x509.load_pem_x509_certificate(bundles[node_id][2]["node-cert.pem"])
 +                if public.public_bytes_raw() != next_node.public_key().public_bytes_raw():
 +                    raise ValueError("Existing rotation batch CSR binding differs")
-+            if journal["batchId"] != manifest["batchId"]:
-+                prepare_receipt(pilot,args,path,state,journal,output)
-+                journal = _write_batch_journal(path,manifest_raw=raw,manifest=manifest,bundle=output,phase="prepared",staged=[])
-+            finish(pilot,args,path,state,output)
++            if journal:
++                if journal["phase"] == "finalized" and journal["batchId"] != manifest["batchId"]:
++                    _finalized_predecessor(path, state, journal, candidate=(raw, manifest, bundles))
++                    if offline is not None:
++                        publication_window(offline, manifest)
++                    journal = _write_batch_journal(
++                        path,
++                        manifest_raw=raw,
++                        manifest=manifest,
++                        bundle=output,
++                        phase="prepared",
++                        staged=[],
++                    )
++                else:
++                    if journal["phase"] == "finalized":
++                        _finalized_predecessor(path, state, journal)
++                    if offline is not None:
++                        publication_window(offline, manifest)
++                    _assert_batch_journal(
++                        journal, manifest_raw=raw, manifest=manifest, bundle=output
++                    )
++            else:
++                if offline is not None:
++                    publication_window(offline, manifest)
++                journal = _write_batch_journal(
++                    path,
++                    manifest_raw=raw,
++                    manifest=manifest,
++                    bundle=output,
++                    phase="prepared",
++                    staged=[],
++                )
 +            print(
 +                json.dumps(
 +                    {
@@ -563,8 +793,8 @@
 +            )
 +            return
 +        if journal:
-+            predecessor(pilot,args,path,state,journal)
-+        batch_id = uuid4().hex
++            _finalized_predecessor(path, state, journal)
++        batch_id = offline["batch"] if offline is not None else uuid4().hex
 +        batch_now = datetime.now(timezone.utc)
 +        temporary = output.with_name(output.name + ".next")
 +        temporary.mkdir(parents=True, exist_ok=False)
@@ -577,6 +807,7 @@
 +                    state=path,
 +                    csr=csrs[node["nodeId"]],
 +                    output=node_output,
++                    _offline=offline,
 +                    ca_key=args.ca_key,
 +                    ca_key_password_file=args.ca_key_password_file,
 +                    ca_chain=args.ca_chain,
@@ -633,66 +864,48 @@
 +            }
 +            manifest_raw = _canonical_json(manifest)
 +            atomic_write(temporary / "batch.json", manifest_raw)
++            if offline is not None:
++                _, checked, assembled = _batch_material(temporary)
++                match_batch(offline, checked, assembled)
 +            if journal:
-+                predecessor(pilot,args,path,state,journal, candidate=_batch_material(temporary))
++                _finalized_predecessor(path, state, journal, candidate=_batch_material(temporary))
 +            output.parent.mkdir(parents=True, exist_ok=True)
++            if offline is not None:
++                publication_window(offline, manifest)
 +            os.replace(temporary, output)
 +            getattr(args, "_kill", lambda _point: None)("after-batch-publication")
-+            prepare_receipt(pilot,args,path,state,journal,output)
-+            journal = _write_batch_journal(
-+                path,
-+                manifest_raw=manifest_raw,
-+                manifest=manifest,
-+                bundle=output,
-+                phase="prepared",
-+                staged=[],
++            if offline is not None:
++                publication_window(offline, manifest)
+             journal = _write_batch_journal(
+                 path,
+                 manifest_raw=manifest_raw,
+@@ -3320,9 +3923,13 @@
+         revocations = _load_revocations(args.revocations)
+         if fingerprint(current_node) in revocations or fingerprint(current_control) in revocations:
+             raise ValueError("A current rotation identity is revoked")
+-        _, _, chain_raw, ca_key, intermediate = _load_external_ca(
+-            args.ca_key, args.ca_key_password_file, args.ca_chain
+-        )
++        offline = getattr(args, "_offline", None)
++        if offline is not None:
++            chain_raw, ca_key, intermediate = offline["ca"], None, offline["issuer"]
++        else:
++            _, _, chain_raw, ca_key, intermediate = _load_external_ca(
++                args.ca_key, args.ca_key_password_file, args.ca_chain
 +            )
-+            finish(pilot,args,path,state,output)
-+        finally:
-+            if temporary.exists():
-+                shutil.rmtree(temporary)
-+    print(
-+        json.dumps(
-+            {
-+                "prepared": True,
-+                "idempotentReplay": False,
-+                "batchId": batch_id,
-+                "nodeCount": len(rows),
-+                "batchDigest": journal["batchDigest"],
-+                "privateKeyTransferred": False,
-+            }
-+        )
-+    )
-+
-+
-+
-+def prepare_leaf_rotation_batch(args):
-+    """Issue one shared next CP leaf and exact per-Node public bundles."""
-+    path, state = args.state, load(args.state)
-+    active = sorted(active_configured_nodes(state), key=lambda item: item["nodeId"])
-+    if len(active) < 2:
-+        raise ValueError("A leaf rotation batch requires at least two active Nodes")
-+    from node_fleet_preflight import before_prepare, check_sources
-+    before_prepare(args, len(active))
-+    check_sources(sys.modules[__name__], args, state, active)
-+    from node_work_preflight import before_regular_batch
-+    csrs = {}
-+    for csr_path in args.csr:
-+        raw = csr_path.read_bytes()
-+        node = node_from_csr(state, raw)
-+        if node["nodeId"] in csrs:
-+            raise ValueError("Each active Node CSR must be supplied exactly once")
-+        csrs[node["nodeId"]] = csr_path
-+    if set(csrs) != {node["nodeId"] for node in active}:
-+        raise ValueError("The rotation batch must include every active Node")
-+    output = args.output.resolve()
-+    with exclusive_file(path / "leaf-rotation.lock"):
-+        before_regular_batch(state, [node["nodeId"] for node in active], leaf_seconds=args.leaf_valid_seconds,
-+                             pilot=sys.modules[__name__], path=path, revocations=args.revocations)
-         # Every selected member must prove its actual floor matches CP-recorded
-         # exact bytes BEFORE any child bundle/publication/journal/CAS mutation.
-         observation_dir = getattr(args, "peer_floor_observations", None)
-@@ -3537,17 +4093,29 @@
+         if _rotation_digest(chain_raw) != state.get("caBundleSHA256"):
+             raise ValueError("External issuing chain differs from the pilot pin")
+         principal = NodePrincipal(state["tenantId"], node["nodeId"])
+@@ -3412,7 +4019,7 @@
+                 chain_raw=chain_raw, revocations=revocations, now=now, current_version=version,
+                 overlap_seconds=args.overlap_seconds, leaf_valid_seconds=args.leaf_valid_seconds,
+                 rotation_id=getattr(args, "_batch_rotation_id", None) or uuid4().hex,
+-                shared_control_raw=getattr(args, "_batch_next_control_raw", None),
++                shared_control_raw=getattr(args, "_batch_next_control_raw", None), offline=offline,
+                 peer_floor_observation=floor_observation, peer_floor_nonce=floor_nonce,
+                 current_policy_raw=policy_raw, current_node_raw=current_node_raw)
+             os.replace(temporary, output)
+@@ -3537,17 +4144,29 @@
      return manifest_raw, manifest, files, node, control_key
 
 
@@ -724,7 +937,7 @@
          raise ValueError("Node receipt is not part of this leaf rotation batch")
      bundle = args.bundle.resolve() / f"nodes/{node_id}"
      _raw, manifest, files, node, _control_key = _validate_rotation_receipt(
-@@ -3564,7 +4132,9 @@
+@@ -3564,7 +4183,9 @@
              raise ValueError("A switched leaf rotation batch cannot stage another Node")
          with psycopg.connect(state["adminDSN"]) as conn:
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
@@ -735,7 +948,7 @@
              version, certificate_sha256, _not_after, enabled, endpoint = row
              if (version, certificate_sha256, enabled) == (
                  manifest["currentChannelVersion"],
-@@ -3623,20 +4193,26 @@
+@@ -3623,20 +4244,26 @@
      batch_raw, batch, bundles = _batch_material(batch_path)
      if batch["schemaVersion"] != peer_phase.BATCH_SCHEMA:
          raise ValueError("Live normal commit requires the exact :3 batch contract")
@@ -764,7 +977,7 @@
                  node = node_by_id(state, node_id)
                  row = _channel_row(conn, state, node, lock=True)
                  if (row[0], row[1], row[3]) != (
-@@ -3658,6 +4234,8 @@
+@@ -3658,6 +4285,8 @@
          else:
              raise ValueError("Global Control Plane leaf changed outside this rotation batch")
          for node_id, (_raw, manifest, files) in bundles.items():
@@ -773,7 +986,7 @@
              node = node_by_id(state, node_id)
              atomic_write(node_certificate_path(path, state, node), files["node-cert.pem"])
              atomic_write(node_policy_path(path, state, node), files["peer-policy-final.json"])
-@@ -3668,7 +4246,7 @@
+@@ -3668,7 +4297,7 @@
                  manifest=batch,
                  bundle=batch_path,
                  phase="switched",
@@ -782,7 +995,7 @@
              )
          output.mkdir(parents=True, exist_ok=True)
          if output.is_symlink():
-@@ -3702,7 +4280,7 @@
+@@ -3702,7 +4331,7 @@
                  "committed": True,
                  "idempotentReplay": switched_replay,
                  "batchId": batch["batchId"],
@@ -791,7 +1004,7 @@
                  "globalControlLeafSwitched": True,
                  "nodeOverlapFinalizationRequired": True,
              }
-@@ -3724,7 +4302,7 @@
+@@ -3724,7 +4353,7 @@
      with exclusive_file(path / "leaf-rotation.lock"):
          with psycopg.connect(state["adminDSN"]) as conn:
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
@@ -800,10 +1013,32 @@
              version, certificate_sha256, _not_after, enabled, endpoint = row
              if (version, certificate_sha256, enabled) == (
                  manifest["currentChannelVersion"],
-@@ -4182,6 +4760,30 @@
+@@ -4181,6 +4810,51 @@
+         default=DEFAULT_ROTATION_OVERLAP_SECONDS,
      )
      p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
-     p = commands.add_parser(
++    for command in ("request-leaf-renewal", "import-leaf-renewal"):
++        p = commands.add_parser(command)
++        p.add_argument("--request", type=Path, required=True)
++        if command == "request-leaf-renewal":
++            p.add_argument("--requester")
++        else:
++            for name in ("approval", "response", "output"):
++                p.add_argument("--" + name, type=Path, required=True)
++        p.add_argument("--peer-floor-observations", type=Path, required=True, help="Exact active-Node observation directory")
++        p.add_argument("--peer-floor-nonce", required=True)
++        p.add_argument("--csr", type=Path, action="append", required=True)
++        p.add_argument("--ca-chain", type=Path, required=True)
++        p.add_argument("--revocations", type=Path, required=True)
++        p.add_argument("--safety-window-hours", type=int, choices=range(1, 169), default=48)
++        p.add_argument(
++            "--overlap-seconds",
++            type=int,
++            choices=range(600, MAXIMUM_OVERLAP_SECONDS + 1),
++            default=DEFAULT_ROTATION_OVERLAP_SECONDS,
++        )
++        p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
++    p = commands.add_parser(
 +        "prepare-authorized-batch",
 +        help="Issue one shared Control Plane leaf and exact bundles for every active Node",
 +    )
@@ -827,11 +1062,10 @@
 +    p.add_argument("--authorization",type=Path,required=True)
 +    p.add_argument("--authorization-signature",type=Path,required=True)
 +    p.add_argument("--resume",action="store_true")
-+    p = commands.add_parser(
+     p = commands.add_parser(
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
-     )
-@@ -4227,20 +4829,39 @@
+@@ -4227,20 +4901,39 @@
          "stage-leaf-rotation-batch",
          help="CAS one restarted Node channel without switching the shared Control Plane leaf",
      )

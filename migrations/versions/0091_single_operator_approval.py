@@ -77,39 +77,134 @@ INVOKER_FUNCTIONS = (
     "inv.close_admission(uuid,text,text)",
 )
 
-# Existing functions keep their text except for these exact fragments.
-REWRITES = (
-    ("inv.guard_approval_request()",
-     "IF NEW.status='approved' AND (SELECT",
-     "IF NEW.status='approved' AND NEW.approval_mode='independent-two' AND (SELECT"),
-    ("inv.guard_business_binding()",
-     "AND a.required_approvals=2",
-     "AND a.required_approvals=CASE a.approval_mode WHEN 'single-operator' THEN 1 ELSE 2 END"),
-    ("public.model_execution_confirmed(text)",
-     "AND (SELECT count(DISTINCT vote.actor_id)",
-     "AND CASE WHEN a.approval_mode='single-operator' THEN EXISTS (\n"
-     "              SELECT 1 FROM inv.single_uses u JOIN inv.single_decisions s\n"
-     "                ON (s.tenant_id,s.request_id)=(u.tenant_id,u.request_id)\n"
-     "              WHERE u.tenant_id=a.tenant_id AND u.kind='run' AND u.ref=a.approval_id\n"
-     "                AND u.use_ref=d.command_id::text AND s.decision='approve')\n"
-     "            ELSE (SELECT count(DISTINCT vote.actor_id)"),
-    ("public.model_execution_confirmed(text)",
-     "AND d.created_at)>=a.required_approvals",
-     "AND d.created_at)>=a.required_approvals END"),
+# Three existing functions are replaced whole: a migration that edits stored text cannot be read by the
+# role check before an upgrade. The text below is 0090's. Each pair is one fragment: (before, after).
+APPROVAL = """CREATE OR REPLACE FUNCTION inv.guard_approval_request()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+ IF TG_OP='DELETE' THEN RAISE EXCEPTION 'approval history is immutable' USING ERRCODE='23514'; END IF;
+ IF (to_jsonb(NEW)-'status') IS DISTINCT FROM (to_jsonb(OLD)-'status') THEN
+  RAISE EXCEPTION 'approval scope is immutable; create a new run' USING ERRCODE='23514';
+ END IF;
+ IF NEW.status=OLD.status THEN RETURN NEW; END IF;
+ IF NOT ((OLD.status='pending' AND NEW.status IN ('approved','rejected','expired')) OR
+         (OLD.status='approved' AND NEW.status IN ('dispatched','expired'))) THEN
+  RAISE EXCEPTION 'invalid approval transition' USING ERRCODE='23514';
+ END IF;
+ IF NEW.status='approved' AND (SELECT count(*) FROM inv.approval_votes WHERE tenant_id=NEW.tenant_id AND approval_id=NEW.approval_id AND decision='approve') < NEW.required_approvals THEN
+  RAISE EXCEPTION 'approval quorum missing' USING ERRCODE='23514';
+ END IF;
+ IF NEW.status='dispatched' AND NOT EXISTS(SELECT 1 FROM inv.approval_dispatches WHERE tenant_id=NEW.tenant_id AND approval_id=NEW.approval_id) THEN
+  RAISE EXCEPTION 'durable dispatch missing' USING ERRCODE='23514';
+ END IF;
+ RETURN NEW;
+END; $function$;"""
+BINDING = """CREATE OR REPLACE FUNCTION inv.guard_business_binding()
+ RETURNS trigger
+ LANGUAGE plpgsql
+AS $function$
+BEGIN
+ IF NOT EXISTS (
+  SELECT 1 FROM public.workspace_edit_locks l
+  JOIN inv.workspace_resumptions s ON s.tenant_id=l.tenant_id AND s.checkout_id=l.checkout_id
+  JOIN inv.approval_requests a ON a.tenant_id=s.tenant_id AND a.run_id=s.run_id
+  JOIN inv.runs r ON r.tenant_id=s.tenant_id AND r.run_id=s.run_id
+  WHERE l.tenant_id=NEW.tenant_id AND l.lock_id=NEW.lock_id AND l.released_at IS NULL
+   AND l.project_id=NEW.project_id AND l.run_id=NEW.run_id
+   AND s.resume_id=NEW.resume_id AND a.approval_id=NEW.approval_id
+   AND a.requester_id=l.held_by_subject_id AND a.status='pending'
+   AND s.workspace_id=l.workspace_id AND s.run_id=l.run_id AND s.project_id=l.project_id
+   AND l.content_sha256=s.workload->'workspaceResume'->>'inputSha256'
+   AND l.input_size_bytes=(s.workload->'workspaceResume'->>'inputSizeBytes')::bigint
+   AND a.bound_run_version=NEW.bound_run_version AND r.version=NEW.bound_run_version
+   AND r.state='awaiting_approval' AND a.required_approvals=2
+   AND s.recovery_epoch=NEW.recovery_epoch AND a.recovery_epoch=NEW.recovery_epoch
+   AND l.recovery_epoch=NEW.recovery_epoch
+   AND NEW.recovery_epoch=(SELECT epoch FROM inv.control_epoch WHERE singleton)
+ ) THEN RAISE EXCEPTION 'Binding requires the actual frozen input and new approval' USING ERRCODE='23514'; END IF;
+ RETURN NEW;
+END $function$;"""
+LINEAGE = """CREATE OR REPLACE FUNCTION public.model_execution_confirmed(version_key text)
+ RETURNS boolean
+ LANGUAGE sql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'pg_catalog', 'pg_temp'
+AS $function$
+      SELECT EXISTS (
+        SELECT 1 FROM public.model_versions v
+        JOIN public.models m ON (m.tenant_id,m.model_id)=(v.tenant_id,v.model_id)
+        JOIN inv.business_runs b ON (b.tenant_id,b.project_id,b.run_id)=
+                                      (v.tenant_id,m.project_id,v.produced_by_run_id)
+        JOIN inv.runs r ON (r.tenant_id,r.project_id,r.run_id)=(b.tenant_id,b.project_id,b.run_id)
+        JOIN inv.approval_requests a ON (a.tenant_id,a.project_id,a.run_id)=(r.tenant_id,r.project_id,r.run_id)
+        JOIN inv.approval_dispatches d ON (d.tenant_id,d.approval_id)=(a.tenant_id,a.approval_id)
+        JOIN inv.tool_claims c ON (c.tenant_id,c.project_id,c.run_id,c.command_id)=
+                                   (a.tenant_id,a.project_id,a.run_id,d.command_id)
+        JOIN inv.execution_attempts e ON (e.tenant_id,e.project_id,e.run_id,e.command_id,e.attempt)=
+                                         (c.tenant_id,c.project_id,c.run_id,c.command_id,r.attempt)
+        JOIN inv.result_commitments k ON (k.tenant_id,k.project_id,k.run_id,k.command_id,k.attempt)=
+                                          (e.tenant_id,e.project_id,e.run_id,e.command_id,e.attempt)
+        JOIN inv.result_completions z ON (z.tenant_id,z.run_id,z.command_id,z.attempt,z.evidence_id)=
+                                          (k.tenant_id,k.run_id,k.command_id,k.attempt,k.evidence_id)
+        WHERE v.tenant_id=nullif(current_setting('inv.tenant_id',true),'')::uuid
+          AND v.model_version_id=version_key AND r.state='succeeded' AND a.status='dispatched'
+          AND c.action_digest=a.action_digest AND c.recovery_epoch=a.recovery_epoch
+          AND d.created_at>=a.created_at AND d.created_at<a.expires_at
+          AND (SELECT count(DISTINCT vote.actor_id) FROM inv.approval_votes vote
+               WHERE vote.tenant_id=a.tenant_id AND vote.approval_id=a.approval_id
+                 AND vote.decision='approve' AND vote.actor_id<>a.requester_id
+                 AND vote.decided_at BETWEEN a.created_at AND d.created_at)>=a.required_approvals
+      )
+    $function$;"""
+
+REPLACED = (
+    ("inv.guard_approval_request()", APPROVAL, (
+        ("IF NEW.status='approved' AND (SELECT",
+         "IF NEW.status='approved' AND NEW.approval_mode='independent-two' AND (SELECT"),
+    ), "da86ce03d1b602a27dfad165f18fdc1d9fe35bf8d2fb4209ac6b686428b4c48c",
+     "7a34dc8fa814e06c6d47b74db8753332ab4de0fef1956efe52026d601c8ee846"),
+    ("inv.guard_business_binding()", BINDING, (
+        ('AND a.required_approvals=2',
+         "AND a.required_approvals=CASE a.approval_mode WHEN 'single-operator' THEN 1 ELSE 2 END"),
+    ), "804ba945a5be82a9d7546e82211256cdcee1bfc2245274797f17e33f9b42584e",
+     "9ac512567261ea69c3d0c145bae5b90bfb1a5b904326931c86c0d03073e66ffb"),
+    ("public.model_execution_confirmed(text)", LINEAGE, (
+        ('AND (SELECT count(DISTINCT vote.actor_id)',
+         "AND CASE WHEN a.approval_mode='single-operator' THEN EXISTS (\n"
+         '              SELECT 1 FROM inv.single_uses u JOIN inv.single_decisions s\n'
+         '                ON (s.tenant_id,s.request_id)=(u.tenant_id,u.request_id)\n'
+         "              WHERE u.tenant_id=a.tenant_id AND u.kind='run' AND u.ref=a.approval_id\n"
+         "                AND u.use_ref=d.command_id::text AND s.decision='approve')\n"
+         '            ELSE (SELECT count(DISTINCT vote.actor_id)'),
+        ('AND d.created_at)>=a.required_approvals',
+         'AND d.created_at)>=a.required_approvals END'),
+    ), "5efd39420cb18caf4f1266e09536c12683a3eb1bdb73ff160f1156fb178550f2",
+     "051eea9836897fb7234db69850a214df1487201ee959a013ddf7402654610cad"),
 )
 
 
-def rewrite(signature, old, new):
-    """Replace exactly one fragment of an installed function, or fail the migration."""
-    op.execute(f"""
-    DO $rewrite$ DECLARE body text := pg_catalog.pg_get_functiondef('{signature}'::pg_catalog.regprocedure);
-      old text := $old${old}$old$; new text := $new${new}$new$;
-    BEGIN
-      IF (length(body)-length(replace(body,old,'')))/length(old)<>1 THEN
+def replace_functions(*, back=False):
+    """Install the whole new text, only over the exact text it was written against."""
+    op.execute(f"GRANT {LINEAGE_OWNER} TO CURRENT_USER")
+    op.execute(f"GRANT CREATE ON SCHEMA public TO {LINEAGE_OWNER}")
+    for signature, text, fragments, before, after in REPLACED:
+        changed = text
+        for fragment in fragments:
+            if changed.count(fragment[0]) != 1:
+                raise RuntimeError(f"unexpected fragment of {signature}")
+            changed = changed.replace(*fragment)
+        steps = ((after, None), (None, text), (before, None)) if back else ((before, None), (None, changed), (after, None))
+        for digest, statement in steps:
+            op.execute(statement or f"""
+    DO $check$ BEGIN
+      IF encode(sha256(convert_to(pg_get_functiondef('{signature}'::regprocedure),'UTF8')),'hex')<>'{digest}' THEN
         RAISE EXCEPTION 'unexpected definition of {signature}';
       END IF;
-      EXECUTE replace(body,old,new);
-    END $rewrite$;""")
+    END $check$;""")
+    op.execute(f"REVOKE CREATE ON SCHEMA public FROM {LINEAGE_OWNER}")
+    op.execute(f"REVOKE {LINEAGE_OWNER} FROM CURRENT_USER")
 
 
 def create_owner():
@@ -933,14 +1028,7 @@ def upgrade():
     for signature in OWNER_FUNCTIONS:
         op.execute(f"ALTER FUNCTION {signature} OWNER TO {OWNER}")
     reconnect_transition()
-    op.execute(f"GRANT {LINEAGE_OWNER} TO CURRENT_USER")
-    op.execute(f"GRANT CREATE ON SCHEMA public TO {LINEAGE_OWNER}")
-    for item in REWRITES[:2]:
-        rewrite(*item)
-    # Both fragments of one SQL function must change together to stay valid.
-    rewrite_lineage(REWRITES[2][1:], REWRITES[3][1:])
-    op.execute(f"REVOKE CREATE ON SCHEMA public FROM {LINEAGE_OWNER}")
-    op.execute(f"REVOKE {LINEAGE_OWNER} FROM CURRENT_USER")
+    replace_functions()
     op.execute(f"REVOKE CREATE ON SCHEMA inv FROM {OWNER}")
     op.execute(f"REVOKE {OWNER} FROM CURRENT_USER")
 
@@ -948,43 +1036,45 @@ def upgrade():
 def reconnect_transition():
     """An installed transition ledger survives a round trip; restore what dropping 0091 removed."""
     op.execute("""
-    DO $reconnect$ DECLARE r record; operator_role name; name text; BEGIN
-      FOREACH name IN ARRAY ARRAY['membership_withdrawals','fleet_foundings'] LOOP
-        IF to_regclass('sv_transition.'||name) IS NOT NULL THEN
-          EXECUTE format('CREATE TRIGGER single_document_use AFTER INSERT ON sv_transition.%I'
-            ' FOR EACH ROW EXECUTE FUNCTION inv.require_single_document_use()',name);
-        END IF;
-      END LOOP;
-      IF to_regclass('sv_transition.installation_authority') IS NULL THEN RETURN; END IF;
-      EXECUTE 'SELECT ledger_operator FROM sv_transition.installation_authority WHERE singleton' INTO operator_role;
-      IF operator_role IS NOT NULL THEN
-        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid),inv.single_use_proof(uuid,text,text),'
-          'inv.register_single_document(uuid,text,uuid,bytea),'
-          'inv.consume_single_document(uuid,text,uuid,text,text) TO %I',operator_role);
+    DO $reconnect$ DECLARE r record; operator_role name; BEGIN
+      IF to_regclass('sv_transition.membership_withdrawals') IS NOT NULL THEN
+        CREATE TRIGGER single_document_use AFTER INSERT ON sv_transition.membership_withdrawals
+          FOR EACH ROW EXECUTE FUNCTION inv.require_single_document_use();
       END IF;
-      FOR r IN SELECT DISTINCT p.proowner::regrole AS owner,p.prosrc LIKE '%inv.single_use_proof(%' AS proof,
-                 p.prosrc LIKE '%inv.lock_approval_mode(%' AS locks
+      IF to_regclass('sv_transition.fleet_foundings') IS NOT NULL THEN
+        CREATE TRIGGER single_document_use AFTER INSERT ON sv_transition.fleet_foundings
+          FOR EACH ROW EXECUTE FUNCTION inv.require_single_document_use();
+      END IF;
+      IF to_regclass('sv_transition.installation_authority') IS NULL THEN RETURN; END IF;
+      SELECT i.ledger_operator INTO operator_role FROM sv_transition.installation_authority i WHERE i.singleton;
+      IF operator_role IS NOT NULL THEN
+        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid) TO %I',operator_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO %I',operator_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.register_single_document(uuid,text,uuid,bytea) TO %I',operator_role);
+        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.consume_single_document(uuid,text,uuid,text,text) TO %I',operator_role);
+      END IF;
+      FOR r IN SELECT DISTINCT pg_get_userbyid(p.proowner) AS owner,p.prosrc LIKE '%inv.single_use_proof(%' AS proof,
+                 p.prosrc LIKE '%inv.lock_approval_mode(%' AS locks,
+                 p.prosrc LIKE '%inv.containment_approvals%' AS reads
                FROM pg_proc p WHERE p.pronamespace='sv_transition'::regnamespace AND p.prosrc LIKE '%approval_mode%' LOOP
-        EXECUTE format('GRANT SELECT(approval_mode,approval_mode_version) ON inv.containment_approvals TO %s',r.owner);
-        IF r.proof THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO %s',r.owner); END IF;
-        IF r.locks THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid) TO %s',r.owner); END IF;
+        -- An owner that reads the whole table already has the new columns.
+        IF r.reads AND NOT (has_column_privilege(r.owner,'inv.containment_approvals','approval_mode','SELECT')
+            AND has_column_privilege(r.owner,'inv.containment_approvals','approval_mode_version','SELECT')) THEN
+          EXECUTE format('GRANT SELECT(approval_mode,approval_mode_version) ON inv.containment_approvals TO %I',r.owner);
+        END IF;
+        IF r.proof THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO %I',r.owner); END IF;
+        IF r.locks THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid) TO %I',r.owner); END IF;
+      END LOOP;
+      -- Two roles the installer names after the database hold a right that no function body of theirs shows:
+      -- the recovery login and the reader of renewal departures.
+      FOR r IN SELECT a.rolname AS name,v.locks FROM pg_database d
+               CROSS JOIN (VALUES ('operator',true),('departure',false)) v(part,locks)
+               JOIN pg_roles a ON a.rolname='sv_overlap_'||v.part||'_'||d.oid::text
+               WHERE d.datname=current_database() LOOP
+        EXECUTE format('GRANT EXECUTE ON FUNCTION inv.single_use_proof(uuid,text,text) TO %I',r.name);
+        IF r.locks THEN EXECUTE format('GRANT EXECUTE ON FUNCTION inv.lock_approval_mode(uuid) TO %I',r.name); END IF;
       END LOOP;
     END $reconnect$;""")
-
-
-def rewrite_lineage(*pairs):
-    signature = REWRITES[2][0]
-    checks = " OR ".join(
-        f"(length(body)-length(replace(body,$old${old}$old$,'')))/length($old${old}$old$)<>1" for old, _ in pairs)
-    text = "body"
-    for old, new in pairs:
-        text = f"replace({text},$old${old}$old$,$new${new}$new$)"
-    op.execute(f"""
-    DO $rewrite$ DECLARE body text := pg_catalog.pg_get_functiondef('{signature}'::pg_catalog.regprocedure);
-    BEGIN
-      IF {checks} THEN RAISE EXCEPTION 'unexpected definition of {signature}'; END IF;
-      EXECUTE {text};
-    END $rewrite$;""")
 
 
 def downgrade():
@@ -997,13 +1087,7 @@ def downgrade():
       IF {filtered} THEN RAISE EXCEPTION 'cannot inspect a filtered approval ledger'; END IF;
       IF {kept} THEN RAISE EXCEPTION 'single approval evidence must be retained'; END IF;
     END $guard$;""")
-    op.execute(f"GRANT {LINEAGE_OWNER} TO CURRENT_USER")
-    op.execute(f"GRANT CREATE ON SCHEMA public TO {LINEAGE_OWNER}")
-    for signature, old, new in REWRITES[:2]:
-        rewrite(signature, new, old)
-    rewrite_lineage(*((new, old) for _, old, new in REWRITES[2:]))
-    op.execute(f"REVOKE CREATE ON SCHEMA public FROM {LINEAGE_OWNER}")
-    op.execute(f"REVOKE {LINEAGE_OWNER} FROM CURRENT_USER")
+    replace_functions(back=True)
     # Also on the transition ledger tables that attached it; upgrade attaches it again.
     op.execute("""DO $detach$ DECLARE r record; BEGIN
       FOR r IN SELECT tgrelid::regclass AS relation,tgname FROM pg_trigger

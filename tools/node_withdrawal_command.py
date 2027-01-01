@@ -1,12 +1,10 @@
 """Prepare or record one permanent device withdrawal from the CP's own committed batch.
 
-``prepare`` writes the unsigned document for the registered requester and the two
-offline approvers. ``record`` verifies their signatures, the three observation records
-and the CP-signed commitment of every original device, then records in one transaction.
-Assignments stay closed. A repeated ``record`` with the same files returns the stored receipt.
-``prepare`` runs the same admission as ``record`` and rolls it back, so a document which would be
-refused later is refused before anyone signs it. ``record-restore`` compares the independent restore
-result with this database and stores the evidence which the ordinary two-person clear approval needs.
+Prepare the exact bytes for independent signatures or a single-operator product decision.
+Record checks the three observations and committed fleet, then records authorization and
+withdrawal together. Omit --signatures only for a single-operator decision. A retry with
+the original files reads its verified receipt. Preparation never consumes a decision.
+Assignments stay closed until the separate restore and clear checks succeed.
 """
 import argparse
 from datetime import timedelta
@@ -32,7 +30,7 @@ from node_withdrawal_membership import members, survivors
 
 # Modules which import the control service load after lan_pilot has added its paths.
 
-PILOT = "1624309f086f7c64bfbfae747d64c9e20b0ca302d262d1ac0a8567b488d7056c"
+PILOT = "4ea0fdea9d06d0892970523838b4890b861d0a91450391bf15adedd920330428"
 RECORDS = {"firstProbe": "first_probe", "secondProbe": "second_probe", "onsiteEvidence": "onsite_evidence"}
 VALID_FOR = timedelta(minutes=15)
 # What the onsite person confirmed. The interval in a quarantine receipt never counts as a stop.
@@ -250,6 +248,8 @@ def prepare(conn, pilot, root, state, fleet, args, records):
     from node_device_withdrawal import NOT_CLOSED, clock_anchor, observations, rehearse, snapshot
     from node_withdrawal_lineage import reference
     tenant, epoch, node = state["tenantId"], state["epoch"], args.node
+    from node_departure_receipt import draft_mode
+    mode_fields = draft_mode(conn, tenant)
     original = members(parse(read(args.roster)))
     chain = read_withdrawals(conn, tenant=tenant, epoch=epoch)
     departures = known_departures(conn, state)
@@ -293,6 +293,7 @@ def prepare(conn, pilot, root, state, fleet, args, records):
         doc["departure"] = reference(departures[node])
     require(set(doc)-{"overlapTermination", "lineage", "departure"} == FIELDS
             and stamp(doc["lastHeartbeat"]) <= stamp(doc["isolatedAt"]), "withdrawal document fields differ")
+    doc.update(mode_fields)
     observations(doc, records, now)
     raw = canonical(doc)
     rehearse(conn, raw, tenant=tenant, epoch=epoch, original_commit_sha256=fleet.origin,
@@ -382,7 +383,11 @@ def run(pilot, args):
             conn.execute("SET LOCAL TimeZone='UTC'")  # signed timestamps carry a UTC offset
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
             if args.action == "record":
-                raw, signatures = read(args.approval), parse(read(args.signatures))
+                from node_departure_receipt import single_document
+                raw = read(args.approval)
+                require(single_document(raw) == (args.signatures is None),
+                        "detached signatures required only for independent approval")
+                signatures = {} if args.signatures is None else parse(read(args.signatures))
                 # A lost response is answered from the ledger, even after the batch files moved on.
                 stored = stored_receipt(conn, state, raw, signatures, records)
                 if stored is not None:
@@ -408,7 +413,7 @@ def parser():
                                               "recovery-identity", "manifest", "restore-result"))):
         sub = actions.add_parser(action, allow_abbrev=False)
         for name in ("state", "commits", *paths):
-            sub.add_argument("--"+name, type=Path, required=True)
+            sub.add_argument("--"+name, type=Path, required=name != "signatures")
         if action == "prepare":
             for name in ("node", "requester", "isolated-at"):
                 sub.add_argument("--"+name, required=True)
