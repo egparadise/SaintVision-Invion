@@ -14,7 +14,7 @@ from node_founding_legacy import snapshot, pins, verified_legacy_ids
 from node_transition_approval import TRUST, require, digest, secure
 from node_authority import authorize_operation, lock_mode, verify_recorded_operation
 from node_work_preflight import check_pending_work
-from node_writer_window import approved_kill, check_window, load_window
+from node_writer_window import check_window, load_window
 
 
 def scope(doc):
@@ -42,6 +42,10 @@ def lock_scope(conn, doc):
         SELECT count(*) FROM pg_trigger WHERE tgfoid='sv_transition.guard_legacy()'::regprocedure
           AND tgenabled='O' AND NOT tgisinternal
     """).fetchone() == (22,), "retirement guards unavailable")
+    require(conn.execute("""SELECT count(*) FROM pg_trigger WHERE tgname='single_document_use'
+              AND tgrelid='sv_transition.fleet_foundings'::regclass AND tgenabled='O'
+              AND tgfoid='inv.require_single_document_use()'::regprocedure AND tgtype=5""").fetchone()
+            == (1,), "document use guard unavailable")
     for name in ("transition_guard_registration", "founding_detach"):
         require(conn.execute("SELECT count(*) FROM pg_trigger WHERE tgname=%s AND tgenabled='O' "
                              "AND tgrelid IN ('inv.nodes'::regclass,'sv_transition.legacy_registrations'::regclass)",
@@ -54,6 +58,7 @@ def check_environment(conn, doc, trust, *, fresh):
     require(list(row[:2]) == doc["kill"] and (not fresh or row[2:] == lock_mode(conn,doc["tenant"])),
             "approved kill differs")
     check_window(conn, load_window(trust, doc["tenant"], doc["epoch"]))
+    return list(row[:2])
 
 
 def append_operation(conn, doc, raw, signatures, phase, origin):
@@ -194,7 +199,7 @@ def execute_locked(conn, action, state_dir, raw, signatures, trust, *, locks):
     if fresh:
         lock_mode(conn, doc["tenant"])
     lock_scope(conn, doc)
-    check_environment(conn, doc, trust, fresh=fresh)
+    current_kill = check_environment(conn, doc, trust, fresh=fresh)
     rows = snapshot(conn, doc["tenant"])
     check_pending_work(conn, doc["tenant"], [r[0] for r in rows])
     require(read_approval(raw,signatures,trust,conn=conn) == doc, "approval changed")
@@ -207,7 +212,7 @@ def execute_locked(conn, action, state_dir, raw, signatures, trust, *, locks):
     finish = None
     if fresh:
         require(ACTIONS[doc["purpose"]] == action, "wrong operation purpose")
-        authorize_operation(conn,doc,raw,signatures,trust,"founding-"+action,doc["kill"])
+        authorize_operation(conn,doc,raw,signatures,trust,"founding-"+action,current_kill)
         if action == "begin":
             begin(conn, doc, raw, signatures, rows)
         else:

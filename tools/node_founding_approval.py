@@ -135,6 +135,32 @@ def read_approval(raw, signatures, trust, now=None, *, conn=None):
     return doc
 
 
+def plan_operation(conn, doc):
+    """Only an uninstalled, byte-identical certificate cohort can inherit a plan."""
+    owner = doc["operation"]
+    prior = doc["predecessor"]
+    seen = {owner}
+    while prior and prior["phase"] != "switched":
+        op = prior["operation"]
+        require(op not in seen, "cyclic issuance history")
+        seen.add(op)
+        row, = conn.execute("""SELECT f.approval,o.digest FROM sv_transition.fleet_foundings f
+            JOIN sv_transition.operations o USING(operation,scope)
+            WHERE f.scope=%s AND f.operation=%s""",(doc["tenant"]+"/"+doc["epoch"],op)).fetchall()
+        previous = bytes(row[0])
+        require(row[1] == digest(previous) == prior["digest"], "issuance history differs")
+        old = parse(previous)
+        require(old["operation"] == op and (old["tenant"],old["epoch"]) == (doc["tenant"],doc["epoch"]),
+                "wrong plan lineage")
+        same = old["controlCertificate"] == doc["controlCertificate"] and all(
+            old["members"][slot]["leaf"] == doc["members"][slot]["leaf"] for slot in SLOTS)
+        require(same == (doc["planDigest"] == old["planDigest"]), "certificate and plan continuity differ")
+        if not same:
+            break
+        owner, prior = op, old["predecessor"]
+    return owner
+
+
 def check_material(doc, trust, now, people, conn):
     from datetime import timedelta
     from importlib.util import spec_from_file_location, module_from_spec
@@ -152,9 +178,14 @@ def check_material(doc, trust, now, people, conn):
     def get(name):
         return secure(home/name).read_bytes()
 
-    raw = get("plan.json")
+    if conn is None and doc["predecessor"] is not None:
+        # Historical plan lookup requires the locked ledger. Rechecked inside the transaction.
+        return
+    owner = plan_operation(conn, doc)
+    plan_dir = trust/"founding"/owner
+    raw = secure(plan_dir/"plan.json").read_bytes()
     require(digest(raw) == doc["planDigest"], "issuance plan differs")
-    signatures = get("plan-signatures.json")
+    signatures = secure(plan_dir/"plan-signatures.json").read_bytes()
     plan = gate.verify_founding(raw, signatures, trust, now)
     if plan["approvalMode"] == "single-operator" and conn is not None:
         from node_authority import verify_document_use
@@ -165,10 +196,10 @@ def check_material(doc, trust, now, people, conn):
             (doc["tenant"],"leaf-issuance/"+plan["operation"])).fetchall()
         require(proof == (receipt["requestId"],receipt["operatorPersonId"],utc(receipt["decidedAt"]),
                           utc(receipt["usedAt"])), "issuance decision differs")
-    require(all(plan[k] == doc[k] for k in ("operation","tenant","epoch","caDigest","signerSpki","renewal"))
+    require(plan["operation"] == owner and all(plan[k] == doc[k] for k in ("tenant","epoch","caDigest","signerSpki","renewal"))
             and plan["control"]["spki"] == doc["controlSpki"]
             and doc["controlCertificate"] not in plan["use01b"]["leaves"], "control plan differs")
-    require(sorted(parse(get("legacy.json"))["oldNodeIds"]) == [r["id"] for r in doc["legacy"]],
+    require(sorted(parse(secure(plan_dir/"legacy.json").read_bytes())["oldNodeIds"]) == [r["id"] for r in doc["legacy"]],
             "legacy inventory differs")
     ca = get("material/ca.pem")
     require(digest(ca) == doc["caDigest"], "actual CA differs")

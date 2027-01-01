@@ -170,7 +170,8 @@ def test_found_disposable(tmp_path, monkeypatch):
         with psycopg.connect(dsn,user="founding_ops") as conn:
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(tenant,))
             with pytest.raises(ValueError,match="kill"):
-                fleet.approved_kill(conn,tenant,epoch)
+                from node_writer_window import approved_kill
+                approved_kill(conn,tenant,epoch)
         db.execute("""INSERT INTO inv.containment_requests
             (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
             VALUES(%s,'kill','test',%s,'req','maintenance',%s,jsonb_build_object('approvalId',%s::text))""",
@@ -305,3 +306,158 @@ def test_found_disposable(tmp_path, monkeypatch):
         from lan_pilot import exclusive_file
         with exclusive_file(marker):
             assert marker.exists()
+
+
+def test_single_consumption_and_receipt(tmp_path, monkeypatch):
+    """A real local 0091 transaction and product receipt, synthetic identities and elapsed wait."""
+    from contextlib import ExitStack
+    from types import SimpleNamespace
+    from psycopg.rows import dict_row
+    from inv import single_receipt
+    import single_operator_db as fixture
+    import node_authority as authority
+    import node_issuance_authority as issuer
+    import node_overlap_authorization as keys_module
+
+    dsn = os.environ["FOUNDING_TEST_DSN"]
+    tenant,actor,person,kill,req = (uid() for _ in range(5))
+    product,transfer,bootstrap = (Ed25519PrivateKey.generate() for _ in range(3))
+    role = "founding_ops"
+    windows_lock_fixture(monkeypatch)
+    for module in (approval,keys_module,issuer):
+        monkeypatch.setattr(module,"secure",lambda p:p)
+    folder = tmp_path/"issuance"
+    folder.mkdir()
+    for name,key in (("product",product),("transfer",transfer),("bootstrap",bootstrap)):
+        (folder/(name+".pub")).write_bytes(key.public_key().public_bytes(
+            serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo))
+        (folder/(name+".spki-sha256")).write_text(single_receipt.fingerprint(key))
+    with psycopg.connect(dsn,autocommit=True) as db:
+        assert db.info.dbname == "founding_fixture" and db.info.host == "127.0.0.1"
+        epoch = db.execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton").fetchone()[0]
+        db.execute("INSERT INTO inv.tenants VALUES(%s,'single-test')",(tenant,))
+        fixture.tenant_scope(db,tenant)
+        db.execute("""INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain,can_resume,can_approve,can_git)
+                    VALUES(%s,%s,%s,true,true,true,true)""",(tenant,actor,person))
+        db.execute("SELECT inv.record_bootstrap_closure(%s,%s,%s,'synthetic')",(tenant,h(8),h(9)))
+        measurement,result = fixture.measure_login(db,tenant,actor)
+        db.execute("""SELECT inv.change_approval_mode(%s,'single-operator',0,%s,%s,%s,%s,%s,%s,%s,'synthetic','fixture','test')""",
+            (tenant,person,actor,fixture.CLIENT,measurement,result,single_receipt.fingerprint(product),b"{}"))
+        db.execute("""INSERT INTO inv.containment_approvals(tenant_id,approval_id,key,requester_id,requester_person_id,
+            operation,expected_version,gate_version,recovery_epoch,reason_code,content_digest,request_hash,expires_at)
+            VALUES(%s,%s,%s,%s,%s,'kill',0,0,%s,'incident',%s,%s,now()+interval '5 minutes')""",
+            (tenant,kill,kill,actor,person,epoch,h(1),h(2)))
+        request = db.execute("SELECT request_id FROM inv.open_single_request(%s,'containment',%s)",(tenant,kill)).fetchone()[0]
+        db.execute("SELECT * FROM inv.decide_single_request(%s,%s,'protective',%s,%s,NULL,NULL,NULL,NULL)",
+                   (tenant,request,h(1),actor))
+        db.execute("UPDATE inv.containment_approvals SET status='approved' WHERE approval_id=%s",(kill,))
+        db.execute("""INSERT INTO inv.containment_requests
+            (tenant_id,operation,key,request_id,subject_id,reason_code,request_hash,response)
+            VALUES(%s,'kill',%s,%s,%s,'incident',%s,jsonb_build_object('approvalId',%s::text))""",
+            (tenant,req,req,actor,h(2),kill))
+        db.execute("UPDATE inv.containment_approvals SET status='consumed',consumed_request_id=%s WHERE approval_id=%s",(req,kill))
+        db.execute("UPDATE inv.tenant_controls SET kill_switch=true,version=version+1 WHERE tenant_id=%s",(tenant,))
+        db.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES(%s,%s,'offline',%s)",
+                   (tenant,"nod_"+"8"*26,epoch))
+        def approve(doc,purpose):
+            with psycopg.connect(dsn,user=role) as c:
+                fixture.tenant_scope(c,tenant)
+                result = authority.register(c,doc,canonical(doc),purpose)
+            request_id = result["requestId"]
+            fixture.pass_wait(db,tenant,request_id)
+            fixture.approve_single(db,tenant,request_id)
+
+        common = dict(approvalMode="single-operator",approvalModeVersion=1,tenant=tenant,epoch=epoch,
+            requester=person,operation=uid(),expires=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())
+        monkeypatch.syspath_prepend(str(ROOT))
+        from test_founding_issuance import Fleet, gate
+        issued = Fleet(monkeypatch)
+        issued.trust = tmp_path
+        issued.plan.update(common)
+        issued.history([])
+        plan = issued.plan
+        approve(plan,"leaf-issuance")
+        raw = canonical(plan)
+        with psycopg.connect(dsn,user=role) as c:
+            fixture.tenant_scope(c,tenant)
+            authority.authorize_operation(c,plan,raw,None,None,"leaf-issuance",None)
+        with psycopg.connect(dsn,row_factory=dict_row) as kernel:
+            kernel.execute("SET LOCAL ROLE inv_kernel")
+            fixture.tenant_scope(kernel,tenant)
+            row = kernel.execute("SELECT * FROM inv.single_documents WHERE tenant_id=%s AND operation=%s",
+                                 (tenant,plan["operation"])).fetchone()
+            proof = single_receipt.sign(kernel,SimpleNamespace(receipt_key=product,recovery_epoch=epoch),
+                                        row,"leaf-issuance/"+plan["operation"],raw)
+        signatures = issuer.transfer(plan,raw,proof,transfer,tmp_path)
+        issued.files[issued.home/"plan.json"] = raw
+        issued.files[issued.home/"plan-signatures.json"] = signatures
+        assert gate.verify_founding(raw,signatures,tmp_path,datetime.now(timezone.utc)) == plan
+        assert authority.verify_authority(plan,raw,signatures,tmp_path) == {
+            single_receipt.fingerprint(k) for k in (product,transfer)}
+        with pytest.raises(psycopg.Error), psycopg.connect(dsn,user=role) as c:
+            fixture.tenant_scope(c,tenant)
+            authority.authorize_operation(c,plan,raw,None,None,"leaf-issuance",None)
+
+        monkeypatch.setattr(approval,"secure",lambda p:p)
+        import node_transition_approval
+        from test_founding_issuance import leaf, ca
+        from node_transition_material import fingerprint
+        from cryptography import x509
+        import shutil
+        monkeypatch.setattr(node_transition_approval,"secure",lambda path:path)
+        (folder/"spent").mkdir()
+        (tmp_path/"executables").mkdir()
+        login = Ed25519PrivateKey.generate()
+        (tmp_path/"login-ca.pem").write_bytes(leaf.pem(ca(login,login,issued.now,True)))
+        monkeypatch.setattr(fleet,"load_window",lambda *args:{})
+        monkeypatch.setattr(fleet,"check_window",lambda *args:None)
+        with psycopg.connect(dsn,user=role) as c:
+            census = fleet.inspect_scope(c,common)["legacy"]
+        doc = dict(common,purpose=PURPOSE,predecessor=None,kill=[1,kill],legacy=census,
+                   serverIP="192.0.2.5",members={f"node{i}":member(i) for i in range(1,6)})
+        doc.update({k:h(k) for k in approval.FIELDS-doc.keys()})
+        home = materials(doc,tmp_path)
+        for path,data in issued.files.items():
+            if path.parent == home:
+                path.write_bytes(data)
+        doc.update(planDigest=digest(raw),controlSpki=plan["control"]["spki"],signerSpki=plan["signerSpki"],
+                   caDigest=plan["caDigest"],renewal=plan["renewal"])
+        (home/"material/ca.pem").write_bytes(issued.chain)
+        for slot in ["CP",*sorted(gate.SLOTS)]:
+            cert = leaf.issue_checked(issued.issuer,slot,issued.csrs[slot],issued.chain,raw,signatures,
+                                      tmp_path,datetime.now(timezone.utc))
+            pin = fingerprint(x509.load_pem_x509_certificates(cert)[0])
+            program = ("synthetic-"+slot).encode()
+            (tmp_path/"executables"/slot.lower()).write_bytes(program)
+            if slot == "CP":
+                doc.update(controlExecutable=digest(program),controlCertificate=pin)
+                (home/"material/control-cert.pem").write_bytes(cert)
+                continue
+            row = doc["members"][slot]
+            row.update(plan["members"][slot],leaf=pin,executable=digest(program))
+            policy = canonical(dict(version=1,tenantId=tenant,nodeId=row["id"],recoveryEpoch=epoch,
+                expiresAt=plan["renewal"]["nodeExpiries"][slot].replace("+00:00","Z"),
+                clientFingerprints=[doc["controlCertificate"]]))
+            row["policy"] = digest(policy)
+            (home/"material"/slot/"node-cert.pem").write_bytes(cert)
+            (home/"material"/slot/"peer-policy.json").write_bytes(policy)
+        def apply(action,doc):
+            with ExitStack() as locks, psycopg.connect(dsn,user=role) as c:
+                fleet.execute_locked(c,action,tmp_path,canonical(doc),b"{}",tmp_path,locks=locks)
+        for action in ("begin","cancel","succeed"):
+            if action != "begin":
+                with psycopg.connect(dsn,user=role) as c:
+                    checkpoint = fleet.inspect_scope(c,doc)["predecessor"]
+                doc = dict(doc,purpose=PURPOSE+"/"+action,operation=uid(),predecessor=checkpoint)
+                if action=="succeed":
+                    successor_home = home.parent/doc["operation"]
+                    shutil.copytree(home,successor_home,ignore=shutil.ignore_patterns("plan*.json","legacy.json","use01b.json"))
+            with pytest.raises(psycopg.Error):
+                apply(action,doc)
+            approve(doc,"founding-"+action)
+            apply(action,doc)
+            with psycopg.connect(dsn,user=role) as c:
+                fixture.tenant_scope(c,tenant)
+                authority.verify_document_use(c,doc,canonical(doc),"founding-"+action)
+        assert db.execute("SELECT count(*) FROM inv.single_document_works WHERE tenant_id=%s",(tenant,)).fetchone()==(3,)
+        assert db.execute("SELECT count(*) FROM inv.containment_votes WHERE tenant_id=%s",(tenant,)).fetchone()==(0,)
