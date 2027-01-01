@@ -42,15 +42,16 @@ def setup(linux, cycle):
     for name in ("operator.pub","operator.spki-sha256"):
         r.put(home/writer.OPERATOR/name,(TRUST/name).read_bytes())
     r.put(home/writer.OPERATOR/"operator.pk8",(r.tmp/"approval.key").read_bytes())
+    diagnostic_script=Path(__file__).with_name("diagnose_s14.py")
     for path, script, args in [(s14.release.ENTRY, s14.release.__file__, []),
-                               (s14.ISSUE, s14.__file__, ["check"]), (s14.INSTALL, s14.__file__, ["install"])]:
+                               (s14.ISSUE, diagnostic_script, ["check"]), (s14.INSTALL, diagnostic_script, ["install"])]:
         p=Path(path)
         p.write_text("#!/bin/sh\nexport PYTHONPATH="+shlex.quote(os.environ["PYTHONPATH"])+"\nexec "+
                      shlex.join([sys.executable,script,*args])+' "$@"\n')
         p.chmod(0o700)
     # Copy to a protected installation. Use this package in both commands.
     import shutil
-    shutil.copytree(cycle.pilot.parents[1],s14.NORMAL)
+    shutil.copytree(cycle.pilot.parents[1],base/"normal")
     batch=digest((cycle.bundle/"batch.json").read_bytes())
     for slot,node in linux.ids.items():
         plan=dict(slot=slot,node=node,batch=batch,bundle=str(cycle.bundle),state=str(cycle.state),
