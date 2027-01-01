@@ -47,7 +47,8 @@ DIST_DIR = ROOT / "apps" / "web" / "dist"
 def lan_database(suffix: str) -> SimpleNamespace:
     """A disposable database whose names lan_pilot.py accepts, new each time.
 
-    Installations on one PostgreSQL never meet, so none has to be removed for the next one.
+    Nothing made under these names is removed: the PostgreSQL goes away with its runner. lan_pilot.py accepts one
+    installation on a PostgreSQL server, so a job runs one test that installs.
     """
     suffix += "_" + uuid4().hex[:16]
     return disposable_database("saintvision_lan_" + suffix, "inv_lan_runtime_" + suffix)

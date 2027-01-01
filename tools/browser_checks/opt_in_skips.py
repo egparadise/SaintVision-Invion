@@ -57,6 +57,7 @@ CORE_ONLY = (
     "test_zoom_reflow::test_zoom_400",
     "test_zoom_reflow::test_width_390",
     "test_zoom_reflow::test_every_portal_page",
+    "test_editor_file_keys::test_second_file_by_keyboard",
     "test_start_browser::test_the_button_two_approvals_a_real_node_and_the_result",
     "test_start_browser::test_the_screen_offers_only_sizes_the_server_allows",
     "test_start_browser::test_a_lost_response_does_not_make_a_second_run[runs-same_page]",

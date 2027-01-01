@@ -14,6 +14,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from official_install import run_cli
 from test_card25_journeys import compare
 from test_next_core_resume_journey import (
     DEMO_PROGRAM,
@@ -92,6 +93,16 @@ def _open_editor(j, page):
     page.get_by_role("button", name="다음: 코드 편집 & 실행 설정 →").click()
 
 
+def _viewer_may_edit(j):
+    """The role of a member and the operator's grant to request runs. Taking the role away ends the grant too."""
+    _member(j, "viewer", "operator")
+    linked = json.loads(run_cli(
+        ["tools/provision_account.py", "--tenant", j.tenant_id, "--project", j.project_id, "--user", j.user_ids["viewer"],
+         "--issuer", j.jwt_fix.issuer, "--sub", j.subject("viewer"), "--grant", "request", "--apply", "--reason",
+         "Official CLI project grant request"], env_extra=j.op_env).stdout)
+    assert linked["linked"] is True
+
+
 def _edits_after_expiry(j, idp):
     """Three browsers hold unsaved edits when their sessions end, all at about the same time.
 
@@ -101,13 +112,7 @@ def _edits_after_expiry(j, idp):
     from card25_real_login import OIDC
 
     expect = j.expect
-    # A second person who may edit: until now this one could only look.
-    _member(j, "viewer", "operator")
-    linked = json.loads(j.run_cli(
-        ["tools/provision_account.py", "--tenant", j.tenant_id, "--project", j.project_id, "--user", j.user_ids["viewer"],
-         "--issuer", j.jwt_fix.issuer, "--sub", j.subject("viewer"), "--grant", "request", "--apply", "--reason",
-         "Official CLI project grant request"], env_extra=j.op_env).stdout)
-    assert linked["linked"] is True
+    _viewer_may_edit(j)  # a second person; until now this one could only look
 
     pages, marks, asked = {}, {}, []
     for name, actor in (("same", "requester"), ("lost", "viewer"), ("another", "requester")):
@@ -181,7 +186,7 @@ def _edits_after_expiry(j, idp):
     _member(j, "viewer", "viewer")
     lost = sign_in_again("lost")
     expect(lost.get_by_text("편집 권한이 없는 프로젝트의 저장 전 편집을 버렸습니다.")).to_be_visible()
-    _member(j, "viewer", "operator")
+    _viewer_may_edit(j)
     nothing_left("lost")
     j.record_check("editsGoneWithoutPermission", "PASS", {"saidSo": True, "goneAfterPermissionCameBack": True})
     return page
