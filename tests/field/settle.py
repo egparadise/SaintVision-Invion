@@ -113,7 +113,7 @@ def stage():
             t.helper("T0")
             text = block("T1", {"후보 저장소 폴더": request["repository"],
                                 "최종 승인 SHA 40자": os.environ["FIELD_SHA"], "비공개 작업 폴더": private})
-            code, out, _ = t.paste(text.replace("/opt/saintvision/venv/bin/python", sys.executable))
+            code, out, _ = t.paste(text)
             assert code == 0 and "중단" not in out, out
             t.helper("T2", {"대조한 정기갱신 패키지 폴더": normal, "state 폴더": cycle.state,
                             "이번 묶음 폴더": cycle.bundle}, "BUNDLE=")

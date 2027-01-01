@@ -65,7 +65,7 @@ class Node:
     def start(self):
         t = Terminal("/", hide=(self.password,))
         t.helper("T0")
-        text = block("T1", self.common()).replace("/opt/saintvision/venv/bin/python", sys.executable)
+        text = block("T1", self.common())
         code, out, _ = t.paste(text)
         assert code == 0 and "중단" not in out and "PYTHON_BIN=" in out, out
         return t

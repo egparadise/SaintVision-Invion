@@ -69,14 +69,14 @@ def interrupt_scan(execute, attempt, dsn, login):
     return False
 
 
-def only_one_record(dsn, attempt):
+def only_one_record(dsn, attempt, reader="pg_get_wal_records_info"):
     window = json.loads((attempt / "refused-scan").read_bytes())["body"]["window"]
     with psycopg.connect(dsn, dbname="field_review", autocommit=True) as conn:
         for _ in range(40):
             if conn.execute("SELECT pg_current_wal_flush_lsn()>=%s::pg_lsn", (window[2],)).fetchone()[0]:
                 break
             time.sleep(0.05)
-        rows = conn.execute("SELECT record_type FROM pg_get_wal_records_info(%s::pg_lsn,%s::pg_lsn)",
+        rows = conn.execute(f"SELECT record_type FROM {reader}(%s::pg_lsn,%s::pg_lsn)",
                             window[1:]).fetchall()
     return rows == [("RUNNING_XACTS",)]
 
@@ -181,7 +181,7 @@ def stage():
     raise AssertionError("admission was bypassed")
 
 
-def main():
+def main(script=__file__, label="first-record", postgres=()):
     from node_five_fleet_harness import Harness
 
     parser = argparse.ArgumentParser()
@@ -194,13 +194,16 @@ def main():
     args.output, args.commands, args.socket_gids = args.work.parent / "case.json", None, None
     args.scenario, args.bootstrap_only = "rollout", False
     fleet = Harness(args)
-    fleet.commands = {"three-transition": [sys.executable, str(Path(__file__).resolve()), "_stage"]}
+    fleet.commands = {"three-transition": [sys.executable, str(Path(script).resolve()), "_stage"]}
+    docker = fleet.docker
+    fleet.docker = lambda *words, **options: docker(
+        *words, *(postgres if words[0] == "run" and words[-1] == "postgres:16" else ()), **options)
     fleet.require_docker()
     try:
         fleet.setup()
         fleet.verify_bootstrap()
         assert fleet.run_external("three-transition") == {"result": "PASS"}
-        note("first-record PASS")
+        note(label, "PASS")
     finally:
         fleet.cleanup()
 

@@ -6,6 +6,7 @@ on:
       - ci/claude/field-blocks-first-record
       - ci/claude/field-blocks-db
       - ci/claude/field-blocks-return
+      - ci/claude/field-blocks-flow
 permissions:
   contents: read
 env:
@@ -19,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: ${{ fromJSON(github.ref_name == 'ci/claude/field-blocks-db' && '["activate"]' || github.ref_name == 'ci/claude/field-blocks-return' && '["first-record"]' || '["first-record","activate","undo","settle"]') }}
+        case: ${{ fromJSON(github.ref_name == 'ci/claude/field-blocks-db' && '["activate"]' || github.ref_name == 'ci/claude/field-blocks-flow' && '["flow"]' || github.ref_name == 'ci/claude/field-blocks-return' && '["first-record"]' || '["first-record","activate","undo","settle"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age openssh-server python3-venv
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age openssh-server python3-venv postgresql-client-16
           parent=/var/lib/transition-interruption
           sudo install -d -o root -g root -m 0755 "$parent"
           for tree in product tools; do
@@ -47,6 +48,13 @@ jobs:
           sudo git -C "$parent/product" worktree add --detach "$parent/previous" "$PREVIOUS"
           sudo cp -R tests/field "$parent/field"
           sudo /usr/bin/python3 -m venv --copies /opt/saintvision/venv
+          # NB-121, NB-56a and NB-56b name their own restore Python and the reviewed check program.
+          git fetch -q --depth=1 origin 6a82ac6ae70cb627797e23ba568ae263f6c01fa6
+          sudo install -d -o root -g root -m 0755 /var/lib/field-restore
+          git show FETCH_HEAD:tests/field_matrix/precheck.py | sudo tee /var/lib/field-restore/precheck.py > /dev/null
+          echo '3642ae5d13452f44b843fbc6783aca55d383e9ca63cd6619437dd6c7e57e3c8c  /var/lib/field-restore/precheck.py' | sha256sum -c
+          sudo /usr/bin/python3.12 -m venv /var/lib/field-restore/venv
+          sudo /var/lib/field-restore/venv/bin/python -m pip install -q 'psycopg[binary]' cryptography
           cp -R "$parent/product" "$RUNNER_TEMP/build"
           (cd "$RUNNER_TEMP/build" && sudo /opt/saintvision/venv/bin/python -m pip install -q . ./services/control-plane pytest)
           (cd "$RUNNER_TEMP/build/services/node-agent" && CGO_ENABLED=0 go build -o "$RUNNER_TEMP/current-node" ./cmd/inv-node)
@@ -61,6 +69,7 @@ jobs:
           parent=/var/lib/transition-interruption product=$parent/product field=$parent/field
           case "$CASE" in
             first-record) program=(first_record.py --root "$product");;
+            flow) program=(flow.py --root "$product");;
             settle) program=(settle.py --case overlap-publication);;
             *) program=(enroll.py --case storage-write-after);;
           esac
@@ -79,7 +88,7 @@ jobs:
               exit "$result"
             }
           sudo cat /var/tmp/field-steps
-          sudo grep -Eq '^(first-record|activate|undo|settle) PASS$' /var/tmp/field-steps
+          sudo grep -Eq '^(first-record|flow|activate|undo|settle) PASS$' /var/tmp/field-steps
           ! sudo grep -q '^FAIL' /var/tmp/field-steps
 
   database:
@@ -167,7 +176,7 @@ jobs:
           cat /var/tmp/field-steps
 
   release:
-    if: github.ref_name == 'ci/claude/field-blocks-first-record'
+    if: github.ref_name == 'ci/claude/field-blocks-first-record' || github.ref_name == 'ci/claude/field-blocks-flow'
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:

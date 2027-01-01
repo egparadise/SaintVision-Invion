@@ -34,7 +34,7 @@ def site_terminal(dsn, private):
     t = terminal(dsn)
     t.helper("T0")
     text = block("T1", {"후보 저장소 폴더": ROOT, "최종 승인 SHA 40자": os.environ["FIELD_SHA"], "비공개 작업 폴더": private})
-    code, out, _ = t.paste(text.replace("/opt/saintvision/venv/bin/python", sys.executable))
+    code, out, _ = t.paste(text)
     assert code == 0 and "중단" not in out, out
     return t
 
@@ -168,7 +168,7 @@ def test_inspection_connection_file():
         target.unlink()
         paste("", 0, "검사 접속 파일 준비 완료")
         assert target.read_text() == value.replace("+psycopg", "") + "\n" and target.stat().st_mode & 0o777 == 0o600
-        paste("over an existing file", 1, dsn=value.replace("field@", "x@"))
+        paste("over an existing file", 1, dsn=value.replace("@127.0.0.1:1/field", "@127.0.0.1:1/other"))
         assert target.read_text() == value.replace("+psycopg", "") + "\n"
     finally:
         target.unlink(missing_ok=True)

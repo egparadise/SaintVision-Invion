@@ -69,6 +69,29 @@ def refused(t, name, label, values, *words, code=None):
         raise AssertionError(label)
 
 
+def without_python(t, name, values, state):
+    """The permanent Python is missing. Neither the same shell nor a new one may go on with another Python."""
+    from terminal import block, note
+    python, away = Path(PYTHON), Path(PYTHON + ".away")
+    work, before = {"후보 저장소 폴더": CANDIDATE, "최종 승인 SHA 40자": os.environ["PRODUCT"],
+                    "비공개 작업 폴더": Path("/root/field-private")}, state()
+    python.rename(away)
+    try:
+        _, out, _ = t.paste('PATH="${PYTHON_BIN%/*}:$PATH" command -v python')
+        note("info", name, "another python on the path:", "yes" if out else "no")
+        refused(t, name, "Python gone after NB-T1", values, "python이 PYTHON_BIN과 다릅니다", code=2)
+        assert state() == before
+        code, out, _ = t.paste(block("T1", work))
+        assert "PYTHON_BIN 값을 고쳐 다시 붙이세요" in out and "APPROVED_SHA=" in out, out
+        note("ok  ", "NB-T1 without the permanent Python", f"exit={code}")
+        refused(t, name, "Python gone before NB-T1", values, "PYTHON_BIN")
+        assert state() == before
+    finally:
+        away.rename(python)
+    code, out, _ = t.paste(block("T1", work))
+    assert code == 0 and "중단" not in out and "PYTHON_BIN=" + PYTHON in out, out
+
+
 def recover():
     from terminal import block, expect, note
     receipt = Path(os.environ["INV_RELEASE_BACKUP_RECEIPT"])
@@ -92,6 +115,7 @@ def recover():
                 ("environment file that changes the image", values(e=changed), ["환경 파일을 읽지 못했습니다"], None)):
             refused(t, "NB-04", label, v, *words, code=code)
             assert inspect("{{.State.Running}}", *DATA) == ["false", "false"], label
+        without_python(t, "NB-04", values(), lambda: inspect("{{.Id}} {{.State.StartedAt}} {{.State.Running}}", *DATA))
         code, out, _ = t.paste(block("NB-04", values()))
         assert "Started 2 existing data containers" in out, out[-1500:]
         note("info NB-04 first paste", f"exit={code}", "ready at once" if code == 0 else "stopped at the readiness check")
@@ -126,6 +150,10 @@ def rollback():
                 ("receipt older than the data services", values(r=private / "stale.json"), ["PC3 refused"])):
             refused(t, "NB-01", label, v, *words, code=2)
             assert inspect("{{.Id}}", *DATA) == before, label
+        everything = subprocess.check_output(["docker", "ps", "-aq"], text=True).split()
+        without_python(t, "NB-01", values(), lambda: (
+            subprocess.check_output(["docker", "ps", "-aq"], text=True).split(),
+            inspect("{{.Id}} {{.State.StartedAt}} {{.State.Running}}", *everything)))
         out = expect("NB-01", t.paste(block("NB-01", values()), limit=420), 0, "INV_RECREATE_DATA='postgres minio'",
                      asked=0)
         lines = [line for line in out.splitlines() if line.strip() and "종료 코드" not in line]
