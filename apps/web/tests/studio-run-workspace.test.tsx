@@ -1,0 +1,209 @@
+// @vitest-environment happy-dom
+// A Run opened from elsewhere brings its own Workspace, also after the page was loaded again for the approval login.
+// @ts-ignore
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { App } from '@/app/App';
+import * as session from '@/features/auth/session';
+import { TerminalSessionView } from '@/features/desktop/TerminalSessionView';
+import { DeveloperStudio } from '@/features/studio/DeveloperStudio';
+import * as client from '@/shared/api/client';
+import * as projects from '@/shared/api/projectObservation';
+import * as observed from '@/shared/api/runApprovalObservation';
+
+vi.mock('@/features/terminal/RunTerminal', () => ({
+  RunTerminal: ({ workspaceId, runId }: any) => <output data-testid="terminal-of">{`${runId}@${workspaceId}`}</output>,
+}));
+vi.mock('@/features/terminal/WebTerminal', async (original) => ({
+  ...await original<object>(),
+  WebTerminal: ({ workspaceId, commandId }: any) => <output data-testid="desktop-terminal-of">{`${commandId}@${workspaceId}`}</output>,
+}));
+
+const projectId = 'prj_01ARZ3NDEKTSV4RRFFQ69G5FAV';
+const A = 'wsp_A'; const B = 'wsp_B';
+const COMMAND = '66666666-6666-4666-8666-666666666666';
+const run = (id: string, state = 'running') => ({ id, runId: id, projectId, state, version: 5, attempt: 1 }) as any;
+const workspace = (id: string) => ({
+  workspaceId: id, projectId, name: id, nodeId: null, status: 'ready', allowedNext: [], createdAt: '2026-12-31T00:00:00Z' }) as any;
+const refused = (status: number) => Object.assign(new Error('x'), { problem: { status } });
+
+let host: HTMLDivElement;
+let root: Root;
+/** What GET .../start answers for each Run. */
+let starts: Record<string, any>;
+let calls: string[];
+beforeEach(() => {
+  vi.useFakeTimers();
+  starts = { run_A: { workspaceId: A, terminal: true }, run_B: { workspaceId: B, terminal: true } };
+  calls = [];
+  vi.spyOn(client, 'apiClient').mockImplementation((async (url: string) => {
+    calls.push(url);
+    const id = url.match(/\/runs\/([^/]+)/)?.[1];
+    if (url.endsWith('/start')) {
+      if (starts[id!] instanceof Error) throw starts[id!];
+      return { startId: 's', workload: starts[id!], approval: null, frozenFiles: [], run: run(id!) };
+    }
+    if (url.endsWith('/result')) return { runId: id, state: 'running', commandId: COMMAND, stopReceipt: null, output: null };
+    if (id) return run(id);
+    if (url.includes('readiness')) throw refused(503);
+    return { items: [] };
+  }) as any);
+  vi.spyOn(projects, 'fetchProjectWorkspaces').mockResolvedValue([workspace(A), workspace(B)]);
+  host = document.body.appendChild(document.createElement('div'));
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
+const later = (ms = 0) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const show = async (element: React.ReactElement) => { await act(async () => { root.render(element); }); await later(); };
+const at = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
+const press = async (text: string, within: ParentNode = host) => {
+  const button = [...within.querySelectorAll('button')].find((item) => item.textContent?.includes(text));
+  expect(button, text).toBeTruthy();
+  await act(async () => { button!.click(); });
+  await later();
+};
+const terminal = () => at('terminal-of')?.textContent ?? null;
+const reason = () => at('studio-terminal-unavailable')?.textContent ?? null;
+
+describe('App, portal', () => {
+  const login = async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } }));
+    vi.spyOn(session, 'hasLoginCallback').mockReturnValue(true);
+    vi.spyOn(session, 'completeLogin').mockImplementation(async () => ({
+      token: 't', user: { id: 'u', name: 'U', role: 'r', tenantId: 'ten' }, expiresAt: Math.floor(Date.now() / 1000) + 1800,
+    }) as any);
+    vi.spyOn(session, 'commitSession').mockImplementation(() => {});
+    vi.spyOn(client, 'onUnauthorized').mockImplementation((() => {}) as any);
+    vi.spyOn(projects, 'fetchProjects').mockResolvedValue([{ id: projectId, name: 'P', tenantId: 'ten', createdAt: '2026-12-31T00:00:00Z' }] as any);
+    vi.spyOn(observed, 'fetchObservedRuns').mockResolvedValue([run('run_A'), run('run_B')]);
+    vi.spyOn(observed, 'fetchObservedApprovals').mockResolvedValue([]);
+    await show(<App />);
+  };
+  const openRun = async (id: string) => {
+    await act(async () => { at('header-tab-runs')!.click(); });
+    await later();
+    const row = [...host.querySelectorAll('main *')].reverse().find((item) => item.textContent?.includes(id)) as HTMLElement;
+    await act(async () => { row.click(); });
+    await later();
+    await press('Developer Studio에서 열기', host.querySelector('main')!);
+  };
+
+  it('shows the terminal of a Run opened from Runs, and again after another login', async () => {
+    await login();
+    await openRun('run_B');
+    expect(terminal()).toBe(`run_B@${B}`);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await show(<App />);
+    await openRun('run_B');
+    expect(terminal()).toBe(`run_B@${B}`);
+  });
+
+  it('takes the Workspace of each Run in turn, never the one before', async () => {
+    await login();
+    await openRun('run_B');
+    await openRun('run_A');
+    expect(terminal()).toBe(`run_A@${A}`);
+  });
+
+  it('opens the Workspace of the Run after another one was opened from the list', async () => {
+    await login();
+    await act(async () => { at('header-tab-workspaces')!.click(); });
+    await later();
+    await press('Studio', [...host.querySelectorAll('main *')].reverse().find((item) => item.textContent?.includes(A) && /Studio/.test(item.textContent) && item.querySelector('button'))!);
+    expect(calls.some((url) => url.includes(`start-readiness?workspaceId=${A}`))).toBe(true);
+    await openRun('run_B');
+    expect(terminal()).toBe(`run_B@${B}`);
+  });
+});
+
+describe('Studio', () => {
+  const studio = (props: Partial<React.ComponentProps<typeof DeveloperStudio>> = {}) => show(<DeveloperStudio
+    project={{ id: projectId, name: 'P', createdAt: '2026-12-31T00:00:00Z' }} nodes={[]} runs={[run('run_A'), run('run_B')]}
+    currentUser={{ id: 'u', name: 'U', role: 'r', tenantId: 'ten' }} initialStep={4} initialRunId="run_B" {...props} />);
+
+  it('reads the preparation of the Workspace it took from the Run', async () => {
+    await studio();
+    expect(terminal()).toBe(`run_B@${B}`);
+    expect(calls.some((url) => url.includes(`start-readiness?workspaceId=${B}`))).toBe(true);
+    expect(calls.some((url) => url.includes(A))).toBe(false);
+  });
+
+  it('keeps a Workspace the person chose, says why there is no terminal and lets them change', async () => {
+    await studio({ initialWorkspaceId: A });
+    expect(terminal()).toBeNull();
+    expect(reason()).toContain(B);
+    expect(reason()).toContain(A);
+    await later(20_000);
+    expect(terminal()).toBeNull();
+    await press('이 실행의 작업공간 고르기');
+    expect(terminal()).toBe(`run_B@${B}`);
+    expect(reason()).toBeNull();
+  });
+
+  it('does not attach edits without a Workspace to the Workspace of a Run', async () => {
+    starts.run_B = refused(503);
+    await studio();
+    await act(async () => { at('studio-stepper-step-3')!.click(); });
+    const input = at('studio-new-file-path') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'main.py');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    starts.run_B = { workspaceId: B, terminal: true };
+    await act(async () => { at('studio-stepper-step-4')!.click(); });
+    await later();
+    expect(terminal()).toBeNull();
+    expect(reason()).toContain('보내지 않은 편집');
+  });
+
+  it('says that a Run was prepared without a terminal', async () => {
+    starts.run_B = { workspaceId: B };
+    await studio();
+    expect(terminal()).toBeNull();
+    expect(reason()).toContain('터미널 없이 준비한 실행');
+  });
+
+  it.each([[404, '준비한 기록이 없어'], [403, '볼 권한이 없어']])('explains a %i without offering to ask again', async (status, text) => {
+    starts.run_B = refused(status);
+    await studio();
+    expect(reason()).toContain(text);
+    expect(at('studio-terminal-unavailable')!.querySelector('button')).toBeNull();
+  });
+
+  it('asks again after a failed read', async () => {
+    starts.run_B = refused(503);
+    await studio();
+    expect(reason()).toContain('읽지 못했습니다');
+    starts.run_B = { workspaceId: B, terminal: true };
+    await press('다시 확인');
+    expect(terminal()).toBe(`run_B@${B}`);
+  });
+
+  it('never describes a Run that is not in the list with another one', async () => {
+    vi.mocked(client.apiClient).mockRejectedValue(refused(503));
+    await studio({ runs: [run('run_A', 'failed')] });
+    expect(at('studio-execution-status-badge')!.textContent).not.toContain('FAILED');
+  });
+});
+
+describe('Web Desktop', () => {
+  it('opens the terminal of the running Run in the Workspace of that Run after every login', async () => {
+    const view = <TerminalSessionView projectId={projectId} runs={[run('run_A', 'succeeded'), run('run_B')]}
+      nodes={[{ id: 'n', hostname: 'n', os: 'linux', role: 'worker', status: 'online', schedulable: true, observationOnly: false } as any]}
+      workspaces={[A, B].map((id) => ({ id, projectId, name: id, targetNodeId: null, status: 'ready', allowedNext: [] }) as any)} />;
+    for (const _login of ['first', 'second']) {
+      await show(view);
+      expect(at('desktop-terminal-of')!.textContent).toBe(`${COMMAND}@${B}`);
+      act(() => root.unmount());
+      root = createRoot(host);
+    }
+  });
+});
