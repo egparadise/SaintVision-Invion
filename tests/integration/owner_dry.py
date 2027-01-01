@@ -127,7 +127,7 @@ class Login(RealLogin):
 def test_owner(monkeypatch,tmp_path):
     mark("start")
     try:
-        with official_journey(monkeypatch,tmp_path,eval_stub=False,login=Login) as j:
+        with official_journey(monkeypatch,tmp_path,eval_stub=False,login=Login,single_operator=True) as j:
             mark("setup")
             with j._orig_psycopg_connect(j.owner_dsn) as c:
                 subject,person=c.execute("""SELECT o.subject_id,o.person_id FROM inv.operator_grants o

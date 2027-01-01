@@ -20,9 +20,14 @@ def linux(script,data=b""):
 def ok(step):
     print(step,"true",flush=True)
 
-def prepare():
-    assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and not home.exists()
+def fresh():
+    assert os.name=="nt" and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_ACTIONS"]=="true"
     home.mkdir()
+
+def present(pin):
+    return run("powershell","-NoProfile","-Command","$ErrorActionPreference='Stop'; Test-Path Cert:\\LocalMachine\\Root\\"+pin)=="True"
+
+def prepare(added):
     sid=run("powershell","-NoProfile","-Command","[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
     run("icacls",home,"/inheritance:r","/grant:r","*"+sid+":(OI)(CI)F")
     for n in ("screen_setup.py","screen.py","portal_pc5.py","portal_bundle.py"):
@@ -70,7 +75,12 @@ systemd-run --unit=probe /usr/bin/python3 -m http.server 8080 -b 127.0.0.1 -d /r
     run(*py,home/"screen_setup.py","seal",addr,issuer,rev,*(sha((home/n).read_bytes()) for n in ("web.json","auth-config.js","localhost.cer")))
     # Hosted runner has no interactive desktop for CurrentUser Root consent.
     # Install only this disposable leaf in the disposable machine store, remove in finally.
-    run("certutil","-addstore","-f","Root",home/"localhost.cer")
+    import hashlib
+    pin=hashlib.sha1((home/"localhost.cer").read_bytes()).hexdigest()
+    assert not present(pin)
+    run("certutil","-addstore","Root",home/"localhost.cer")
+    added.append(pin)
+    assert present(pin)
     ok("sealed")
 
 def launch():
@@ -128,15 +138,26 @@ time.sleep(.4)
     ok("done")
 if __name__=="__main__":
     try:
+        fresh()
+        def roots():
+            return run("powershell","-NoProfile","-Command","$ErrorActionPreference='Stop'; (Get-ChildItem Cert:\\LocalMachine\\Root).Thumbprint | Sort-Object")
+        before=roots()
+        try:fresh()
+        except FileExistsError:
+            assert before==roots()
+            ok("existing_folder_refused")
+        else:raise AssertionError()
+        added=[]
         with sp.Popen([*ws,"sleep","1300"],stdout=sp.DEVNULL,stderr=sp.DEVNULL) as hold:
             try:
-                prepare()
+                prepare(added)
                 exercise()
             finally:
                 hold.kill()
-                if (home/"localhost.cer").exists():
-                    import hashlib
-                    run("certutil","-delstore","Root",hashlib.sha1((home/"localhost.cer").read_bytes()).hexdigest())
+                for pin in added:
+                    run("certutil","-delstore","Root",pin)
+                    assert not present(pin)
+                    ok("trust_removed")
     except Exception as e:
         for f in traceback.extract_tb(e.__traceback__):
             if f.filename==__file__:print("win_"+str(f.lineno),"false")

@@ -435,7 +435,7 @@ POST_RECONNECT_PROGRAM = (
 
 @contextmanager
 def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewer=False, before_serving=None,
-                     required=(), login=None):
+                     required=(), login=None, single_operator=False):
     """Everything a screen journey needs up to a ready Workspace; the with-body is the journey itself.
 
     fresh: an empty database and the official LAN installation. Otherwise a 0074 database with rows of that
@@ -596,10 +596,10 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             "protocols": [1, 2],
             "maxConcurrent": 1,
             "totalCpuMillis": 1000,
-            "maxCpuMillisPerExecution": 500,
+            "maxCpuMillisPerExecution": 1000 if single_operator else 500,
             "totalMemoryBytes": 1024 ** 3,
-            "maxMemoryBytesPerExecution": 64 * 1024 ** 2,
-            "maxWallSeconds": 3600,
+            "maxMemoryBytesPerExecution": (512 if single_operator else 128) * 1024 ** 2,
+            "maxWallSeconds": 600,
             "maxLeaseWindowSeconds": 50,
             "renewalPublicKeys": [
                 {
@@ -620,10 +620,10 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
             "training:renewable:2",
             frozenset({python_image}),
             frozenset({"/usr/local/bin/python3"}),
-            max_timeout_seconds=3600,
+            max_timeout_seconds=120,
             allow_terminal=True,
-            max_cpu_millis=500,
-            max_memory_bytes=64 * 1024**2,
+            max_cpu_millis=1000 if single_operator else 500,
+            max_memory_bytes=(512 if single_operator else 128) * 1024**2,
             renewable=True,
         )
         stderr_log = node_dir / "inv-node-stderr.log"
@@ -710,11 +710,13 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         # =====================================================================
         # STRICTLY OFFICIAL OPERATOR CLIs ONLY FROM HERE ONWARD (ZERO DIRECT SQL!)
         # =====================================================================
-        local_screen = getattr(login, "local_single_screen", False)
+        local_screen = single_operator and getattr(login, "local_single_screen", False)
         port = 18443 if local_screen else free_port()
         origin = f"http://127.0.0.1:{port}"
         realm = tmp_path / "realm"
         realm.mkdir(mode=0o700)
+        if single_operator and (not fresh or login is None):
+            raise ValueError("Single-operator journeys require a fresh real-login site")
         if login is None:
             jwt_fix = jwt_fixture(realm, tenant_id, issuer=issuer)
             client_id, subject = "synthetic-web", str
@@ -754,8 +756,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                     "client_ids": [client_id],
                     "jwks_file": str(jwt_fix.path),
                 },
+                **({"approvalLogin": {"portalOrigin": origin}} if single_operator else {}),
                 "allowedOrigins": [origin],
-                "approvalLogin": {"portalOrigin": origin},
                 "business": True,
                 "userUploads": True,
                 "configurationReadiness": {"objectStore": obj_store_cfg},
@@ -841,10 +843,11 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         if fresh:
             grant_op("requester", "can_resume")
         grant_op("requester", "can_git")
-        grant_op("requester", "can_approve")
+        if single_operator:
+            grant_op("requester", "can_approve")
         grant_op("approver1", "can_approve", str(uuid4()))
         grant_op("approver2", "can_approve", str(uuid4()))
-        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 8 if fresh else 7})
+        record_cli("03_operator_grants", "tools/provision_operator_grants.py", {"granted": 8 if single_operator else 7 if fresh else 6})
 
         # CLI 4: Upload limits + initial upload maintenance
         ul_chk = json.loads(run_cli(
@@ -1002,8 +1005,9 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         pages[actor] = page
 
                     def login_actor(actor: str, page):
-                        if not idp:
-                            page.add_init_script(f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
+                        if not local_screen:
+                            page.add_init_script(
+                                idp.config if idp else f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
                         btn = page.get_by_role("button", name="조직 계정으로 로그인")
                         expect(btn).to_be_visible(timeout=15_000)
@@ -1035,12 +1039,15 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         if fresh and not local_screen:
                             clear_initial_stop(control)
 
-                        from single_operator_db import enable_single
-                        with _orig_psycopg_connect(owner_dsn) as fixture:
-                            operator,person=fixture.execute("""SELECT o.subject_id,o.person_id FROM inv.operator_grants o
-                                JOIN inv.business_subjects b USING(tenant_id,subject_id)
-                                WHERE b.tenant_id=%s AND b.user_id=%s""",(tenant_id,user_ids["requester"])).fetchone()
-                            enable_single(fixture,tenant_id,operator,person)
+                        if single_operator:
+                            from single_operator_db import enable_single
+                            with _orig_psycopg_connect(owner_dsn) as fixture:
+                                operator, person = fixture.execute("""
+                                    SELECT o.subject_id,o.person_id FROM inv.operator_grants o
+                                    JOIN inv.business_subjects b USING(tenant_id,subject_id)
+                                    WHERE b.tenant_id=%s AND b.user_id=%s
+                                """, (tenant_id, user_ids["requester"])).fetchone()
+                                enable_single(fixture, tenant_id, operator, person)
                         # Create project in UI
                         req_page.get_by_role("button", name="+ 새 프로젝트").click()
                         modal = req_page.locator("[role='dialog'], form").last
@@ -1078,7 +1085,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                             assert resp.status_code == 200, f"Member add {actor} failed: {resp.status_code} {resp.text}"
 
                         grants = () if local_screen else (
-                            # Do not provision the creator here. The product creates this grant.
+                            *(() if single_operator else (("requester", "request"),)),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
                             *(() if viewer or idp else (("removed_req", "request"),)),
