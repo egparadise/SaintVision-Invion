@@ -159,12 +159,13 @@ def windows():
     for name,expected in [("!",2),("<empty>",None)]:
         args=iter([tool,sys.executable,name,A,P/"absent",P/"result"])
         script=re.sub(r"<[^<>\n]+>",lambda _:str(next(args)),B["44"])
-        script="if ($PSVersionTable.PSVersion.Major -ne 5) {exit 91}\n"+script
+        script="if ($PSVersionTable.PSVersion.Major -ne 5) {exit 91}\ntrap { Write-Host ('position=' + $_.InvocationInfo.ScriptLineNumber); exit 90 }\n"+script
         script+="\nif ($null -eq $LASTEXITCODE) {exit 77}\nexit $LASTEXITCODE\n"
         ps=put(P/"block.ps1",script.encode("utf-8-sig"))
+        os.environ.pop("PSModulePath",None)
         args=["powershell.exe","-NoProfile","-File",ps]
         piped=sp.run(args,capture_output=True)
-        print("diagnostic",piped.returncode,[k for k in ["UnicodeEncodeError","RuntimeException","CommandNotFoundException","NativeCommandError","ParserError","FileNotFoundError","SyntaxError","ErrorRecord","UnauthorizedAccess","Exception","Error","Traceback"] if k.encode() in piped.stderr])
+        print("diagnostic",re.findall(rb"position=[0-9]+",piped.stdout),piped.returncode,[k for k in ["UnicodeEncodeError","RuntimeException","CommandNotFoundException","NativeCommandError","ParserError","FileNotFoundError","SyntaxError","ErrorRecord","UnauthorizedAccess","Exception","Error","Traceback"] if k.encode() in piped.stderr])
         print("diagnostic",re.findall(rb"[A-Za-z]+(?:Error|Exception|Failed|NotFound)\\b",piped.stderr)[:5])
         print("diagnostic",re.findall(rb"line [0-9]+",piped.stderr)[:6])
         startup=sp.STARTUPINFO()
@@ -219,7 +220,11 @@ def inspect(tenant,epoch,version,dsn):
     for name in ["control-plane","worker","observer"]:
         if name!="control-plane":docker("tag","exercise-control-plane",project+"-"+name)
         start(name,project+"-"+name,"sleep","1800")
-    image="minio/minio:RELEASE.2025-09-07T16-13-09Z"
+    for image in ("quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z","minio/minio:RELEASE.2025-04-22T22-12-26Z","quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z"):
+        try:docker("pull",image)
+        except sp.CalledProcessError:continue
+        break
+    else:raise RuntimeError("image unavailable")
     start("minio",image,"server","/data")
     services={}
     for name in ("postgres","minio","control-plane","worker","observer"):
@@ -264,6 +269,6 @@ if __name__=="__main__":
             print("finished",sys.argv[1])
     except Exception as exc:
         if isinstance(exc,ModuleNotFoundError):print("diagnostic",exc.name)
-        if isinstance(exc,sp.CalledProcessError):print("diagnostic",exc.cmd[0:2],exc.returncode)
+        if isinstance(exc,sp.CalledProcessError):print("diagnostic",exc.cmd[0:2],exc.returncode,[s for s in ("not found","exited","denied","no such file","timeout","invalid","unknown","manifest","failed") if s.encode() in (exc.stderr or b"")])
         print("stopped",type(exc).__name__,[x.lineno for x in traceback.extract_tb(exc.__traceback__) if x.filename==__file__])
         sys.exit(1)
