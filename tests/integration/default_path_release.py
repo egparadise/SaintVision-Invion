@@ -18,7 +18,7 @@ print("COMMITMENT", observed.value.status, flush=True)
 license_input = dp.get_by_test_id("release-license-input")
 classification = dp.get_by_test_id("release-classification-select")
 release = dp.get_by_test_id("release-model-btn")
-if actor == "requester":
+if actor == "approver2":
     assert observed.value.status == 200
     expect(license_input).to_have_value("Apache-2.0")
     expect(license_input).not_to_be_editable()
@@ -60,14 +60,15 @@ dp.close()
 '''
 
 source = (HERE / "test_next_core_resume_journey.py").read_text(encoding="utf-8")
-# The creator is the project owner. Provision this disposable project via the CLI.
-grant = '                            ("requester", "request"),'
-assert source.count(grant) == 1
+# Existing creator grants are immutable. Enrol a second owner before first CLI provisioning.
 actor = os.environ["RELEASE_ACTOR"]
-assert actor in {"approver1", "requester"}
+assert actor in {"approver1", "approver2"}
 PRESS = PRESS.replace("RELEASE_ACTOR", actor)
-if actor == "requester":
-    source = source.replace(grant, '                            ("requester", "request-and-approve"),')
+if actor == "approver2":
+    for previous, intended in [("approver", "owner"), ("approve", "request-and-approve")]:
+        member = f'                            ("approver2", "{previous}"),'
+        assert source.count(member) == 1
+        source = source.replace(member, f'                            ("approver2", "{intended}"),')
 def indent(text):
     return "".join((" " * 28 + line if line else "") + "\n" for line in text.strip("\n").split("\n"))
 

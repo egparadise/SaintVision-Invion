@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        actor: [approver1, requester]
+        actor: [approver1, approver2]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
