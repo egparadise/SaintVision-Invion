@@ -1,0 +1,30 @@
+name: Regular renewal step via native OpenSSH
+on:
+  push:
+    branches: [ci/codex/renewal-step]
+permissions:
+  contents: read
+jobs:
+  slots:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      DISPOSABLE_STEP: 'yes'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography paramiko
+      - run: python -u test_renewal_step.py
