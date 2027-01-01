@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { singleOperatorFacts } from '../src/shared/api/singleOperator';
-import { APPROVAL_STORAGE_KEY, approvalLoginUrl, takeApprovalLogin, exchangeApprovalCode } from '../src/features/auth/approvalLogin';
+import { APPROVAL_STORAGE_KEY, approvalLoginUrl, dropUnfinishedApprovalLogin, takeApprovalLogin, exchangeApprovalCode } from '../src/features/auth/approvalLogin';
 import { getAuthToken, setAuthToken } from '../src/shared/api/client';
 
 const nonce = 'n'.repeat(43);
@@ -39,7 +39,7 @@ describe('which rows one operator decides', () => {
   it.each([
     ['an unknown mode', { approvalMode: 'nobody' }], ['two approvals', { requiredApprovals: 2 }], ['no request', { requestId: undefined }],
     ['an unknown risk', { risk: 'low' }], ['no waiting time', { notBefore: undefined }], ['half a decision', { operatorDecision: { decision: 'approve' } }],
-    ['no version', { approvalModeVersion: 0 }],
+    ['no version', { approvalModeVersion: 0 }], ['a version in text', { approvalModeVersion: '1' }], ['half a version', { approvalModeVersion: 1.5 }],
   ])('refuses a row with %s', (_name, over) => {
     expect(() => singleOperatorFacts({ ...row, ...over })).toThrow();
   });
@@ -108,6 +108,17 @@ describe('the login of one approval', () => {
     expect(getAuthToken()).toBeNull();
     expect(JSON.stringify({ ...sessionStorage })).not.toContain('approval-token');
   });
+});
+
+it('forgets an unfinished login in the portal, loaded again or brought back from memory', async () => {
+  await start();
+  expect(sessionStorage.getItem(APPROVAL_STORAGE_KEY)).toContain('verifier');
+  dropUnfinishedApprovalLogin();
+  expect(sessionStorage.getItem(APPROVAL_STORAGE_KEY)).toBeNull();
+  await start();
+  const show = (persisted: boolean) => window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }));
+  show(false); expect(sessionStorage.getItem(APPROVAL_STORAGE_KEY)).not.toBeNull();
+  show(true); expect(sessionStorage.getItem(APPROVAL_STORAGE_KEY)).toBeNull();
 });
 
 it('keeps the one-use code of the approval login out of the service worker', () => {

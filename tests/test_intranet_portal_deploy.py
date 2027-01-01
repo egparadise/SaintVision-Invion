@@ -189,7 +189,14 @@ def test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server
     for conf in (NGINX_CONF, REPO_ROOT / "apps/web/nginx.conf"):
         content = read_file(conf)
         approval = location_block(content, "/approval-callback")
-        assert approval == location_block(content, "/callback")
+        # An error line holds the whole request, and the next requests carry its address as their Referer.
+        extra = ["error_log /dev/null emerg;"]
+        if conf == NGINX_CONF:
+            extra.append('add_header Referrer-Policy "no-referrer" always;')
+            assert approval.index(extra[1]) > approval.index("include /etc/nginx/security-headers.conf;")
+        else:
+            assert 'Referrer-Policy "no-referrer"' in read_file(REPO_ROOT / "apps/web/security-headers.conf")
+        assert sorted(approval) == sorted([*location_block(content, "/callback"), *extra])
         assert {"access_log off;", "try_files /index.html =404;", 'add_header Cache-Control "no-store" always;'} <= set(approval)
 
     content = read_file(REPO_ROOT / "deploy/release/nginx/portal-gateway.conf.template")
@@ -200,6 +207,7 @@ def test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server
     assert len(headers) == 5
     assert sorted(approval) == sorted([
         *location_block(content, "/callback"), *headers, "add_header Cache-Control no-store always;",
+        "error_log /dev/null emerg;",
     ])
 
 

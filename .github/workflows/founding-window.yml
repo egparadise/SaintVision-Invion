@@ -46,7 +46,7 @@ jobs:
           echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
       - name: Verify real API and five agents
         env:
-          INV_FOUNDING_REAL_WAIT: "0"
+          INV_FOUNDING_REAL_WAIT: "1"
         run: |
           set -euo pipefail
           export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"

@@ -1,4 +1,4 @@
-"""Run the pinned transition installer in both installation orders."""
+"""Reject pre-approval schemas, then install after upgrading both business link baselines."""
 import os
 from uuid import uuid4
 
@@ -28,10 +28,15 @@ def test_actual_optional_install(first):
                 sql.Identifier(name), sql.Identifier(owner)))
             upgrade(dsn, first)
             with psycopg.connect(dsn, autocommit=True) as c:
-                install(c,owner)
+                with pytest.raises(ValueError, match="install migration 0091 first"):
+                    install(c,owner)
+                assert c.execute("SELECT to_regnamespace('sv_transition')").fetchone() == (None,)
+                assert c.execute("SELECT has_database_privilege(%s,current_database(),'CREATE')", (owner,)).fetchone()[0]
                 if first.startswith("0086"):
                     assert c.execute("SELECT to_regprocedure('public.link_observed_node(uuid,text)')").fetchone() == (None,)
                     upgrade(dsn,"0087_business_node_links")
+                upgrade(dsn, "0091_single_operator_approval")
+                install(c,owner)
                 before = c.execute("SELECT oid FROM pg_namespace WHERE nspname='sv_transition'").fetchone()
                 assert before
                 assert not c.execute("SELECT has_database_privilege(%s,current_database(),'CREATE')", (owner,)).fetchone()[0]

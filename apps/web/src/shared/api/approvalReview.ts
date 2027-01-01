@@ -105,8 +105,9 @@ export async function fetchResumeChanges(review: ApprovalReview, options?: Reque
   const { approval, workload } = review;
   const input = isBuildReviewSummary(workload) ? undefined : workload.workspaceResume;
   if (!input) return null;
-  const changes = await apiClient<ResumeApprovalChanges>(
-    `/v1/projects/${encodeURIComponent(approval.projectId)}/approvals/${encodeURIComponent(approval.approvalId)}/changes`, ...(options ? [options] : []));
+  const path = `/v1/projects/${encodeURIComponent(approval.projectId)}/approvals/${encodeURIComponent(approval.approvalId)}/changes`;
+  const changes = options ? await apiClient<ResumeApprovalChanges>(path, { ...options, method: 'GET' })
+    : await apiClient<ResumeApprovalChanges>(path);
   if (changes.approvalId !== approval.approvalId || changes.actionDigest !== approval.actionDigest ||
       changes.resumeId !== input.resumeId || changes.inputSha256 !== input.inputSha256 ||
       changes.inputSizeBytes !== input.inputSizeBytes || (changes.comparable && !(changes.files && changes.directories && changes.source))) {

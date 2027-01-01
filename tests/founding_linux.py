@@ -26,8 +26,6 @@ from node_writer_window import PURPOSE
 def command(*args, env=None):
     proc = subprocess.run(args, env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
     if proc.returncode:
-        import re
-        print([line for line in proc.stderr.splitlines() if re.fullmatch(rb"PROBE [a-z_]+[.]py [0-9]+", line)][-10:])
         raise RuntimeError(
             (
                 str(args[0]),
@@ -42,19 +40,7 @@ def command(*args, env=None):
 def tool(name, *args):
     env = os.environ.copy()
     env.pop("INV_TEST_ADMIN_DSN", None)
-    # Capture only source locations on failure, never argument values or exception text.
-    import tempfile
-    with tempfile.TemporaryDirectory() as hooks:
-        Path(hooks, "sitecustomize.py").write_text("""
-import sys, os
-def trace(frame,event,arg):
-    if event == 'exception' and '/tools/' in frame.f_code.co_filename:
-        print('PROBE',os.path.basename(frame.f_code.co_filename),frame.f_lineno,file=sys.stderr)
-    return trace
-sys.settrace(trace)
-""")
-        env["PYTHONPATH"] = hooks + os.pathsep + env["PYTHONPATH"]
-        return command(sys.executable, "tools/" + name + ".py", *args, env=env)
+    return command(sys.executable, "tools/" + name + ".py", *args, env=env)
 
 
 def docker(*args, env=None):
@@ -320,8 +306,6 @@ class Linux:
 
     def seed(self, doc):
         """Pre-existing installation history for the isolated synthetic tenant."""
-        # The earlier R3 fixtures use a different module with the same basename.
-        sys.modules.pop("issuance_gate", None)
         import founding_prepare as prep
         assert Path(prep.gate.__file__).parent.name == "fleet5-node-ca-founding"
         from types import SimpleNamespace

@@ -321,7 +321,18 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
         for name in ("content-security-policy", "strict-transport-security", "referrer-policy",
                      "x-content-type-options", "x-frame-options"):
             assert approval_headers[name] == headers[name]
+        readable = (assets / "index.html").stat().st_mode
+        (assets / "index.html").chmod(0)
+        try:
+            status, failed_headers, _ = request(gateway_port, "portal.sv.lan", "/approval-callback?code=" + marker)
+            assert request(gateway_port, "portal.sv.lan", "/index.html")[0] == 403
+        finally:
+            (assets / "index.html").chmod(readable)
+        assert status == 403 and failed_headers["cache-control"] == "no-store"
+        assert failed_headers["referrer-policy"] == "no-referrer"
+        assert failed_headers["content-security-policy"] == headers["content-security-policy"]
         logged = subprocess.run(["docker", "logs", container], capture_output=True, text=True, check=True)
+        assert "Permission denied" in logged.stdout + logged.stderr  # The same fault elsewhere is written down.
         assert marker not in logged.stdout + logged.stderr
         assert "/approval-callback" not in logged.stdout + logged.stderr
         _, auth_headers, auth_config = request(gateway_port, "portal.sv.lan", "/auth-config.js")

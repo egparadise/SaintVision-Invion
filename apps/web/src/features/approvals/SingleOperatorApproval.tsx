@@ -1,7 +1,6 @@
 import { useEffect, useReducer, useRef, useState } from 'react';
 import { goToApprovalLogin, type ApprovalTarget } from '@/features/auth/approvalLogin';
 import { singleRefusal, startConfirmation } from '@/shared/api/approvalConfirmation';
-import { APPROVAL_MODE_URL } from '@/shared/api/approvalMode';
 import { ApiError } from '@/shared/api/client';
 import { problemText } from '@/shared/api/problemText';
 import { requireServerTime, serverNow } from '@/shared/api/serverClock';
@@ -56,11 +55,16 @@ interface Props {
 
 /** The wait of one pending request and the way to its separate login. Nothing is approved here. */
 export function SingleOperatorApproval({ target, facts, digest, expiresAt, reviewed, onLeave = goToApprovalLogin }: Props) {
-  const { trusted, failed, retry } = useServerClock(undefined, APPROVAL_MODE_URL);
+  const { trusted, failed, retry } = useServerClock(undefined, true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const busyRef = useRef(false);
   useSecondTick();
+  useEffect(() => { // Back from the login without a reload: it can be started again.
+    const back = (event: PageTransitionEvent) => { if (event.persisted) { busyRef.current = false; setBusy(false); } };
+    window.addEventListener('pageshow', back);
+    return () => window.removeEventListener('pageshow', back);
+  }, []);
   const wait = Date.parse(facts.notBefore) + AHEAD_MS - serverNow();
   const left = Date.parse(expiresAt) - serverNow();
   const phase = !trusted ? 'unknown' : left <= 0 ? 'expired' : wait > 0 ? 'waiting' : 'ready';
@@ -93,8 +97,8 @@ export function SingleOperatorApproval({ target, facts, digest, expiresAt, revie
     {phase === 'waiting' && <p>남은 기다림: <strong data-testid="single-approval-wait">{minutesText(wait)}</strong> ({clockText(facts.notBefore)}까지)</p>}
     {(phase === 'waiting' || phase === 'ready') && <p>이 요청은 {clockText(expiresAt)}까지 쓸 수 있습니다.</p>}
     <p id={`single-approval-note-${facts.requestId}`}>
-      승인 로그인은 비밀번호와 휴대전화의 일회용 번호를 다시 묻습니다. 이 화면을 떠나 로그인한 뒤, 같은 내용을 한 번 더 보고 승인을 눌러야 끝납니다.
-      그 뒤에는 포털에 다시 로그인합니다. 저장하지 않은 편집이 있으면 먼저 저장하세요.
+      승인 로그인은 비밀번호와 휴대전화의 일회용 번호를 다시 묻습니다. 이 화면을 떠나 로그인한 뒤, 같은 내용을 한 번 더 보고 승인을 눌러야 승인이 끝납니다.
+      승인만으로는 바로 실행되지 않으며, 그 뒤 포털에 다시 로그인해 다음 단계를 진행합니다. 저장하지 않은 편집이 있으면 먼저 저장하세요.
     </p>
     {error && <p role="alert" data-testid="single-approval-error">{error}</p>}
     <div className="single-approval-actions">

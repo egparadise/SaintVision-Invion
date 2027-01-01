@@ -110,12 +110,4 @@ def install():
         return result
 
     psycopg.Connection.commit = observed
-    def trace(frame, event, arg):
-        if event == "exception" and frame.f_code.co_filename.endswith("node_fleet_founding.py"):
-            tb = arg[2]
-            while tb:
-                print(Path(tb.tb_frame.f_code.co_filename).name, tb.tb_lineno, file=sys.stderr)
-                tb = tb.tb_next
-        return trace
-    sys.settrace(trace)
     (base / "ready").touch()

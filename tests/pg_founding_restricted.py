@@ -302,6 +302,7 @@ class Recovery:
                     target = datetime.fromisoformat(registered["notBefore"])
                     delay = (target - datetime.now(timezone.utc)).total_seconds()
                     assert 0 < delay <= 601
+                    self.mark(purpose + " wait start")
                     time.sleep(delay + 0.2)
                     headers["Authorization"] = "Bearer " + self.jwt.token()
                     self.mark(purpose + " wait complete")
@@ -338,11 +339,13 @@ class Recovery:
                 if issuing:
                     assert api.get(route + "/use-receipt", headers=headers).status_code == 403
                     cli("export-issuance", path)
+                    self.mark("issuance consumed")
                     result = api.get(route + "/use-receipt", headers=headers)
                     assert result.status_code == 200
                     return_signature = issuance.transfer(
                         json.loads(raw), raw, result.json(), self.transfer, self.trust
                     )
+                    self.mark("receipt verified and countersigned")
         self.mark(purpose + " stopped and signed")
         return return_signature
 

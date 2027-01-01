@@ -186,6 +186,95 @@ describe('the page after the approval login', () => {
     expect(sent('POST', decisionUrl)).toHaveLength(1);
   });
 
+  it('once the server lets the login read no more, says that it may be approved and leads to the portal', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = [{ body: review() }, { status: 403, body: problem(403, 'AUTH-0082') }];
+    answers[`POST ${decisionUrl}`] = { fail: true };
+    await comeBack(target);
+    await click(q('approval-confirm-approve')); await click(q('approval-confirm-reread'));
+    expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
+    expect(text()).toContain('이미 승인됐을 수 있습니다'); expect(text()).toContain('포털에 다시 로그인해 요청의 상태를 보세요');
+    expect(text()).not.toContain('승인 로그인을 다시 하세요');
+    expect(q('approval-confirm-reread')).toBeNull(); expect(q('approval-confirm-approve')).toBeNull();
+    expect(q('approval-confirm-leave')?.textContent).toContain('로그인');
+  });
+
+  it.each([
+    ['another digest', { actionDigest: 'e'.repeat(64) }], ['another approval', { approvalId: 'apr_' + 'D'.repeat(26) }],
+    ['another run', { runId: 'run_' + 'D'.repeat(26) }], ['a state that is not approved', { status: 'pending' }],
+  ])('does not call it approved when the answer is about %s', async (_name, over) => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    answers[`POST ${decisionUrl}`] = { body: runRow({ status: 'approved', operatorDecision: decision(), ...over }) };
+    await comeBack(target);
+    await click(q('approval-confirm-approve'));
+    expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
+  });
+
+  it.each([['after a lost answer', true], ['before anything was sent', false]])('does not take a decision for an approval when the request is refused, %s', async (_name, send) => {
+    const target = runTarget(await item());
+    const odd = { body: review({ status: 'rejected', operatorDecision: decision() }) };
+    answers[`GET ${reviewUrl}`] = send ? [{ body: review() }, odd] : odd;
+    answers[`POST ${decisionUrl}`] = { fail: true };
+    await comeBack(target);
+    if (send) { await click(q('approval-confirm-approve')); await click(q('approval-confirm-reread')); }
+    expect(q('approval-confirm')?.dataset.phase).toBe(send ? 'unconfirmed' : 'over');
+    expect(text()).toContain('서로 맞지 않습니다'); expect(q('approval-confirm-approve')).toBeNull();
+  });
+
+  it.each([['another digest', { contentDigest: 'e'.repeat(64) }], ['another request', { approvalId: requestId }], ['a pending state', { status: 'pending' }]])(
+    'does not call a release approved when the answer has %s', async (_name, over) => {
+      const url = `/v1/operations/containment-approvals/${uuid}`;
+      const row = containment({ operation: 'clear', risk: 'high' });
+      answers[`GET ${url}`] = { body: row };
+      answers[`POST ${url}/decision`] = { body: { ...row, status: 'approved', operatorDecision: decision(), ...over } };
+      await comeBack({ kind: 'containment', approvalId: uuid });
+      await click(q('approval-confirm-approve'));
+      expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
+      expect(sessionStorage.getItem(APPROVED_CONTAINMENT_KEY)).toBeNull();
+    });
+
+  it.each([['another digest', { contentDigest: 'e'.repeat(64) }], ['another operation', { operationId: requestId }], ['a refusal', { phase: 'rejected' }]])(
+    'does not call a Git proposal approved when the answer has %s', async (_name, over) => {
+      const url = `/v1/projects/${project}/git/${uuid}`;
+      answers[`GET ${url}`] = { body: git() };
+      answers[`POST ${url}/votes`] = { body: git({ operatorDecision: decision(), ...over }) };
+      await comeBack({ kind: 'git', projectId: project, operationId: uuid });
+      await click(q('approval-confirm-approve'));
+      expect(q('approval-confirm')?.dataset.phase).toBe('unconfirmed');
+    });
+
+  it.each([
+    ['the exchange', 'POST https://idp.test/token', 'signing-in'], ['the reading', `GET ${reviewUrl}`, 'reading'], ['the sending', `POST ${decisionUrl}`, 'sending'],
+  ])('ends for good when the page is left during %s, whatever still arrives', async (_name, held, during) => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    answers[`POST ${decisionUrl}`] = { body: runRow({ status: 'approved', operatorDecision: decision() }) };
+    let arrive = () => {};
+    const real = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: any = {}) => {
+      if (`${init.method ?? 'GET'} ${url}` === held) await new Promise<void>((done) => { arrive = done; });
+      return real(url, init);
+    }));
+    await comeBack(target);
+    if (during === 'sending') await click(q('approval-confirm-approve'));
+    expect(q('approval-confirm')?.dataset.phase).toBe(during);
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(q('approval-confirm')?.dataset.phase).toBe('over');
+    arrive(); await settle();
+    expect(q('approval-confirm')?.dataset.phase).toBe('over');
+    expect(q('approval-confirm-approve')).toBeNull();
+    if (during === 'signing-in') expect(calls.filter((call) => call.path.startsWith('/v1/'))).toHaveLength(0);
+  });
+
+  it('lets the keyboard reach the long command, and says that approving runs nothing yet', async () => {
+    const target = runTarget(await item());
+    answers[`GET ${reviewUrl}`] = { body: review() };
+    await comeBack(target);
+    expect(host.querySelector('pre')?.tabIndex).toBe(0); expect(host.querySelector('pre')?.getAttribute('aria-label')).toBe('실행할 명령과 입력');
+    expect(text()).toContain('바로 실행되지는 않습니다');
+  });
+
   it('sends a second time with the same key, and a refusal then does not mean that nothing was approved', async () => {
     const target = runTarget(await item());
     answers[`GET ${reviewUrl}`] = { body: review() };
@@ -300,6 +389,9 @@ describe('requests of one operator in the portal', () => {
     expect(assign).toHaveBeenCalledTimes(1);
     expect(String(assign.mock.calls[0][0])).toContain('client_id=sv-approval');
     expect(sent('POST', decisionUrl)).toHaveLength(0);
+    expect((q('single-approval-login') as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })); });
+    expect((q('single-approval-login') as HTMLButtonElement).disabled).toBe(false);
     assign.mockRestore();
   });
   it('does not go to the login with a value of another request', async () => {
@@ -453,5 +545,44 @@ describe('the approval mode and the try-out', () => {
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, uuid); input.dispatchEvent(new Event('input', { bubbles: true })); });
     await click(q('single-document-open'));
     expect(text()).toContain(document); expect(q('single-approval')?.dataset.phase).toBe('waiting'); expect(text()).not.toMatch(TWO);
+    expect(q('use-proof-save')).toBeNull();
+  });
+  it('saves the proof of a used issuance plan in the one form the signing tool reads, and only for that plan', async () => {
+    noteApprovalMode('single-operator');
+    const document = '{"purpose":"발급"}';
+    const sha = Buffer.from(await webcrypto.subtle.digest('SHA-256', new TextEncoder().encode(document))).toString('hex');
+    const { requiredApprovals: _none, ...facts } = single({ risk: 'high', operatorDecision: decision() });
+    const url = `/v1/operations/single-documents/${uuid}`;
+    const signature = 'A'.repeat(86) + '==';
+    const receipt = { requestId, planSha256: sha, approvalModeVersion: 1, items: { node1: 'b', CP: 'a' } };
+    answers[`GET ${url}`] = { body: { documentId: uuid, document, contentDigest: sha, expiresAt: at(900_000), ...facts } };
+    answers[`GET ${url}/use-receipt`] = [
+      { status: 403, body: problem(403, 'AUTH-0032') }, { body: { receipt: { ...receipt, planSha256: digest }, productSignature: signature } },
+      { body: { receipt, productSignature: signature } },
+    ];
+    const saved: Blob[] = []; const names: string[] = [];
+    const create = vi.spyOn(URL, 'createObjectURL').mockImplementation((blob) => { saved.push(blob as Blob); return 'blob:proof'; });
+    const press = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { names.push(this.download); });
+    await show(<ApprovalModePanel actor="me" />);
+    const input = q('single-document-id') as HTMLInputElement;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, uuid); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    await click(q('single-document-open'));
+    await click(q('use-proof-save')); expect(text()).toContain('export-issuance를 마쳤는지'); expect(saved).toHaveLength(0);
+    await click(q('use-proof-save')); expect(text()).toContain('이 문서의 것이 아니어서'); expect(saved).toHaveLength(0);
+    await click(q('use-proof-save'));
+    expect(names).toEqual(['proof.json']);
+    expect(await saved[0].text()).toBe(`{"productSignature":"${signature}","receipt":{"approvalModeVersion":1,"items":{"CP":"a","node1":"b"},"planSha256":"${sha}","requestId":"${requestId}"}}`);
+    create.mockRestore(); press.mockRestore();
+  });
+  it('says that blocking is applied at once, and marks its button as dangerous only then', async () => {
+    answers['GET /v1/operations/kill-switch'] = { body: control() };
+    answers['GET /v1/operations/containment-approvals'] = { body: { items: [], truncated: false } };
+    noteApprovalMode('single-operator');
+    await show(<ContainmentApprovalPanel nodes={[]} nodesCurrent actor="me" preset={null} onApproval={vi.fn()} onResult={vi.fn()} />);
+    const one = q('containment-propose')!.className + q('containment-propose')!.getAttribute('style');
+    expect(text()).toContain('1. 바로 적용 또는 승인 요청');
+    await act(async () => noteApprovalMode('independent-two'));
+    expect(text()).toContain('1. 승인 요청');
+    expect(q('containment-propose')!.className + q('containment-propose')!.getAttribute('style')).not.toBe(one);
   });
 });
