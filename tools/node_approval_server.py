@@ -328,6 +328,176 @@ def stop():
     write(LATEST, record)
 
 
+def verified_target(conn, previous, raw, trust):
+    """Resolve the sole interrupted founding without locking or changing a DB row."""
+    from uuid import UUID
+    from node_authority import SINGLE, PURPOSES, identity
+    from node_founding_approval import parse, canonical, plan_operation, read_approval, check_policies
+    from node_founding_status import inspect as verify_status
+    from node_founding_legacy import snapshot, pins
+    from node_overlap_authorization import utc
+    from node_transition_approval import digest
+
+    report = verify_status(conn, previous, "switched", trust)
+    require(report["ok"], "inconsistent founding")
+    doc = parse(raw)
+    purpose = PURPOSES[doc["purpose"]]
+    tenant, operation, checksum, _ = identity(doc, raw, purpose)
+    require(
+        purpose in ("leaf-issuance", "founding-succeed")
+        and UUID(operation).version == 4
+        and doc["approvalMode"] == SINGLE
+        and doc["approvalModeVersion"] > 0,
+        "wrong target",
+    )
+    ((recorded, phase),) = conn.execute("""
+        SELECT f.approval,o.phase FROM sv_transition.fleet_foundings f
+        JOIN sv_transition.operations o USING(operation,scope)
+        WHERE o.phase IN ('prepared','switched') LIMIT 2""").fetchall()
+    require(bytes(recorded) == previous, "different active operation")
+    old = parse(previous)
+    require(
+        phase == "switched"
+        and old["operation"] != operation
+        and all(old[k] == doc[k] for k in ("tenant", "epoch", "caDigest", "signerSpki")),
+        "wrong previous scope",
+    )
+    predecessor = dict(
+        operation=old["operation"],
+        digest=digest(previous),
+        phase=phase,
+        checkpoint=digest(canonical(pins(snapshot(conn, tenant)))),
+    )
+    now = db_time(conn)
+    owner = plan_operation(conn, old)
+    home = trust / "founding" / owner
+    old_plan = secure(home / "plan.json").read_bytes()
+    require(digest(old_plan) == old["planDigest"], "prior plan changed")
+    prior = parse(old_plan)
+    end = min(utc(old["expires"]), utc(prior["expires"]))
+    if end > now and prior["approvalMode"] == SINGLE:
+        from node_issuance_authority import verify_issuance
+
+        proof = secure(home / "plan-signatures.json").read_bytes()
+        verify_issuance(prior, old_plan, proof, trust)
+        end = min(end, utc(parse(proof)["receipt"]["expires"]))
+    require(end <= now < utc(doc["expires"]), "expiration not established")
+    require(
+        conn.execute(
+            "SELECT 1 FROM sv_transition.operations WHERE operation=%s", (operation,)
+        ).fetchone()
+        is None,
+        "operation already used",
+    )
+    require(
+        set(doc["members"]) == set(old["members"])
+        and all(
+            all(doc["members"][slot][k] == member[k] for k in ("id", "endpoint", "spki"))
+            for slot, member in old["members"].items()
+        ),
+        "member changed",
+    )
+    if purpose == "leaf-issuance":
+        from founding_prepare import gate
+
+        gate.document(raw, gate.FIELDS)
+        directory = gate.directory(trust, operation)
+        require(gate.read(directory / "plan.json") == raw, "plan not installed")
+        retired = gate._history(directory, doc)
+        forbidden = gate.pins(doc["forbiddenSpki"])
+        require(
+            retired == {row["id"] for row in old["legacy"]}
+            and forbidden
+            and doc["control"]["spki"] == old["controlSpki"]
+            and gate._reservations(doc, retired).isdisjoint(forbidden),
+            "invalid reservations",
+        )
+        gate.renewal_times(doc, now)
+        plan_digest = checksum
+    else:
+        require(
+            doc["predecessor"] == predecessor
+            and doc["kill"] == old["kill"]
+            and all(
+                old[k] == doc[k]
+                for k in ("legacy", "controlSpki", "serverIP", "searchDigest", "provenanceDigest")
+            )
+            and old["controlCertificate"] != doc["controlCertificate"]
+            and all(
+                doc["members"][slot]["layout"] == member["layout"]
+                and doc["members"][slot]["leaf"] != member["leaf"]
+                for slot, member in old["members"].items()
+            ),
+            "successor differs",
+        )
+        read_approval(raw, b"{}", trust, now, conn=conn)
+        check_policies(
+            doc,
+            trust,
+            {old["members"][row["slot"]]["id"]: row["channelVersion"] for row in report["nodes"]},
+        )
+        plan_digest = doc["planDigest"]
+    require(
+        plan_digest != old["planDigest"] and db_time(conn) < utc(doc["expires"]), "new plan required"
+    )
+    # The server rechecks the current gate and mode with row locks at startup and
+    # on each request. Such locks are deliberately unavailable to this snapshot.
+    return dict(
+        epoch=doc["epoch"],
+        kill=old["kill"],
+        approvalMode=SINGLE,
+        approvalModeVersion=doc["approvalModeVersion"],
+        operation=operation,
+        predecessor=predecessor,
+        purpose=purpose,
+        documentDigest=checksum,
+        planDigest=plan_digest,
+        newLeaf=True,
+    )
+
+
+def db_time(conn):
+    return conn.execute("SELECT clock_timestamp()").fetchone()[0]
+
+
+def make_target(approval, document, dsn_file, out):
+    import psycopg
+
+    dsn = secure(dsn_file)
+    require(dsn.is_file() and not dsn.stat().st_mode & 0o077, "private DSN")
+    settings = dsn.read_text("utf-8").strip()
+    require(settings and len(settings.splitlines()) == 1, "one operator connection required")
+    secure(out.parent)
+    previous = secure(approval).read_bytes()
+    raw = secure(document).read_bytes()
+    with psycopg.connect(settings, connect_timeout=5) as conn:
+        value = verified_target(conn, previous, raw, TRUST)
+    require(
+        secure(approval).read_bytes() == previous and secure(document).read_bytes() == raw,
+        "document changed",
+    )
+    with tempfile.TemporaryDirectory(dir=out.parent) as tmp:
+        staged = Path(tmp) / "target"
+        write(staged, value)
+        os.link(staged, out)
+    fd = os.open(out.parent, os.O_DIRECTORY | os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    print(
+        "APPROVAL_TARGET_READY",
+        value["purpose"],
+        value["operation"][:8],
+        value["documentDigest"][:12],
+        "switched",
+        value["predecessor"]["operation"][:8],
+        value["predecessor"]["checkpoint"][:12],
+        value["approvalMode"],
+        value["approvalModeVersion"],
+    )
+
+
 def main():
     import fcntl
 
@@ -335,7 +505,19 @@ def main():
     commands = parser.add_subparsers(required=True)
     commands.add_parser("start").add_argument("--target", type=Path, required=True)
     commands.add_parser("stop")
+    target = commands.add_parser("target", allow_abbrev=False)
+    for flag in ("--approval", "--document", "--dsn-file", "--out"):
+        target.add_argument(flag, required=True, type=Path)
     args = parser.parse_args()
+    if hasattr(args, "document"):
+        try:
+            require(os.geteuid() == 0, "root required")
+            make_target(args.approval, args.document, args.dsn_file, args.out)
+        except Exception:
+            sys.exit(
+                "APPROVAL_TARGET_BLOCKED: check the unique switched operation, expiration, document and new output path."
+            )
+        return
     try:
         require(os.geteuid() == 0, "root required")
         secure(TRUST)
