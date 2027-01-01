@@ -75,7 +75,15 @@ def membership_chain(conn, evidence, final_digest, candidate):
     return approved
 
 
-def lineage(conn, scope, members, verify_closure):
+def lineage(conn, scope, members, verify_closure, bundles=None):
+    # Legacy deployments predate the immutable founding tables. Never infer
+    # legacy status from a failed query or a broken founding document.
+    if bundles is not None and conn.execute(
+            "SELECT to_regclass('sv_transition.fleet_foundings') IS NOT NULL").fetchone()[0] and conn.execute(
+            "SELECT 1 FROM sv_transition.fleet_foundings WHERE operation=%s OR scope=%s",
+            (scope["operation"], scope["tenant"] + "/" + scope["epoch"])).fetchone():
+        from node_first_release_founding import founding
+        return founding(conn, scope, members, bundles, TRUST)
     key = scope["tenant"] + "/" + scope["epoch"]
     operation = scope["operation"]
     seen = set()

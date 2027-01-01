@@ -163,7 +163,8 @@ def capacity_sample(client, channel, deadline):
     raise Refused("NODE_OBSERVATION_BUSY")
 
 
-def provision(conn, tenant, node, client, *, limits=None, profile=None, resources=None, apply=False, confirm=None, reason=None):
+def provision(conn, tenant, node, client, *, limits=None, profile=None, resources=None, apply=False, confirm=None,
+              reason=None, guard=None):
     tenant = str(UUID(str(tenant)))
     NodePrincipal(tenant, node)
     identity = tenant, node
@@ -185,6 +186,8 @@ def provision(conn, tenant, node, client, *, limits=None, profile=None, resource
     lock = " FOR UPDATE" if apply else ""
     with conn.transaction(), conn.cursor(row_factory=dict_row) as cur:
         actor = installer(cur, tenant, apply)
+        if guard is not None:
+            guard(cur, expected, report, apply)
         require(channel(cur, identity, apply) == expected, "CHANNEL_CHANGED")
         blocked = busy(cur, identity)
         if limits:

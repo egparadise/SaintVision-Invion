@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import stat
 import subprocess
 import fleet_child
 import sys
@@ -250,6 +251,48 @@ def resume_rejected(hosts,child,pid):
     assert child.returncode==1 and out==b""
 
 
+def signed_elsewhere(hosts,cmd):
+    """Kill a waiting issue after its request was signed, then finish a new one. The Windows side is a unit test."""
+    import base64
+    import node_first_release_signing as signing
+    from cryptography.hazmat.primitives.serialization import load_pem_private_key
+    vault=hosts.vault
+    split=list(map(str,cmd))
+    at=split.index("--operator-key")
+    split[at:at+4]=["--sign-exchange","/vault/exchange"]
+    key=load_pem_private_key((vault/"approval.key").read_bytes(),(vault/"pass").read_bytes().strip())
+
+    @contextmanager
+    def waiting():
+        child=subprocess.Popen(["docker","exec",hosts.custodian,"sh","-c",'echo $$ >/vault/waiting; exec "$@"',"sh",*split[2:]],
+                               stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+        try:
+            shown=json.loads(child.stderr.readline())
+            folder=vault/Path(shown["request"]).relative_to("/vault").parent
+            raw=(folder/"request.json").read_bytes()
+            assert stat.S_IMODE(folder.stat().st_mode)==0o700
+            grant,body,reply=signing.review(raw,shown["requestSHA256"])
+            sealed=reply.encrypt(key.sign(grant["purpose"].encode()+b"\0"+body),signing.seal(raw))
+            yield child,folder/"response.json",signing.release.canonical(dict(purpose=signing.RESPONSE,
+                requestSHA256=shown["requestSHA256"],sealedSignature=base64.b64encode(sealed).decode()))
+        finally:
+            if child.poll() is None:
+                docker("exec",hosts.custodian,"kill","-KILL",(vault/"waiting").read_text().strip())
+            child.wait(timeout=10)
+    with waiting() as (child,_,first):
+        docker("exec",hosts.custodian,"kill","-KILL",(vault/"waiting").read_text().strip())
+        assert child.wait(timeout=10)!=0 and child.stdout.read()==b""
+    with waiting() as (child,answer,_):
+        private_write(answer,first)  # The answer signed for the killed process.
+        out,_=child.communicate(timeout=30)
+        assert child.returncode==1 and out==b""
+    with waiting() as (child,answer,own):
+        private_write(answer,own)
+        out,_=child.communicate(timeout=60)
+        assert child.returncode==0
+    return json.loads(out)
+
+
 def run(request):
     cycle,receipts=committed(request)
     s=Scenario(request,"node2",cycle.bundle,cycle.output)
@@ -314,6 +357,9 @@ def run(request):
         s.finalize(commit,flags(one),flags(fresh))
         s.worker_call("finalize","--commit-receipt",commit,*flags(one),reject=True)
         s.verify_preserved()
+        again=signed_elsewhere(hosts,cmd)
+        permit=json.loads((vault/Path(again["permit"]).relative_to("/vault")).read_bytes())
+        assert permit["node"]==s.identity and datetime.fromisoformat(permit["expires"])>datetime.now(timezone.utc)
         with paused(hosts,cmd,"age") as (child,pid):
             # The synthetic channel is permanently revoked as the final test.
             from inv.node_channels import revoke_channel

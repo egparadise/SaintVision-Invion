@@ -1362,7 +1362,8 @@ def test_a_whole_suite_is_compared_with_what_the_other_suite_collected(saved):
 PARTLY_RUN = {"tests/integration/" + name for name in (
     "test_account_only.py", "test_business_journeys.py", "test_business_start_real_pg.py", "test_dispatch_node.py", "test_workspace_start.py",
 )} | {"tests/" + name for name in (
-    "test_check_kernel_docker_hygiene.py", "test_cli_adapters.py", "test_intranet_pki.py", "test_lan_pilot_multinode.py")}
+    "test_check_kernel_docker_hygiene.py", "test_cli_adapters.py", "test_intranet_pki.py", "test_lan_pilot_multinode.py",
+    "test_node_writer_evidence.py", "test_single_founding_issuance.py")}
 
 
 def test_the_policy_says_what_every_junit_file_holds():

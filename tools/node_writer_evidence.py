@@ -16,6 +16,7 @@ OBSERVER = "saintvision-observer"
 LIMITED = "control-plane-approval-only"
 DOCKER = ("/usr/bin/docker", "--host=unix:///var/run/docker.sock")
 LIFETIME = timedelta(hours=1)
+OPERATOR = "writer-operator"
 
 
 def run(*args, absent=False):
@@ -152,11 +153,30 @@ def password():
     return value
 
 
+def operator_key():
+    """Unlock the PC5 operator key and match it against its own installed pin."""
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from node_bootstrap_windows import TRUST as pc5_root, secure as protected
+    home = pc5_root / OPERATOR
+    require(protected(home, owner_only=True).is_dir(), "private operator directory required")
+    data = protected(home/"operator.pk8", owner_only=True).read_bytes()
+    require(data.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"), "encrypted operator key required")
+    key = ser.load_pem_private_key(data, password=password())
+    require(isinstance(key, Ed25519PrivateKey), "wrong signing key")
+    public = key.public_key()
+    pin = digest(public.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo))
+    require(protected(home/"operator.spki-sha256").read_text("ascii").strip() == pin
+            and protected(home/"operator.pub").read_bytes() == public.public_bytes(
+                ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo), "operator pin differs")
+    return key
+
+
 def pc5(action, folder, expected=None):
     from cryptography.hazmat.primitives import serialization as ser
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from node_bootstrap_windows import TRUST as pc5_root, secure as protected
-    home = pc5_root / "writer-operator"
+    home = pc5_root / OPERATOR
     require(protected(home, owner_only=True).is_dir(), "private operator directory required")
     secret = home/"operator.pk8"
     if action == "keygen":
@@ -181,15 +201,7 @@ def pc5(action, folder, expected=None):
     print(json.dumps(doc, sort_keys=True, ensure_ascii=True, indent=2))
     print("Absent:", sorted({LIMITED, OBSERVER} - set(doc["writers"])))
     require(input("Confirm the displayed inventory with SIGN: ") == "SIGN", "not confirmed")
-    data = protected(secret, owner_only=True).read_bytes()
-    require(data.startswith(b"-----BEGIN ENCRYPTED PRIVATE KEY-----"), "encrypted operator key required")
-    key = ser.load_pem_private_key(data, password=password())
-    require(isinstance(key, Ed25519PrivateKey), "wrong signing key")
-    public = key.public_key()
-    pin = digest(public.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo))
-    require(protected(home/"operator.spki-sha256").read_text("ascii").strip() == pin
-            and protected(home/"operator.pub").read_bytes() == public.public_bytes(
-                ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo), "operator pin differs")
+    key = operator_key()
     checked(raw)
     require(protected(folder/"stopped.json").read_bytes() == raw, "record changed")
     signature = key.sign(window.PURPOSE.encode("ascii")+b"\0"+raw)

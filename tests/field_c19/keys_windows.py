@@ -11,6 +11,22 @@ TRUST = Path(os.environ["USERPROFILE"]) / "SaintVisionIssuance"
 assert os.environ["GITHUB_ACTIONS"] == "true" and not TRUST.exists()
 
 
+def own_files():
+    """A hosted runner is elevated, so Administrators would own new files. PC5 runs as an ordinary account."""
+    import ctypes
+    from ctypes import wintypes
+    api, kernel = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetCurrentProcess.restype = wintypes.HANDLE
+    api.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    api.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    api.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    token, size, user = wintypes.HANDLE(), wintypes.DWORD(), ctypes.create_string_buffer(256)
+    assert api.OpenProcessToken(kernel.GetCurrentProcess(), 0x0088, ctypes.byref(token)), ctypes.get_last_error()
+    assert api.GetTokenInformation(token, 1, user, len(user), ctypes.byref(size)), ctypes.get_last_error()
+    owner = ctypes.c_void_p.from_buffer(user)
+    assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner)), ctypes.get_last_error()
+
+
 def paste(name, values, answers=()):
     """A console is required by the key tool, so the block runs in a pseudo console."""
     import winpty
@@ -37,6 +53,7 @@ def paste(name, values, answers=()):
 
 
 def main():
+    own_files()
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", r"""
       $r=Join-Path $env:USERPROFILE 'SaintVisionIssuance'; $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
       foreach($d in @($r,(Join-Path $r 'issuance'))){ New-Item -ItemType Directory $d | Out-Null; icacls $d /inheritance:r /grant:r "*${me}:(OI)(CI)F" | Out-Null }"""], check=True)
@@ -72,7 +89,29 @@ def main():
     code, out = paste("NB-147b", values)
     assert code, out[-800:]
     assert (TRUST / "issuance/product.spki-sha256").read_text().strip() == fingerprint(product)
+    relay(at)
     print("windows keys PASS")
+
+
+def relay(at):
+    """Synthetic addresses and keys only. The product's own route check reads the finished file."""
+    import hashlib
+    ids = {f"node{n}": "nod_" + "0" * 25 + str(n) for n in range(1, 6)}
+    founding, known, hosts = TRUST / "founding.json", TRUST / "known.txt", TRUST / "hosts.json"
+    founding.write_bytes(json.dumps(dict(members={s: dict(id=i) for s, i in ids.items()})).encode())
+    known.write_text("synthetic-host ssh-ed25519 AAAAsynthetic\n", encoding="ascii")
+    site = dict(host="127.0.0.1", user="synthetic", port=22, alias="synthetic-host", knownHosts=str(known), identity=str(TRUST / "id"))
+    hosts.write_text(json.dumps({s: site for s in list(ids)[:4]}), encoding="ascii")
+    values = {**at, "SaintVisionIssuance 아래 founding.json의 절대 경로": founding, "따로 적어 둔 창설 원문의 SHA-256 64자": "0" * 64,
+              "SaintVisionIssuance 아래 hosts.json의 절대 경로": hosts, "승인된 PC5 관리 이미지의 sha256: ID": "sha256:" + "1" * 64}
+    code, out = paste("NB-151b", values)
+    assert code and not (TRUST / "relay.json").exists(), out[-800:]
+    values["따로 적어 둔 창설 원문의 SHA-256 64자"] = hashlib.sha256(founding.read_bytes()).hexdigest()
+    code, out = paste("NB-151b", values)
+    assert code == 0 and "RELAY_READY node1=" + ids["node1"] in out.replace("\r\n", ""), out[-1500:]
+    code, out = paste("NB-151b", values)
+    assert code, out[-800:]
+    assert json.loads((TRUST / "relay.json").read_bytes())["nodes"] == ids
 
 
 main()

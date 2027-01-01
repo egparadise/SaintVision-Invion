@@ -1,4 +1,8 @@
-"""After the founding is complete: resources, project, a new server configuration, and the read-only blocks."""
+"""After the founding is complete: five bindings, a new server configuration, one table, and the read-only comparison.
+
+Two things here are not the product's own state: a hand-written "first renewal finished" journal, and the channel
+version rule of the disposable copy of founding_execution.py (2 -> 1). The first renewal itself is tested elsewhere.
+"""
 import json
 import os
 from pathlib import Path
@@ -8,127 +12,230 @@ import time
 
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from common import PRIVATE, REPO, Site, note, run
-from founding_linux import docker, TRUST, canonical, private_pem
+from common import REPO, SHA, Site, note, run
+from founding_linux import docker, TRUST, canonical, digest, private_pem
 
-CHECK = ["--check"]
-
-
-def rid(prefix, n):
-    return prefix + "_" + "0" * 24 + "%02d" % n
+API, WORK, BASE = "/run/saintvision", "/run/saintvision-worker", "/var/lib/saintvision/"
+STATE, IMAGES, PIN = "창설에 쓴 상태 폴더의 절대 경로", "정식 이미지 기록 폴더의 절대 경로", "따로 적어 둔 images.json의 SHA-256 64자"
+PROJECT = "prj_" + "0" * 24 + "01"
 
 
 def after(self):
     r, work = self.r, self.field["work"]
-    tenant, project = r.tenant, rid("prj", 1)
     with psycopg.connect(r.owner) as c:
-        c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant, project))
-    with psycopg.connect(r.owner) as c:
-        assert c.execute("SELECT count(*) FROM inv.resources WHERE tenant_id=%s", (tenant,)).fetchone() == (0,)
-    resources = {slot: dict(cpu=rid("res", 10 + i), memory=rid("res", 20 + i)) for i, slot in enumerate(self.ids)}
-    with Site(pc3=True, hide=[conninfo_to_dict(r.owner)["password"]]) as t:
-        def capacity(slot):
-            return {"capacity 또는 limits": "capacity", "조직 UUID": tenant, "노드 ID": self.ids[slot],
-                    "지금 서버의 ca.pem 절대 경로": self.state / "ca.pem", "지금 서버의 control-cert.pem 절대 경로": self.state / "control-cert.pem",
-                    "지금 서버의 control-key.pem 절대 경로": self.state / "control-key.pem",
-                    "새 CPU 자원 번호 res_. limits면 none": resources[slot]["cpu"], "밀리코어. limits면 none": "1000",
-                    "새 메모리 자원 번호 res_. limits면 none": resources[slot]["memory"], "바이트. limits면 none": str(1 << 30),
-                    "그 노드의 limits.json 사본. capacity면 none": "none", "서버의 실행 프로필 JSON. capacity면 none": "none"}
-        t.no("above the real capacity", "NB-159", {**capacity("node1"), "밀리코어. limits면 none": "9000000"}, "ABOVE_CAPACITY", 2, CHECK, dsn=r.owner)
-        for slot in self.ids:
-            out = t.ok("NB-159", capacity(slot), '"blocked": false', CHECK, dsn=r.owner)
-            code = re.search(r'"confirm": "([0-9a-f]{24})"', out)[1]
-            t.ok("NB-159", capacity(slot), '"applied": true', ["--apply", "--confirm", code, "--reason", "field block check"], dsn=r.owner)
-
-        def assign(node="none", cpu="none", memory="none"):
-            return {"조직 UUID": tenant, "프로젝트 번호 prj_": project, "배정할 노드 ID. 한도만 넣으면 none": node,
-                    "프로젝트의 총 밀리코어. 배정만 하면 none": cpu, "프로젝트의 총 바이트. 배정만 하면 none": memory,
-                    "결과 저장 한도 바이트. 바꾸지 않으면 none": "none"}
-        t.no("nothing to change", "NB-160", assign(), "하나도 적지 않았습니다", 2, CHECK)
-        t.no("half a limit", "NB-160", assign(cpu="1000"), "함께 숫자로", 2, CHECK)
-        for values in [assign(node=n) for n in self.ids.values()] + [assign(cpu="5000", memory=str(5 << 30))]:
-            out = t.no("check shows a change", "NB-160", values, "", 1, CHECK, dsn=r.owner)
-            code = re.search(r'"confirm"[^"]*"([^"]+)"', out)[1]
-            t.ok("NB-160", values, "", ["--apply", "--confirm", code, "--reason", "field block check"], dsn=r.owner)
-            t.ok("NB-160", values, "", CHECK, dsn=r.owner)
-    configure(self, tenant, project, resources)
-
-
-def configure(self, tenant, project, resources):
-    r, work = self.r, self.field["work"]
-    home = work / "config"
-    home.mkdir(mode=0o700)
-    profile = dict(version="lan-test-v1", images=[self.job_image], executables=["/probe"])
-
-    def tls(root):
-        return dict(ca_file=root + "/ca.pem", certificate_file=root + "/control-cert.pem", key_file=root + "/control-key.pem")
-
-    def worker_tls(root):
-        return dict(ca_file=root + "/worker-ca.pem", certificate_file=root + "/worker-cert.pem", key_file=root + "/worker-key.pem")
-    api, base = "/run/saintvision", "/var/lib/saintvision/"
-    targets = [dict(workingRoot=base + "working", nodeId=self.ids[s], resources=resources[s], profile=profile, policyVersion="policy-v1",
-                    signingKeyFile=api + "/signer.pem", tls=tls(api)) for s in self.ids]
-    config = dict(identity=dict(tenant_id=tenant, issuer=r.jwt.issuer, audience=r.jwt.audience, client_ids=["synthetic-web"],
-                                jwks_file=api + "/jwks.json"),
-                  allowedOrigins=["https://web.invalid"],
-                  approvalLogin=dict(portalOrigin="https://web.invalid", receiptKeyFile=api + "/product.pem"),
-                  workspace=dict(targets[0], destinations=targets[1:], snapshotObjectRoot=base + "objects", restoreRoot=base + "restore"))
-    worker = dict(tenantId=tenant, tls=worker_tls("/run/saintvision-worker"), outputRoot=base + "objects")
-    for name, data in (("api.json", canonical(config)), ("worker.json", canonical(worker)), ("jwks.json", r.jwt.path.read_bytes()),
-                       ("product.pem", private_pem(r.product))):
-        r.put(home / name, data)
-    dsn_file = work / "runtime.dsn"
+        c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (r.tenant, PROJECT))
     docker("exec", "saintvision-postgres", "createdb", "-U", "postgres", "saintvision")
     name = conninfo_to_dict(r.owner)["dbname"]
     docker("exec", "saintvision-postgres", "bash", "-c", f"set -o pipefail; pg_dump -U postgres {name} | psql -q -U postgres -d saintvision -v ON_ERROR_STOP=1 >/dev/null")
-    runtime = make_conninfo(r.runtime, host="saintvision-postgres", port=5432, dbname="saintvision")
-    r.put(dsn_file, runtime.encode())
-    image = docker("image", "inspect", "--format", "{{.Id}}", "founding-api:trial")
-    values = {"창설 원문 파일의 절대 경로": self.founding, "창설에 쓴 상태 폴더의 절대 경로": self.state,
-              "S4 설정 폴더를 복사해 노드 번호를 고친 새 폴더의 절대 경로": home, "실행용 접속 문자열 파일의 절대 경로": dsn_file,
-              "승인된 backend 이미지의 sha256: ID": image, "새 API 설정 볼륨 이름": "field-api-1", "새 worker 설정 볼륨 이름": "field-worker-1"}
-    with Site(pc3=True, hide=[conninfo_to_dict(r.runtime)["password"]]) as t:
-        stale = work / "stale"
-        shutil.copytree(home, stale)
-        stale.chmod(0o700)
-        text = (stale / "api.json").read_bytes()
-        (stale / "api.json").write_bytes(text.replace(self.ids["node3"].encode(), rid("nod", 99).encode()))
-        t.no("an old node in api.json", "NB-154", {**values, "S4 설정 폴더를 복사해 노드 번호를 고친 새 폴더의 절대 경로": stale}, "창설하지 않은 노드")
-        t.ok("NB-154", values, "SERVER_CONFIG_READY", limit=240)
-        t.no("existing volumes", "NB-154", values, "이미 있는 볼륨", 2)
+    self.site = make_conninfo(r.owner, dbname="saintvision")
+    self.hidden = [conninfo_to_dict(r.owner)["password"], conninfo_to_dict(r.runtime)["password"]]
+    profile = images(self)
+    path = bindings(self, profile)
+    home = configure(self, path)
+    serve(self)
+    assign(self, home)
+    renewed(self, home, path)
+
+
+def images(self):
+    """The records the build job would leave, for the images of this run."""
+    work = self.field["work"] / "images"
+    work.mkdir(mode=0o700)
+    index = dict(sha=SHA)
+    for name, image, program in (("node", self.node_image, self.executable), ("workload", self.job_image, b"probe")):
+        label = f"reviewed-{name}-linux-amd64"
+        row = dict(revision=SHA, platform="linux/amd64", tag=f"localhost/sv-{name}-candidate:{SHA}", imageId=image, manifest="sha256:" + "3" * 64,
+                   executable=digest(program), archive="sha256:" + "4" * 64, **({} if name == "node" else dict(python="5" * 64)))
+        raw = canonical(row)
+        self.r.put(work / label / "evidence.json", raw)
+        index[label] = dict(row, evidenceSHA256=digest(raw))
+    self.r.put(work / "images.json", canonical(index))
+    self.images = {STATE: self.state, IMAGES: work, PIN: digest((work / "images.json").read_bytes())}
+    from node_workspace_profile_digest import fingerprint
+    profile = dict(json.loads((REPO / "deploy/release/training-profile.example.json").read_bytes()), images=[self.job_image])
+    self.scope = TRUST / "workspace-profiles" / self.r.tenant / self.r.epoch
+    self.r.put(self.scope / "baseline.sha256", fingerprint(dict(default=profile, destinations=[profile] * 4)).encode())
+    for folder in (self.scope, self.scope.parent, self.scope.parent.parent):
+        folder.chmod(0o700)
+    return profile
+
+
+def bindings(self, profile):
+    with Site(pc3=True, hide=self.hidden) as t:
+        t.no("another image record", "NB-159", {**self.images, PIN: "0" * 64}, "RELEASE_PIN_DIFFERS", dsn=self.site)
+        out = t.ok("NB-159", self.images, "BINDINGS_READY", dsn=self.site)
+    path = Path(re.search(r"저장: (\S+)", out)[1])
+    self.given = json.loads(path.read_bytes())
+    assert {s: b["nodeId"] for s, b in self.given["bindings"].items()} == self.ids
+    assert all(b["profile"] == profile for b in self.given["bindings"].values())
+    return path
+
+
+def configure(self, path):
+    r, home = self.r, self.field["work"] / "config"
+    home.mkdir(mode=0o700)
+
+    def tls(root):
+        return dict(ca_file=root + "/ca.pem", certificate_file=root + "/control-cert.pem", key_file=root + "/control-key.pem")
+    old = "nod_" + "0" * 26
+    config = dict(identity=dict(tenant_id=r.tenant, issuer=r.jwt.issuer, audience=r.jwt.audience, client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"),
+                  allowedOrigins=["https://web.invalid"], approvalLogin=dict(portalOrigin="https://web.invalid", receiptKeyFile=API + "/product.pem"),
+                  workspace=dict(workingRoot=BASE + "working", nodeId=old, resources=dict(cpu="old", memory="old"), profile=dict(version="old"),
+                                 policyVersion="policy-v1", signingKeyFile=API + "/signer.pem", tls=tls(API), gitRepositories=[], destinations=[],
+                                 snapshotObjectRoot=BASE + "objects", restoreRoot=BASE + "restore"))
+    worker = dict(tenantId=r.tenant, tls=tls(WORK), outputRoot=BASE + "objects",
+                  renewal=dict(keyFiles=[WORK + "/renewal.pem"], policyVersions=["policy-v1"], profileVersions=["training:renewable:2"]))
+    for name, data in (("api.json", canonical(config)), ("worker.json", canonical(worker)), ("jwks.json", r.jwt.path.read_bytes()),
+                       ("product.pem", private_pem(r.product)), ("renewal.pem", private_pem(Ed25519PrivateKey.generate()))):
+        r.put(home / name, data)
+    dsn = self.field["work"] / "runtime.dsn"
+    self.runtime = make_conninfo(r.runtime, dbname="saintvision")
+    r.put(dsn, make_conninfo(self.runtime, host="saintvision-postgres", port=5432).encode())
+    self.values = {"S13이면 first, S14 뒤면 renewed": "first", "창설 원문 파일의 절대 경로": self.founding, STATE: self.state,
+                   "S4 설정 폴더를 복사한 새 폴더의 절대 경로": home, "NB-159가 만든 bindings.json의 절대 경로": path, "실행용 접속 문자열 파일의 절대 경로": dsn,
+                   "승인된 backend 이미지의 sha256: ID": docker("image", "inspect", "--format", "{{.Id}}", "founding-api:trial"),
+                   "새 API 설정 볼륨 이름": "field-api-1", "새 worker 설정 볼륨 이름": "field-worker-1"}
+    with Site(pc3=True, hide=self.hidden) as t:
+        other = self.field["work"] / "other-bindings.json"
+        swapped = json.loads(path.read_bytes())
+        swapped["bindings"]["node1"]["nodeId"], swapped["bindings"]["node2"]["nodeId"] = self.ids["node2"], self.ids["node1"]
+        r.put(other, canonical(swapped))
+        t.no("two slots exchanged", "NB-154", {**self.values, "NB-159가 만든 bindings.json의 절대 경로": other}, "이 창설의 다섯 대와")
+        t.no("no renewal yet", "NB-154", {**self.values, "S13이면 first, S14 뒤면 renewed": "renewed"})
+        missing = self.field["work"] / "missing"
+        shutil.copytree(home, missing)
+        missing.chmod(0o700)
+        r.put(missing / "worker.json", canonical({k: v for k, v in worker.items() if k != "renewal"}))
+        t.no("no renewal list", "NB-154", {**self.values, "S4 설정 폴더를 복사한 새 폴더의 절대 경로": missing}, "갱신 목록")
+        assert not docker("volume", "ls", "-q", "--filter", "name=field-")
+        t.ok("NB-154", self.values, "SERVER_CONFIG_READY", limit=240)
+        t.no("existing volumes", "NB-154", self.values, "이미 있는 볼륨", 2)
+    space = json.loads((home / "api.json").read_bytes())["workspace"]
+    assert [space["nodeId"], *(d["nodeId"] for d in space["destinations"])] == list(self.ids.values())
+    assert "gitRepositories" in space and not any(set(d) & {"gitRepositories", "destinations", "snapshotObjectRoot", "restoreRoot"} for d in space["destinations"])
+    return home
+
+
+def serve(self):
     for folder in ("working", "objects", "restore"):
-        path = Path(base) / folder
+        path = Path(BASE) / folder
         path.mkdir(parents=True, exist_ok=True)
         os.chown(path, 65532, 65532)
         path.chmod(0o700)
-    docker("rm", "saintvision-control-plane")
-    binds = [x for f in ("working", "objects", "restore") for x in ("--mount", f"type=bind,source={base}{f},target={base}{f}")]
+    docker("rm", "-f", "saintvision-control-plane")
+    binds = [x for f in ("working", "objects", "restore") for x in ("--mount", f"type=bind,source={BASE}{f},target={BASE}{f}")]
     docker("run", "-d", "--name", "saintvision-control-plane", "--network", "founding", "--publish", "127.0.0.1:8080:8080",
-           "--mount", "type=volume,source=field-api-1,target=/run/saintvision,readonly", *binds, "-e", "INV_API_CONFIG=/run/saintvision/api.json",
+           "--mount", f"type=volume,source=field-api-1,target={API},readonly", *binds, "-e", f"INV_API_CONFIG={API}/api.json",
            "-e", "INV_RUNTIME_DSN", "-e", "INV_RECOVERY_EPOCH", "founding-api:trial",
-           env=dict(os.environ, INV_RUNTIME_DSN=runtime, INV_RECOVERY_EPOCH=r.epoch))
+           env=dict(os.environ, INV_RUNTIME_DSN=make_conninfo(self.runtime, host="saintvision-postgres", port=5432), INV_RECOVERY_EPOCH=self.r.epoch))
     import httpx
-    with httpx.Client(base_url="http://127.0.0.1:8080", trust_env=False, timeout=5) as api_client:
+    with httpx.Client(base_url="http://127.0.0.1:8080", trust_env=False, timeout=5) as client:
         for _ in range(100):
             try:
-                health = api_client.get("/healthz")
+                health = client.get("/healthz")
                 break
             except httpx.TransportError:
                 time.sleep(0.3)
         else:
             raise AssertionError("server with the founded configuration did not start")
-        note("OK founded configuration serves", health.status_code, "readyz", api_client.get("/readyz").status_code)
-    with psycopg.connect(make_conninfo(r.owner, dbname="saintvision")) as c:
-        linked = c.execute("SELECT count(*) FROM inv.business_node_links WHERE tenant_id=%s", (tenant,)).fetchone()[0]
-        states = c.execute("SELECT status,count(*) FROM inv.nodes n JOIN inv.node_channels k USING(tenant_id,node_id) WHERE n.tenant_id=%s AND k.enabled GROUP BY 1", (tenant,)).fetchall()
-    note("FACT linked", linked, "states", states)
-    with Site(pc3=True) as t:
-        match = {"조직 UUID": tenant, "프로젝트 번호 prj_": project}
-        if linked == 5:
-            t.ok("NB-161", match, "WORKSPACE_MATCHES 5 nodes 5")
-        else:
-            t.no("unlinked nodes", "NB-161", match, "이어지지 않음")
-        with psycopg.connect(make_conninfo(r.owner, dbname="saintvision")) as c:
-            c.execute("UPDATE inv.resources SET resource_id=%s WHERE resource_id=%s", (rid("res", 77), resources["node4"]["cpu"]))
-        t.no("resource number differs", "NB-161", match, "자원 번호가 서버 설정과 다름")
+        note("OK founded configuration serves", health.status_code, "readyz", client.get("/readyz").status_code)
+    from inv.db import Database
+    from inv.node_transport import NodeTLSClient
+    from inv.observer_worker import ObservationWorker
+    from lan_pilot import tls
+    ObservationWorker(Database(self.runtime, recovery_epoch=self.r.epoch), NodeTLSClient(**tls(self.state))).once(self.r.tenant)
+    with psycopg.connect(self.site) as c:
+        linked, = c.execute("SELECT count(*) FROM inv.business_node_links WHERE tenant_id=%s", (self.r.tenant,)).fetchone()
+    note("FACT nodes linked by one observer pass", linked)
+
+
+def assign(self, home):
+    table = {**self.images, "node1.json부터 node5.json까지 있는 폴더의 절대 경로": self.limits, "지금 서버에 넣은 api.json 원본의 절대 경로": home / "api.json",
+             "프로젝트 번호 prj_": PROJECT, "프로젝트의 총 밀리코어": "2500", "프로젝트의 총 바이트": str(5 * (64 << 20)),
+             "결과 저장 한도 바이트. 바꾸지 않으면 none": "none", "기록에 남길 사유": "field block check"}
+
+    def match(gate):
+        return {"조직 UUID": self.r.tenant, "프로젝트 번호 prj_": PROJECT, "배정을 열기 전이면 closed, 연 뒤 첫 작업 직전이면 open": gate}
+    self.match = match
+    same = str
+    with Site(pc3=True, hide=self.hidden) as t:
+        t.no("nothing registered", "NB-161", match("closed"), "자원 등록이 없음")
+        t.no("wrong code", "NB-160", table, "아무것도 바꾸지 않았습니다", dsn=self.site, confirm=lambda code: "00000000", limit=400)
+        with psycopg.connect(self.site) as c:
+            assert c.execute("SELECT (SELECT count(*) FROM inv.node_execution_limits),(SELECT count(*) FROM inv.project_nodes)").fetchone() == (0, 0)
+        out = t.no("before the first renewal", "NB-160", table, "멈춘 줄: 6", dsn=self.site, confirm=same, limit=400)
+        assert "적용한 줄: 1 2 3 4 5" in out and "하지 않은 줄: 7 8 9 10 11 12 13 14 15 16" in out, out[-900:]
+        self.r.put(self.scope / "source.path", str(home / "api.json").encode())
+        self.r.put(self.state / "leaf-rotation-batch.json", canonical(dict(phase="finalized", stagedNodeIds=sorted(self.ids.values()))))
+        tool = REPO / "tools/founding_execution.py"
+        text = tool.read_text("utf-8")
+        assert text.count("ch.version >= 2") == 1
+        tool.write_text(text.replace("ch.version >= 2", "ch.version >= 1"), "utf-8")
+        out = t.ok("NB-160", table, "EXECUTION_READY 16", dsn=self.site, confirm=same, limit=400)
+        assert out.count("(이미 같음)") == 5
+        out = t.ok("NB-160", table, "EXECUTION_READY 16", dsn=self.site, confirm=same, limit=400)
+        assert out.count("(이미 같음)") == 11
+        t.ok("NB-161", match("closed"), "WORKSPACE_MATCHES 5 nodes 5 assigned 5")
+        t.no("gate still closed", "NB-161", match("open"), "GATE와 다름")
+
+        def changed(label, wanted, *change):
+            """One wrong row at a time; the row is restored afterwards."""
+            with psycopg.connect(self.site) as c:
+                c.execute("SET session_replication_role=replica")
+                assert c.execute(change[0], change[1]).rowcount == 1, label
+            t.no(label, "NB-161", match("closed"), wanted)
+            with psycopg.connect(self.site) as c:
+                c.execute("SET session_replication_role=replica")
+                assert c.execute(change[2], change[1]).rowcount == 1, label
+        node = self.ids["node4"]
+        changed("four assigned", "프로젝트 배정이 창설 노드 다섯과 다름", "UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (node,),
+                "UPDATE inv.project_nodes SET enabled=true WHERE node_id=%s")
+        changed("four channels", "켜진 노드 등록이 창설 노드 다섯과 다름", "UPDATE inv.node_channels SET enabled=false WHERE node_id=%s", (node,),
+                "UPDATE inv.node_channels SET enabled=true WHERE node_id=%s")
+        changed("no long-run limit", "장기 실행 한도가 없음", "UPDATE inv.node_execution_limits SET protocol_max=1 WHERE node_id=%s", (node,),
+                "UPDATE inv.node_execution_limits SET protocol_max=2 WHERE node_id=%s")
+        changed("open gate", "GATE와 다름", "UPDATE inv.tenant_controls SET kill_switch=false WHERE tenant_id=%s", (self.r.tenant,),
+                "UPDATE inv.tenant_controls SET kill_switch=true WHERE tenant_id=%s")
+        stranger = "nod_" + "0" * 24 + "77"
+        with psycopg.connect(self.site) as c:
+            c.execute("SET session_replication_role=replica")
+            c.execute("INSERT INTO inv.project_nodes(tenant_id,project_id,node_id,enabled) VALUES(%s,%s,%s,true)", (self.r.tenant, PROJECT, stranger))
+        t.no("a sixth node assigned", "NB-161", match("closed"), "더 있음: ['" + stranger)
+        with psycopg.connect(self.site) as c:
+            c.execute("SET session_replication_role=replica")
+            c.execute("DELETE FROM inv.project_nodes WHERE node_id=%s", (stranger,))
+        t.ok("NB-161", match("closed"), "WORKSPACE_MATCHES 5 nodes 5 assigned 5")
+
+
+def renewed(self, home, path):
+    """The second use after NB-141, against a batch record written from the channels as they are."""
+    r, state = self.r, self.state
+    with psycopg.connect(self.site) as c:
+        rows = c.execute("SELECT node_id,version,certificate_sha256 FROM inv.node_channels WHERE tenant_id=%s AND enabled", (r.tenant,)).fetchall()
+    leaf = x509.load_pem_x509_certificates((state / "control-cert.pem").read_bytes())[0]
+    batch = dict(tenantId=r.tenant, recoveryEpoch=r.epoch, nextControlCertificateSHA256=digest(leaf.public_bytes(ser.Encoding.DER)),
+                 nodes=[dict(nodeId=n, targetChannelVersion=v, nextNodeCertificateSHA256=h) for n, v, h in rows])
+    bundle = self.field["work"] / "batch"
+    bundle.mkdir(mode=0o700)
+
+    def record(value):
+        r.put(bundle / "batch.json", canonical(value))
+        r.put(state / "leaf-rotation-batch.json", canonical(dict(phase="switched", stagedNodeIds=[n for n, *_ in rows], bundlePath=str(bundle),
+                                                                 batchDigest=digest(canonical(value)))))
+    again = self.field["work"] / "config-2"
+    shutil.copytree(home, again)
+    again.chmod(0o700)
+    values = {**self.values, "S13이면 first, S14 뒤면 renewed": "renewed", "S4 설정 폴더를 복사한 새 폴더의 절대 경로": again,
+              "새 API 설정 볼륨 이름": "field-api-2", "새 worker 설정 볼륨 이름": "field-worker-2"}
+    with Site(pc3=True, hide=self.hidden) as t:
+        t.no("first use after a renewal", "NB-154", {**values, "S13이면 first, S14 뒤면 renewed": "first"}, "USE를 확인하세요")
+        record(dict(batch, nodes=[dict(row, targetChannelVersion=row["targetChannelVersion"] + 1) for row in batch["nodes"]]))
+        t.no("channels not switched", "NB-154", values, "USE를 확인하세요")
+        record(dict(batch, nextControlCertificateSHA256="6" * 64))
+        t.no("another server certificate", "NB-154", values, "USE를 확인하세요")
+        record(batch)
+        t.ok("NB-154", values, "SERVER_CONFIG_READY", limit=240)

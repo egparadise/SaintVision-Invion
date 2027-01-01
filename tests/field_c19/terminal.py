@@ -20,6 +20,7 @@ for _name, _b in BLOCKS.items():
 SLOT = re.compile(r"'<([^'<>]+)>'")
 NUMBER = re.compile(r"번호 (\d{4}): $")
 SECRET = "DSN(화면에 나오지 않음): "
+CONFIRM = "확인 코드를 적으세요: "
 STEPS = Path("/var/tmp/field-steps")
 
 
@@ -75,7 +76,7 @@ class Terminal:
         self._run(None, 20)
         self._run("umask 022", 20)
 
-    def _run(self, text, limit, target=None, dsn=None, answer=None):
+    def _run(self, text, limit, target=None, dsn=None, answer=None, confirm=None):
         """text=None waits for the first prompt."""
         data = b"\x1b[200~" + text.rstrip("\n").encode() + b"\x1b[201~\r" if text is not None else b""
         got, start, asked, questions = b"", 0 if text is None else None, 0, 0
@@ -113,6 +114,11 @@ class Terminal:
                 assert dsn is not None, "unexpected secret question"
                 data = (dsn + "\r").encode()
                 asked, questions = len(got), questions + 1
+            elif tail.endswith(CONFIRM):
+                assert confirm is not None, "unexpected confirmation"
+                shown = re.findall(rb"\xed\x99\x95\xec\x9d\xb8 \xec\xbd\x94\xeb\x93\x9c: ([0-9a-f]{8})", got)[-1].decode()
+                data = (confirm(shown) + "\r").encode()
+                asked, questions = len(got), questions + 1
         os.kill(self.pid, signal.SIGKILL)
         raise TimeoutError("no answer from the block: " + self._clean(got[start or 0:])[-800:])
 
@@ -122,9 +128,9 @@ class Terminal:
             assert h not in text, "a secret reached the screen"
         return text.strip()
 
-    def paste(self, text, *, target=None, dsn=None, answer=None, limit=120):
+    def paste(self, text, *, target=None, dsn=None, answer=None, confirm=None, limit=120):
         """Return the exit status as the operator sees it, the output and the number of questions."""
-        code, out, questions = self._run(text, limit, target, dsn, answer)
+        code, out, questions = self._run(text, limit, target, dsn, answer, confirm)
         if code is None:
             _, shown, _ = self._run("printf 'STATUS=%s\\n' \"$?\"", 20)
             code = int(re.search(r"STATUS=(\d+)", shown)[1])

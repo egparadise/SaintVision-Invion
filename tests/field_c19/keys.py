@@ -17,7 +17,7 @@ from terminal import where
 
 TRUST = Path("/etc/saintvision/node-transition-approval")
 OUT = "새로 만들 보호 폴더의 절대 경로. 부모는 root만 여는 폴더"
-ROLE, SRC, PIN = "product 또는 owner", "옮겨 온 공개키 파일의 절대 경로", "만든 PC의 화면에서 적은 지문 64자"
+ROLE, SRC, PIN = "product, owner, operator 중 하나", "옮겨 온 공개키 파일의 절대 경로", "만든 PC의 화면에서 적은 지문 64자"
 
 
 def public(path, key=None):
@@ -47,12 +47,16 @@ def keys():
         owner = PRIVATE / "operator.pub"
         owner_pin = public(owner)
         t.no("wrong fingerprint", "NB-147a", {ROLE: "product", SRC: home / "product.pub", PIN: owner_pin}, "지문이 적은 값과", 2)
-        t.no("unknown role", "NB-147a", {ROLE: "transfer", SRC: home / "product.pub", PIN: pin}, "product 또는 owner", 2)
+        t.no("unknown role", "NB-147a", {ROLE: "transfer", SRC: home / "product.pub", PIN: pin}, "product, owner, operator", 2)
         assert not (TRUST / "issuance").exists()
         t.ok("NB-147a", {ROLE: "product", SRC: home / "product.pub", PIN: pin}, "PUBLIC_KEY_INSTALLED product")
         t.no("installed twice", "NB-147a", {ROLE: "product", SRC: home / "product.pub", PIN: pin}, "이미 설치", 2)
         t.no("one key for two duties", "NB-147a", {ROLE: "owner", SRC: home / "product.pub", PIN: pin}, "같은 지문", 2)
         t.ok("NB-147a", {ROLE: "owner", SRC: owner, PIN: owner_pin}, "PUBLIC_KEY_INSTALLED owner")
+        stop = PRIVATE / "stop.pub"
+        stop_pin = public(stop)
+        t.no("mode key as stop key", "NB-147a", {ROLE: "operator", SRC: owner, PIN: owner_pin}, "같은 지문", 2)
+        t.ok("NB-147a", {ROLE: "operator", SRC: stop, PIN: stop_pin}, "PUBLIC_KEY_INSTALLED operator")
         rsa = PRIVATE / "rsa.pub"
         run("openssl", "genpkey", "-algorithm", "RSA", "-out", str(PRIVATE / "rsa.pem"))
         run("openssl", "pkey", "-in", str(PRIVATE / "rsa.pem"), "-pubout", "-out", str(rsa))
@@ -61,6 +65,14 @@ def keys():
     from approval_mode import public_key
     assert public_key(TRUST / "issuance", "product.pub", "product.spki-sha256")[1] == pin
     assert public_key(TRUST / "approval-mode", "owner.pub", "owner.spki-sha256")[1] == owner_pin
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    from node_transition_approval import digest, secure
+    spki = load_pem_public_key(secure(TRUST / "operator.pub").read_bytes()).public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
+    assert secure(TRUST / "operator.spki-sha256").read_text("ascii").strip() == digest(spki) == stop_pin
+    shutil.rmtree(TRUST)  # a node PC without the folder yet
+    with Site() as t:
+        t.no("no folder", "NB-147a", {ROLE: "owner", SRC: owner, PIN: owner_pin}, "", None)
+        t.ok("NB-147a", {ROLE: "operator", SRC: stop, PIN: stop_pin}, "PUBLIC_KEY_INSTALLED operator")
     note("keys PASS")
 
 

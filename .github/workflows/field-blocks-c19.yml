@@ -8,31 +8,47 @@ permissions:
 jobs:
   keys:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [keys, session, quiet]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Packages and a disposable database
+      - &install
+        name: Root-owned copy and Python, as on the site
         run: |
           set -euo pipefail
-          python tools/ci_images.py postgres:16
-          python -m pip install -q . ./services/control-plane
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+          sudo git -c safe.directory='*' clone -q --no-hardlinks "$PWD" /opt/saintvision/repo
+          test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
+          /opt/saintvision/venv/bin/python -V
+      - name: A disposable database
+        if: matrix.part == 'keys'
+        run: |
+          set -euo pipefail
+          python3 tools/ci_images.py postgres:16
           export POSTGRES_PASSWORD=$(openssl rand -hex 20)
           echo "::add-mask::$POSTGRES_PASSWORD"
           docker run --name saintvision-postgres -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
           for n in {1..60}; do docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
           echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
       - name: Paste the blocks
+        env:
+          PART: ${{ matrix.part }}
         run: |
           set -euo pipefail
-          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE env PATH="$PATH" PYTHONPATH="$PWD/tests/field_c19" \
-            "$(command -v python)" tests/field_c19/keys.py > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          cd /opt/saintvision/repo
+          if [ "$PART" = keys ]; then file=keys.py want=3; else file=hygiene.py want=1; fi
+          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE env PYTHONPATH="$PWD/tests/field_c19" \
+            /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
           sudo cat /var/tmp/field-steps
-          test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = 3
+          test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = "$want"
   windows:
     runs-on: windows-2022
     timeout-minutes: 20
@@ -49,24 +65,18 @@ jobs:
           PYTHONUTF8: '1'
   nodes:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install disposable test dependencies
-        run: |
-          python -m pip install . ./services/control-plane pytest httpx uvicorn
-          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py
+      - *install
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
-          python tools/ci_images.py postgres:16 python:3.12-slim
-          minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
-          go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
+          python3 tools/ci_images.py postgres:16 python:3.12-slim
+          minio=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          go_image=$(python3 tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
           sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
           docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
           mkdir "$RUNNER_TEMP/probe"
@@ -88,17 +98,18 @@ jobs:
           done
           docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
           echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
-      - name: Found five nodes, four of them by pasted blocks
+      - name: Found five nodes with the pasted blocks
         env:
           INV_FOUNDING_REAL_WAIT: "0"
         run: |
           set -euo pipefail
+          cd /opt/saintvision/repo
           export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3:$PWD/tests/field_c19"
           for n in 2 3 4 5; do sudo ip addr add 127.0.0.$n/8 dev lo; done
           export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_restore --version | grep -F ' 16.'
           echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c
-          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,GITHUB_WORKSPACE,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest -p field_nodes --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          sudo --preserve-env=INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,GITHUB_WORKSPACE,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" /opt/saintvision/venv/bin/python -B -m pytest -p field_nodes --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator || { sudo cat /var/tmp/field-steps || true; exit 1; }
           sudo cat /var/tmp/field-steps
           sudo grep -qx "nodes PASS" /var/tmp/field-steps

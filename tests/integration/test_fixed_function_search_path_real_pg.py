@@ -121,6 +121,12 @@ def without_path(functions):
             for name, (definer, _path, text, owner, acl) in functions.items()}
 
 
+def without_text(found):
+    """Definer flag, search path, owner and grants: everything a replaced body must leave alone."""
+    definer, path, _text, owner, acl = found
+    return definer, path, owner, acl
+
+
 def public_temporary(dsn):
     with psycopg.connect(dsn) as conn:
         return conn.execute(
@@ -150,8 +156,10 @@ def test_an_existing_database_is_fixed_and_nothing_else_changes(upgraded):
     assert not_fixed(after) == set()
     assert any(definer for definer, *_rest in after.values())
     assert set(after) - set(before) == LATER
-    assert {name for name, found in without_path(until_here(after)).items()
-            if found != without_path(before)[name]} == REPLACED
+    earlier, kept = without_path(before), without_path(until_here(after))
+    assert kept.keys() == earlier.keys()
+    assert {name for name in earlier if kept[name] != earlier[name]} == REPLACED
+    assert all(without_text(after[name]) == without_text(before[name]) for name in REPLACED)
     assert problems(dsn) == {}
     assert public_temporary(dsn) is False
 
@@ -168,8 +176,10 @@ def test_downgrade_keeps_the_fixed_path_and_the_upgrade_repeats(upgraded):
         head = catalogue(dsn)
         migrate(dsn, "downgrade", BEFORE)
         lowered = catalogue(dsn)
-        assert {name: found for name, found in lowered.items() if name not in REPLACED} == {
-            name: found for name, found in until_here(head).items() if name not in REPLACED}
+        here = until_here(head)
+        assert lowered.keys() == here.keys()
+        assert {name for name in here if lowered[name] != here[name]} == REPLACED
+        assert all(without_text(lowered[name]) == without_text(here[name]) for name in REPLACED)
         assert without_path(lowered) == without_path(upgraded[1])
         assert public_temporary(dsn) is False
         upgrade(dsn)

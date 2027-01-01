@@ -567,7 +567,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         put(folder / "observations" / (entry["id"] + ".json"), e._canon(data))
     if mode:
         recovery.mark("five observations")
-        cli("close")
+        if not getattr(recovery.linux, "closed", False):  # the closing tool did it
+            cli("close")
         recovery.mark("closed")
         if initial:
             recovery.linux.budget(doc)

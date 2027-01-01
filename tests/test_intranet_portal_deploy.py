@@ -185,30 +185,29 @@ def location_block(content: str, path: str) -> list[str]:
     return [line.strip() for line in match.group(1).splitlines() if line.strip() and not line.strip().startswith("#")]
 
 
-def test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server():
+def test_both_login_callbacks_keep_their_code_out_of_logs_caches_and_referers_in_every_portal_server():
+    # An error line holds the whole request, and the next requests carry its address as their Referer.
+    common = ["access_log off;", "error_log /dev/null emerg;", "try_files /index.html =404;"]
+    include = "include /etc/nginx/security-headers.conf;"
     for conf in (NGINX_CONF, REPO_ROOT / "apps/web/nginx.conf"):
-        content = read_file(conf)
-        approval = location_block(content, "/approval-callback")
-        # An error line holds the whole request, and the next requests carry its address as their Referer.
-        extra = ["error_log /dev/null emerg;"]
+        expected = [*common, "root /usr/share/nginx/html;", include, 'add_header Cache-Control "no-store" always;']
         if conf == NGINX_CONF:
-            extra.append('add_header Referrer-Policy "no-referrer" always;')
-            assert approval.index(extra[1]) > approval.index("include /etc/nginx/security-headers.conf;")
+            expected.append('add_header Referrer-Policy "no-referrer" always;')
         else:
             assert 'Referrer-Policy "no-referrer"' in read_file(REPO_ROOT / "apps/web/security-headers.conf")
-        assert sorted(approval) == sorted([*location_block(content, "/callback"), *extra])
-        assert {"access_log off;", "try_files /index.html =404;", 'add_header Cache-Control "no-store" always;'} <= set(approval)
+        for path in ("/callback", "/approval-callback"):
+            block = location_block(read_file(conf), path)
+            assert sorted(block) == sorted(expected), (conf, path)
+            if conf == NGINX_CONF:  # A browser takes the last policy.
+                assert block.index(expected[-1]) > block.index(include)
 
     content = read_file(REPO_ROOT / "deploy/release/nginx/portal-gateway.conf.template")
-    approval = location_block(content, "/approval-callback")
-    # The header of its own must not drop the ones the server sends with /callback.
+    # A header of its own must not drop the ones the server sends everywhere else.
     server = [line.strip() for line in content[:content.index("location = /healthz")].splitlines()]
     headers = [line for line in server if line.startswith("add_header ")]
-    assert len(headers) == 5
-    assert sorted(approval) == sorted([
-        *location_block(content, "/callback"), *headers, "add_header Cache-Control no-store always;",
-        "error_log /dev/null emerg;",
-    ])
+    assert len(headers) == 5 and "add_header Referrer-Policy no-referrer always;" in headers
+    for path in ("/callback", "/approval-callback"):
+        assert sorted(location_block(content, path)) == sorted([*common, *headers, "add_header Cache-Control no-store always;"]), path
 
 
 def test_every_nginx_server_that_answers_the_login_callback_answers_the_approval_callback():

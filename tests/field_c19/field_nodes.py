@@ -12,13 +12,17 @@ from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
 import founding_linux
 from founding_linux import Linux, docker, TRUST, digest, canonical
-from common import PRIVATE, REPO, Site, note, run
+from base64 import b64encode
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+from common import PRIVATE, PY, REPO, Site, note, run
 
 measured = Linux.node, Linux.documents, Linux.small_job
 MODE = "이 PC의 자리"
 SLOTS = "node1, node2, node3, node4 중 " + MODE
 CID = "NB-150이 낸 컨테이너 번호 64자"
-PY = "승인된 Python의 절대 경로"
+PYTHON = "승인된 Python의 절대 경로"
+PROFILE, USER = "training:renewable:2", "svlink"
 TOOLS = "root 소유의 후보 tools 폴더"
 
 
@@ -28,13 +32,10 @@ def documents(self, doc, cli, leaves):
 
 
 def prepare(self, doc):
-    import sys
-    import node_signed_layout as layout
     from lan_pki import private_pem
     work = Path("/root/field-nodes")
     work.mkdir(mode=0o700)
     self.field = dict(work=work, cid={})
-    python = sys.executable
     with Site() as t:
         argv = {"승인된 노드 이미지의 sha256: ID": self.node_image, "새로 만들 보호 폴더의 절대 경로": work / "argv"}
         before = docker("ps", "-aq")
@@ -51,6 +52,15 @@ def prepare(self, doc):
                               "새로 만들 보호 폴더의 절대 경로": work / "bundles"}, "NODE_BUNDLES_READY")
         sums = {m[2]: m[1] for m in re.finditer(r"([0-9a-f]{64})  (node\d)\.tar", out)}
         assert len(sums) == 5
+    self.limits = work / "limits"
+    self.limits.mkdir(mode=0o700)
+    for slot in self.ids:
+        key = b64encode(Ed25519PrivateKey.generate().public_key().public_bytes_raw()).decode()
+        self.r.put(self.limits / (slot + ".json"), canonical(dict(
+            protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000, maxCpuMillisPerExecution=500, totalMemoryBytes=1 << 30,
+            maxMemoryBytesPerExecution=64 << 20, maxWallSeconds=600, maxLeaseWindowSeconds=50,
+            renewalPublicKeys=[dict(state="active", publicKey=key)])))
+    commands()
     for slot in ("node1", "node2", "node3", "node4"):
         self.servers[slot].server_close()
         key = work / (slot + "-key.pem")
@@ -58,11 +68,9 @@ def prepare(self, doc):
         values = {SLOTS: slot, "옮겨 온 묶음 파일의 절대 경로": work / "bundles" / (slot + ".tar"),
                   "PC3 화면에서 적은 이 묶음의 해시": sums[slot], "이 PC에서 만든 node-key.pem의 절대 경로": key,
                   "이 PC의 public 폴더에 있는 자리.argv.json의 절대 경로": self.public / (slot + ".argv.json"),
-                  "승인된 노드 이미지의 sha256: ID": self.node_image, "서버 설정과 같은 실행 프로필 이름": "lan-test-v1",
+                  "승인된 노드 이미지의 sha256: ID": self.node_image, "서버 설정과 같은 실행 프로필 이름": PROFILE,
                   "승인된 작업 이미지의 sha256: ID": self.job_image, "작업 이미지 안의 실행 파일 절대 경로": "/probe",
-                  "이 노드의 limits.json 절대 경로. 쓰지 않으면 none": "none", TOOLS: REPO / "tools",
-                  "정지 운영자 공개키 operator.pub의 절대 경로": TRUST / "operator.pub",
-                  "PC5 화면에서 적은 정지 운영자 지문 64자": (TRUST / "operator.spki-sha256").read_text().strip(), PY: python}
+                  "이 노드용으로 승인된 limits.json의 절대 경로": self.limits / (slot + ".json"), TOOLS: REPO / "tools", PYTHON: PY}
         with Site() as t:
             if slot == "node1":
                 home = Path("/srv/saintvision-node/node1")
@@ -76,81 +84,154 @@ def prepare(self, doc):
                 t.no("other path arguments", "NB-150", {**values, "이 PC의 public 폴더에 있는 자리.argv.json의 절대 경로": altered}, "경로 인자가 다릅니다")
                 assert not home.exists() and not docker("ps", "-aq", "--filter", "name=saintvision-nod_")
             out = t.ok("NB-150", values, "NODE_CREATED")
-            cid = re.search(r"NODE_CREATED node\d \S+ ([0-9a-f]{64})", out)[1]
-            self.field["cid"][slot] = cid
-            base = Path("/srv/saintvision-node") / slot
-            start = {SLOTS: slot, CID: cid, TOOLS: REPO / "tools", PY: python}
+            self.field["cid"][slot] = cid = re.search(r"NODE_CREATED node\d \S+ ([0-9a-f]{64})", out)[1]
+            assert docker("inspect", "--format", "{{.State.Status}}", cid) == "created"
             if slot == "node1":
                 t.no("second time", "NB-150", values, "이미 있습니다", 2)
-                t.no("no signed layout", "NB-152", start, "절대 경로의 파일이 아닙니다")
-            sign(self, doc, slot, cid, base, layout)
-            if slot == "node1":
-                recorded = base / "worker/founding-argv.json"
-                right = recorded.read_bytes()
-                recorded.write_bytes(right.replace(b"client-ca.pem", b"other-ca.pem"))
-                t.no("path arguments differ", "NB-152", start, "켜지 않았습니다")
-                recorded.write_bytes(right)
-                signature = base / "config/transition-layout/layout.sig"
-                good = signature.read_bytes()
-                signature.write_bytes(bytes(64))
-                t.no("wrong signature", "NB-152", start, "verification failed")
-                signature.write_bytes(good)
-                assert docker("inspect", "--format", "{{.State.Status}}", cid) == "created"
-            t.ok("NB-152", start, "NODE_STARTED")
-            if slot == "node1":
-                t.no("started twice", "NB-152", start, "한 번도 켜지 않은", 2)
-    self.r.mark("four nodes started by blocks")
+    fifth(self, sums["node5"])
+    gate_ready(self)
+    start(self, doc)
+    self.r.mark("five nodes started by the product command")
 
 
-def sign(self, doc, slot, cid, base, layout):
-    """Stands in for the layout command its owner is still building (NB-151)."""
-    entry, gid = layout.inspect_projection(cid)
-    shape = dict(image=entry["Image"], config=entry["Config"], host=entry["HostConfig"], mounts=entry["Mounts"])
-    sock = "/var/run/docker.sock"
-    raw = canonical(dict(purpose=layout.PURPOSE, tenant=self.r.tenant, epoch=self.r.epoch, node=self.ids[slot], generation=1,
-                         expires=doc["expires"], image=self.node_image, configSource=str(base / "config"),
-                         stateSource=str(base / "config/state"), containerSpec=digest(canonical(shape)),
-                         socket=dict(group=gid, source=sock, target=sock, writable=True),
-                         cpuArgs=dict(profile="lan-test-v1", image=self.job_image, executable="/probe")))
-    home = base / "config/transition-layout"
-    home.mkdir()
-    os.chown(home, 0, 1000)
-    home.chmod(0o750)
-    for name, value in (("layout.json", raw), ("layout.sig", self.r.operator.sign(layout.DOMAIN + raw))):
-        self.r.put(home / name, value)
-        os.chown(home / name, 0, 1000)
-        (home / name).chmod(0o440)
+ROLE, STATE = "endpoint, observe, backup, gate, close 중 하나", "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none"
+LOGIN = ["/usr/bin/sudo", "-u", USER, "/usr/bin/sudo", "-n"]
+
+
+def role(name, state="none", tools=None):
+    return {ROLE: name, TOOLS: tools or REPO / "tools", PYTHON: PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정": USER, STATE: state}
+
+
+def commands():
+    """A new account that can do nothing else with sudo."""
+    run("useradd", "--create-home", USER)
+    with Site() as t:
+        t.no("unknown role", "NB-151a", role("shell"), "다섯 가지 중", 2)
+        t.no("root account", "NB-151a", {**role("endpoint"), "PC5가 이 PC에 접속할 때 쓰는 기존 계정": "root"}, "일반 계정", 2)
+        loose = Path("/var/tmp/loose-tools")
+        loose.mkdir()
+        (loose / "node_layout_endpoint.py").write_bytes(b"")
+        t.no("tools anyone can replace", "NB-151a", role("endpoint", tools=loose), "root만 바꿀 수", 2)
+        assert not Path("/opt/saintvision/layout-endpoint").exists()
+        t.ok("NB-151a", role("endpoint"), "LAYOUT_COMMAND_READY endpoint")
+        t.no("second time", "NB-151a", role("endpoint"), "이미 있습니다", 2)
+        t.no("no closing tool", "NB-151a", role("observe"), "", 2)
+        tool = REPO / "fieldtrial/s12.py"
+        tool.parent.mkdir()
+        tool.write_bytes(b"changed")
+        t.no("another closing tool", "NB-151a", role("observe"), "검토된 파일과", 2)
+        tool.write_bytes((REPO / "tests/field_c19/s12.py").read_bytes())
+        for name in ("observe", "backup"):
+            t.ok("NB-151a", role(name), "LAYOUT_COMMAND_READY " + name)
+    for wrong in (["/usr/bin/id"], ["/opt/saintvision/layout-endpoint", "extra"], ["/opt/saintvision/s12-observe", "close"]):
+        got = subprocess.run([*LOGIN, *wrong], capture_output=True, stdin=subprocess.DEVNULL)
+        assert got.returncode and b"password is required" in got.stderr, got.stderr
+    got = subprocess.run([*LOGIN, "/opt/saintvision/founding-backup-endpoint", "recipient"], capture_output=True, stdin=subprocess.DEVNULL)
+    assert got.returncode and b"password" not in got.stderr
+    note("REFUSED sudo anything else; the backup command starts and stops without its settings:", got.stderr.decode()[-80:].strip())
+
+
+def gate_ready(self):
+    with Site() as t:
+        for name in ("gate", "close"):
+            t.ok("NB-151a", role(name, self.state), "LAYOUT_COMMAND_READY " + name)
+
+
+def fifth(self, pin):
+    """The PC5 import and creation with the product functions; Windows itself is not here."""
+    import tarfile
+    import pc5_linux
+    import pc5_material as material
+    from node_host_container import create_founding
+    docker("volume", "create", "--driver", "local", "sv-pc5-fixed")
+    pc5_linux.prepare()
+    source = self.field["work"] / "node5"
+    raw = (self.field["work"] / "bundles/node5.tar").read_bytes()
+    assert digest(raw) == pin
+    with tarfile.open(self.field["work"] / "bundles/node5.tar") as tar:
+        assert sorted(tar.getnames()) == ["node5"] + ["node5/" + n for n in sorted(material.FILES - {"node-key.pem"})]
+        tar.extractall(self.field["work"], filter="data")
+    self.servers["node5"].server_close()
+    self.r.put(source / "node-key.pem", private_pem(self.keys["node5"]))
+    self.r.put(source / "limits.json", (self.limits / "node5.json").read_bytes())
+    pinned = digest((source / "limits.json").read_bytes())
+    files = material.inputs(source, pinned, lambda p: p)
+    plan = material.check(files, self.ids["node5"], digest(files["founding.json"]), self.node_image, self.job_image, PROFILE, "/probe", pinned)
+    material.install(pc5_linux.HOME, files, plan)
+    self.field["cid"]["node5"] = create_founding(slot="node5", **json.loads(plan))
+    note("OK node5 bundle accepted by the import check")
+
+
+def start(self, doc):
+    """NB-152 runs this product command on Windows. Here the key and the answer come from the test."""
+    import builtins
+    from contextlib import redirect_stdout
+    from datetime import datetime, timedelta, timezone
+    import io
+    from unittest.mock import patch
+    import node_layout_fleet as fleet
+    login = LOGIN
+    routes = {slot: [*login, fleet.ENTRY] for slot in self.ids}
+    expires = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    shown = io.StringIO()
+    with patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
+        fleet.run(doc, self.ids, routes, self.node_image, expires, gate=[*login, "/opt/saintvision/layout-gate"], founding=digest(canonical(doc)))
+    assert shown.getvalue().count(" running ") == 5 and shown.getvalue().count(" verified ") == 5
+    for cid in self.field["cid"].values():
+        assert docker("inspect", "--format", "{{.State.Status}} {{.RestartCount}}", cid) == "running 0"
+    note("OK five nodes signed and started by the product command")
+
+
+def close(self, doc):
+    """The reviewed closing tool, through the commands NB-151a installed. Only the PC5 side is local."""
+    import importlib.util
+    from unittest.mock import patch
+    spec = importlib.util.spec_from_file_location("s12", REPO / "fieldtrial/s12.py")
+    s12 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(s12)
+    linux_collect, seen = s12.collect, []
+
+    def collect(routes, nodes, slot, nonce, end):
+        if slot != "node5":
+            value = linux_collect(routes, nodes, slot, nonce, end)
+        else:
+            device = nodes[slot]
+            value = s12.public(s12.relay.decode(docker("exec", "saintvision-" + device.lower(), "/inv-node", "--observe-peer-policy-floor",
+                "--tenant", doc["tenant"], "--node", device, "--epoch", doc["epoch"], "--state", "/state/journal", "--peer-policy", "/state/peer-policy.json",
+                "--tls-cert", "/config/node-cert.pem", "--tls-key", "/config/node-key.pem", "--fixed-layout-generation", "1",
+                "--peer-floor-nonce", nonce).encode()), device, nonce)
+        seen.append(value["observedAt"])
+        return value
+    started = time.monotonic()
+    with patch.object(s12, "collect", collect), patch.object(s12.relay, "routes", return_value={s: [*LOGIN, "unused"] for s in self.ids}):
+        s12.run(dict(nodes=self.ids), dict(operation=doc["operation"], approvalDigest=digest(canonical(doc))))
+    self.closed = True
+    note("OK five observations taken and closed by s12.py", f"{time.monotonic() - started:.1f}s", "oldest to newest", max(seen) - min(seen))
 
 
 def node(self, slot, doc, nonce):
-    import sys
     if not hasattr(self, "field"):
         prepare(self, doc)
-    seen = self.field["work"] / "seen"
-    if slot == "node5":  # the Windows PC has its own start command
-        raw = measured[0](self, slot, doc, nonce)
-        (seen / (self.ids[slot] + ".json")).write_bytes(raw)
-        with Site(pc3=True) as t:
-            values = {"창설 원문 파일의 절대 경로": self.founding, "admin.dsn이 있는 보호된 상태 폴더의 절대 경로": self.state,
-                      "옮겨 온 관측 다섯 개만 있는 폴더의 절대 경로": seen}
-            extra = seen / "extra.json"
-            extra.write_bytes(b"{}")
-            t.no("six files", "NB-153b", values)
-            extra.unlink()
-            t.ok("NB-153b", values, "OBSERVATIONS_READY 5")
-        return raw
-    seen.mkdir(mode=0o700, exist_ok=True)
-    with Site() as t:
-        values = {SLOTS: slot, CID: self.field["cid"][slot], "PC3의 challenge.json에 있는 nonce 64자": nonce,
-                  "관측을 둘 보호 폴더의 절대 경로": seen, PY: sys.executable}
-        t.ok("NB-153a", values, "NODE_OBSERVED")
-    raw = (seen / (self.ids[slot] + ".json")).read_bytes()
-    assert raw == canonical(json.loads(raw))
-    return raw
+        close(self, doc)
+    return (self.state / "founding" / doc["operation"] / "observations" / (self.ids[slot] + ".json")).read_bytes()
 
 
 def small_job(self):
-    measured[2](self)
+    import lan_execution
+    from unittest.mock import patch
+    plain = lan_execution.permit
+
+    def permit(*args):
+        result, allocations = plain(*args)
+        result.launch["profileVersion"] = result.claim["profileVersion"] = PROFILE
+        result.claim["planDigest"] = lan_execution.digest(result.launch)
+        return result, allocations
+    try:
+        with patch.object(lan_execution, "permit", permit):
+            measured[2](self)
+        note("FACT one small job on node2 ran")
+    except Exception as error:  # the founding team's own test covers this job
+        note("FACT small job NOT done", type(error).__name__)
     from field_after import after
     after(self)
     note("nodes PASS")

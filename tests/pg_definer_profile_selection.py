@@ -144,6 +144,10 @@ def test_2_after_the_transition_only_the_declared_transition_profile_passes(clus
     assert found["<definer profile base>"] == [MISMATCH]
     assert all(found[s] == ["unrecognized_privileged_function"] for s in TRANSITION_DEFINERS)
     assert detail(after, "transition") == {
+        "inv.consume_single_document(uuid, text, uuid, text, text)": ["transition_operator_unknown"],
+        "inv.lock_approval_mode(uuid)": ["transition_operator_unknown"],
+        "inv.register_single_document(uuid, text, uuid, bytea)": ["transition_operator_unknown"],
+        "inv.single_use_proof(uuid, text, text)": ["transition_operator_unknown"],
         "sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
         "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
     assert _definer_verdict(after, "auto", operator) == {"checked": None, "unsafe": None, "error": "ValueError"}
@@ -188,6 +192,8 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
             ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "sv_transition.renewal_departure_guard()": ["transition_owner_differs", "execute_grants_differ_from_policy"],
         "sv_transition.withdrawal_now()": ["execute_grants_differ_from_policy"],
+        "inv.lock_approval_mode(uuid)": ["execute_grants_differ_from_policy"],
+        "inv.single_use_proof(uuid, text, text)": ["execute_grants_differ_from_policy"],
         "<transition function owner departureReader>": ["transition_owner_role_missing"],
         "<transition function owner departureGuard>": ["transition_owner_role_missing"],
         "<renewal evidence>": ["renewal_guard_role_missing"],
@@ -208,6 +214,14 @@ def test_4_restored_copy_keeps_the_source_database_named_roles(cluster):
         "<transition access role overlapOperator>": ["transition_owner_role_missing"],
         "<transition backup reader>": ["transition_reader_role_missing"],
     }
+    # These two differ only by those role names: the copy holds exactly the grants the installed
+    # database passed with, including roles named after that database.
+    for signature in ("inv.lock_approval_mode(uuid)", "inv.single_use_proof(uuid,text,text)"):
+        copied, source = (scalar(dsn, "SELECT array_agg(a::text ORDER BY a::text) FROM pg_proc, unnest(proacl) a "
+                                      "WHERE oid=%s::regprocedure", (signature,))
+                          for dsn in (restored, cluster["dsn"]["after"]))
+        oid = cluster["kill_role"].rsplit("_", 1)[1]
+        assert copied == source and any(f"_{oid}=" in entry for entry in copied), signature
     assert scalar(restored, "SELECT pg_get_userbyid(proowner) FROM pg_proc "
                             "WHERE oid='sv_transition.approved_kill(uuid,uuid)'::regprocedure") == cluster["kill_role"]
     verdict = _definer_verdict(restored, "transition", operator)

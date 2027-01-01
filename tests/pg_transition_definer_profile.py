@@ -170,11 +170,16 @@ def test_3_exact_installation_passes_the_committed_pinned_profile(database):
 
 
 def test_3b_operator_grants_need_the_operator(database):
+    # Migration 0091's functions carry installer grants to the operator as well.
+    single = ("inv.consume_single_document(uuid, text, uuid, text, text)", "inv.lock_approval_mode(uuid)",
+              "inv.register_single_document(uuid, text, uuid, bytea)", "inv.single_use_proof(uuid, text, text)")
     found = problems(database["dsn"], PROFILE, operator=None)
-    assert found == {"sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
+    assert found == {**dict.fromkeys(single, ["transition_operator_unknown"]),
+                     "sv_transition.approved_kill(uuid, uuid)": ["transition_operator_unknown"],
                      "sv_transition.withdrawal_now()": ["transition_operator_unknown"]}
     found = problems(database["dsn"], PROFILE, operator=READER)
-    assert found == {"sv_transition.approved_kill(uuid, uuid)": ["execute_grants_differ_from_policy"],
+    assert found == {**dict.fromkeys(single, ["execute_grants_differ_from_policy"]),
+                     "sv_transition.approved_kill(uuid, uuid)": ["execute_grants_differ_from_policy"],
                      "sv_transition.withdrawal_now()": ["execute_grants_differ_from_policy"],
                      "<renewal evidence>": ["renewal_protection_differs"]}
 
