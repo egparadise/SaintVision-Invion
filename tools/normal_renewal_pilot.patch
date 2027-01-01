@@ -638,14 +638,15 @@
          batch_id = uuid4().hex
          batch_now = datetime.now(timezone.utc)
          temporary = output.with_name(output.name + ".next")
-@@ -3149,6 +3523,225 @@
+@@ -3149,10 +3523,239 @@
              manifest_raw = _canonical_json(manifest)
              atomic_write(temporary / "batch.json", manifest_raw)
              if journal:
+-                _finalized_predecessor(path, state, journal, candidate=_batch_material(temporary))
 +                predecessor(pilot,args,path,state,journal, candidate=_batch_material(temporary))
-+            output.parent.mkdir(parents=True, exist_ok=True)
-+            os.replace(temporary, output)
-+            getattr(args, "_kill", lambda _point: None)("after-batch-publication")
+             output.parent.mkdir(parents=True, exist_ok=True)
+             os.replace(temporary, output)
+             getattr(args, "_kill", lambda _point: None)("after-batch-publication")
 +            prepare_receipt(pilot,args,path,state,journal,output)
 +            journal = _write_batch_journal(
 +                path,
@@ -729,7 +730,7 @@
 +        journal = _load_batch_journal(path)
 +        offline = None
 +        if getattr(args, "command", None) in ("request-leaf-renewal", "import-leaf-renewal"):
-+            from node_renewal_exchange import exchange, match_batch
++            from node_renewal_exchange import exchange, match_batch, publication_window
 +            if journal and not output.exists():
 +                _finalized_predecessor(path, state, journal)
 +            offline = lifetime.enter_context(exchange(sys.modules[__name__], args, state, active, csrs))
@@ -749,6 +750,8 @@
 +            if journal:
 +                if journal["phase"] == "finalized" and journal["batchId"] != manifest["batchId"]:
 +                    _finalized_predecessor(path, state, journal, candidate=(raw, manifest, bundles))
++                    if offline is not None:
++                        publication_window(offline, manifest)
 +                    journal = _write_batch_journal(
 +                        path,
 +                        manifest_raw=raw,
@@ -760,10 +763,14 @@
 +                else:
 +                    if journal["phase"] == "finalized":
 +                        _finalized_predecessor(path, state, journal)
++                    if offline is not None:
++                        publication_window(offline, manifest)
 +                    _assert_batch_journal(
 +                        journal, manifest_raw=raw, manifest=manifest, bundle=output
 +                    )
 +            else:
++                if offline is not None:
++                    publication_window(offline, manifest)
 +                journal = _write_batch_journal(
 +                    path,
 +                    manifest_raw=raw,
@@ -861,10 +868,18 @@
 +                _, checked, assembled = _batch_material(temporary)
 +                match_batch(offline, checked, assembled)
 +            if journal:
-                 _finalized_predecessor(path, state, journal, candidate=_batch_material(temporary))
-             output.parent.mkdir(parents=True, exist_ok=True)
-             os.replace(temporary, output)
-@@ -3320,9 +3913,13 @@
++                _finalized_predecessor(path, state, journal, candidate=_batch_material(temporary))
++            output.parent.mkdir(parents=True, exist_ok=True)
++            if offline is not None:
++                publication_window(offline, manifest)
++            os.replace(temporary, output)
++            getattr(args, "_kill", lambda _point: None)("after-batch-publication")
++            if offline is not None:
++                publication_window(offline, manifest)
+             journal = _write_batch_journal(
+                 path,
+                 manifest_raw=manifest_raw,
+@@ -3320,9 +3923,13 @@
          revocations = _load_revocations(args.revocations)
          if fingerprint(current_node) in revocations or fingerprint(current_control) in revocations:
              raise ValueError("A current rotation identity is revoked")
@@ -881,7 +896,7 @@
          if _rotation_digest(chain_raw) != state.get("caBundleSHA256"):
              raise ValueError("External issuing chain differs from the pilot pin")
          principal = NodePrincipal(state["tenantId"], node["nodeId"])
-@@ -3412,7 +4009,7 @@
+@@ -3412,7 +4019,7 @@
                  chain_raw=chain_raw, revocations=revocations, now=now, current_version=version,
                  overlap_seconds=args.overlap_seconds, leaf_valid_seconds=args.leaf_valid_seconds,
                  rotation_id=getattr(args, "_batch_rotation_id", None) or uuid4().hex,
@@ -890,7 +905,7 @@
                  peer_floor_observation=floor_observation, peer_floor_nonce=floor_nonce,
                  current_policy_raw=policy_raw, current_node_raw=current_node_raw)
              os.replace(temporary, output)
-@@ -3537,17 +4134,29 @@
+@@ -3537,17 +4144,29 @@
      return manifest_raw, manifest, files, node, control_key
 
 
@@ -922,7 +937,7 @@
          raise ValueError("Node receipt is not part of this leaf rotation batch")
      bundle = args.bundle.resolve() / f"nodes/{node_id}"
      _raw, manifest, files, node, _control_key = _validate_rotation_receipt(
-@@ -3564,7 +4173,9 @@
+@@ -3564,7 +4183,9 @@
              raise ValueError("A switched leaf rotation batch cannot stage another Node")
          with psycopg.connect(state["adminDSN"]) as conn:
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
@@ -933,7 +948,7 @@
              version, certificate_sha256, _not_after, enabled, endpoint = row
              if (version, certificate_sha256, enabled) == (
                  manifest["currentChannelVersion"],
-@@ -3623,20 +4234,26 @@
+@@ -3623,20 +4244,26 @@
      batch_raw, batch, bundles = _batch_material(batch_path)
      if batch["schemaVersion"] != peer_phase.BATCH_SCHEMA:
          raise ValueError("Live normal commit requires the exact :3 batch contract")
@@ -962,7 +977,7 @@
                  node = node_by_id(state, node_id)
                  row = _channel_row(conn, state, node, lock=True)
                  if (row[0], row[1], row[3]) != (
-@@ -3658,6 +4275,8 @@
+@@ -3658,6 +4285,8 @@
          else:
              raise ValueError("Global Control Plane leaf changed outside this rotation batch")
          for node_id, (_raw, manifest, files) in bundles.items():
@@ -971,7 +986,7 @@
              node = node_by_id(state, node_id)
              atomic_write(node_certificate_path(path, state, node), files["node-cert.pem"])
              atomic_write(node_policy_path(path, state, node), files["peer-policy-final.json"])
-@@ -3668,7 +4287,7 @@
+@@ -3668,7 +4297,7 @@
                  manifest=batch,
                  bundle=batch_path,
                  phase="switched",
@@ -980,7 +995,7 @@
              )
          output.mkdir(parents=True, exist_ok=True)
          if output.is_symlink():
-@@ -3702,7 +4321,7 @@
+@@ -3702,7 +4331,7 @@
                  "committed": True,
                  "idempotentReplay": switched_replay,
                  "batchId": batch["batchId"],
@@ -989,7 +1004,7 @@
                  "globalControlLeafSwitched": True,
                  "nodeOverlapFinalizationRequired": True,
              }
-@@ -3724,7 +4343,7 @@
+@@ -3724,7 +4353,7 @@
      with exclusive_file(path / "leaf-rotation.lock"):
          with psycopg.connect(state["adminDSN"]) as conn:
              conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (state["tenantId"],))
@@ -998,7 +1013,7 @@
              version, certificate_sha256, _not_after, enabled, endpoint = row
              if (version, certificate_sha256, enabled) == (
                  manifest["currentChannelVersion"],
-@@ -4181,6 +4800,51 @@
+@@ -4181,6 +4810,51 @@
          default=DEFAULT_ROTATION_OVERLAP_SECONDS,
      )
      p.add_argument("--leaf-valid-seconds", type=int, choices=range(60, 518401), default=518400)
@@ -1050,7 +1065,7 @@
      p = commands.add_parser(
          "prepare-leaf-rotation-recovery-batch",
          help="Supersede one expired partial batch with a fresh exact all-Node batch",
-@@ -4227,20 +4891,39 @@
+@@ -4227,20 +4901,39 @@
          "stage-leaf-rotation-batch",
          help="CAS one restarted Node channel without switching the shared Control Plane leaf",
      )

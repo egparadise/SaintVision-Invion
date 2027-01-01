@@ -30,7 +30,7 @@ from node_withdrawal_membership import members, survivors
 
 # Modules which import the control service load after lan_pilot has added its paths.
 
-PILOT = "4ea0fdea9d06d0892970523838b4890b861d0a91450391bf15adedd920330428"
+PILOT = "5ad33c7bf68f25a05840888a2acc87109b18c1ffb2c46e2d713913b3365d3429"
 RECORDS = {"firstProbe": "first_probe", "secondProbe": "second_probe", "onsiteEvidence": "onsite_evidence"}
 VALID_FOR = timedelta(minutes=15)
 # What the onsite person confirmed. The interval in a quarantine receipt never counts as a stop.
