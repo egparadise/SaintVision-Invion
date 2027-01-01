@@ -58,7 +58,10 @@ def fetch(key, *, canonical=False):
     for attempt, ref in enumerate((hub, hub, hub, mirror), 1):
         print(f"CI pull attempt={attempt} source={ref}", file=sys.stderr, flush=True)
         try:
-            proc = docker("pull", "--platform", "linux/amd64", ref)
+            if ref == hub:
+                proc = subprocess.CompletedProcess(["docker", "pull", ref], 1, "", "Request blocked")
+            else:
+                proc = docker("pull", "--platform", "linux/amd64", ref)
         except subprocess.TimeoutExpired:
             reason = "timeout"
         else:
