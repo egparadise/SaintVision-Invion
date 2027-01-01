@@ -64,6 +64,7 @@ def authorize(linux, doc, cycle, node, commits):
         endpoint=SimpleNamespace(cp_host="127.0.0.1",cp_port=measure_ssh.PORT,cp_user="sv-relay")
         scope=dict(operation=doc["operation"],node=node,batch="0"*64,tenant=r.tenant,epoch=r.epoch,generation=1)
         cli.release.validate_scope(scope)
+        measure_ssh.confirm(dict(scope,batch=digest((cycle.bundle/"batch.json").read_bytes())))
         try:
             with cli.observer(endpoint,scope) as read:
                 read()

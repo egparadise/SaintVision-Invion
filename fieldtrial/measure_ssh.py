@@ -108,3 +108,30 @@ def finish(original,entry):
     RULE.unlink()
     PROGRAM.unlink()
     print("S14_SSH five issued, original line preserved",flush=True)
+
+
+def confirm(scope):
+    import json
+    import re
+    cmd=["ssh","-F","/dev/null","-T","-oBatchMode=yes","-oHostKeyAlias=release-control",
+        "-oGlobalKnownHostsFile=/dev/null","-oUserKnownHostsFile="+str(KNOWN),"-oStrictHostKeyChecking=yes",
+        "-oIdentitiesOnly=yes","-oIdentityAgent=none","-i",IDENT,"-p",str(PORT),
+        "sv-relay@127.0.0.1","measure-first-release"]
+    data=(json.dumps(scope)+'\n"measure"\n"close"\n').encode()
+    proc=subprocess.run(cmd,input=data,capture_output=True,timeout=20)
+    if not proc.stdout:
+        print("SSH failure",proc.returncode,[v for v in ("sudo:", "not found","Permission denied","First finalization release refused","ModuleNotFoundError","ImportError","No such file","bad interpreter","password is required","LD_LIBRARY_PATH","shared libraries") if v.encode() in proc.stderr],flush=True)
+        assert proc.stdout==b""
+        line=PROGRAM.read_text().splitlines()[-1].split()
+        start=line.index("/usr/bin/timeout")
+        py=line[start+3]
+        env=dict(x.split("=",1) for x in line[3:start])
+        args=line[start+6:]
+        trace='''import sys, pathlib
+sys.path.insert(0,str(pathlib.Path(sys.argv[1]).parent))
+import node_first_release_cli as cli
+from types import SimpleNamespace
+cli.serve(SimpleNamespace(state=pathlib.Path(sys.argv[4]),batch=pathlib.Path(sys.argv[6]),commits=pathlib.Path(sys.argv[8])))'''
+        diag=subprocess.run([py,"-B","-c",trace,line[start+5],*args],env=env,input=data,capture_output=True,timeout=20)
+        print("CP diagnostic",diag.returncode,re.findall(rb'File ".*?/([a-z_]+.py)", line ([0-9]+)',diag.stderr),re.findall(rb"ModuleNotFoundError: No module named '([a-zA-Z_.]+)'",diag.stderr),flush=True)
+        raise AssertionError("no signed-scope measurement")
