@@ -1,7 +1,7 @@
 name: Disposable owner guide
 on:
   push:
-    branches: [ci/codex/c19-owner-guide]
+    branches: [ci/codex/c19-owner-options]
 permissions:
   contents: read
 jobs:
