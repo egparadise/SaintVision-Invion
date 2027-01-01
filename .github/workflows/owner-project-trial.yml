@@ -1,0 +1,41 @@
+name: Project owner rehearsal
+on:
+  push:
+    branches: [ci/codex/c19-owner-db]
+permissions:
+  contents: read
+jobs:
+  roles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install -q -r requirements-test.txt
+          sudo apt-get install -y -qq postgresql postgresql-common
+      - name: PostgreSQL owner checks
+        env:
+          PYTHONPATH: .:src:services/control-plane/src:tools:deploy/lan:tests:tests/integration
+          INV_ENV: test
+        run: |
+          set -eu
+          umask 077
+          rc=0
+          pg_virtualenv bash -ec '
+            export INV_TEST_ADMIN_DSN="host=$PGHOST port=$PGPORT user=$PGUSER password=$PGPASSWORD dbname=postgres"
+            python -m pytest --tb=short -q tests/integration/test_single_project_owner.py tests/integration/test_project_authority.py tests/integration/test_single_operator_db.py tests/integration/test_approval_mode_command.py
+          ' </dev/null > "$RUNNER_TEMP/db-report" 2>&1 || rc=$?
+          python - <<'PY'
+          import os,re,pathlib
+          log=(pathlib.Path(os.environ['RUNNER_TEMP'])/'db-report').read_text()
+          for line in log.splitlines():
+              hit=re.match(r'(?:FAILED |ERROR )?tests/integration/(test_\w+[.]py(?:::\w+|:\d+))|^(\d+ passed)|^E\s+(\w+(?:[.]\w+)*):|^E\s+assert (\d+) == (\d+)',line)
+              if hit:print(' '.join(v for v in hit.groups() if v))
+          assert 'passed' in log and ' skipped' not in log
+          PY
+          exit "$rc"
