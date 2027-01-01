@@ -227,6 +227,59 @@ def walk(j):
         assert all(d[key] for key in ("real_decision","automatic_after_decision_loss","explained","uncertain","retry_offered","quarantine_ok"))
         p.close()
         return
+    if variant=="failure":
+        def advance(route):
+            if route.request.method!="POST":
+                route.continue_()
+                return
+            with j._orig_psycopg_connect(j.owner_dsn) as c:
+                c.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(j.tenant_id),))
+                assert c.execute("UPDATE inv.tenant_controls SET version=version+1 WHERE tenant_id=%s",(j.tenant_id,)).rowcount==1
+            route.continue_()
+        guard="**/operations/kill-switch"
+        p.route(guard,advance)
+        with p.expect_response(lambda r:r.url.endswith("/kill-switch") and r.request.method=="POST") as reply:
+            b("비상 정지 바로 적용").click()
+        p.unroute(guard,advance)
+        mark("changed_version",reply.value.status==409 and reply.value.json().get("code")=="GRAPH-0003")
+        title=t("containment-stop-failed-title")
+        expect(title).to_have_text("차단되지 않았습니다")
+        mark("rejection_clear","차단됨" not in t("containment-status").inner_text() and bool(t("containment-stop-failed-reason").inner_text().removeprefix("이유:").strip()))
+        assert initial==state("denied") and not d["denied_blocked_db"]
+        retry=t("containment-stop-retry")
+        expect(retry).to_have_text("다시 시도")
+        def lose(route):
+            if route.request.method!="POST":
+                route.continue_()
+                return
+            real=route.fetch()
+            mark("applied_then_lost",real.status==202)
+            route.abort()
+        p.route(guard,lose)
+        retry.click()
+        expect(t("containment-stop-failed")).to_have_attribute("data-uncertain","true")
+        mark("unknown",title.inner_text() in ("차단됐는지 확인하지 못했습니다","이번 요청이 적용됐는지 확인하지 못했습니다"))
+        p.unroute(guard,lose)
+        assert state("lost")==initial+1 and d["lost_blocked_db"]
+        retry.click()
+        expect(t("containment-status")).to_contain_text("차단됨",timeout=15000)
+        assert state("replayed")==initial+1 and d["replayed_blocked_db"]
+        confirm_once("kill")
+        t("containment-operation").select_option("clear")
+        t("containment-propose").click()
+        t("single-approval-login").wait_for()
+        aid=t("containment-approval-id").inner_text()
+        with p.expect_response(lambda r:r.url.endswith("/"+aid+"/decision")) as decision:
+            t("containment-single-reject").click()
+        mark("rejected",decision.value.status==200 and bool(decision.value.request.header_value("idempotency-key")))
+        expect(t("containment-status")).to_contain_text("거절됨")
+        with j._orig_psycopg_connect(j.owner_dsn) as c:
+            c.execute("SELECT set_config('inv.tenant_id',%s,true)",(str(j.tenant_id),))
+            mark("rejected_db",c.execute("SELECT status FROM inv.containment_approvals WHERE tenant_id=%s AND approval_id=%s",(j.tenant_id,aid)).fetchone()==("rejected",))
+        state("after_reject")
+        assert all(d[x] for x in ("changed_version","rejection_clear","applied_then_lost","unknown","rejected","rejected_db","after_reject_blocked_db"))
+        p.close()
+        return
     res=press("first",b("비상 정지 바로 적용"))
     if res.status==422:
         err=t("containment-error")
