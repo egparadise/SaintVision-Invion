@@ -13,6 +13,7 @@ from datetime import timedelta, timezone
 from uuid import uuid4
 from psycopg.types.json import Jsonb
 
+from . import single_approval as sa
 from .approvals import Principal, digest
 from .contracts import validate_contract
 from .containment import require_execution
@@ -130,7 +131,8 @@ class WorkspaceGit:
             "phase": row["phase"],
             "contentDigest": row["content_digest"],
             "expiresAt": row["expires_at"].isoformat(),
-            "requiredApprovals": 2,
+            "requiredApprovals": 1 if sa.single(row) else 2,
+            **sa.fields(conn, row, "git", row["operation_id"]),
             "votes": [{"actorId": v["actor_id"], "decision": v["decision"]} for v in votes],
             "proposal": row["payload"],
             "snapshot": json.loads(bytes(row["snapshot"])),
@@ -317,6 +319,7 @@ class WorkspaceGit:
                     digest({"repository": repo.repository.lower(), "branch": repo.branch}),
                 ),
             ).fetchone()
+            sa.open_request(conn, row, "git", operation_id)
             event(
                 conn,
                 principal.tenant_id,
@@ -326,11 +329,28 @@ class WorkspaceGit:
             )
             return self._view(conn, row)
 
-    def vote(self, principal, project, operation_id, data):
-        validate_contract("RemoteGitVoteInput", data)
+    def challenge(self, principal, project, operation_id):
+        with self.db.transaction(principal.tenant_id) as conn:
+            row = self._locked(conn, principal, project, operation_id)
+            self._actor(conn, principal, project, voting=True)
+            self._fresh(conn, row)
+            return sa.issue(conn, self.db, principal, row, "git", row["operation_id"])
+
+    def vote(self, principal, project, operation_id, data, *, login=None):
         with self.db.transaction(principal.tenant_id) as conn:
             row = self._locked(conn, principal, project, operation_id)
             actor = self._actor(conn, principal, project, voting=True)
+            if sa.single(row):
+                self._fresh(conn, row)
+                sa.decide(conn, principal, row, "git", row["operation_id"], data, login)
+                if data["decision"] == "reject":
+                    row = conn.execute("UPDATE inv.git_operations SET phase='rejected' WHERE operation_id=%s RETURNING *",
+                                       (row["operation_id"],)).fetchone()
+                return self._view(conn, row)
+            validate_contract("RemoteGitVoteInput", data)
+            if sa.dedicated(login):
+                raise DomainError("AUTH-0082", "Ordinary login required", 403)
+            sa.check(conn, row)
             if (
                 actor["person_id"] == row["requester_person_id"]
                 or data["contentDigest"] != row["content_digest"]
@@ -388,6 +408,17 @@ class WorkspaceGit:
             return self._view(conn, row)
 
     def _approved(self, conn, principal, project, row):
+        if sa.single(row):
+            if row["phase"] == "completed":
+                proof = conn.execute("SELECT * FROM inv.single_use_proof(%s,'git',%s)",
+                                     (principal.tenant_id, str(row["operation_id"]))).fetchone()
+            else:
+                sa.check(conn, row)
+                proof = sa.request(conn, row, "git", row["operation_id"])
+            if not proof or proof["decision"] != "approve" or proof["digest"] != row["content_digest"]:
+                raise DomainError("AUTH-0071", "Operator Git approval required", 403)
+            self._actor(conn, Principal(principal.tenant_id, proof["operator_subject"]), project, voting=True)
+            return
         votes = conn.execute(
             "SELECT * FROM inv.git_votes WHERE operation_id=%s ORDER BY actor_id",
             (row["operation_id"],),

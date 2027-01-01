@@ -125,6 +125,7 @@ class BoundDatabase:
             "placement_candidate_limit_lock_timeout_ms",
             DEFAULT_CANDIDATE_LIMIT_LOCK_TIMEOUT_MS,
         )
+        self.approval_origin = getattr(db, "approval_origin", None)
         self.statement_observer = getattr(db, "statement_observer", None)
         self.placement_metric_sink = getattr(db, "placement_metric_sink", None)
 
@@ -284,6 +285,17 @@ class Database:
                         retryable=True,
                     ) from error
             committed = True
+        except psycopg.Error as error:
+            mapped = {
+                "SA081": ("AUTH-0081", "Approval wait has not elapsed", 409),
+                "SA082": ("AUTH-0082", "Fresh approval login required", 403),
+                "SA083": ("AUTH-0083", "Approval mode changed", 409),
+                "SA084": ("AUTH-0033", "Approval authority rejected", 403),
+                "SA085": ("AUTH-0031", "Approval mode unavailable", 503),
+            }.get(error.sqlstate)
+            if mapped:
+                raise DomainError(*mapped) from None
+            raise
         finally:
             phase = _statement_phase.get()
             _statement_phase.reset(phase_token)

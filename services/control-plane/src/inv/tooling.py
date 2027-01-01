@@ -10,6 +10,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import UUID, uuid4
+from . import single_approval as sa
 from .approvals import ApprovalStore, digest
 from .contracts import validate_contract
 from .db import Database
@@ -229,10 +230,12 @@ class ToolGateway:
                 "SELECT actor_id FROM inv.approval_votes WHERE approval_id=%s AND decision='approve' ORDER BY actor_id",
                 (approval["approval_id"],),
             ).fetchall()
-            actors = {v["actor_id"] for v in votes}
+            actors = sa.run_actors(conn, approval, votes, used=True)
             requester = approval["requester_id"]
-            if requester in actors or len(actors) < approval["required_approvals"]:
+            if (requester in actors and not sa.single(approval)) or len(actors) < approval["required_approvals"]:
                 raise DomainError("AUTH-0033", "Distinct approval quorum is missing", 403)
+            if requester in actors:
+                self.approvals._grant(conn, command["projectId"], requester, "can_approve")
             for actor in sorted(actors | {requester}):
                 self.approvals._grant(
                     conn,
@@ -262,6 +265,8 @@ class ToolGateway:
                 )
             decision = deepcopy(policy.decision)
             validate_contract("PolicyDecision", decision)
+            if sa.single(approval) and decision["riskLevel"] == "L2" and decision["effect"] == "require_approval":
+                decision.update(approvalMode=sa.SINGLE, approvalModeVersion=approval["approval_mode_version"], requiredApprovals=1)
             expires = datetime.fromisoformat(decision["expiresAt"].replace("Z", "+00:00"))
             if (
                 decision["approvedBy"]
@@ -276,6 +281,7 @@ class ToolGateway:
                 tenant_id=node.tenant_id,
                 project_id=command["projectId"],
                 subject_id=requester,
+                single_authorized=sa.single(approval),
                 now=now,
             )
             if not isinstance(runtime, RuntimeCapabilities):

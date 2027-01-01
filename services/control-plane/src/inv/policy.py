@@ -22,7 +22,8 @@ def enforce_decision(
     tenant_id: str,
     project_id: str,
     subject_id: str,
-    now: datetime
+    now: datetime,
+    single_authorized: bool = False,
 ) -> None:
     # Caller must obtain decision from authenticated PDP storage, never directly from
     # model/user JSON. Nonce consumption and one-shot execution belong in a transaction.
@@ -57,5 +58,8 @@ def enforce_decision(
             or any(not isinstance(x, str) or not x for x in approved)
         ):
             raise DomainError("AUTH-0014", "Invalid approval requirement", 403)
-        if (risk == "L2" and count != 2) or len(set(approved)) < count:
+        operator = decision.get("approvalMode") == "single-operator"
+        if operator and (not single_authorized or count != 1 or len(approved) != 1):
+            raise DomainError("AUTH-0014", "Operator approval proof required", 403)
+        if (risk == "L2" and count != (1 if operator else 2)) or len(set(approved)) < count:
             raise DomainError("AUTH-0014", "Required approvals missing", 403)

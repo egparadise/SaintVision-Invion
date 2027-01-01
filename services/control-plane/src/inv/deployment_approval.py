@@ -26,6 +26,9 @@ class DeploymentDecisions(ApprovalStore):
         operation = "deployment.vote" if expected else "deployment.request"
         grade = "can_approve" if approval else "can_request"
         with self.db.transaction(str(tenant)) as conn:
+            from .single_approval import mode, SINGLE
+            if mode(conn, str(tenant))["mode"] == SINGLE:
+                raise DomainError("AUTH-0033", "Model deployment requires independent approval", 403)
             self._grant(conn, project, subject, grade)
             if permission(conn, project, subject, grade, linked=True)["userId"] != user:
                 raise DomainError("AUTH-0030", "Account mapping differs", 403)
