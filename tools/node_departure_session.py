@@ -10,7 +10,8 @@ from node_transition_approval import NODE, require, secure
 
 def credentials(path):
     # Never accept a replacement server, database, service, search path or connection option.
-    with secure(path).open("rb") as source:
+    require(stat.S_ISREG(secure(path).lstat().st_mode), "regular login file required")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
         info = os.fstat(source.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_uid == 0
                 and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 8192,
@@ -27,7 +28,8 @@ def source(conn, state):
         pg_get_userbyid(n.nspowner),pg_backend_pid(),current_user
         FROM pg_catalog.pg_database d,pg_catalog.pg_namespace n
         WHERE d.datname=current_database() AND n.nspname='sv_transition'""").fetchone()
-    require(row and conn.execute("""SELECT 1 FROM sv_transition.operations o
+    require(row, "missing installation")
+    require(conn.execute("""SELECT 1 FROM sv_transition.operations o
         JOIN sv_transition.fleet_foundings f USING(operation,scope)
         WHERE o.scope=%s AND o.operation=%s AND o.digest=%s AND o.phase='complete'""",
         (scope,state["operation"],state["approvalDigest"])).fetchall() == [(1,)],
@@ -49,8 +51,8 @@ def admission(conn, state, stopped):
 
 @contextmanager
 def departure_connection(args, state, journal, members, pilot):
-    if args.installation_login is None:
-        require(args.stopped_node is None, "unexpected stop confirmation")
+    if getattr(args, "installation_login", None) is None:
+        require(getattr(args, "stopped_node", None) is None, "unexpected stop confirmation")
         with psycopg.connect(state["adminDSN"]) as conn:
             yield conn
         return
@@ -66,6 +68,9 @@ def departure_connection(args, state, journal, members, pilot):
     with psycopg.connect(state["adminDSN"]) as witness:
         witness.execute("SET LOCAL search_path=pg_catalog,pg_temp")
         expected = source(witness, state)
+        require(witness.execute("""SELECT NOT (rolsuper OR rolbypassrls)
+                FROM pg_catalog.pg_roles WHERE rolname=current_user""").fetchone() == (True,),
+                "expected restricted founding login")
         user, password = credentials(args.installation_login)
         require(user == expected[4] and user != expected[6], "wrong installation identity")
         # Reuse only the trusted endpoint. Keep the witness connected across both transactions.
