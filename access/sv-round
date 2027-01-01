@@ -10,10 +10,14 @@ export BATCH                node3: the public files of the prepared batch
 scopes STEP BATCH           node3: the renewal scopes that the product has just registered
 scope STEP BATCH            store this node's own scope next to its plan, only while this renewal is open
 place BATCH                 put the approved files and plans here, check them, open this renewal
+first-have BATCH            first renewal, node3: which files of first-store are already here
+first-send KIND SLOT BATCH  first renewal: receipt and proof from the node itself, commit from node3, permit from node4
+first-store KIND SLOT BATCH first renewal: receipt and proof on node3, commit and permit on the node itself
 
 Only new files are made. A file that already exists must be identical. Private keys are refused.
 """
 from base64 import b64decode, b64encode
+from datetime import datetime, timezone
 import fcntl
 import json
 import os
@@ -37,6 +41,7 @@ ETC = Path("/etc/saintvision")
 HOME = ETC / "sv-approval"
 PLANS, FIRST, BUNDLES, PROOFS = ETC / "renewal-relay", ETC / "s14", ETC / "renewal-bundle", ETC / "renewal-proofs"
 WINDOW, ARCHIVE = ETC / "sv-renewal-window", Path("/var/lib/sv-renewal-archive")
+FILES = ETC / "s14-files"                    # first renewal: BATCH/{commits,permits} by the product, the rest by first-store
 SEND, RECEIVE = ETC / "founding-node/public", ETC / "founding-public"
 NORMAL = Path("/opt/saintvision/normal")
 WORKERS = Path("/srv/saintvision-node")      # node_layout_endpoint.LINUX
@@ -48,6 +53,8 @@ SEAL = b"saintvision/renewal-scope/v1\0"
 LIMIT = 1 << 20
 NEED = {"rotation.json", "ca.pem", "node-cert.pem", "control-cert.pem", "previous-node-cert.pem", "previous-peer-policy.json"}
 MAY = NEED | {"peer-policy-overlap.json", "peer-policy-final.json", "peer-floor-observation.json"}
+CARRY = {"receipt": ("receipts", {"receipt.json"}), "proof": ("proofs", {"proof.json"}),
+         "commit": ("finalize", {"commit-receipt.json"}), "permit": ("finalize", {"permit.json", "permit.sig"})}
 PAPERS = {"request.json", "response.json", "confirmation.json", "batch.json"}
 EXTRA = {"node2": ["root.pub", "root.spki-sha256", "issuer.pub", "issuer.spki-sha256"],
          "node3": ["CP.json", "CP.csr", "signer.pub"],
@@ -324,6 +331,8 @@ def place(batch):
             fresh.append(FIRST / batch)
         if slot == "node3" and not doc["first"]:
             package()
+        if doc["first"]:
+            folder(folder(FILES) / batch)
         # The same check that the owner's own open command uses. It prints slot, operation and deadline.
         out = subprocess.run([sys.executable, "-B", CHECK, "open", batch], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              timeout=90, env={"PATH": "/usr/bin:/bin", "PYTHONPATH": f"{REPO}/tools:{REPO}/deploy/lan"})
@@ -430,6 +439,79 @@ def proofs(kind, nonce, batch=None):
     give(dict(checked=str(base / "checked.json"), nodes=len(doc)))
 
 
+def first_plans(batch):
+    """A first renewal that is open here, or that this host has already closed. A pause ends this too."""
+    sealed()
+    for top, made in ((PLANS / batch, FIRST / batch), (ARCHIVE / batch, ARCHIVE / batch / "first")):
+        if os.path.lexists(top):
+            require(digest(read(top / "approval/batch.json")) == batch and os.path.lexists(made), "not a first renewal")
+            return secure(made)
+    raise ValueError("this renewal is not open here")
+
+
+def first_check(kind, files, node, batch):
+    """The product verifies every signature again. This only keeps one node's file from landing in another node's place."""
+    name = sorted(CARRY[kind][1])[0]
+    doc = loads(files[name])
+    if kind == "permit":
+        require((doc["node"], doc["batch"]) == (node, batch) and len(files["permit.sig"]) == 64, "another permit")
+        return datetime.fromisoformat(doc["expires"])
+    require(doc["nodeId"] == node, "another node's file")
+
+
+def first_have(batch):
+    first_plans(batch)
+    require(here() == "node3", "controller only")
+    give({kind: [slot for slot in SLOTS if os.path.lexists(FILES / batch / CARRY[kind][0] / (slot + ".json"))] for kind in ("receipt", "proof")})
+
+
+def first_send(kind, slot, batch):
+    made, node, files = first_plans(batch), sealed()["nodes"][slot], {}
+    require(here() == {"commit": "node3", "permit": "node4"}.get(kind, slot), "another host's file")
+    if kind == "receipt" and os.path.lexists(made / slot / "install/installed.json"):
+        files = {"receipt.json": read(made / slot / "install/installed.json")}
+    elif kind == "commit" and os.path.lexists(FILES / batch / "commits" / (node + ".json")):
+        files = {"commit-receipt.json": read(FILES / batch / "commits" / (node + ".json"))}
+    elif kind == "permit" and os.path.lexists(FILES / batch / "permits"):
+        best = datetime.now(timezone.utc)
+        for home in secure(FILES / batch / "permits").iterdir():
+            if all(os.path.lexists(home / name) for name in CARRY[kind][1]):
+                one = {name: read(home / name) for name in CARRY[kind][1]}
+                if loads(one["permit.json"])["node"] == node and (until := first_check(kind, one, node, batch)) > best:
+                    best, files = until, one
+    elif kind == "proof" and os.path.lexists(worker(slot) / "first-fixed-finalized.json"):
+        home = prepared(batch)[1] if slot == "node3" else BUNDLES / batch
+        out = subprocess.run([sys.executable, str(secure(NORMAL / "deploy/lan/worker_leaf_rotation.py")), "attest-finalized", "--worker-root", str(worker(slot)),
+                              "--bundle", str(secure(home / "nodes" / node))], stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
+        require(out.returncode == 0, "the node has not proved its finalize")
+        files = {"proof.json": out.stdout}
+    if files:
+        first_check(kind, files, node, batch)
+    give(dict(files=pack(files)))
+
+
+def first_store(kind, slot, batch):
+    first_plans(batch)
+    node, own = sealed()["nodes"][slot], kind in ("commit", "permit")
+    require(here() == (slot if own else "node3"), "another host's file")
+    if own:
+        opened(batch)
+    files = unpack(take("files")["files"], CARRY[kind][1])
+    first_check(kind, files, node, batch)
+    top = folder(folder(folder(FILES) / batch) / CARRY[kind][0])
+    for name, raw in files.items():
+        path = top / (name if own else slot + ".json")
+        if kind == "permit" and os.path.lexists(path) and read(path) != raw:
+            fresh = top / ".permit.new"      # five-minute permits are asked for again. The product accepts only a matching pair
+            fresh.unlink(missing_ok=True)
+            put(fresh, raw)
+            os.replace(fresh, path)
+            sync(top)
+        else:
+            put(path, raw)
+    give(dict(folder=str(top), sha256={name: digest(raw) for name, raw in files.items()}))
+
+
 def main(mode, *args):
     require(os.geteuid() == 0, "root only")
     os.umask(0o077)
@@ -443,6 +525,10 @@ def main(mode, *args):
             {"export": export, "place": place}[mode](*args)
         elif mode in ("scope", "scopes") and len(args) == 2 and args[0] in ("install", "finalize") and HEX.fullmatch(args[1]):
             {"scope": scope, "scopes": scopes}[mode](*args)
+        elif mode == "first-have" and len(args) == 1 and HEX.fullmatch(args[0]):
+            first_have(*args)
+        elif mode in ("first-send", "first-store") and len(args) == 3 and args[0] in CARRY and args[1] in SLOTS and HEX.fullmatch(args[2]):
+            {"first-send": first_send, "first-store": first_store}[mode](*args)
         elif mode in ("observe", "proofs") and len(args) == {"source": 2, "install": 3}.get(args[0] if args else "") and all(
                 HEX.fullmatch(value) for value in args[1:]):
             {"observe": observe, "proofs": proofs}[mode](*args)

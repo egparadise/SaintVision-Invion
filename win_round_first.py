@@ -17,14 +17,25 @@ for s in ("node2", "node3", "node4", "node1"):
     answers += [(rf"\[{s}\][^\n]*Enter: ?", ""), (r"8글자: ?", hosts[s]["finger"][-8:])] + ([(OWNER, "owner phrase")] if s != "node2" else []) + [(r"LATER: ?", "LATER")]
 login = lines["login"][0].replace("<Test-NewLogin.ps1의 경로>", COPY + r"\fieldtrial\Test-NewLogin.ps1").replace("<승인 해시>", sha("pc5/Test-NewLogin.ps1")).replace("<접속 목록 파일>", HOME + r"\sites.json").replace("<조회 열쇠 파일>", HOME + r"\agent-read")
 out = w.line(login, answers)
+check("A0 접속표를 만들었다고 알림", "CONNECTION TABLES READY" in out, out)
 check("A0 네 대의 새 접속 확인", all(f"[{s}] NEW LOGIN OK" in out for s in LINUX) and "ALL LOGIN CHECKS DONE" in out, out)
 known = w.line("(Get-ChildItem -Recurse -Filter node?.known SvSsh, SaintVisionIssuance).FullName -join ';'")
 where = re.search(r"([^;\s]+)\\node1\.known", known)
 check("자리마다 한 줄 지문 파일이 생김", where, known)
 settings = dict(hosts={s: dict(host=hosts[s]["host"], user="sv-relay", port=22, alias=s, knownHosts=rf"{where[1]}\{s}.known", identity=HOME + r"\SvSsh\relay") for s in LINUX})
-(T / "out/relay-hosts.json").write_text(json.dumps(settings))
+def table(name):
+    shown = w.line(f"[Convert]::ToBase64String([IO.File]::ReadAllBytes(\"$HOME\\SaintVisionIssuance\\{name}\"))")
+    found = re.search(r"([A-Za-z0-9+/\r\n]{80,}={0,2})", shown.split("))", 1)[-1])
+    return json.loads(base64.b64decode(re.sub(r"\s", "", found[1]))) if found else shown
+
+
+import base64
+issue = {s: dict(settings["hosts"][s], user="sv-issue", identity=HOME + r"\SvSsh\issue") for s in ("node2", "node3")}
+for name, want in (("relay-hosts.json", settings), ("hosts.json", settings["hosts"]), ("issuance-transfer.json", issue)):
+    got = table(name)
+    check("A0 접속표: " + name, got == want, got)
 (T / "out/relay.json").write_text(json.dumps(dict(settings, nodes=ids["nodes"])))
-w.line("Copy-Item C:\\trial\\out\\relay-hosts.json SaintVisionIssuance; New-Item -ItemType Directory SaintVisionIssuance\\founding-node\\public | Out-Null")
+w.line("New-Item -ItemType Directory SaintVisionIssuance\\founding-node\\public | Out-Null")
 w.line("foreach ($n in 'node5.csr','node5.json','node5.argv.json','bootstrap.pub','bootstrap.spki-sha256','transfer.pub','transfer.spki-sha256') { [IO.File]::WriteAllText(\"$HOME\\SaintVisionIssuance\\founding-node\\public\\$n\", \"public $n\") }")
 w.close()
 

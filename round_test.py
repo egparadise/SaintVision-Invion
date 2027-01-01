@@ -221,8 +221,100 @@ for turn_ in range(16):
     if "OPEN node1" not in again: seen.append(again)
 check("동시에 놓아도 중단한 창은 닫힌 채로 남음", len(seen) == 16 and all(a and b and c for a, b, c, _ in seen), seen)
 print("     놓기가 먼저 끝난 횟수", sum(row[3] for row in seen if len(row) == 4), "/ 16", flush=True)
+# S14, the files of the first renewal. Everything is carried by one command that waits
+S = "/opt/saintvision/venv/bin/python -B /opt/saintvision/stub/trial_first.py "
 for s in LINUX:
-    at(s, f"echo x > /etc/saintvision/s14/{B}/{s}/install/installed.json; echo x > /srv/saintvision-node/{s}/worker/first-fixed-finalized.json")
+    at(s, f"install -m 600 -o root -g root /tmp/binding/trial-node.key /srv/saintvision-node/{s}/worker/")
+node, results, FILES = ids["nodes"], TRUST / "renewal-node5" / B / "results", "/etc/saintvision/s14-files/" + B
+code, out = pc5("first", "x" * 64)
+check("나르기: 해시가 아니면 거절", code and "소문자 64자" in out, out)
+code, out = pc5("first", case["second"]["batch"])
+check("나르기: 열리지 않은 묶음은 거절", code and "not open here" in out and "놓음" not in out, out)
+
+
+def receipts():
+    for s in LINUX:
+        at(s, S + f"receipt {s} {B}")
+    results.mkdir(mode=0o700, exist_ok=True)
+    (results / "install.json").write_text(json.dumps(dict(nodeId=node["node5"])))
+
+
+code, out = pc5("first", B, answers=[(r"닫지 마세요", lambda: receipts() and None), (r"\[node5\] 설치 영수증", "\x03")])
+check("나르기: 설치 영수증 다섯 장을 제어 서버에 놓음", all(f"[{s}] 설치 영수증을 놓음" in out for s in client.SLOTS) and code, out)
+check("나르기: 놓인 영수증이 노드의 것과 같음", at("node3", f"sha256sum < {FILES}/receipts/node1.json") == at("node1", f"sha256sum < /etc/saintvision/s14/{B}/node1/install/installed.json"))
+permit = lambda s, seconds=290: at("node4", S + f"permit {node[s]} {B} {seconds}")
+done = lambda s: at(s, S + f"done {s} {B} {node[s]}")
+was = {}
+
+
+def first_permit():
+    permit("node1", -5), permit("node1"), permit("node1", 100)
+    return None
+
+
+def again():
+    was["first"] = at("node1", f"sha256sum {FILES}/finalize/permit.json")
+    permit("node1", 299)
+    return None
+
+
+def finish1():
+    was["second"] = at("node1", f"sha256sum {FILES}/finalize/permit.json")
+    was["done"] = done("node1")
+    permit("node2"), permit("node3")
+    return None
+
+
+def finish3():
+    was["3"] = done("node2") + done("node3")
+    return None
+
+
+def closed3():
+    was["closed"] = ssh("node3", "sv-finish " + B)
+    permit("node4"), permit("node5")
+    return None
+
+
+def finish5():
+    was["4"] = done("node4")
+    was["5"] = sorted(p.name for p in (TRUST / "renewal-node5" / B / "finalize").iterdir())
+    (results / "attest-finalized.json").write_text(json.dumps(dict(nodeId=node["node5"])))
+    (results / "finalize.json").write_text("{}")
+    return None
+
+
+code, out = pc5("first", B, answers=[(r"이미 놓인 설치 영수증 node1 node2 node3 node4 node5", lambda: at("node3", S + "commits " + B) and None), (r"\[node5\] 서버의 커밋", first_permit),
+                                     (r"\[node1\] 첫 마감 허가", again), (r"\[node1\] 첫 마감 허가", finish1), (r"\[node3\] 첫 마감 허가", finish3), (r"\[node3\] 마감 증명", closed3),
+                                     (r"\[node5\] 첫 마감 허가", finish5)], timeout=240)
+check("나르기: 끊긴 데서 이어서 끝까지", code == 0 and "FIRST FILES DONE" in out and out.count("설치 영수증을 놓음") == 0, (out, was))
+check("나르기: 만료 시각과 다음 블록을 보여 줌", re.search(r"\[node1\] 첫 마감 허가를 놓음\. \d\d:\d\d:\d\d까지 그 PC에서 마감하세요 \(NB-142c\)", out) and "(NB-173 finalize)" in out, out)
+check("나르기: 새로 받은 허가로 바뀜", was.get("first") != was.get("second") and "DONE done" in was.get("done", ""), was)
+check("나르기: 제어 서버가 먼저 닫혀도 남은 노드의 것을 나름", "archived" in was.get("closed", "") and "DONE done" in was.get("4", ""), was)
+check("나르기: 서명 장비 노드의 폴더에는 정해진 세 파일만", was.get("5") == ["commit-receipt.json", "first-release.json", "first-release.sig"], was)
+check("나르기: 마감 증명 다섯 장", at("node3", f"ls {FILES}/proofs").split() == [s + ".json" for s in client.SLOTS] and node["node2"] in at("node3", f"cat {FILES}/proofs/node2.json"))
+check("나르기: root만 읽음", at("node3", f"stat -c '%a %u' {FILES} {FILES}/proofs {FILES}/proofs/node1.json") == "700 0\n700 0\n600 0\n")
+code, out = pc5("first", B)
+check("나르기: 다시 하면 바로 끝남", code == 0 and "이미 놓인 마감 증명" in out and "FIRST FILES DONE" in out, out)
+packed = lambda doc: dict(files={k: b64encode(v if type(v) is bytes else json.dumps(v).encode()).decode() for k, v in doc.items()})
+late = "2999-01-01T00:00:00+00:00"
+mark = at("node1", f"sha256sum {FILES}/finalize/*")
+check("나르기: 다른 노드의 허가는 거절", "another permit" in raw("node1", "first-store", "permit", "node1", B, data=packed({"permit.json": dict(node=node["node2"], batch=B, expires=late), "permit.sig": b"1" * 64})))
+check("나르기: 다른 묶음의 허가는 거절", "another permit" in raw("node1", "first-store", "permit", "node1", B, data=packed({"permit.json": dict(node=node["node1"], batch="a" * 64, expires=late), "permit.sig": b"1" * 64})))
+check("나르기: 다른 노드의 커밋은 거절", "another node" in raw("node1", "first-store", "commit", "node1", B, data=packed({"commit-receipt.json": dict(nodeId=node["node2"])})))
+check("나르기: 커밋은 덮어쓰지 않음", "different file" in raw("node1", "first-store", "commit", "node1", B, data=packed({"commit-receipt.json": dict(nodeId=node["node1"])})))
+check("나르기: 모르는 이름과 개인키는 거절", "unexpected file names" in raw("node1", "first-store", "commit", "node1", B, data=packed({"../x": dict(nodeId=node["node1"])})) and
+      "public file required" in raw("node1", "first-store", "commit", "node1", B, data=packed({"commit-receipt.json": b"-----BEGIN PRIVATE KEY-----"})))
+check("나르기: 거절한 뒤 그대로", mark == at("node1", f"sha256sum {FILES}/finalize/*"))
+for s, *words in (("node1", "first-send", "receipt", "node2"), ("node1", "first-send", "permit", "node1"), ("node1", "first-send", "commit", "node1"), ("node1", "first-store", "proof", "node1"), ("node1", "first-store", "permit", "node2"),
+                  ("node3", "first-send", "permit", "node3"), ("node3", "first-store", "commit", "node1"), ("node4", "first-send", "commit", "node4"), ("node4", "first-send", "proof", "node1"), ("node1", "first-have")):
+    check(f"나르기 관문 거절: {s} {' '.join(words)}", run(*client.relay.ssh(hosts[s])[:-3], " ".join(["sv-round", *words, B]), stdin=subprocess.DEVNULL).returncode == 64)
+check("나르기: 중단한 뒤에는 나르지 않음", "paused" in at("node1", f"cd; bash access/sv-access.sh pause {B}", "owner") and "not open here" in raw("node1", "first-send", "proof", "node1", B))
+at("node1", f"cd; bash access/sv-access.sh open {B}", "owner")
+for s in LINUX:
+    at(s, f"rm /srv/saintvision-node/{s}/worker/trial-node.key")
+for s in LINUX:
+    at(s, f"echo x > /srv/saintvision-node/{s}/worker/first-fixed-finalized.json")
     check(f"{s} 마감 뒤 치움", "archived" in ssh(s, "sv-finish " + B))
 check("묶음 파일은 마감 증명을 위해 남음", at("node1", f"test -s /etc/saintvision/renewal-bundle/{B}/batch.json && echo yes").strip() == "yes")
 check("끝난 갱신은 다시 놓지 못함", "already finished" in place("node1", first=False))

@@ -1,5 +1,11 @@
 # ---- the regular renewals once more, with the real one-slot program in place of the product's whole relay
 S5 = HOME + r"\SaintVisionIssuance"
+probe = [r"C:\Windows\System32\OpenSSH\ssh.exe", "-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=no", "-oUserKnownHostsFile=NUL", "-i", r"C:\keys\door", "pc5@127.0.0.1", "findstr x"]
+for name, how in (("NUL", dict(stdin=subprocess.DEVNULL)), ("an empty pipe", dict(input=b""))):
+    began = time.monotonic()
+    try: subprocess.run(probe, capture_output=True, timeout=20, **how); seen = "ended"
+    except subprocess.TimeoutExpired: seen = "still waiting"
+    print("      ssh.exe with", name + ":", seen, "after", round(time.monotonic() - began, 1), "s", flush=True)
 w.line(f"Copy-Item C:\\trial\\out\\relay.json {S5}")
 every("""printf '#!/bin/bash\\nexec /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan:/opt/saintvision/repo/services/control-plane/src:/opt/saintvision/repo /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/fieldtrial/renewal_step.py "$@"\\n' > /opt/saintvision/renewal-step; chmod 755 /opt/saintvision/renewal-step; touch /etc/saintvision/trial-step""")
 out = w.line("Invoke-SvRound seal", [(BACKUP, "BACKUP DONE"), (PHRASE, "trial passphrase")])

@@ -4,11 +4,13 @@ gather            S3: 다섯 노드의 공개 파일을 모아 제어 서버에 
 seal              S12의 백업 바로 다음: 대상과 CA를 보고 한 번 서명해 네 PC에 정기 갱신만 남긴다
 observe           S14: 다섯 노드를 새로 관측해 제어 서버에 놓는다. 요청 직전과 반입 직전에 한 번씩
 round <묶음 해시>  S14와 그 뒤의 갱신: 계획과 확인서를 놓고, 열고, 설치 전 검사까지 한다
+first <묶음 해시>  S14의 첫 갱신만: 설치 영수증, 서버의 커밋, 첫 마감 허가, 마감 증명을 제자리로 나른다. 끝까지 띄워 둔다
 scope <install|finalize> <묶음 해시>  둘째 갱신부터: 제어 서버에 등록된 허가 범위를 각 노드에 놓는다
 """
 import argparse
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -29,7 +31,9 @@ from node_transition_approval import HEX, NODE, unique
 SLOTS, LINUX, CONTROL = relay.SLOTS, relay.SLOTS[:-1], "node3"
 SEAL = b"saintvision/renewal-scope/v1\0"
 LIMIT = 1 << 20
+PAUSE = 3
 PAPERS = {"request.json": "request.json", "response.json": "response.json", "confirmation.json": "approval.json"}
+FIRST = {"receipt": "설치 영수증", "proof": "마감 증명", "commit": "서버의 커밋", "permit": "첫 마감 허가"}
 NODE5 = ["node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstrap.spki-sha256", "transfer.pub", "transfer.spki-sha256"]
 
 
@@ -249,6 +253,92 @@ def scope(action, batch):
         print("서명 장비의 노드는 허가 파일을 같은 폴더에 놓은 뒤 pc5_manager.py renew", action, "로 들입니다")
 
 
+def first5(kind, batch, files=None):
+    """서명 장비의 노드. 제품이 정한 폴더와 이름만 쓴다."""
+    top = TRUST / "renewal-node5" / batch
+    if files is None:
+        results = top / "results"
+        if kind == "receipt":
+            return {"receipt.json": public(read(results / "install.json"))} if (results / "install.json").exists() else {}
+        if not (results / "finalize.json").exists():
+            return {}
+        if not (results / "attest-finalized.json").exists():
+            done = subprocess.run([sys.executable, str(BASE / "tools/pc5_manager.py"), "renew", "attest-finalized", batch],
+                                  stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+            require(done.returncode == 0, "node5: 마감 증명을 거절했습니다")
+        return {"proof.json": public(read(results / "attest-finalized.json"))}
+    path = top / "finalize"
+    relay.protected(top)
+    path.mkdir(exist_ok=True)
+    relay.protected(path)
+    for name, raw in files.items():
+        target = path / {"permit.json": "first-release.json", "permit.sig": "first-release.sig"}.get(name, name)
+        if target.exists() and kind == "permit" and read(target) != raw:
+            target.unlink()      # 5분짜리 허가를 새로 받았다
+        if not target.exists():
+            append(target, raw)
+        require(read(target) == raw, "node5: 다른 파일이 이미 있습니다")
+
+
+def first(batch):
+    require(HEX.fullmatch(batch), "묶음 해시는 소문자 64자입니다")
+    cfg, told = config(), {}
+
+    def carry(kind, slot):
+        """Move one file if it is there. A refusal is shown once and tried again, because every step is repeatable."""
+        try:
+            source = {"commit": CONTROL, "permit": "node4"}.get(kind, slot)
+            if source == "node5":
+                files = first5(kind, batch)
+            else:
+                files = {name: public(b64decode(text, validate=True)) for name, text in call(cfg, source, "first-send", kind, slot, batch)["files"].items()}
+            sums = {name: digest(raw) for name, raw in files.items()}
+            if not files or told.get((kind, slot)) == sums:
+                return bool(files)
+            target = slot if kind in ("commit", "permit") else CONTROL
+            if target == "node5":
+                first5(kind, batch, files)
+            else:
+                answer = call(cfg, target, "first-store", kind, slot, batch, data=dict(files={name: b64encode(raw).decode("ascii") for name, raw in files.items()}))
+                require(answer["sha256"] == sums, target + ": 놓인 것을 확인하지 못했습니다")
+            told[kind, slot] = sums
+            line = f"[{slot}] {FIRST[kind]}를 놓음" if kind == "permit" else f"[{slot}] {FIRST[kind]}을 놓음"
+            if kind == "permit":
+                until = datetime.fromisoformat(loads(files["permit.json"])["expires"]).astimezone()
+                line += f". {until:%H:%M:%S}까지 그 PC에서 마감하세요 (" + ("NB-173 finalize" if slot == "node5" else "NB-142c") + ")"
+            elif kind == "receipt":
+                line += f" {sums['receipt.json']}. 제어 서버에서 NB-140을 하세요"
+            print(line, flush=True)
+            return True
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+            text = str(error) if isinstance(error, ValueError) else f"{slot}: {type(error).__name__}"
+            if told.get(("error", kind, slot)) != text:
+                told["error", kind, slot] = text
+                print("  다시 해 봅니다:", text, file=sys.stderr, flush=True)
+            return False
+
+    have = call(cfg, CONTROL, "first-have", batch)
+    require(set(have) == {"receipt", "proof"} and all(set(slots) <= set(SLOTS) for slots in have.values()), "답이 이상합니다")
+    print("첫 갱신의 공개 파일을 나릅니다. FIRST FILES DONE이 나올 때까지 이 창을 닫지 마세요. 끊기면 같은 명령을 다시 하세요.", flush=True)
+    for kind, names in have.items():
+        if names:
+            print("이미 놓인", FIRST[kind], " ".join(names), flush=True)
+    steps = [("receipt", [s for s in SLOTS if s not in have["receipt"]]), ("commit", [s for s in SLOTS if s not in have["proof"]])]
+    for kind, left in steps:
+        while left:
+            left = [slot for slot in left if not carry(kind, slot)]
+            if left:
+                time.sleep(PAUSE)
+    left = [slot for slot in SLOTS if slot not in have["proof"]]
+    while left:
+        for slot in left:
+            carry("permit", slot)
+        left = [slot for slot in left if not carry("proof", slot)]
+        if left:
+            time.sleep(PAUSE)
+    print("FIRST FILES DONE. 제어 서버의 NB-144에 넣을 폴더: /etc/saintvision/s14-files/" + batch + "/proofs")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -256,6 +346,7 @@ def main():
     commands.add_parser("seal")
     commands.add_parser("observe").add_argument("--without", action="append", choices=SLOTS, default=[])
     commands.add_parser("round").add_argument("batch")
+    commands.add_parser("first").add_argument("batch")
     part = commands.add_parser("scope")
     part.add_argument("step", choices=("install", "finalize"))
     part.add_argument("batch")
@@ -263,6 +354,8 @@ def main():
     require(sys.stdin.isatty(), "사용자가 직접 연 창에서만 합니다")
     if args.action == "round":
         renewal(args.batch)
+    elif args.action == "first":
+        first(args.batch)
     elif args.action == "scope":
         scope(args.step, args.batch)
     elif args.action == "observe":

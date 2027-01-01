@@ -60,7 +60,42 @@ v = ready()
 out = v.line("Invoke-SvRound round " + B, [(PLACE, "PLACE")])
 check("새 창에서 같은 명령으로 이어서 첫 회차를 마침", "OPEN node1 node2 node3 node4" in out and "ROUND READY 5" in out and v.code() == 0, out)
 v.close()
-every(f"echo x > /etc/saintvision/s14/{B}/SLOT/install/installed.json; echo x > /srv/saintvision-node/SLOT/worker/first-fixed-finalized.json")
+# ---- the files of the first renewal: one window that waits, and the product's own results appear on each host one by one
+S1 = "/opt/saintvision/venv/bin/python -B /opt/saintvision/stub/trial_first.py "
+node, R5 = ids["nodes"], HOME + rf"\SaintVisionIssuance\renewal-node5\{B}"
+x = Window()
+def five(name, text): x.line(f"New-Item -ItemType Directory -Force '{R5}\\results' | Out-Null; [IO.File]::WriteAllText('{R5}\\results\\{name}', '{text}')")
+def carried(pattern, seconds=90): return v.wait(pattern, seconds)
+v = ready()
+v.at = len(v.text()); v.send("Invoke-SvRound first " + B)
+check("나르기: 시작 안내", carried("닫지 마세요"), v.text()[v.at:])
+every(S1 + f"receipt SLOT {B}"); five("install.json", json.dumps(dict(nodeId=node["node5"])))
+check("나르기: 설치 영수증 다섯 장", all(carried(rf"\[node{i}\] 설치 영수증을 놓음") for i in range(1, 6)), v.text()[v.at:])
+v.close()
+v = ready()
+v.at = len(v.text()); v.send("Invoke-SvRound first " + B)
+check("나르기: 창을 닫았다가 새 창에서 이어 감", carried("이미 놓인 설치 영수증 node1 node2 node3 node4 node5"), v.text()[v.at:])
+at("node3", S1 + "commits " + B)
+check("나르기: 커밋 다섯 장", carried(r"\[node5\] 서버의 커밋을 놓음"), v.text()[v.at:])
+for s in ("node1", "node2", "node3", "node4", "node5"):
+    far("docker", "pause", "node2") if s == "node2" else None
+    at("node4", S1 + f"permit {node[s]} {B} 290")
+    if s == "node2":
+        check("나르기: 그 PC가 답하지 않으면 알리고 계속 시도함", carried("다시 해 봅니다: [^\n]*node2", 200), v.text()[v.at:]); far("docker", "unpause", "node2")
+    check(f"나르기: {s} 허가", carried(rf"\[{s}\] 첫 마감 허가를 놓음\. \d\d:\d\d:\d\d까지", 200), v.text()[v.at:])
+    if s == "node5":
+        names = x.line(f"(Get-ChildItem '{R5}\\finalize').Name -join ','")
+        check("나르기: 서명 장비 노드의 폴더에 정해진 세 파일만", "commit-receipt.json,first-release.json,first-release.sig" in names, names)
+        x.line(f"Copy-Item C:\\trial\\out\\pc5\\trial-node.key {HOME}\\SaintVisionIssuance -Force"); five("finalize.completed", "x"); five("finalize.json", "{}")
+    else:
+        out = at(s, S1 + f"done {s} {B} {node[s]}")
+        check(f"나르기: {s}에 놓인 파일로 마감함", "DONE done" in out, out)
+    check(f"나르기: {s} 마감 증명", carried(rf"\[{s}\] 마감 증명을 놓음", 200), v.text()[v.at:])
+    if s in ("node3", "node4"):
+        check(f"나르기: {s}를 먼저 닫아도 이어짐", "archived" in at(s, f"/usr/local/sbin/sv-renewal-window finish {B}"))
+check("나르기: 끝", carried("FIRST FILES DONE", 60), v.text()[v.at:])
+check("나르기: 증명 다섯 장이 제어 서버에 있음", len(at("node3", f"ls /etc/saintvision/s14-files/{B}/proofs").split()) == 5)
+v.close(); x.close()
 check("첫 회차 마감", all("archived" in x for x in every(f"/usr/local/sbin/sv-renewal-window finish {B}")))
 
 # ---- K4: the database copy

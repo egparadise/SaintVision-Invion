@@ -57,4 +57,25 @@ foreach ($s in $order[$order.IndexOf($Start)..3]) {
   if ($h.owner) { Write-Host "[$s] 사용자 열쇠의 암호를 한 번 더 적으세요."; if ((Connect-Host "$keys\owner" $h.user $a 'echo OWNER-IN' -Ask) -notmatch 'OWNER-IN') { throw "중단: $s 사용자 열쇠" } }
   Write-Host "[$s] LOGIN CHECK OK. 그 PC의 창에서 SETUP OK를 보세요"
 }
+# 다음 단계가 읽을 접속표 세 개. 위에서 확인한 지문과 그때의 주소로만 만든다. 비밀은 없다
+function Get-Table($slots, $user, $key) {
+  if (-not (Test-Path -LiteralPath "$keys\$key" -PathType Leaf)) { throw "중단: $key 열쇠가 없어 접속표를 만들지 못했습니다" }
+  $table = [ordered]@{}
+  foreach ($s in $slots) {
+    $pin = "$trust\$s.known"; $line = if (Test-Path -LiteralPath $pin -PathType Leaf) { ([IO.File]::ReadAllText($pin)).Trim() } else { '' }
+    if ($line -cnotmatch "^$s ssh-ed25519 (\S+)$") { throw "중단: $s 의 접속 지문을 아직 확인하지 않았습니다. -Start $s 로 다시 하세요" }
+    # 이어서 할 때 목록의 주소가 바뀌었으면 확인한 그 PC가 아니다
+    if (@(Get-Content -LiteralPath $known) -cnotcontains "$($hosts[$s].host) ssh-ed25519 $($Matches[1])") { throw "중단: $s 의 주소가 접속 지문을 확인한 주소와 다릅니다" }
+    $table[$s] = [ordered]@{ host = $hosts[$s].host; user = $user; port = 22; alias = $s; knownHosts = $pin; identity = "$keys\$key" }
+  }
+  $table
+}
+$relay = Get-Table ('node1', 'node2', 'node3', 'node4') 'sv-relay' 'relay'; $issue = Get-Table ('node2', 'node3') 'sv-issue' 'issue'
+$tables = [ordered]@{ 'relay-hosts.json' = [ordered]@{ hosts = $relay }; 'hosts.json' = $relay; 'issuance-transfer.json' = $issue }
+foreach ($name in $tables.Keys) {
+  $path = "$trust\$name"; $text = (ConvertTo-Json $tables[$name] -Compress -Depth 4) + "`n"
+  if (Test-Path -LiteralPath $path) { if ([IO.File]::ReadAllText($path) -cne $text) { throw "중단: $path 에 다른 내용이 있습니다. 지우지 말고 알려 주세요" } }
+  else { $new = "$path.new"; [IO.File]::WriteAllText($new, $text); [IO.File]::Move($new, $path) }
+}
+Write-Host 'CONNECTION TABLES READY'
 'ALL LOGIN CHECKS DONE'

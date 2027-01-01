@@ -89,6 +89,23 @@ check("남은 PC부터 이어감", code == 0 and "[node1] LOGIN CHECK OK" in out
 real = (PD / "ssh_host_ed25519_key.pub").read_text().split()[:2]
 check("자리마다 한 줄짜리 지문 파일", all((TRUST / f"node{i}.known").exists() and not (S / f"node{i}.known").exists() and (TRUST / f"node{i}.known").read_text() == f"node{i} " + " ".join(real) + "\n" for i in (1, 2, 3, 4)))
 
+tables = {n: TRUST / n for n in ("relay-hosts.json", "hosts.json", "issuance-transfer.json")}
+was = {n: p.read_bytes() for n, p in tables.items()} if all(p.exists() for p in tables.values()) else {}
+rows = json.loads(was["hosts.json"]) if was else {}
+check("접속표 세 개", "CONNECTION TABLES READY" in out and json.loads(was["relay-hosts.json"]) == dict(hosts=rows) and sorted(rows) == ["node1", "node2", "node3", "node4"]
+      and rows["node3"] == dict(host="127.0.0.3", user="sv-relay", port=22, alias="node3", knownHosts=str(TRUST / "node3.known"), identity=str(S / "relay"))
+      and json.loads(was["issuance-transfer.json"]) == {s: dict(rows[s], user="sv-issue", identity=str(S / "issue")) for s in ("node2", "node3")}, was)
+last = [*T, "-Start", "node1"], [(ready, ""), (phrase, "owner phrase"), (cut, "LATER")]
+code, out = drive(*last)
+check("다시 해도 접속표는 그대로", code == 0 and {n: p.read_bytes() for n, p in tables.items()} == was, (code, out))
+tables["hosts.json"].write_text("{}")
+code, out = drive(*last)
+check("접속표가 다르면 덮어쓰지 않고 멈춤", code not in (0, None) and "다른 내용이 있습니다" in out and "ALL LOGIN CHECKS DONE" not in out and tables["hosts.json"].read_text() == "{}", (code, out))
+tables["hosts.json"].unlink()
+listing.write_text(json.dumps([dict(slot=s, host="127.0.0.9" if s == "node2" else a, user="trial", owner=o) for s, a, o in slots]))
+code, out = drive(*last)
+check("확인하지 않은 주소는 접속표에 넣지 않음", code not in (0, None) and "주소가 접속 지문을 확인한 주소와 다릅니다" in out and not tables["hosts.json"].exists(), (code, out))
+
 # ssh.exe must ask for the passphrase on the console although its input and output are pipes.
 probe = ("import sys; sys.path.insert(0, 'pc5'); import copy_backup as c\n"
          "link = c.connect(dict(user='trial', host='127.0.0.1'), 'import sys; sys.stdout.buffer.write(b\\\"[\\\" + sys.stdin.buffer.readline().strip() + b\\\"]\\\" + bytes([10]))')\n"
