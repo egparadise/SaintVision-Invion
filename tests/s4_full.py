@@ -342,6 +342,7 @@ for_target['SPACE']='later'
 target()
 oid=uuid4()
 with psycopg.connect(owner_dsn) as db:
+    db.execute("insert into inv.storage_budgets(tenant_id,project_id,quota_bytes) values(%s,%s,1)",(tenant_id,proj))
     db.execute("insert into inv.storage_objects(tenant_id,project_id,object_id,content_hash,size_bytes,provider_id,locator) values(%s,%s,%s,%s,1,'local-bounded-v1',%s)",(tenant_id,proj,oid,'0'*64,'obj-'+oid.hex))
 err=run(sys.executable,'-IB','-',stdin=probe,env=for_target,reject=True)
 assert 'STOP existing storage records' in err
