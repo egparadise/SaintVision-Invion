@@ -74,9 +74,14 @@ jobs:
           sudo awk '{print "trial "$1" "$2}' /root/layout-trial/host.pub | sudo tee /root/layout-trial/known >/dev/null
           sudo install -m 644 /root/layout-trial/id.pub /opt/saintvision/trial.pub
           for tool in endpoint gate; do
-            printf '#!/bin/bash\ncd %q\nexport PYTHONPATH=%q\nexec %q -B tools/node_layout_%s.py\n' "$PWD" "$PYTHONPATH" "$(command -v python)" "$tool" | sudo tee "/opt/saintvision/layout-$tool" >/dev/null
+            printf '#!/bin/bash\ncd %q\nexport PYTHONPATH=%q\nexec %q -B fieldtrial/diagnose.py %s\n' "$PWD" "$PYTHONPATH" "$(command -v python)" "$tool" | sudo tee "/opt/saintvision/layout-$tool" >/dev/null
             sudo chmod 755 "/opt/saintvision/layout-$tool"
+          done
+          for step in observe close; do
+            printf '#!/bin/bash\ncd %q\nexport PYTHONPATH=%q\nexec %q -B fieldtrial/diagnose.py %s\n' "$PWD" "$PYTHONPATH" "$(command -v python)" "$step" | sudo tee "/opt/saintvision/s12-$step" >/dev/null
+            sudo chmod 755 "/opt/saintvision/s12-$step"
           done
           sudo /usr/sbin/sshd -f /dev/null -h /root/layout-trial/host -p 22391 -o ListenAddress=127.0.0.1 -o PidFile=/root/layout-trial/pid -o AllowUsers="$LAYOUT_USER" -o UsePAM=yes -o PasswordAuthentication=no -o AuthenticationMethods=publickey -o AuthorizedKeysFile=/opt/saintvision/trial.pub
           sudo ssh -F none -o BatchMode=yes -o IdentitiesOnly=yes -o HostKeyAlias=trial -o UserKnownHostsFile=/root/layout-trial/known -o StrictHostKeyChecking=yes -i /root/layout-trial/id -p 22391 "$LAYOUT_USER@127.0.0.1" sudo -n true
+          trap "sudo cat /root/layout-trial/events || true" EXIT
           sudo --preserve-env=LAYOUT_USER,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator

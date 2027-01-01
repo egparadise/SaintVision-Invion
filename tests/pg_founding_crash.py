@@ -534,39 +534,61 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
     version = 2 if expired and not initial else 1
     if containers:
         recovery.linux.batch(doc)
-    cli("challenge")
-    folder = state / "founding" / doc["operation"]
-    nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
-    for slot, entry in doc["members"].items():
-        if containers:
-            import node_layout_endpoint as ep
-            observed = ep.canonical(ep.host.observe(ep.paths(slot)[1],nonce))
-            put(folder / "observations" / (entry["id"] + ".json"), observed)
-            continue
-        start(slot)
-        data = dict(
-            schemaVersion="saintvision-node-peer-policy-floor:2",
-            tenantId=tenant,
-            nodeId=entry["id"],
-            recoveryEpoch=epoch,
-            nonce=nonce,
-            observedAt=int(time.time()),
-            certificateDER_SHA256=entry["leaf"],
-            peerPolicyVersion=version,
-            peerPolicySHA256=entry["policy"],
-            floorSHA256="1" * 64,
-            journalIdentitySHA256="2" * 64,
-            journalUID=0,
-            servingPID=1,
-            servingProcessSHA256="3" * 64,
-            servingExecutableSHA256=entry["executable"],
-            plainServingProcess=True,
-        )
-        data["nodeSignature"] = keys[slot].sign(peer.DOMAIN + peer.floor_canonical(data)).hex()
-        put(folder / "observations" / (entry["id"] + ".json"), e._canon(data))
+        from fieldtrial import s12
+        cfg = recovery.linux.manager_cfg
+        put(trust/"founding"/op/"founding.json",approval_path.read_bytes())
+        q = dict(operation=op,approvalDigest=s12.digest(approval_path.read_bytes()))
+        from unittest.mock import patch
+        real = s12.collect
+        def missing(routes,nodes,slot,*rest):
+            if slot=="node2":
+                raise ValueError("missing")
+            return real(routes,nodes,slot,*rest)
+        with patch.object(s12,"collect",missing), pytest.raises(ValueError,match="missing"):
+            s12.run(cfg,q)
+        challenge_file = state/"founding"/op/"challenge.json"
+        first = challenge_file.read_bytes()
+        assert cli("switched")["ok"]
+        started = time.monotonic()
+        s12.run(cfg,q)
+        elapsed = time.monotonic()-started
+        assert first!=challenge_file.read_bytes() and elapsed<300
+        print("S12_SECONDS",round(elapsed,3),flush=True)
+    else:
+        cli("challenge")
+        folder = state / "founding" / doc["operation"]
+        nonce = json.loads((folder / "challenge.json").read_bytes())["nonce"]
+        for slot, entry in doc["members"].items():
+            if containers:
+                import node_layout_endpoint as ep
+                observed = ep.canonical(ep.host.observe(ep.paths(slot)[1],nonce))
+                put(folder / "observations" / (entry["id"] + ".json"), observed)
+                continue
+            start(slot)
+            data = dict(
+                schemaVersion="saintvision-node-peer-policy-floor:2",
+                tenantId=tenant,
+                nodeId=entry["id"],
+                recoveryEpoch=epoch,
+                nonce=nonce,
+                observedAt=int(time.time()),
+                certificateDER_SHA256=entry["leaf"],
+                peerPolicyVersion=version,
+                peerPolicySHA256=entry["policy"],
+                floorSHA256="1" * 64,
+                journalIdentitySHA256="2" * 64,
+                journalUID=0,
+                servingPID=1,
+                servingProcessSHA256="3" * 64,
+                servingExecutableSHA256=entry["executable"],
+                plainServingProcess=True,
+            )
+            data["nodeSignature"] = keys[slot].sign(peer.DOMAIN + peer.floor_canonical(data)).hex()
+            put(folder / "observations" / (entry["id"] + ".json"), e._canon(data))
     if mode:
-        recovery.mark("five observations")
-        cli("close")
+        if not containers:
+            recovery.mark("five observations")
+            cli("close")
         recovery.mark("closed")
         if initial:
             recovery.linux.budget(doc)
