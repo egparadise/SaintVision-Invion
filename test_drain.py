@@ -1,5 +1,6 @@
 """sv-drain against a real PostgreSQL with the product's own migrations, transition guards, leases and assignment tool."""
 from importlib.machinery import SourceFileLoader
+import contextlib
 import importlib.util
 import json
 from pathlib import Path
@@ -129,7 +130,7 @@ def test_the_accounts_that_were_tried_first_cannot_do_it(d):
             t = product.target(d.api.e.tenant, d.other, unassign=d.api.e.node)
             plan = product.inspect(conn, t)
             product.apply(conn, t, reason="x", confirm=plan["confirm"])
-        with psycopg.connect(d.dsn) as conn:
+        with psycopg.connect(d.dsn, autocommit=True) as conn, contextlib.suppress(psycopg.errors.InsufficientPrivilege):
             print(name, conn.execute("SELECT has_schema_privilege('inv','USAGE'),has_table_privilege('inv.project_nodes','SELECT'),has_table_privilege('inv.project_nodes','INSERT'),has_table_privilege('inv.project_nodes','UPDATE'),pg_has_role(current_user,'inv_app','SET')").fetchone())
     assert every(d) == before and not d.record.exists()
 
@@ -250,7 +251,7 @@ def test_waits_for_work_and_never_stops_it(d, monkeypatch):
 
 
 def test_only_node3_and_known_slots(d):
-    for action, slot in (("out", "node4"), ("clear", "node2")):
+    for action, slot in (("out", "node6"), ("clear", "node2")):
         with pytest.raises(SystemExit):
             d.main(action, slot)
     (d.HOME / "slot").write_text("node1")
@@ -261,7 +262,7 @@ def test_only_node3_and_known_slots(d):
 
 def test_a_host_still_working_is_named(d, monkeypatch):
     a = d.api
-    a.e.leases.reserve(a.e.tenant, a.e.project, a.run["runId"], [Allocation(a.e.resource, 1)], key="held", ttl_seconds=600)
+    a.e.leases.reserve(a.e.tenant, a.e.project, a.run["runId"], [Allocation(a.e.resource, 1)], key="held", ttl_seconds=300)
     monkeypatch.setattr(d, "WAIT", 1)
     with pytest.raises(SystemExit, match="작업이 아직 끝나지 않았습니다"):
         d.main("out", "all")

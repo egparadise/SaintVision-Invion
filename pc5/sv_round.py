@@ -45,7 +45,7 @@ FLOW = {
     "plan-temporary": {**PLAN, "CP.pem": ("node2", ["node3"])},
     "closure": {"closure.json": ("node2", ["node3"])},
     "history-full": {"history.json": ("node2", ["node3"])},
-    "plan-full": {**PLAN, "proof.json": ("node3", ["node5"]), **{role + ".pem": ("node2", ["node3"]) for role in ("CP", "node1", "node2", "node3", "node4", "node5")}},
+    "plan-full": {**PLAN, **{role + ".pem": ("node2", ["node3"]) for role in ("CP", "node1", "node2", "node3", "node4", "node5")}},
     "bundles": {slot + ".tar": ("node3", [slot]) for slot in ("node1", "node2", "node4", "node5")},
 }
 NODE5 = ["node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstrap.spki-sha256", "transfer.pub", "transfer.spki-sha256"]

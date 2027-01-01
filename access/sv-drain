@@ -98,7 +98,11 @@ def connect():
 
 def right_place(conn, tenant, epoch):
     """The intended database, and an account that sees every row and may change assignments."""
-    found = conn.execute("SELECT (SELECT epoch::text FROM inv.control_epoch WHERE singleton), pg_is_in_recovery()").fetchone()
+    from psycopg.errors import InsufficientPrivilege
+    try:
+        found = conn.execute("SELECT (SELECT epoch::text FROM inv.control_epoch WHERE singleton), pg_is_in_recovery()").fetchone()
+    except InsufficientPrivilege:
+        stop("이 DB 계정은 배정을 바꿀 수 없습니다. DBA의 접속이어야 합니다")
     if found != (epoch, False):
         stop("이 현장의 운영 DB가 아닙니다")
     if conn.execute("SELECT NOT has_table_privilege('inv.project_nodes','INSERT,UPDATE') OR NOT pg_has_role(current_user,'inv_app','SET')").fetchone()[0]:
