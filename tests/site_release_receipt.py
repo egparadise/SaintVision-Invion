@@ -49,15 +49,17 @@ def private(d):
             and stat.S_IMODE(d.stat().st_mode)==0o700, "private folder")
 
 
-def snapshot():
+def snapshot(stage):
     writers = {}
     names = docker("ps","-a","--format","{{.Names}}").splitlines()
     for name in ("saintvision-control-plane","saintvision-worker","saintvision-observer","control-plane-approval-only"):
-        if name not in names and name == "control-plane-approval-only":
+        if name not in names and (name == "control-plane-approval-only" or (stage=="S4" and name=="saintvision-observer")):
             continue
         c = inspect(name)
-        require(c["State"]["Status"]=="exited" and not c["State"]["Running"],"writer not stopped")
-        writers[name] = [c["Id"],c["State"]["FinishedAt"]]
+        st=c["State"]
+        allowed={"exited","created"} if stage=="S4" else {"exited"}
+        require(st["Status"] in allowed and not any(st[k] for k in ("Running","Paused","Restarting","Pid","Dead")),"writer not stopped")
+        writers[name] = [c["Id"],st["Status"],st["StartedAt"],st["FinishedAt"]]
     for service, dest, var in (("minio","/data","INV_MINIO_VOLUME"),
                                ("postgres","/var/lib/postgresql/data","INV_POSTGRES_VOLUME")):
         c = inspect("saintvision-"+service)
@@ -130,7 +132,7 @@ def recover(d):
     print("MINIO_RESPONDING",flush=True)
 
 
-def freeze(d, state):
+def freeze(d, state, stage):
     cid = state["minio"][0]
     volume = os.environ["INV_MINIO_VOLUME"]
     base = Path(docker("volume","inspect","-f","{{.Mountpoint}}",volume))
@@ -143,7 +145,7 @@ def freeze(d, state):
     print("FREEZE_RECORD",d/"freeze.json",flush=True)
     require(all(not p.is_mount() for p in base.rglob("*") if p.is_dir()),"nested mount")
     original=inventory(cid,d)
-    require(snapshot()==state,"state changed")
+    require(snapshot(stage)==state,"state changed")
     start=time.monotonic()
     # Independent process survives terminal loss, even if the parent is killed.
     watchdog = sp.Popen(["/bin/sh","-c",'sleep "$1"; if [ ! -f "$2/resumed" ]; then touch "$2/timeout"; docker unpause "$3"; fi',
@@ -160,7 +162,7 @@ def freeze(d, state):
         if watchdog.poll() is None:
             os.killpg(watchdog.pid,signal.SIGTERM)
             watchdog.wait()
-    require(time.monotonic()-start<LIMIT and not (d/"timeout").exists() and snapshot()==state,"pause deadline or restart")
+    require(time.monotonic()-start<LIMIT and not (d/"timeout").exists() and snapshot(stage)==state,"pause deadline or restart")
     return original
 
 
@@ -195,7 +197,7 @@ def make(d,stage,service,recipient):
     require(stage in ("S4","S12") and re.fullmatch("[A-Za-z0-9_-]+",service)
             and re.fullmatch("age1[a-z0-9]{58}",recipient),"inputs")
     require(not any(d.iterdir()),"new folder only")
-    state=snapshot()
+    state=snapshot(stage)
     require(run("/usr/bin/psql","-XAtw","service="+service,"-c","SELECT current_database()").strip()==b"saintvision","DB")
     run("/usr/bin/pg_dump","--no-password","-Fc","--dbname=service="+service,"-f",d/"control.dump",timeout=1800)
     run("/usr/bin/pg_restore","-l",d/"control.dump",out=sp.DEVNULL)
@@ -204,7 +206,7 @@ def make(d,stage,service,recipient):
         require(src.resolve(strict=True)==src and src.is_dir() and src.stat().st_uid==65532
                 and stat.S_IMODE(src.stat().st_mode)==0o700,"workspace")
         run("tar","--numeric-owner","-C",ROOT,"-cf",d/(tree+".tar"),tree,timeout=1800)
-    original=freeze(d,state)
+    original=freeze(d,state,stage)
     restore(d,state,original)
     files=["control.dump","minio.tar",*(t+".tar" for t in TREES)]
     meta=dict(stage=stage,state=state,hashes={f:sha(d/f) for f in files},sourceSha=os.environ["APPROVED_SHA"])
@@ -213,7 +215,7 @@ def make(d,stage,service,recipient):
         sp.run(["/usr/bin/age","-r",recipient,"-o",d/"release.tar.age"],stdin=pipe.stdout,check=True,timeout=3600)
         require(pipe.wait()==0,"encryption")
     (d/"release.tar.age").chmod(0o600)
-    require(snapshot()==state,"freeze no longer valid")
+    require(snapshot(stage)==state,"freeze no longer valid")
     print("COPY_TO_CUSTODIAN",d/"release.tar.age",sha(d/"release.tar.age"),"SET",sha(d/"set.json"))
 
 
@@ -230,7 +232,7 @@ def finish(d,stage,expected,remote):
     require(meta["sourceSha"]==os.environ["APPROVED_SHA"] and meta["stage"]==stage and stage in ("S4","S12"),"stage")
     for f,h in meta["hashes"].items():
         require(sha(d/f)==h,"backup changed")
-    require(snapshot()==meta["state"],"freeze changed")
+    require(snapshot(stage)==meta["state"],"freeze changed")
     receipt=dict(schemaVersion="role-release-backup:1",status="completed",stage=stage,
                  setSha256=expected,encryptedSha256=remote,sourceSha=meta["sourceSha"],database="saintvision",
                  postgresVolume=os.environ["INV_POSTGRES_VOLUME"],minioVolume=os.environ["INV_MINIO_VOLUME"],

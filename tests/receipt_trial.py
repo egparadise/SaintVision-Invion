@@ -38,8 +38,8 @@ def receipt(h,phase):
     env.update(dict(x.split("=",1) for x in m["Config"]["Env"] if x.startswith(("MINIO_ROOT_USER=","MINIO_ROOT_PASSWORD="))))
     if phase=="S4":
         run("/usr/bin/age-keygen","-o",key)
-        for name in WRITERS:
-            run("docker","run","--name",name,"--network","none","founding-api:trial","python","-c","pass")
+        run("docker","create","--name",WRITERS[0],"--network","none","founding-api:trial","python","-c","pass")
+        run("docker","run","--name",WRITERS[1],"--network","none","founding-api:trial","python","-c","pass")
         for name in ("objects","restore","working"):
             p=Path("/var/lib/saintvision")/name
             p.mkdir(mode=0o700,parents=True)
@@ -58,6 +58,12 @@ def receipt(h,phase):
         if p.returncode:
             raise RuntimeError("receipt stage",phase,args[0],p.stderr.decode().splitlines()[-1][:100] if p.stderr else p.returncode)
         return p.stdout.decode()
+    if phase=="S4":
+        run("docker","run","-d","--name",WRITERS[2],"--network","none","founding-api:trial","python","-c","import time; time.sleep(120)")
+        rejected=sp.run([*cmd,"copy",d,phase,"trial",public],capture_output=True,env=env)
+        assert rejected.returncode and b"writer not stopped" in rejected.stderr and not any(d.iterdir())
+        run("docker","rm","-f",WRITERS[2])
+        print("ACTIVE_WRITER_REFUSED",flush=True)
     out=execute("copy",d,phase,"trial",public)
     assert "MINIO_RESTORE_OK "+("1" if phase=="S4" else "2")+" " in out
     print(phase,next(line for line in out.splitlines() if line.startswith("MINIO_RESTORE_OK")),flush=True)
@@ -71,7 +77,7 @@ def receipt(h,phase):
     assert hashes=={f:sha(d/f) for f in ("set.json","control.dump","minio.tar","objects.tar","working.tar","restore.tar")}
     assert "RELEASE_RECEIPT_OK "+phase in execute("finish",d,phase,sha(d/"set.json"),sha(copy))
     if phase=="S4":
-        for name in WRITERS:
+        for name in WRITERS[:2]:
             run("docker","rm",name)
         run("docker","restart",m["Id"])
         assert json.loads(run("docker","inspect","saintvision-minio"))[0]["State"]["StartedAt"]!=m["State"]["StartedAt"]
@@ -89,8 +95,8 @@ def receipt(h,phase):
             print("S12_RECEIPT_ACCEPTED",flush=True)
 
 
-GATE=r"""test "${RECEIPT##*/}" = receipt.json
+GATE=r"""export INV_RELEASE_EXECUTE=1 INV_RELEASE_SOURCE_SHA="${APPROVED_SHA:?}" INV_RELEASE_APPROVED_SHA="${APPROVED_SHA:?}" INV_RELEASE_BACKUP_RECEIPT="$RECEIPT"
 export INV_WORKSPACE_BACKUP_DIR="${RECEIPT%/*}"
-printf '%s  %s\n' "$NB193_SHA" "$NB193" | sha256sum -c -
-"$PYTHON_BIN" -I "$NB193" gate "$INV_WORKSPACE_BACKUP_DIR" "$RECEIPT_SHA"
+printf '%s  %s\n' "$NB193_SHA" "$NB193" | sha256sum -c - || { echo '중단: release_receipt.py가 승인된 파일이 아닙니다' >&2; exit 2; }
+"$PYTHON_BIN" -I "$NB193" gate "$INV_WORKSPACE_BACKUP_DIR" "$RECEIPT_SHA" || { echo '중단: S12의 배포 영수증이 아니거나 그 뒤에 데이터 서비스가 다시 켜졌습니다. 서버를 켜지 않았습니다' >&2; exit 3; }
 """
