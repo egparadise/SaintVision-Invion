@@ -84,7 +84,7 @@ create() {
   local s=''; [ "$slot" != node3 ] || [ ! -e "$SRC/screen.pub" ] || s="$(blob screen.pub)"
   [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} ${s:+"$s"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
   for u in sv-read sv-relay sv-issue sv-screen; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
-  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/ssh/sshd_config.d/00-sv-screen.conf /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue /home/sv-screen; do
+  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/ssh/sshd_config.d/00-sv-screen.conf /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue /home/sv-screen /var/lib/sv-screen; do
     sudo test ! -e "$u" || die "이미 있습니다: $u"; done
   sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null; sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
   [ -z "$i" ] || sudo visudo -cf "$SRC/sudoers-sv-issue-$slot" >/dev/null

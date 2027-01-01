@@ -235,6 +235,18 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     check("시간이 지난 뒤 거절", "Permission denied" in end(way(*good)))
     root("date -s '+3 hours'; timedatectl set-ntp true")
     check("닫는 일이 남지 않음", "sv-screen-close" not in root("systemctl list-units --all --no-legend 'sv-screen-close*'").stdout)
+    # something else holds the lock when the time is up: sshd itself refuses, before anybody has closed
+    owner(SC + "on")
+    began = time.monotonic()
+    p = way(*good)
+    holder = subprocess.Popen(["sudo", "flock", "/run/sv-screen.lock", "sleep", "40"])
+    time.sleep(max(0, 27 - (time.monotonic() - began)))
+    still = root(f"ls {live_key} 2>/dev/null").stdout
+    check("닫는 일이 늦어도 기한이 지나면 새 접속은 거절", still and "Permission denied" in end(way(*good[:1], "127.0.0.1:18086:127.0.0.1:8080")), still)
+    holder.wait()
+    time.sleep(12)
+    check("잠금이 풀리면 열린 연결도 끊음", p.poll() is not None and not root(f"ls {live_key} {window} 2>/dev/null").stdout)
+    end(p)
     # an old closing job must not close a later window
     owner(SC + "on")
     old = root(f"cat {window}").stdout.split()
@@ -267,6 +279,24 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     root(f"cp /root/whole {tool}")
     code, out = owner(SC + "off")
     check("다시 off로 마침", code == 0 and "SCREEN CLOSED" in out and p.wait(20) is not None, out)
+    # a count that failed is not a zero
+    owner(SC + "on")
+    root("mv /usr/bin/pgrep /usr/bin/pgrep.kept; printf '#!/bin/sh\\nexit 3\\n' > /usr/bin/pgrep; chmod 755 /usr/bin/pgrep")
+    said = [owner(SC + word) for word in ("off", "check", "remove")]
+    root("mv /usr/bin/pgrep.kept /usr/bin/pgrep")
+    check("접속 수를 세지 못하면 닫혔다고 하지 않음", all(code and "SCREEN CLOSED" not in out and "REMOVED" not in out for code, out in said) and not sh("id sv-screen").returncode, said)
+    check("세게 되면 닫힘", "SCREEN CLOSED" in owner(SC + "off")[1])
+    # only what this tool has made is ever taken away
+    made = "/var/lib/sv-screen/made"
+    for name, spoil, mend in (("홈에 모르는 파일", "echo x > /home/sv-screen/notes", "rm /home/sv-screen/notes"),
+                              ("만든 기록의 번호가 다름", f"cp {made} /root/made; sed -i '1s/.*/77/' {made}", f"cat /root/made > {made}"),
+                              ("만든 기록이 없음", f"mv {made} /root/made.kept", f"mv /root/made.kept {made}"),
+                              ("등록 원문이 다름", "cp /home/sv-screen/.ssh/registered /root/reg; echo x >> /home/sv-screen/.ssh/registered", "cat /root/reg > /home/sv-screen/.ssh/registered"),
+                              ("남이 고친 설정", "echo '# x' >> /etc/ssh/sshd_config.d/00-sv-screen.conf", "sed -i '$d' /etc/ssh/sshd_config.d/00-sv-screen.conf")):
+        root(spoil)
+        said = [owner(SC + "remove"), owner(SC + f"add {HERE} {D}/screen.pub")]
+        root(mend)
+        check(name + "이면 지우지도 이어 쓰지도 않음", all(code for code, _ in said) and not sh("id sv-screen").returncode and root("ls /home/sv-screen/.ssh/registered").stdout and "SCREEN CLOSED" in owner(SC + "check")[1], said)
     # what a restart leaves: nothing under /run
     owner(SC + "on")
     root("rm -r /run/sv-screen; systemctl stop 'sv-screen-close-*'")
@@ -287,7 +317,7 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     code, out = owner(SC + "remove")
     check("회수하면 열린 통로도 끊김", code == 0 and "SCREEN REMOVED" in out and p.wait(20) is not None, out)
     check("회수 뒤 거절", "Permission denied" in end(way(*good)))
-    check("회수 뒤 남은 것 없음", sh("id sv-screen").returncode and not root("ls -d /home/sv-screen /etc/ssh/sshd_config.d/*sv-screen* 2>/dev/null").stdout)
+    check("회수 뒤 남은 것 없음", sh("id sv-screen").returncode and not root("ls -d /home/sv-screen /var/lib/sv-screen /etc/ssh/sshd_config.d/*sv-screen* 2>/dev/null").stdout)
     check("다른 접속의 설정과 열린 접속은 그대로", was and values() == was and keep.poll() is None)
     code, out = owner(SC + "remove")
     check("다시 회수해도 괜찮음", code == 0, out)
@@ -305,9 +335,24 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     root("cat /root/keep > /etc/ssh/sshd_config")
     code, out = owner(SC + f"add {HERE} {D}/relay.pub")
     check("다른 데 쓰는 열쇠는 거절", code and "화면 전용 열쇠가 아닙니다" in out and sh("id sv-screen").returncode, out)
-    for again in ("나중에 따로 등록", "같은 등록은 그대로"):
+    root("adduser --quiet --system --group --home /home/sv-screen --shell /usr/sbin/nologin sv-screen; echo mine > /home/sv-screen/mine")
+    said = [owner(SC + "remove"), owner(SC + f"add {HERE} {D}/screen.pub")]
+    check("전부터 있던 같은 이름의 계정은 그대로 둠", all(code and "기록이" in out for code, out in said) and root("cat /home/sv-screen/mine").stdout == "mine\n" and not root(f"ls {live} 2>/dev/null").stdout, said)
+    root("deluser --quiet sv-screen; rm -r /home/sv-screen")
+    root(f"sed 's/^  reload() /x/; s/^reload() {{/reload() {{ return 1/' {tool} > /root/noreload; cp /root/noreload {tool}")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    check("새로 놓다 실패하면 되돌림", code and "방금 놓은" in out and not root(f"ls {live} {made} 2>/dev/null").stdout and sh("id sv-screen").returncode, out)
+    root(f"cp /root/whole {tool}; sed -i 's/^  record \"$(id -u .*/  exit 9/' {tool}")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    root(f"cp /root/whole {tool}")
+    check("등록하다 끊김", code == 9 and root(f"head -n 1 {made}").stdout == "making\n" and owner(SC + "on")[0], out)
+    for again in ("끊긴 데서 이어 등록", "같은 등록은 그대로"):
         code, out = owner(SC + f"add {HERE} {D}/screen.pub")
         check(again, code == 0 and "SCREEN CLOSED" in out, out)
+    root(f"cp /root/noreload {tool}")
+    code, out = owner(SC + f"add {HERE} {D}/screen.pub")
+    root(f"cp /root/whole {tool}")
+    check("전부터 있던 설정은 다시 읽기에 실패해도 지우지 않음", code and "그대로 두었습니다" in out and root(f"ls {live}").stdout and "SCREEN CLOSED" in owner(SC + "check")[1], out)
     code, out = owner(SC + f"add 10.9.9.9 {D}/screen.pub")
     check("다른 주소로 바꾸지 않음", code and "이미 등록되어" in out, out)
     check("등록하는 동안 열린 접속이 끊기지 않음", keep.poll() is None and "IN" in ssh("other", "owner", "echo IN"))
