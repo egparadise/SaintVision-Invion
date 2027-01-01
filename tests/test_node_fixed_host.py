@@ -478,3 +478,40 @@ def test_exact_journal_publication_boundaries(tmp_path, monkeypatch, capsys, pha
         reason = {"new-mode":"mode", "replaced-again":"repeat"}.get(phase, phase)
         assert capsys.readouterr().err.splitlines() == ["worker-observer floor-" + reason]
         assert opens <= 2
+
+
+@pytest.mark.parametrize("boundary,expected", [
+    ("stopped", 43), ("replaced", 42), ("old-policy", None), ("other-proposal", None),
+    ("duplicate-active", ValueError), ("duplicate-journal", ValueError), ("duplicate-grant", ValueError),
+])
+def test_missing_recovery_floor(tmp_path, monkeypatch, boundary, expected):
+    import json
+    from uuid import uuid4
+    import node_fixed_files as files
+
+    home = tmp_path / "overlap-recovery"
+    attempt = str(uuid4())
+    folder = home / ("ATTEMPT-" + attempt)
+    folder.mkdir(parents=True)
+    documents = {
+        "active": (home / "active.json", dict(attemptId=attempt, proposal="a" * 64)),
+        "journal": (tmp_path / "leaf-rotation.json", dict(
+            proposalDigest=("b" if boundary == "other-proposal" else "a") * 64, phase="finalizing")),
+        "grant": (folder / "grant.json", dict(finalPolicySha256=host.digest(b"final"))),
+    }
+    assert host.missing_recovery_floor(tmp_path) is None
+    for name, (path, document) in documents.items():
+        raw = json.dumps(document)
+        if boundary == "duplicate-" + name:
+            raw = raw[:-1] + "," + raw[1:]
+        path.write_text(raw, encoding="utf-8")
+    running = boundary != "stopped"
+    state = dict(status="running" if running else "exited", running=running, restarting=False)
+    monkeypatch.setattr(host, "secure", lambda path: path)
+    monkeypatch.setattr(host, "inspect_target", lambda root: ({}, state))
+    monkeypatch.setattr(files, "read", lambda binding, name: b"old" if boundary == "old-policy" else b"final")
+    if expected is ValueError:
+        with pytest.raises(ValueError, match="duplicate field"):
+            host.missing_recovery_floor(tmp_path)
+    else:
+        assert host.missing_recovery_floor(tmp_path) == expected
