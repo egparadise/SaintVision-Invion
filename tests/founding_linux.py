@@ -224,6 +224,7 @@ class Linux:
         docker("volume","create","sv-pc5-fixed")
         command(*pc5_manager.manager(cfg,setup=True),"/opt/saintvision/prepare")
         shutil.copytree(TRUST,ep.PC5/"etc"/TRUST.name,ignore=lambda d,ns:[n for n in ns if n not in ("operator.pub","operator.spki-sha256")])
+        self.manager_cfg=cfg
         for slot in ep.SLOTS:
             self.node(slot,doc,None)
         r.put(TRUST/"layout-state",str(self.state).encode())
@@ -300,7 +301,13 @@ class Linux:
         cmd=["--serve",*common,"--listen","0.0.0.0:8443","--public-key","/config/launch-signer.pub",
              "--client-ca","/config/client-ca.pem","--profile","lan-test-v1","--image",self.node_image,
              "--executable","/inv-node","--socket","/var/run/docker.sock"]
-        create_founding(slot=slot,address=self.hosts[slot],port=port,image=self.node_image,command=cmd)
+        plan=dict(address=self.hosts[slot],port=port,image=self.node_image,command=cmd)
+        if slot=="node5":
+            import pc5_manager
+            r.put(path.parent/"etc"/TRUST.name/"create-founding.json",canonical(plan))
+            command(*pc5_manager.manager(self.manager_cfg),"/opt/saintvision/create-founding")
+        else:
+            create_founding(slot=slot,**plan)
 
     def seed(self, doc):
         """Pre-existing installation history for the isolated synthetic tenant."""
