@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import sys
 import uuid
 import secrets
 from contextlib import contextmanager
@@ -54,6 +55,12 @@ def pytest_runtest_makereport(item, call):
             "this module is isolated and must fail visibly instead. "
             f"Original skip: {report.longrepr}"
         )
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _python_in_the_report(record_testsuite_property):
+    """The release verdict tells the results of two Python versions apart by this."""
+    record_testsuite_property("python", f"{sys.version_info.major}.{sys.version_info.minor}")
 
 
 @pytest.fixture(scope="session")
