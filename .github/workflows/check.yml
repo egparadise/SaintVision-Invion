@@ -1,0 +1,35 @@
+name: Owner helper installation
+on:
+  push:
+    branches: [ci/codex/owner-install]
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          git -c core.autocrlf=false checkout-index -f -- *.py SHA256SUMS linux.sh windows.ps1
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo install -d -o root -g root -m 755 /opt/saintvision
+          sudo bash linux.sh
+          if sudo bash linux.sh; then exit 1; fi
+          sudo bash -c 'cd /opt/saintvision && sha256sum -c --strict -' < SHA256SUMS
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory -Path "$env:USERPROFILE\SaintVisionIssuance" -ErrorAction Stop
+          & .\windows.ps1
+          $failed = $false
+          try { & .\windows.ps1 } catch { $failed = $true }
+          if (!$failed) { throw "duplicate was accepted" }
