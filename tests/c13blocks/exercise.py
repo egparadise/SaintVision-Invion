@@ -220,12 +220,8 @@ def inspect(tenant,epoch,version,dsn):
     for name in ["control-plane","worker","observer"]:
         if name!="control-plane":docker("tag","exercise-control-plane",project+"-"+name)
         start(name,project+"-"+name,"sleep","1800")
-    for image in ("quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z","minio/minio:RELEASE.2025-04-22T22-12-26Z","quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z"):
-        try:docker("pull",image)
-        except sp.CalledProcessError:continue
-        break
-    else:raise RuntimeError("image unavailable")
-    start("minio",image,"server","/data")
+    image=cmd(sys.executable,"tools/ci_images.py","--ref","docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629")
+    start("minio","-e","MINIO_ROOT_USER=sample","-e","MINIO_ROOT_PASSWORD="+secrets.token_hex(24),image,"server","/data","--address",":9000")
     services={}
     for name in ("postgres","minio","control-plane","worker","observer"):
         container="saintvision-"+name
@@ -242,6 +238,7 @@ def inspect(tenant,epoch,version,dsn):
     dest,_=run(30,args,False,prompts=prompts)
     assert json.loads((dest/"deployment.json").read_bytes())["status"]=="VERIFIED"
     log=(dest/"judge.log").read_text()
+    print("diagnostic",["found" if s in log else "absent" for s in ("release verdict could not be read","AC-11","Traceback","KeyError")])
     assert "AC-11 field verification refused" in log and "release verdict could not be read:" in log
     put(P/"manifest",dict(spec,sourceSha="0"*40))
     dest,_=run(30,args,False,prompts=prompts[:1])
