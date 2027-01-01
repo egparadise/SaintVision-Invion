@@ -71,13 +71,43 @@ def test_field_files():
         assert json.loads(screen.private(private/"journal").read_bytes()) == {"step":i}
     boot.save(private/"boot", b"paused")
     assert overlap.read(private/"boot") == b"paused"
-    assert "ExecStart=" in boot.unit(private)
+    assert b"ExecStart=" in boot.unit(private)
     enrollment.policy_directory(private)
     assert (private/"storage-by-cert").stat().st_mode & 0o777 == 0o750
     for _ in range(2):
         receiver.record(private/"receipt", b"same")
     with pytest.raises(ValueError):
         receiver.record(private/"receipt", b"changed")
+
+    import node_contribution_control as control
+    import node_contribution_wire as wire
+    import node_contribution_approval as approval
+    from test_contribution_split import stage
+    from test_node_contribution_enrollment import pin as voter_pin
+
+    (trust/"operator.person-id").write_text(str(uuid4()))
+    proposal = stage()
+    proposal["closure"].update(journal="a"*64, attestation="b"*64)
+    (private/"stage.json").write_bytes(approval.canonical(proposal))
+    (private/"stage-issuer.json").write_bytes(approval.canonical(approval.sign(proposal, key)))
+    for n in (1, 2):
+        voter, signer = str(uuid4()), Ed25519PrivateKey.generate()
+        voter_pin(trust/"overlap-approvers"/voter, "approver", signer)
+        (private/f"stage-vote{n}.json").write_bytes(approval.canonical(approval.sign(proposal, signer, voter)))
+    bundle = control.bundle(private, stage=True)
+    assert wire.votes(bundle) == proposal
+    bundle["votes"].pop()
+    with pytest.raises(ValueError):
+        wire.votes(bundle)
+    old = dict(node="n", epoch="e", tenant="t", workerRoot="/old", container="a"*64)
+    plan = dict(previousHost=old, host=dict(old, workerRoot="/new", layout="layout", container="c"*64),
+                operation=proposal["operation"], stage=auth.digest(approval.canonical(proposal)),
+                registration=proposal["registration"], channel={}, previousRoot="/old",
+                start=dict(previous="a"*64, container="c"*64), history=proposal["closure"])
+    wire.check_plan(plan, proposal)
+    plan["previousRoot"] = "/changed"
+    with pytest.raises(ValueError):
+        wire.check_plan(plan, proposal)
 
 
 def test_postgres_container(tmp_path):
