@@ -11,12 +11,16 @@ python tools/provision_node_execution.py --tenant "$TENANT" --node "$NODE" \
   --ca "$CA" --cert "$CP_CERT" --key "$CP_KEY" \
   --cpu-id "$CPU_ID" --cpu 1000 --memory-id "$MEMORY_ID" --memory 1073741824 --check
 python tools/provision_node_execution.py --tenant "$TENANT" --node "$NODE" \
-  --ca "$CA" --cert "$CP_CERT" --key "$CP_KEY" --limits "$LIMITS_COPY" --check
+  --ca "$CA" --cert "$CP_CERT" --key "$CP_KEY" --limits "$LIMITS_COPY" --profile "$SERVER_PROFILE" --check
 ```
 
 첫 명령은 실행 환경에 쓸 CPU와 메모리 두 행을 함께 만든다. 기존 행이 하나라도 있으면 고치지 않는다. 장비에서 관측한 총량까지만 등록할 수 있다. 실제 여유량과 예약 여부는 배정 때 별도로 판단한다.
 
 두 번째 명령은 해당 장비의 실제 limits.json 사본을 쓴다. 장비가 제시한 protocols [1,2], 모든 실행 한도, 갱신 키와 상태가 일치하고 활성 키가 있어야 한다. protocol_max는 2, max_concurrent는 maxConcurrent로 기록된다. 조회와 적용 모두 새로운 mTLS 요청으로 확인한다. 기존 짧은 실행 전용 장비에는 이 작업을 하지 않는다.
+
+서버 설정을 만들기 전에는 `SERVER_PROFILE`에 해당 장비에 배포할 서버 프로필 JSON의 경로를 지정한다. `INV_API_CONFIG`가 있으면 기본 장비와 `workspace.destinations`에서 해당 조직과 장비에 맞는 프로필을 확인한다. 이때 `--profile`은 생략할 수 있으며 둘 다 지정하면 일치해야 한다. 조회와 적용에 같은 설정을 사용한다.
+
+`executionSize`에서 서버의 `max_cpu_millis`와 `max_memory_bytes`가 각각 장비의 `maxCpuMillisPerExecution`과 `maxMemoryBytesPerExecution` 이하인지 확인한다. 서버 항목을 빼면 기본값 1000 mCPU와 536870912바이트를 비교한다. `PROFILE_EXCEEDS_NODE`가 나오면 표시된 두 쌍의 값에 따라 서버 프로필을 낮추고 다시 점검한다. 장비의 한도를 올리지 않는다. Studio에서도 갱신형 실행을 준비할 때 선택한 장비에 요청 크기가 들어가는지 확인한다. 초과하면 승인 요청이 만들어지지 않는다.
 
 ## 고정 장비의 정기 갱신
 

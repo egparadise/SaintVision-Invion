@@ -8,6 +8,9 @@ are checked before and after Node observation. Approval/leases/queue commit toge
 import base64
 from copy import deepcopy
 import hashlib
+from datetime import datetime
+import secrets
+import time
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -18,6 +21,7 @@ from .contracts import validate_contract
 from .db import BoundDatabase
 from .errors import DomainError
 from .leases import lock_run
+from .node_channels import NodeChannels, assert_channel
 from .policy import action_digest
 from .runs import public, event
 from .snapshots import identity
@@ -170,6 +174,53 @@ class WorkspaceStart:
 
             require_long_run(conn, self.runtime.node.node_id)
 
+    def _observe_limits(self, principal, project, run_id, key, payload):
+        # Replay must not depend on a reachable node. Roll the tentative ledger
+        # insertion back and release all locks before using the pinned channel.
+        with self.db.transaction(principal.tenant_id) as conn, conn.transaction(force_rollback=True):
+            prior = self.ledger._ledger(
+                conn, principal, project, "workspace.start.prepare", key, payload
+            )
+            if prior is not None:
+                self._scope(conn, principal, project, run_id, payload["workload"])
+                validate_contract("WorkspaceStartPrepareResult", prior)
+                return prior, None
+            lock_run(conn, run_id, project)
+            self.control.grant(conn, principal, project, "can_request")
+            self._check_profile(conn, payload["workload"])
+            require_execution(conn)
+            self.workspace._node_membership(conn, project)
+        channel = NodeChannels(self.db).snapshot(self.runtime.node, observation_only=True)
+        nonce = secrets.token_hex(32)
+        start = time.monotonic()
+        report = self.runtime.client.capabilities(channel, nonce)
+        return None, (channel, nonce, start, report)
+
+    def _require_fit(self, conn, observation, resources):
+        channel, nonce, start, report = observation
+        assert_channel(conn, channel)
+        now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
+        observed = datetime.fromisoformat(report["observedAt"].replace("Z", "+00:00"))
+        if (
+            (report["nonce"], report["tenantId"], report["nodeId"], report["recoveryEpoch"])
+            != (nonce, channel.tenant_id, channel.node_id, channel.recovery_epoch)
+            or report["profileVersion"] != self.runtime.profile.version
+            or report["protocols"] != [1, 2]
+            or time.monotonic() - start > 10
+            or abs((now - observed).total_seconds()) > 15
+        ):
+            raise DomainError("NODE-0035", "현재 노드의 실행 한도를 확인할 수 없습니다.", 502)
+        cpu = report["limits"]["maxCpuMillisPerExecution"]
+        memory = report["limits"]["maxMemoryBytesPerExecution"]
+        if resources["cpuMillis"] > cpu or resources["memoryBytes"] > memory:
+            raise DomainError(
+                "SANDBOX-0002",
+                f"선택한 노드의 실행당 한도를 초과했습니다. 요청 {resources['cpuMillis']} mCPU, "
+                f"{resources['memoryBytes']} 바이트. 노드 한도 {cpu} mCPU, {memory} 바이트. "
+                "실행 크기를 줄여 다시 준비하세요.",
+                422,
+            )
+
     def prepare(self, principal, project, run_id, data, key):
         validate_contract("RunId", run_id)
         validate_contract("WorkspaceStartPrepareInput", data)
@@ -192,6 +243,11 @@ class WorkspaceStart:
             raise DomainError("VAL-0003", "Canonical base64 input required", 422) from None
         bounded_snapshot(raw, workload["workspaceId"])
         payload = {"runId": run_id, **data}
+        observation = None
+        if self.runtime.profile.renewable:
+            prior, observation = self._observe_limits(principal, project, run_id, key, payload)
+            if prior is not None:
+                return prior
         # Ledger stores a request digest, not uploaded bytes or untrusted logs.
         with self.db.transaction(principal.tenant_id) as conn:
             prior = self.ledger._ledger(
@@ -211,6 +267,8 @@ class WorkspaceStart:
             require_execution(conn)
             independent_run(conn, run_id)
             self.workspace._node_membership(conn, project)
+            if observation is not None:
+                self._require_fit(conn, observation, workload["resources"])
             if (
                 run["state"] != "draft"
                 or run["attempt"] != 0

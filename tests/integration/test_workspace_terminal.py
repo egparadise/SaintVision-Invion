@@ -59,7 +59,8 @@ def terminal(first, request):
     f.daemon.terminate()
     f.daemon.communicate(timeout=12)
     key = Ed25519PrivateKey.generate()
-    f.profile = f.runtime.profile = replace(f.profile, allow_terminal=True, renewable=True, max_timeout_seconds=90)
+    f.profile = f.runtime.profile = replace(f.profile, allow_terminal=True, renewable=True, max_timeout_seconds=90,
+                                          max_cpu_millis=500, max_memory_bytes=64 * 1024**2)
     limits = f.path / "limits.json"
     limits.write_text(json.dumps(dict(
         protocols=[1, 2], maxConcurrent=1, totalCpuMillis=1000,
