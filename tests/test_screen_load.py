@@ -82,15 +82,17 @@ def test_timing_does_not_change_policy(monkeypatch, ticks, expected):
         start._prepare_policy(SimpleNamespace(policy=deny), None, {})
 
 
-@pytest.mark.parametrize("bad", [None, "execution_sessions", "execution_deliveries", "tool_claims", "resource_leases"])
+@pytest.mark.parametrize("bad", [None, "execution_sessions", "execution_deliveries", "tool_claims", "resource_leases", "expired_lease"])
 def test_unrelated_even_terminal_work_blocks(bad):
     probe = object.__new__(screen.Observation)
     probe.workers, probe.colocated, probe.tenant = list("abcd"), "e", "tenant"
-    rows = [dict(run_id=i, node_id="abcd"[i%4], command_id=i, lease_id=i) for i in range(10)]
+    rows = [dict(run_id=i, node_id="abcd"[i%4], command_id=i, lease_id=i, valid=True) for i in range(10)]
     def execute(sql, args):
         result = rows.copy()
         if "inv.nodes" in sql:
             result = [dict(node_id=n) for n in "abcde"]
+        elif bad == "expired_lease" and "inv.resource_leases" in sql:
+            result[0] = dict(result[0], valid=False)
         elif bad and "inv."+bad in sql and "allocations" not in sql:
             result.append(dict(rows[0], command_id=99, lease_id=99))
         return SimpleNamespace(fetchall=lambda: result)
@@ -360,3 +362,53 @@ def test_shared_signature_lock_across_folders(drafts,tmp_path):
                 pytest.fail("second entry")
     with other.exclusive():
         assert len(held)==1
+
+@pytest.mark.parametrize("case", [
+    "ack", "expired", "late", "withdrawn", "node", "instance", "epoch", "gap", "missing", "timeout",
+])
+def test_renewal_observation_requires_same_ten_confirmed_before_deadline(monkeypatch, case):
+    probe = object.__new__(screen.Observation)
+    probe.manifest = {"screen": {"drafts": {"epoch": "epoch"}}}
+    probe.tenant, probe.project, probe.workers = "tenant", "project", list("abcd")
+    ids = list(range(10))
+    rows = [dict(run_id=i, node_id="abcd"[i % 4], command_id=i, container_id=i, instance_id=i,
+                 recovery_epoch="epoch", last_sequence=1, acked_sequence=1, observed=10,
+                 last_not_after=20, prior_bound=20) for i in ids]
+    samples = []
+    def execute(sql, args=()):
+        if "inv.execution_sessions" not in sql:
+            return
+        samples.append(1)
+        result = [r.copy() for r in rows]
+        if len(samples) == 1:
+            return SimpleNamespace(fetchall=lambda: result)
+        first = result[0]
+        first.update(last_sequence=2, last_not_after=40, observed=20 if case == "expired" else 11)
+        if case == "gap":
+            first.update(last_sequence=3)
+        if len(samples) >= 3 and case != "missing":
+            first.update(acked_sequence=2)
+            if case == "late":
+                first.update(observed=20)
+            elif case == "withdrawn":
+                result.pop()
+            elif case == "node":
+                first.update(node_id="b")
+            elif case == "instance":
+                first.update(instance_id=99)
+            elif case == "epoch":
+                first.update(recovery_epoch="other")
+        return SimpleNamespace(fetchall=lambda: result)
+
+    conn = SimpleNamespace(execute=execute)
+    tick = [0]
+    monkeypatch.setattr(screen, "time", SimpleNamespace(
+        monotonic=lambda: tick[0], sleep=lambda t: tick.__setitem__(0, tick[0]+(2 if case == "timeout" else 0))))
+    probe.confirm_running(conn, ids)
+    if case == "ack":
+        assert probe.confirm_running(conn, ids)[0]["acked_sequence"] == 2
+        assert len(samples) == 3
+    else:
+        with pytest.raises(screen.plan.ManifestError):
+            probe.confirm_running(conn, ids)
+        assert len(samples) == {"gap": 2, "expired": 2, "timeout": 2, "missing": 22}.get(case, 3)
