@@ -1,0 +1,412 @@
+"""NB-188a, b and c around the real server, storage, gateway and timers, up to a real upload and back again."""
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import ssl
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.request
+
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+import datetime
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
+import pytest
+from sqlalchemy import text as sql
+from sqlalchemy.engine import make_url
+
+from common import PRIVATE, PY, REPO, Site, note, run
+from jwt_support import jwt_fixture
+import test_model_deployment_real_pg as deployment
+from test_model_deployment_real_pg import kernel_dsn  # noqa: F401
+from test_model_release_real_pg import _seed
+
+API, WORK, DATA, SHARED = "/run/saintvision", "/run/saintvision-worker", "/var/lib/saintvision/", Path("/etc/saintvision/upload")
+IMAGE, PROJECT, HOST = "founding-api:trial", "sv", "saintvision-postgres"
+NOW = datetime.datetime.now(datetime.timezone.utc)
+KST = datetime.timezone(datetime.timedelta(hours=9))
+
+
+def put(path, raw, mode=0o600):
+    path.write_bytes(raw if isinstance(raw, bytes) else json.dumps(raw).encode())
+    path.chmod(mode)
+    return path
+
+
+def pem(key):
+    return key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
+
+
+def issue(name, parent=None, days=40, key=None):
+    key = key or ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    made = (x509.CertificateBuilder().subject_name(subject).issuer_name(parent[1].subject if parent else subject).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(NOW - datetime.timedelta(hours=1)).not_valid_after(NOW + datetime.timedelta(days=days))
+            .add_extension(x509.BasicConstraints(ca=parent is None, path_length=None), critical=True))
+    if parent:
+        made = (made.add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False))
+    signer = parent[0] if parent else key
+    return key, made.sign(signer, None if isinstance(signer, Ed25519PrivateKey) else __import__("cryptography.hazmat.primitives.hashes", fromlist=["SHA256"]).SHA256())
+
+
+def crt(*rows):
+    return b"".join(row[1].public_bytes(ser.Encoding.PEM) for row in rows)
+
+
+def compose(env, *args):
+    """The operator's own way: the environment file is sourced, then the product's compose files."""
+    more = ["-f", "deploy/release/pc3-upload-client.compose.yml"] if "INV_UPLOAD_TLS=1" in env.read_text() else []
+    done = subprocess.run(["bash", "-c", 'set -a; . "$1"; set +a; shift; exec docker compose -p sv -f docker-compose.prod.yml "$@"', "x", env, *more, *args],
+                          cwd=REPO, capture_output=True, timeout=180, stdin=subprocess.DEVNULL)
+    assert not done.returncode, "compose " + args[0] + " " + re.sub(r"[0-9a-f]{16,}", "<hex>", done.stderr.decode())[-300:]
+
+
+NAME, WORDS, HOME_CA = "storage.sv.internal", "correct horse battery staple", Path("/etc/saintvision/storage-ca")
+BUCKET, BOX = "saintvision-objects", PRIVATE / "journey"
+
+
+def mc(lines, feed=""):
+    """The storage administrator, inside the storage container."""
+    run("docker", "cp", REPO / "deploy/intranet/storage/pitr-policy.json", "saintvision-minio:/tmp/pitr.json")
+    done = subprocess.run(["docker", "exec", "-i", "saintvision-minio", "sh", "-ec", 'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"\n' + lines],
+                          input=feed, text=True, capture_output=True, timeout=60)
+    assert not done.returncode, "mc " + done.stderr[-200:]
+    return done.stdout
+
+
+class Loop:
+    """A storage client that never stops while the blocks run."""
+    def __init__(self, label, endpoint, bucket, prefix, account, trust=None):
+        self.label, self.stop = label, BOX / (label + ".stop")
+        env = dict(PATH=os.environ["PATH"], PYTHONPATH=str(REPO / "services/control-plane/src"), **({"SSL_CERT_FILE": str(trust)} if trust else {}))
+        self.child = subprocess.Popen([PY, "-B", Path(__file__).with_name("loop.py"), endpoint, bucket, prefix, self.stop], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        self.child.stdin.write(("\n".join(account) + "\n").encode())
+        self.child.stdin.close()
+
+    def end(self):
+        self.stop.touch()
+        seen = json.loads(self.child.stdout.read())
+        self.child.wait(20)
+        note("LOOP", self.label, json.dumps(seen))
+        assert seen["done"] > 20 and not seen["errors"], self.label
+
+
+def forced(tag, san):
+    """A certificate the block would never sign, made with the real CA key."""
+    at = BOX / ("forced-" + tag)
+    at.mkdir(mode=0o700)
+    (at / "e").write_text(f"basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName={san}\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid:always\n")
+    run("openssl", "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=forced", "-keyout", at / "key.pem", "-out", at / "r.csr")
+    run("openssl", "x509", "-req", "-sha256", "-days", "5", "-in", at / "r.csr", "-CA", HOME_CA / "ca.pem", "-CAkey", HOME_CA / "ca-key.pem", "-passin", "pass:" + WORDS,
+        "-set_serial", "7", "-extfile", at / "e", "-out", at / "c.pem")
+    return at / "c.pem", at / "key.pem"
+
+
+def go_client(cert, key, host, ca):
+    """What the product's mc says about a server with this certificate: the x509 reason, or empty when TLS was accepted."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    door, over, good = socket.create_server(("127.0.0.1", 9555)), threading.Event(), []
+
+    def serve():
+        door.settimeout(0.5)
+        while not over.is_set():
+            try:
+                raw, _ = door.accept()
+                raw.settimeout(3)
+                with context.wrap_socket(raw, server_side=True) as s:
+                    if s.recv(4096):
+                        good.append(1)
+                        s.sendall(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+    thread = threading.Thread(target=serve)
+    thread.start()
+    try:
+        done = subprocess.run(["docker", "run", "--pull=never", "--rm", "--network", "host", "--add-host", host + ":127.0.0.1", "--mount", f"type=bind,src={ca},dst=/root/.mc/certs/CAs/storage.crt,readonly",
+                               "--env", "SSL_CERT_FILE=/root/.mc/certs/CAs/storage.crt", "--env", f"MC_HOST_x=https://synthetic:synthetic-pass@{host}:9555", "--entrypoint", "mc",
+                               MINIO, "--json", "ls", "x/b"], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        done = subprocess.CompletedProcess([], 1, "timeout", "")
+    finally:
+        over.set()
+        thread.join()
+        door.close()
+    seen = re.search(r"(x509: [^\"\\]{0,160}|tls: [^\"\\]{0,120})", done.stdout + done.stderr)
+    return bool(good), seen[1] if seen else done.stdout[-160:]
+
+
+MINIO = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
+
+
+@pytest.mark.postgres
+def test_storage(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path, database_url, monkeypatch):  # noqa: F811
+    try:
+        journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path, database_url, monkeypatch)
+    except BaseException as error:
+        places = [f"{Path(f.filename).name}:{f.lineno}" for f in __import__("traceback").extract_tb(error.__traceback__)][-4:]
+        note("FAIL", type(error).__name__, *places, re.sub(r"(password|secret)\S*", "<hidden>", str(error))[:400])
+        raise
+    finally:
+        for stop in ("pitr", "gateway"):
+            (BOX / (stop + ".stop")).touch()
+        subprocess.run(["systemctl", "disable", "--now", "sv-upload-writer.timer", "sv-upload-maintain.timer"], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", "saintvision-control-plane", "saintvision-worker"], capture_output=True)
+
+
+def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path, database_url, monkeypatch):  # noqa: F811
+    tenant, epoch = str(two_tenants[0]), str(__import__("uuid").uuid4())
+    jwt = jwt_fixture(tmp_path, tenant)
+    monkeypatch.setattr(deployment, "_subject", jwt.subject)
+    with owner_engine.begin() as c:
+        seed = _seed(c, tenant_id=two_tenants[0], now=frozen_now, project_code="uploads")
+        actors = deployment._quorum(c, two_tenants[0], seed, epoch)
+    project = seed["project_id"]
+    BOX.mkdir(mode=0o700, parents=True)
+    box = PRIVATE / "uploads"
+    box.mkdir(mode=0o700, parents=True)
+    image = run("docker", "image", "inspect", "--format", "{{.Id}}", IMAGE)
+    inside = make_conninfo(**{**conninfo_to_dict(kernel_dsn), "host": HOST, "port": "5432"})
+    owner = make_conninfo(**{k: v for k, v in dict(host="127.0.0.1", port=5432, dbname=make_url(database_url).database, user=make_url(database_url).username,
+                                                   password=make_url(database_url).password).items()})
+    business = app_engine.url.set(host=HOST, port=5432).render_as_string(hide_password=False)
+    base = dict(line.split("=", 1) for line in (PRIVATE / "data.env").read_text().splitlines())
+    root = (base["MINIO_ROOT_USER"], base["MINIO_ROOT_PASSWORD"])
+    # The server as S4 and S13 leave it: five nodes, uploads off, storage over the private network.
+    source = box / "now"
+    source.mkdir(mode=0o700)
+    chain = issue("synthetic root")
+    leaf = issue("server", chain)
+    for tag in ("api", "worker"):
+        for kind, raw in (("ca", crt(chain)), ("cert", crt(leaf)), ("key", pem(leaf[0]))):
+            put(source / f"{tag}-{kind}.pem", raw)
+    for name in ("signer.pem", "renewal-key.pem"):
+        put(source / name, pem(Ed25519PrivateKey.generate()))
+    put(source / "jwks.json", jwt.bundle)
+    put(source / "object-store.json", dict(accessKeyId=root[0], secretAccessKey=root[1]))
+    profile = json.loads((REPO / "deploy/release/training-profile.example.json").read_bytes())
+    profile["images"] = ["sha256:" + "c" * 64]
+
+    def tls(at, tag):
+        return dict(ca_file=f"{at}/{tag}-ca.pem", certificate_file=f"{at}/{tag}-cert.pem", key_file=f"{at}/{tag}-key.pem")
+    nodes = [dict(nodeId="nod_" + str(n) * 26, resources={k: "res_" + str(n) * 25 + d for k, d in (("cpu", "0"), ("memory", "1"))}, policyVersion="policy-v1", profile=profile,
+                  signingKeyFile=API + "/signer.pem", workingRoot=DATA + "working", tls=tls(API, "api")) for n in range(1, 6)]
+    api = dict(identity=dict(tenant_id=tenant, issuer=jwt.issuer, audience=jwt.audience, client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"), allowedOrigins=["https://web.invalid"], business=True,
+               workspace=dict(nodes[0], snapshotObjectRoot=DATA + "objects", restoreRoot=DATA + "restore", destinations=nodes[1:]),
+               configurationReadiness=dict(objectStore=dict(providerId="s3-compatible-v1", endpoint="http://minio:9000", bucket="saintvision-objects", region="us-east-1",
+                                                            credentialFile=API + "/object-store.json", prefix="saintvision/product")))
+    put(source / "api.json", api)
+    put(source / "worker.json", dict(tenantId=tenant, tls=tls(WORK, "worker"), renewal=dict(keyFiles=[WORK + "/renewal-key.pem"], policyVersions=["policy-v1"], profileVersions=[profile["version"]])))
+    dsn = put(box / "runtime.dsn", inside.encode())
+    done = subprocess.run([PY, "-B", REPO / "tools/prepare_server_config.py", "--directory", source, "--volume", "now-api", "--worker-volume", "now-worker", "--image", image, "--observer-dsn-file", dsn],
+                          capture_output=True, timeout=240, stdin=subprocess.DEVNULL)
+    assert not done.returncode, done.stderr.decode()[-300:]
+    env = dict(base, INV_RUNTIME_DSN=inside, INV_BUSINESS_DSN=business, INV_RECOVERY_EPOCH=epoch, INV_CONFIG_VOLUME="now-api", INV_WORKER_CONFIG_VOLUME="now-worker")
+    now = put(box / "now.env", "".join(f"{k}={shlex.quote(v)}\n" for k, v in env.items()).encode())
+    run("bash", REPO / "deploy/release/prepare-workspace-data.sh")
+
+    def serve(file):
+        compose(file, "up", "-d", "--no-build", "--pull", "never", "control-plane", "worker")
+        for _ in range(60):
+            try:
+                if call("GET", f"/v1/projects/{project}/storage/files", actors[0])[0] == 200:
+                    return
+            except OSError:
+                pass
+            time.sleep(1)
+        raise AssertionError("the server did not answer")
+
+    def call(method, path, who, body=None, key=None, kind="application/json"):
+        raw = body if isinstance(body, bytes) or body is None else json.dumps(body).encode()
+        headers = {"Authorization": "Bearer " + jwt.token(who), "Content-Type": kind, **({"Idempotency-Key": key} if key else {})}
+        try:
+            with urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:8080" + path, data=raw, method=method, headers=headers), timeout=30) as answer:
+                got = answer.read()
+                return answer.status, json.loads(got) if "json" in answer.headers.get("Content-Type", "") else got
+        except urllib.error.HTTPError as error:
+            return error.code, error.read()[:300].decode("utf-8", "replace")
+    with owner_engine.begin() as c:
+        c.execute(sql("INSERT INTO inv.storage_budgets(tenant_id,project_id,quota_bytes) VALUES(:t,:p,:q) ON CONFLICT(tenant_id,project_id) DO UPDATE SET quota_bytes=:q"), dict(t=tenant, p=project, q=1 << 28))
+    serve(now)
+    # The recovery copies that already use the storage, on its old address, from before the first block to after the last.
+    pitr = (os.urandom(9).hex(), os.urandom(20).hex())
+    mc('read -r user; read -r pass; mc mb --with-versioning local/saintvision-pitr; mc admin policy create local saintvision-pitr /tmp/pitr.json; '
+       'printf "%s\\n%s\\n" "$user" "$pass" | mc admin user add local; mc admin policy attach local saintvision-pitr --user "$user"', "\n".join(pitr) + "\n")
+    recovery = Loop("pitr", "http://127.0.0.1:9000", "saintvision-pitr", "pilot", pitr)
+    started = run("docker", "inspect", "--format", "{{.State.StartedAt}}", "saintvision-minio")
+    hosts = Path("/etc/hosts")
+    hosts.write_text(hosts.read_text() + f"127.0.0.1 {NAME}\n")
+    held, trust = SHARED / "object-store.json", SHARED / "trust.pem"
+    hide = [root[1], pitr[1], WORDS, conninfo_to_dict(kernel_dsn)["password"]]
+
+    def account(step, env=now):
+        return {"check, apply, undo 가운데 하나": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env}
+
+    def gate(step, new, got=None, env=now, **change):
+        row = dict(image=image, cert="/none", ca="/none", certsum="0" * 64, casum="0" * 64)
+        row.update(got or {}, **change)
+        return {"check, request, apply, rotate, undo 가운데 하나": step, "관문 키와 요청서를 둘 새 폴더의 절대 경로. 예: /etc/saintvision/gateway-20270102": new,
+                "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env, "승인된 backend 이미지의 sha256: ID": row["image"], "PC2에서 가져온 fullchain.pem의 절대 경로": row["cert"],
+                "PC2에서 가져온 ca.pem의 절대 경로": row["ca"], "PC2 화면에서 읽은 CERT_SHA256": row["certsum"], "PC2 화면에서 읽은 CA_SHA256": row["casum"]}
+
+    def authority(step, request="/none", digest="0" * 64):
+        return {"ca 또는 sign": step, "PC3에서 가져온 request.csr의 절대 경로": request, "PC3 화면에서 읽은 요청서의 SHA-256": digest}
+
+    def files():
+        return {str(p): (p.read_bytes() if p.is_file() else None, p.lstat().st_mode) for p in sorted(SHARED.rglob("*"))} if SHARED.exists() else {}
+
+    def issued(t, new):
+        out = t.ok("NB-188c", gate("request", new), "GATEWAY_REQUEST_READY")
+        digest = re.search(r"REQUEST_SHA256=([0-9a-f]{64})", out)[1]
+        out = t.ok("NB-188b", authority("sign", new / "request.csr", digest), "STORAGE_CERT_READY", word=WORDS)
+        at, cert, ca = re.search(r"STORAGE_CERT_READY (\S+) CERT_SHA256=([0-9a-f]{64}) CA_SHA256=([0-9a-f]{64})", out).groups()
+        return dict(cert=at + "/fullchain.pem", ca=at + "/ca.pem", certsum=cert, casum=ca)
+    with Site(pc3=True, hide=hide) as t:
+        # 1. The writing account and the bucket.
+        t.no("gateway before the account", "NB-188c", gate("check", "/none"), "GAP 서버가 저장소 관리자 계정을 씀", 3)
+        t.no("nothing to undo", "NB-188a", account("undo"), "이 블록이 만든 기록이 없습니다", 3)
+        mc('printf "stranger\\nsynthetic-stranger\\n" | mc admin user add local; mc admin policy attach local readwrite --user stranger')
+        t.no("another account on the storage", "NB-188a", account("apply"), "GAP 저장소에 허용한 두 종류가 아니거나", 3)
+        mc("mc admin user remove local stranger; mc mb local/saintvision-objects; mc version enable local/saintvision-objects")
+        t.no("a bucket that kept versions", "NB-188a", account("apply"), "GAP saintvision-objects 버킷에서 버전 관리를", 3)
+        mc("mc rb local/saintvision-objects")
+        assert not files()
+        out = t.ok("NB-188a", account("check"), "STORAGE_ACCOUNT_USABLE")
+        assert "ACCOUNT_NOW new bucket no policy no pitr yes" in out and not files()
+        t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY new")
+        mine = json.loads(held.read_bytes())
+        writer = (mine["accessKeyId"], mine["secretAccessKey"])
+        t.hide.append(writer[1])
+        assert set(mine) == {"accessKeyId", "secretAccessKey"} and oct(held.stat().st_mode)[-3:] == "600" and oct(SHARED.stat().st_mode)[-3:] == "700"
+        kept = files()
+        t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY same")
+        put(held, dict(mine, accessKeyId="another"))
+        t.no("another account in the file", "NB-188a", account("apply"), "GAP 쓰기 계정은 있으나", 3)
+        put(held, kept[str(held)][0])
+        mc('mc admin user remove local ' + writer[0])
+        t.ok("NB-188a", account("apply"), "STORAGE_ACCOUNT_READY resume")
+        assert files() == kept
+        # 2. The storage CA on the other machine, and the gateway certificate.
+        t.no("a short password", "NB-188b", authority("ca"), "16바이트", word="short")
+        t.ok("NB-188b", authority("ca"), "STORAGE_CA_READY", word=WORDS)
+        one = Path("/etc/saintvision/gateway-one")
+        got = issued(t, one)
+        t.no("the same folder again", "NB-188c", gate("request", one), "아직 없는 절대 경로", 2)
+        # 3. What the product's own Go client thinks of certificates this CA must not make.
+        for tag, san, host, fine in (("exact", "DNS:" + NAME, NAME, True), ("below", "DNS:a." + NAME, "a." + NAME, False), ("both", f"DNS:{NAME},DNS:a.{NAME}", NAME, False),
+                                     ("other", "DNS:other.sv.internal", "other.sv.internal", False), ("address", f"DNS:{NAME},IP:10.0.0.1", NAME, False)):
+            accepted, why = go_client(*forced(tag, san), host, HOME_CA / "ca.pem")
+            note("GO-CLIENT", tag, "accepted" if accepted else "refused", "" if accepted else why)
+            assert accepted == fine and (fine or why.startswith("x509")), (tag, why)
+        # 4. The gateway.
+        t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE")
+        t.no("another hash", "NB-188c", gate("apply", one, got, certsum="0" * 64), "해시와 다릅니다")
+        loose = issue("synthetic root", days=365)
+        wide = issue(NAME, loose, days=90, key=ser.load_pem_private_key((one / "key.pem").read_bytes(), None))
+        put(BOX / "wide.pem", crt(wide)), put(BOX / "wide-ca.pem", crt(loose))
+        t.no("a CA without limits", "NB-188c", gate("apply", one, dict(cert=BOX / "wide.pem", ca=BOX / "wide-ca.pem", certsum=sha256((BOX / "wide.pem").read_bytes()).hexdigest(), casum=sha256((BOX / "wide-ca.pem").read_bytes()).hexdigest())), "저장소 전용으로 제한한 CA가 아닙니다")
+        with socket.create_server(("127.0.0.1", 9444)):
+            t.no("the port is taken", "NB-188c", gate("apply", one, got), "GAP 127.0.0.1:9444를", 3)
+        put(SHARED / "tls.env", b"INV_UPLOAD_CA=/other\n")
+        t.no("another tls.env", "NB-188c", gate("apply", one, got), "이미 있는 파일이 다릅니다", 3)
+        (SHARED / "tls.env").unlink()
+        assert files() == kept
+        t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
+        with_gateway = files()
+        t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
+        assert files() == with_gateway and "GATEWAY_CERTIFICATE" in t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE")
+        secure = Loop("gateway", f"https://{NAME}:9444", BUCKET, "saintvision/product", writer, trust)
+        # 5. Uploads on, with the approved blocks.
+        def values(step, tag="on", env=now, at=source):
+            return {"check, on, off 가운데 하나": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env, "승인된 backend 이미지의 sha256: ID": image,
+                    "24시간 관측과 S17이 모두 끝나는 예정 시각. 예 2027-01-31T18:00+09:00": (NOW + datetime.timedelta(days=30)).astimezone(KST).strftime("%Y-%m-%dT%H:%M+09:00"),
+                    "기존 신뢰 루트와 저장소 관문의 공개 CA를 합친 파일의 절대 경로": trust, "지금 서버의 설정 폴더. 마지막 NB-154의 DIR": at, "새로 만들 설정 폴더의 절대 경로": box / tag,
+                    "새로 만들 환경 파일의 절대 경로": box / (tag + ".env"), "새 API 설정 볼륨 이름": tag + "-api", "새 worker 설정 볼륨 이름": tag + "-worker", "실행용 접속 문자열 파일의 절대 경로": dsn}
+
+        def limits(step, confirm="none"):
+            return {"check 또는 apply": step, "조직 UUID": tenant, "조직 전체가 올릴 수 있는 바이트 수": 1 << 27, "동시에 올릴 수 있는 파일 수": 2, "check가 낸 confirm 값. check면 none": confirm, "기록에 남길 사유": "synthetic capacity"}
+        t.ok("NB-185a", values("check"), "UPLOAD_CONFIG_USABLE")
+        t.ok("NB-185a", values("on"), "UPLOAD_CONFIG_READY on", limit=240)
+        out = t.ok("NB-185b", limits("check"), "UPLOAD_LIMITS_OK check", dsn=owner)
+        t.ok("NB-185b", limits("apply", re.search(r'"confirm": "([0-9a-f]{24})"', out)[1]), "UPLOAD_LIMITS_OK apply", dsn=owner)
+        current = Path("/opt/saintvision/current")
+        current.exists() or current.symlink_to(REPO)
+        t.ok("NB-03", {"검증한 upload-0084 스테이징 폴더": Path(__file__).with_name("upload-0084")}, "sv-upload", limit=240)
+        on = box / "on.env"
+        serve(on)
+        t.ok("NB-186", (), "UPLOADS_ON")
+        # 6. A real file in two parts, read back.
+        at, body = f"/v1/projects/{project}/storage", os.urandom((16 << 20) + 4096)
+
+        def send(name):
+            status, begun = call("POST", at + "/uploads", actors[0], dict(name=name, sizeBytes=len(body)), name)
+            assert status == 201, begun
+            url = at + "/uploads/" + begun["uploadId"]
+            for n in (0, 1):
+                status, part = call("PUT", f"{url}/parts/{n}", actors[0], body[n << 24:(n + 1) << 24], kind="application/octet-stream")
+                assert status == 200, part
+            assert call("POST", url + "/complete", actors[0], {})[0] in (200, 202)
+            for _ in range(60):
+                state = call("GET", url, actors[0])[1]
+                if state["state"] == "ready":
+                    break
+                time.sleep(1)
+            file = state["file"]
+            assert file["sha256"] == sha256(body).hexdigest()
+            return f"{at}/files/{file['objectId']}/versions/{file['versionId']}/content"
+
+        def read(content):
+            return call("GET", content, actors[0])[1] == body
+        first = send("first.bin")
+        assert read(first)
+        note("UPLOADED", len(body), "two parts, same bytes back")
+        # 7. The next certificate while everything keeps working.
+        two = Path("/etc/saintvision/gateway-two")
+        fresh = issued(t, two)
+        t.no("a certificate for another key", "NB-188c", gate("rotate", two, got), "새 키와 짝이 아닙니다", 2)
+        before = files()
+        t.ok("NB-188c", gate("rotate", two, fresh), "GATEWAY_ROTATED")
+        assert {p for p, v in files().items() if before[p] != v} == {str(SHARED / "tls/key.pem"), str(SHARED / "tls/fullchain.pem")}
+        assert fresh["certsum"] == sha256((SHARED / "tls/fullchain.pem").read_bytes()).hexdigest()
+        t.no("the same folder twice", "NB-188c", gate("rotate", two, fresh), "이미 쓴 폴더입니다", 3)
+        second = send("second.bin")
+        assert read(first) and read(second)
+        time.sleep(35)
+        t.ok("NB-186", (), "UPLOADS_ON")
+        # 8. Off, and back to how it was before the first block.
+        t.ok("NB-185a", values("off", "off", on, box / "on"), "UPLOAD_CONFIG_READY off", limit=240)
+        serve(box / "off.env")
+        status, _ = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
+        assert status >= 400 and read(first), status
+        note("OFF", status)
+        t.no("the server still uses the gateway", "NB-188c", gate("undo", "/none", env=box / "off.env"), "서버가 관문을 씁니다", 3)
+        t.no("the server still uses the account", "NB-188a", account("undo", box / "off.env"), "서버 설정이 이 계정을 씁니다", 3)
+        serve(now)
+        assert read(first) and read(second)
+        t.no("the gateway comes first", "NB-188a", account("undo"), "관문이 남아 있습니다", 3)
+        t.no("the timers still run", "NB-188c", gate("undo", "/none"), "먼저 멈춥니다", 3)
+        secure.end()
+        run("systemctl", "disable", "--now", "sv-upload-maintain.timer", "sv-upload-writer.timer")
+        for _ in range(60):
+            if all(subprocess.run(["systemctl", "show", "--property=ActiveState", "--value", u], capture_output=True, text=True).stdout.strip() in ("inactive", "failed") for u in ("sv-upload-maintain.service", "sv-upload-writer.service")):
+                break
+            time.sleep(1)
+        t.ok("NB-188c", gate("undo", "/none"), "GATEWAY_UNDONE")
+        t.ok("NB-188a", account("undo"), "STORAGE_ACCOUNT_UNDONE bucket kept, not empty")
+        assert not any(os.path.lexists(SHARED / n) for n in ("tls.env", "audit.env", "tls", "storage-ca.pem", "trust.pem", "object-store.json", "storage-gateway.json", "storage-account.json"))
+        assert writer[0] not in mc("mc admin user list local") and read(first) and read(second)
+        note("UNDONE, both files still readable on the old address")
+        t.no("undone already", "NB-188c", gate("undo", "/none"), "이 블록이 만든 기록이 없습니다", 3)
+    assert run("docker", "inspect", "--format", "{{.State.StartedAt}}", "saintvision-minio") == started
+    recovery.end()
+    note("storage PASS")

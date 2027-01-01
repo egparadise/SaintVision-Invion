@@ -1,0 +1,60 @@
+name: Storage preparation blocks on a disposable machine
+# Test branch only. Product code is unchanged; the blocks are pasted exactly as written.
+on:
+  push:
+    branches: [ci/claude/nb188-storage-prep]
+permissions:
+  contents: read
+jobs:
+  storage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Root-owned copy and Python, as on the site
+        run: |
+          set -euo pipefail
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+          command -v setfacl >/dev/null || sudo apt-get install -qq -y acl >/dev/null
+          sudo setfacl -b -k /opt /opt/saintvision
+          sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
+          test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv >/dev/null
+          sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv'
+          sudo sh -c 'umask 022; exec "$@"' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" httpx uvicorn -r requirements-test.txt
+      - name: The CA block alone, as root on a real terminal
+        run: |
+          set -euo pipefail
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root LC_ALL=C.UTF-8 /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/tests/storage_gateway/test_188b.py
+      - name: The product's own data services and server image
+        run: |
+          set -euo pipefail
+          # The blocks name the Docker Hub images; the daemon may fetch the same digests from the public cache.
+          sudo python3 -c 'import json,pathlib; p=pathlib.Path("/etc/docker/daemon.json"); d=json.loads(p.read_text()) if p.exists() else {}; d["registry-mirrors"]=["https://mirror.gcr.io"]; p.write_text(json.dumps(d))'
+          sudo systemctl restart docker
+          python3 tools/ci_images.py python:3.12-slim postgres:16-alpine
+          minio=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+          docker pull -q "$minio"
+          docker pull -q nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+          docker build -q --pull=false -f deploy/Dockerfile.backend -t founding-api:trial -t sv-control-plane -t sv-worker .
+          docker volume create sv_pg && docker volume create sv_minio
+          secret=$(openssl rand -hex 20); pass=$(openssl rand -hex 20); user=$(openssl rand -hex 9)
+          echo "::add-mask::$secret"; echo "::add-mask::$pass"; echo "::add-mask::$user"
+          sudo install -d -m 700 /root/field-private
+          printf '%s=%s\n' INV_RELEASE_COMPOSE_PROJECT sv INV_POSTGRES_VOLUME sv_pg INV_MINIO_VOLUME sv_minio INV_MINIO_IMAGE "$minio" POSTGRES_PASSWORD "$secret" MINIO_ROOT_USER "$user" MINIO_ROOT_PASSWORD "$pass" \
+            SAINTVISION_DEV_CERT_DIR /unused INV_WEB_AUTH_CONFIG /unused/a.js | sudo sh -c 'umask 077; cat > /root/field-private/data.env'
+          sudo bash -euo pipefail -c 'set -a; . /root/field-private/data.env; INV_CONFIG_VOLUME=x; INV_WORKER_CONFIG_VOLUME=x; INV_BUSINESS_DSN=x; INV_RUNTIME_DSN=x; INV_RECOVERY_EPOCH=x; set +a
+            docker compose -p sv -f docker-compose.prod.yml up -d --no-build postgres minio'
+          for n in {1..60}; do docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$secret" >> "$GITHUB_ENV"
+      - name: Prepare, turn on, upload, renew, turn off and undo
+        run: |
+          set -euo pipefail
+          cd /opt/saintvision/repo
+          paths="$PWD/tests/storage_gateway:$PWD/tests:$PWD/tests/integration:$PWD/tools:$PWD/src:$PWD/services/control-plane/src"
+          sudo --preserve-env=INV_TEST_ADMIN_DSN,CI env PYTHONPATH="$paths" /opt/saintvision/venv/bin/python -B -m pytest -p no:cacheprovider --import-mode=importlib \
+            --basetemp=/root/storage-trial -q --tb=line --no-showlocals tests/storage_gateway/journey.py > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; grep -oE '^(E   )?[A-Za-z.]*(Error|Exception)|[0-9]+ (passed|failed|error).*' "$RUNNER_TEMP/log" | tail -8; exit 1; }
+          sudo cat /var/tmp/field-steps
+          sudo grep -qx 'storage PASS' /var/tmp/field-steps
