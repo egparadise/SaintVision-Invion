@@ -1,0 +1,66 @@
+name: Interrupted recovery checks
+on:
+  push:
+    branches: [ci/codex/c15-recovery-names-01]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q . ./services/control-plane pytest pyflakes==3.4.0
+      - name: Demonstrate the original exception on all seven cases
+        run: |
+          mkdir -p "$RUNNER_TEMP/base/tests" "$RUNNER_TEMP/base/tools"
+          cp tests/test_node_fixed_host.py "$RUNNER_TEMP/base/tests/"
+          git show bc64c1328fec31ca1f2ed44d386606168f4d930c:tools/node_fixed_host.py > "$RUNNER_TEMP/base/tools/node_fixed_host.py"
+          export PYTHONPATH="$PWD/tools:$PWD/deploy/lan"
+          rc=0
+          python -m pytest --noconftest -q --tb=line "$RUNNER_TEMP/base/tests/test_node_fixed_host.py" -k missing_recovery_floor --junitxml=/tmp/before.xml || rc=$?
+          test "$rc" = 1
+          python - <<'PY'
+          import xml.etree.ElementTree as T
+          cases = T.parse('/tmp/before.xml').findall('.//testcase')
+          assert len(cases)==7
+          for case in cases:
+              assert "name 'unique' is not defined" in case.find('failure').get('message')
+          PY
+      - name: Check host and assembled recovery commands
+        run: |
+          python -m pytest --noconftest -q --tb=short -ra tests/test_node_fixed_host.py tests/normal_renewal_package.py::test_packaged_overlap_recovery_commands tests/test_node_overlap_recovery.py --junitxml=/tmp/after.xml
+          python - <<'PY'
+          import xml.etree.ElementTree as T
+          cases = [c for c in T.parse('/tmp/after.xml').findall('.//testcase') if 'missing_recovery_floor' in c.get('name')]
+          assert len(cases)==7 and all(not list(c) for c in cases)
+          PY
+      - name: Check the entire tracked Python tree for unresolved names
+        run: |
+          python - <<'PY'
+          import subprocess, collections
+          from pyflakes import api
+          from pathlib import Path
+          class Report:
+              def __init__(self):
+                  self.items=collections.Counter()
+              def unexpectedError(self,*args):
+                  raise AssertionError(args)
+              syntaxError=unexpectedError
+              def flake(self,m):
+                  if type(m).__name__ in ('UndefinedName','UndefinedLocal','UndefinedExport','ImportStarUsage'):
+                      self.items[m.filename]+=1
+                      print(m)
+          r=Report()
+          files=subprocess.check_output(['git','ls-files','*.py']).decode().splitlines()
+          for path in files:
+              api.check(Path(path).read_bytes(),path,r)
+          print('scanned',len(files),r.items)
+          assert r.items=={'tools/check_vf_cl_registry.py':11,'tools/reproduce_c277_contrast.py':2,'tools/placement_field_probe.py':1,'tests/five_fleet_replacement_sequence.py':1}
+          PY
