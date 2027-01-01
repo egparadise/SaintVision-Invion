@@ -37,6 +37,17 @@ def prepare(self, doc):
     work.mkdir(mode=0o700)
     self.field = dict(work=work, cid={})
     with Site() as t:
+        t.ok("NB-169a", (), "OLD_NODES_OFF 0")
+        old = docker("create", "--name", "old-node", "--restart", "unless-stopped", self.node_image, "--serve")
+        t.no("an old node that restarts itself", "NB-169a", (), "자동 시작이 켜진 노드 컨테이너: /old-node", 3)
+        docker("update", "--restart", "no", old)
+        t.ok("NB-169a", (), "OLD_NODES_OFF 1")
+        docker("rm", old)
+        unit = Path("/etc/systemd/system/old-node.service")
+        unit.write_text("[Service]\nExecStart=/bin/true inv-node\n[Install]\nWantedBy=multi-user.target\n")
+        run("systemctl", "enable", "old-node.service")
+        t.no("a service that starts it", "NB-169a", (), "자동 시작이 켜진 서비스: old-node.service", 3)
+        run("systemctl", "disable", "old-node.service")
         argv = {"승인된 노드 이미지의 sha256: ID": self.node_image, "새로 만들 보호 폴더의 절대 경로": work / "argv"}
         before = docker("ps", "-aq")
         t.ok("NB-148a", argv, "NODE_ARGV_READY")
@@ -92,6 +103,8 @@ def prepare(self, doc):
     gate_ready(self)
     start(self, doc)
     self.r.mark("five nodes started by the product command")
+    with Site() as t:
+        t.no("nodes running", "NB-169a", (), "켜져 있는 노드 컨테이너", 3)
 
 
 ROLE, STATE = "endpoint, observe, backup, gate, close 중 하나", "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none"

@@ -90,6 +90,7 @@ def record(revision):
     with psycopg.connect(dsn) as c:
         c.execute("INSERT INTO inv.tenants VALUES(%s,'a'),(%s,'b')", (tenant, other))
         c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant, project))
+        c.execute("SET session_replication_role=replica")  # old rows as they are, without their history
         for run_id, state in zip(ids, ["draft"] * 3 + ["awaiting_approval", "succeeded"]):
             c.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,%s)", (tenant, project, run_id, state))
         c.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,'hidden-requester',true)", (tenant, project))

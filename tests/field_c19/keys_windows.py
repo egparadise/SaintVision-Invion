@@ -52,6 +52,17 @@ def paste(name, values, answers=()):
     return child.exitstatus, got
 
 
+def why():
+    """Which of the product's own checks refused; synthetic folders only."""
+    sys.path.insert(0, str(REPO / "tools"))
+    from node_bootstrap_windows import CHECK
+    for path in (TRUST, TRUST / "approval-mode", TRUST / "approval-mode/writer-operator"):
+        got = subprocess.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", CHECK], capture_output=True,
+                             env=dict(os.environ, SV_CHECK_PATH=str(path), SV_OWNER_ONLY="0"))
+        acl = subprocess.run(["powershell.exe", "-NoProfile", "-Command", "(Get-Acl -LiteralPath '" + str(path) + "').Sddl"], capture_output=True)
+        print("CHECK", path.name, got.returncode, got.stderr.decode(errors="replace")[:200], acl.stdout.decode().strip())
+
+
 def main():
     own_files()
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", r"""
@@ -60,6 +71,8 @@ def main():
     at = {"승인된 Python의 절대 경로": sys.executable, "후보 저장소 폴더의 절대 경로": REPO}
     phrase = "synthetic phrase 19"
     code, out = paste("NB-146", at, [phrase, phrase])
+    if code:
+        why()
     assert code == 0 and "ENABLE_KEY_READY" in out, out[-1500:]
     home = TRUST / "approval-mode/writer-operator"
     assert {p.name for p in home.iterdir()} == {"operator.pk8", "operator.pub", "operator.spki-sha256"}
