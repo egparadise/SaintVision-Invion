@@ -3520,6 +3520,27 @@
      }
     },
     {
+     "file": "pc5\\-renewal\\.xml",
+     "job": "founding-backup",
+     "artifact": "lane-only-founding-backup",
+     "minimumPassed": 11,
+     "tests": {
+      "tests.test_pc5_renewal": [
+       "test_exact_inbox[issuer-key.pem]",
+       "test_exact_inbox[node-key.pem]",
+       "test_exact_inbox[node4.json]",
+       "test_exact_inbox[scope.json]",
+       "test_exact_inbox[unexpected]",
+       "test_export_interrupted",
+       "test_install_expired_during_copy",
+       "test_lost_first_result_checks_active_archive_and_consumption",
+       "test_no_missing_volume_creation",
+       "test_no_socket_on_transfer",
+       "test_round_scope"
+      ]
+     }
+    },
+    {
      "file": "five\\-node\\-founding\\-initial\\-two\\-renewals\\.xml",
      "job": "five-node-founding (initial-two-renewals)",
      "artifact": "lane-only-five-node-founding-initial-two-renewals",
@@ -10664,6 +10685,58 @@
   {
    "test": "tests\\.test_pc5_material::test_offline_import_command",
    "reason": "PC5는 확인된 창설 자료만 들여오고 생성 계획을 마지막에 게시해야 합니다"
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_independent_operator_pin",
+   "reason": "PC5의 확인 공개키와 백업 수신자는 따로 받은 지문과 같을 때만 반입해야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_material::test_successor_backup_uses_final_pin_and_slot",
+   "reason": "PC5의 확인 공개키와 백업 수신자는 따로 받은 지문과 같을 때만 반입해야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[node\\-key\\.pem\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[issuer\\-key\\.pem\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[node4\\.json\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[scope\\.json\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_exact_inbox\\[unexpected\\]",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_round_scope",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_install_expired_during_copy",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_no_socket_on_transfer",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_no_missing_volume_creation",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_export_interrupted",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
+  },
+  {
+   "test": "tests\\.test_pc5_renewal::test_lost_first_result_checks_active_archive_and_consumption",
+   "reason": "PC5 갱신 자료는 정해진 파일만 반입하고, 만료와 볼륨 부재를 거절하며, 중단된 반출과 첫 결과를 안전하게 이어야 합니다."
   }
  ],
  "exceptions": [

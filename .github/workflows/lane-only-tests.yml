@@ -390,14 +390,23 @@ jobs:
           trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
           sudo env DISPOSABLE_FOUNDING=1 GITHUB_ACTIONS=true "$(which python)" -m pytest -q -s --noconftest --strict-markers \
             --tb=short --junitxml=dist/founding-backup.xml tests/test_node_founding_backup.py
-      - name: Require both cases, none skipped
+      - name: Stage, install and export the PC5 renewal files as root
+        if: '!cancelled()'
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
+          sudo "$(which python)" -m pytest -q --noconftest --strict-markers \
+            --tb=short --junitxml=dist/pc5-renewal.xml tests/test_pc5_renewal.py
+      - name: Require every case, none skipped
         if: '!cancelled()'
         run: |
           python - <<'PY'
           import xml.etree.ElementTree as ET
-          cases = ET.parse("dist/founding-backup.xml").findall(".//testcase")
-          assert len(cases) == 2, len(cases)
-          assert all(case.find(tag) is None for case in cases for tag in ("skipped", "error", "failure"))
+          for name, count in (("founding-backup", 2), ("pc5-renewal", 11)):
+              cases = ET.parse(f"dist/{name}.xml").findall(".//testcase")
+              assert len(cases) == count, (name, len(cases))
+              assert all(case.find(tag) is None for case in cases for tag in ("skipped", "error", "failure")), name
           PY
       - uses: actions/upload-artifact@v4
         if: always()
