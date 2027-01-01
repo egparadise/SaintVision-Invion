@@ -1,5 +1,5 @@
 import type { RunArtifactList } from '@/contracts/types';
-import { apiClient } from './client';
+import { apiClient, readRefusal } from './client';
 import { calculateSha256 } from '@/shared/utils/crypto';
 
 export interface ArtifactDownloadVerification {
@@ -82,7 +82,8 @@ export async function downloadAndVerifyArtifact(
   const url = getArtifactDownloadUrl(projectId, runId, path);
   const res = await fetch(url, { headers });
   if (!res.ok) {
-    throw Object.assign(new Error(`HTTP ${res.status}: ${res.statusText}`), { status: res.status });
+    const { problem } = await readRefusal(res);
+    throw Object.assign(new Error(`HTTP ${res.status}: ${res.statusText}`), { status: res.status, problem });
   }
 
   // 1. Determine final filename using Content-Disposition if present
