@@ -125,13 +125,6 @@ def record(revision):
         finally:
             fake.unlink()
         t.no("unknown tenant", "NB-157", {"조직 UUID": str(uuid4())}, "그 조직이 없습니다", 2)
-        out = t.ok("NB-158", {"조직 UUID": tenant}, "OLD_RUNS_SAVED")
-        path = Path(re.search(r"(/\S+old-runs\.jsonl)", out)[1])
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600 and stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-        rows = [json.loads(x) for x in path.read_text().splitlines()]
-        runs = {x["row"]["run_id"] for x in rows if x["table"] == "inv.runs"}
-        assert runs == set(ids[:4]) and any(x["table"] == "inv.approval_nonces" for x in rows) and "hidden-requester" in path.read_text()
-        note("TABLES", revision, *(x for x in sorted({x["table"] for x in rows})))
         with psycopg.connect(dsn) as c:
             c.execute("SET session_replication_role=replica")
             c.execute("UPDATE inv.approval_requests SET created_at=now(),expires_at=now()+interval '1 hour'")
@@ -139,9 +132,6 @@ def record(revision):
         with psycopg.connect(dsn) as c:
             c.execute("SET session_replication_role=replica")
             c.execute("UPDATE inv.runs SET state='cancelled' WHERE run_id=%s", (ids[0],))
-        count = len(list(PRIVATE.glob("old-runs.*")))
-        t.no("three runs", "NB-158", {"조직 UUID": tenant}, "아무것도 저장하지 않았습니다", 3)
-        assert len(list(PRIVATE.glob("old-runs.*"))) == count
     note("record", revision, "PASS")
 
 

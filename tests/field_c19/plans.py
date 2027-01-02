@@ -344,6 +344,144 @@ def key(folder):
     note("key PASS")
 
 
+CANCEL = """import sys
+from inv.containment import ContainmentReconciler
+from inv.db import Database
+import psycopg
+dsn, tenant = sys.argv[1:]
+with psycopg.connect(dsn) as c:
+    epoch = c.execute("SELECT epoch::text FROM inv.control_epoch").fetchone()
+    if epoch is None:
+        epoch = c.execute("INSERT INTO inv.control_epoch(epoch) VALUES(gen_random_uuid()) RETURNING epoch::text").fetchone()
+one = ContainmentReconciler(Database(dsn, recovery_epoch=epoch[0]))
+for _ in range(8):
+    one.once(tenant)
+"""
+
+
+def old_runs():
+    """NB-158: the owner reads the four old runs on the screen, they are kept, and the same four are found again later."""
+    import psycopg
+    from pg_full_schema import upgrade
+    admin = os.environ["INV_TEST_ADMIN_DSN"]
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("CREATE DATABASE old_site")
+    dsn = psycopg.conninfo.make_conninfo(admin, dbname="old_site")
+    upgrade(dsn, "0067_audit_reader_revoke")  # the nearest the product has to the old site
+    tenant, project, secret, late = str(uuid4()), "prj_" + "0" * 26, "synthetic words of the owner", "run_" + "0" * 25 + "7"
+    ids = ["run_" + "0" * 25 + str(i) for i in range(5)]
+    def put(c, run_id, state):
+        c.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,%s)", (tenant, project, run_id, state))
+    with psycopg.connect(dsn) as c:
+        c.execute("INSERT INTO inv.tenants VALUES(%s,'a')", (tenant,))
+        c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant, project))
+        c.execute("SET session_replication_role=replica")
+        for run_id, state in zip(ids, ["draft"] * 3 + ["awaiting_approval", "succeeded"]):
+            put(c, run_id, state)
+            c.execute("INSERT INTO inv.outbox(tenant_id,run_id,event_id,event_type,payload) VALUES(%s,%s,%s,'inv.synthetic',%s)",
+                      (tenant, run_id, str(uuid4()), json.dumps({"goal": f"{secret} {run_id[-1]} \u009b31m \u202e"})))
+        c.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,'asker',true)", (tenant, project))
+        c.execute("""INSERT INTO inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,
+            policy_version,recovery_epoch,bound_run_version,required_approvals,status,created_at,expires_at)
+            VALUES(%s,%s,%s,%s,'asker',%s,'d','v',%s,1,2,'pending',now()-interval '2 days',now()-interval '1 day')""",
+                  (tenant, project, ids[3], "apr_" + "0" * 26, "1" * 64, str(uuid4())))
+    home = Path("/var/lib/saintvision-old-runs")
+    assert not home.exists()
+    def given(step, when="none"):
+        return {"show, save, check 중 하나": step, "check면 old, stop, worker, after 중 하나. 나머지는 none": when,
+                "지금 읽을 DB의 컨테이너 이름": "saintvision-postgres", "그 DB의 이름": "old_site"}
+    def turn(t, label, step, when, code, words, say=()):
+        got, out, _ = t.paste(block("NB-158", given(step, when)), say=say)
+        if got != code or words not in out:
+            note("FAIL", "NB-158", label, got, out.replace(secret, "<words>")[-900:])
+            raise AssertionError(label)
+        note("OK" if code == 0 else "REFUSED", "NB-158", label, got)
+        return out
+    def reads(answer):
+        return [("다 보셨으면 q", "q"), ("HOLD 를 적으세요: ", answer + "\r")]
+    def change(words, *args):
+        with psycopg.connect(dsn) as c:
+            c.execute("SET session_replication_role=replica")
+            c.execute(words, args)
+    with Terminal() as owner, Terminal(hide=[secret]) as t:
+        for one in (owner, t):
+            one.helper("NB-T0")
+        turn(t, "check before anything", "check", "old", 3, "확인 기록과 보관본이 없습니다")
+        turn(t, "kept before the owner saw them", "save", "none", 3, "동의한 기록이 없습니다")
+        turn(t, "a wrong pair", "show", "old", 2, "STEP과 WHEN")
+        out = turn(owner, "the owner is not sure", "show", "none", 3, "OLD_RUNS_ANSWER HOLD", reads("HOLD"))
+        assert all(f"{secret} {n}" in out for n in range(4)) and f"{secret} 4" not in out and "승인 대기" in out and "\u202e" not in out
+        full = owner.raw.decode("utf-8", "replace")
+        assert full.index("\x1b[?1049h") < full.index(secret) and full.rindex(secret) < full.rindex("\x1b[?1049l"), "the words stay on the screen"
+        turn(t, "kept after HOLD", "save", "none", 3, "동의한 기록이 없습니다")
+        turn(owner, "another word", "show", "none", 2, "답을 적지 않았습니다", reads("yes"))
+        turn(owner, "the owner agrees", "show", "none", 0, "OLD_RUNS_ANSWER CANCEL_OK", reads("CANCEL_OK"))
+        turn(t, "before the old servers stop", "check", "old", 0, "OLD_RUNS_SAME old")
+        turn(t, "nothing kept yet", "check", "stop", 3, "보관본이 없거나")
+        # The power goes after the rows are down and before their record.
+        (home / "archive-0001.jsonl").write_text("{}\n")
+        out = turn(t, "kept", "save", "none", 0, "OLD_RUNS_SAVED")
+        kept = Path(re.search(r"(/\S+archive-0002\.jsonl)", out)[1])
+        rows = [json.loads(x) for x in kept.read_text("utf-8").splitlines()]
+        assert {x["row"]["run_id"] for x in rows if x["table"] == "inv.runs"} == set(ids[:4]) and kept.read_text("utf-8").count(secret) == 4
+        before = sorted(p.name for p in home.iterdir())
+        turn(t, "kept twice is one", "save", "none", 0, "OLD_RUNS_SAVED")
+        assert before == sorted(p.name for p in home.iterdir()) and home.stat().st_mode & 0o777 == 0o700
+        assert all(p.stat().st_mode & 0o777 == 0o600 and p.stat().st_uid == 0 for p in home.iterdir() if p.name != "archive-0001.jsonl")
+        assert not any(secret in p.read_text("utf-8") for p in home.glob("*.json"))
+        good = kept.read_bytes()
+        kept.write_bytes(good + b"\n")
+        turn(t, "the kept file changed", "check", "stop", 3, "보관본이 없거나")
+        kept.write_bytes(good)
+        home.chmod(0o755)
+        turn(t, "others may read the folder", "check", "old", 2, "root만 바꿀 수 있는 폴더가 아닙니다")
+        home.chmod(0o700)
+        for name in ("sshd", "tmux"):  # a window that is not the PC's own screen
+            shell = Path("/root/windows") / name
+            shell.parent.mkdir(exist_ok=True)
+            shutil.copy2("/bin/bash", shell)
+            owner.paste(f"{shell} --noprofile --norc -i")
+            owner.helper("NB-T0")
+            out = turn(owner, "inside " + name, "show", "none", 2, "PC3 본체 화면")
+            assert secret not in out
+            owner.paste("exit")
+        upgrade(dsn, "0074_device_withdrawal")
+        turn(t, "the same four after 0074", "check", "stop", 0, "OLD_RUNS_SAME stop")
+        upgrade(dsn, "0091_single_operator_approval")
+        out = turn(t, "the same four after 0091", "check", "stop", 0, "OLD_RUNS_SAME stop")
+        assert "배정 차단: 꺼짐" in out
+        change("INSERT INTO inv.tenant_controls(tenant_id,kill_switch) VALUES(%s,true) ON CONFLICT (tenant_id) DO UPDATE SET kill_switch=true", tenant)
+        out = turn(t, "before the worker", "check", "worker", 0, "OLD_RUNS_SAME worker")
+        assert "배정 차단: 켜짐" in out
+        change("UPDATE inv.tenant_controls SET kill_switch=false")
+        turn(t, "the stop did not reach the database", "check", "worker", 3, "켜져 있지 않습니다")
+        change("UPDATE inv.tenant_controls SET kill_switch=true")
+        for name in ("saintvision-worker", "saintvision-observer"):
+            subprocess.run(["docker", "run", "-d", "--name", name, "--entrypoint", "sleep", "postgres:16", "600"], check=True, capture_output=True)
+            turn(t, name + " runs already", "check", "worker", 3, "이미 돌고 있습니다: " + name)
+            subprocess.run(["docker", "rm", "-f", name], check=True, capture_output=True)
+        change("UPDATE inv.runs SET version=version+1 WHERE run_id=%s", ids[1])
+        turn(t, "one was edited meanwhile", "check", "worker", 3, "지금의 네 건이 다릅니다")
+        change("UPDATE inv.runs SET version=version-1 WHERE run_id=%s", ids[1])
+        turn(t, "not cancelled yet", "check", "after", 3, "모두 취소되고")
+        change("UPDATE inv.runs SET state='cancelled' WHERE run_id=%s", ids[0])
+        turn(t, "one was cancelled meanwhile", "check", "worker", 3, "초안 3건과 승인 대기 1건이 아닙니다")
+        turn(t, "only one cancelled", "check", "after", 3, "모두 취소되고")
+        with psycopg.connect(dsn) as c:
+            c.execute("SET session_replication_role=replica")
+            put(c, late, "draft")
+        turn(t, "another four of the same kinds", "check", "worker", 3, "지금의 네 건이 다릅니다")
+        turn(t, "another four are not kept either", "save", "none", 3, "지금의 네 건이 다릅니다")
+        change("DELETE FROM inv.runs WHERE run_id=%s", late)
+        # The product's own worker step cancels what is left, as it will on the site.
+        control = subprocess.run([sys.executable, "-B", "-c", CANCEL, dsn, tenant], capture_output=True, text=True, timeout=120)
+        assert control.returncode == 0, control.stderr[-600:]
+        turn(t, "the worker cancelled them", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
+        change("UPDATE inv.runs SET state='failed' WHERE run_id=%s", ids[2])
+        turn(t, "one ended another way", "check", "after", 3, "모두 취소되고")
+    note("old runs PASS")
+
+
 def gate():
     """NB-242 and NB-243 at the PC itself: real ufw, nft and iptables rules. The account needs no password here."""
     assert os.geteuid()
@@ -393,3 +531,4 @@ if __name__ == "__main__":
             sealed(dsn)
             archive(dsn)
             revoke(dsn)
+            old_runs()

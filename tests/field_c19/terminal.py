@@ -81,7 +81,7 @@ class Terminal:
         self._run(None, 20)
         self._run("umask 022", 20)
 
-    def _run(self, text, limit, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None):
+    def _run(self, text, limit, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None, say=()):
         """text=None waits for the first prompt."""
         data = b"\x1b[200~" + text.rstrip("\n").encode() + b"\x1b[201~\r" if text is not None else b""
         got, start, asked, questions = b"", 0 if text is None else None, 0, 0
@@ -100,6 +100,7 @@ class Terminal:
                     _, status = os.waitpid(self.pid, 0)
                     return os.waitstatus_to_exitcode(status), self._clean(got[start or 0:]), questions
                 got += chunk
+                self.raw = got  # as the screen received it
                 continue
             if data:
                 continue
@@ -111,6 +112,10 @@ class Terminal:
             if b"\x1b[?2004h" in got[start:]:
                 return None, self._clean(got[start:got.index(b"\x1b[?2004h", start)]), questions
             tail = got[asked:].decode("utf-8", "replace")
+            told = next((reply for words, reply in say if words in tail), None)
+            if told is not None:  # a screen or a word this test answers by itself
+                data, asked, questions = told.encode(), len(got), questions + 1
+                continue
             if m := NUMBER.search(tail):
                 assert target is not None or answer is not None, "unexpected question: " + self._clean(tail.encode())
                 data = ((answer(m[1]) if answer else f"{target} {m[1]}") + "\r").encode()
@@ -141,9 +146,9 @@ class Terminal:
             assert h not in text, "a secret reached the screen"
         return text.strip()
 
-    def paste(self, text, *, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None, limit=120):
+    def paste(self, text, *, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None, say=(), limit=120):
         """Return the exit status as the operator sees it, the output and the number of questions."""
-        code, out, questions = self._run(text, limit, target, dsn, answer, confirm, moved, paper)
+        code, out, questions = self._run(text, limit, target, dsn, answer, confirm, moved, paper, say)
         if code is None:
             _, shown, _ = self._run("printf 'STATUS=%s\\n' \"$?\"", 20)
             code = int(re.search(r"STATUS=(\d+)", shown)[1])
