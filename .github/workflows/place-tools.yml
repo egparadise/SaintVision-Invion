@@ -1,0 +1,64 @@
+name: Tools placed and checked before the access is cut
+# Test branch only. Product code is unchanged; the blocks are pasted as written. Contents of the tools are synthetic except the six field tools.
+on:
+  push:
+    branches: [ci/claude/place-tools]
+permissions:
+  contents: read
+concurrency:
+  group: place-tools
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [folders, PC1, PC2, PC3, PC4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Paste the blocks
+        run: |
+          set -euo pipefail
+          sudo chmod 755 /opt; sudo setfacl -b -k /opt; test ! -e /opt/saintvision
+          chmod go-w "$HOME"
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_SHA,GITHUB_WORKSPACE PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B tests/place_tools/linux.py ${{ matrix.part }} || { sudo cat /var/tmp/field-steps; exit 1; }
+          sudo cat /var/tmp/field-steps
+          sudo grep -qx 'PASS ${{ matrix.part }}' /var/tmp/field-steps
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [place, check]
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        id: field
+        with:
+          python-version: '3.14.7'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The approved Python, in a folder with a space
+        shell: bash
+        env:
+          FIELD: ${{ steps.field.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          "$FIELD" -m venv "$RUNNER_TEMP/approved python"
+          "$RUNNER_TEMP/approved python/Scripts/python.exe" -m pip -q install --only-binary=:all: -r requirements-backend.txt
+          echo "FIELD_PYTHON=$RUNNER_TEMP\\approved python\\Scripts\\python.exe" >> "$GITHUB_ENV"
+          python -m pip -q install pywinpty==2.0.15
+      - name: Paste the block
+        shell: powershell
+        run: python -u -B tests/place_tools/windows.py ${{ matrix.part }}
