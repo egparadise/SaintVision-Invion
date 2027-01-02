@@ -17,35 +17,69 @@ from lan_execution import NodeTLSClient
 from lan_pilot import tls
 from node_host_boot import PURPOSE, UNIT
 
-SLOT = "node2"
+SLOT, FOUR, LAST = "node2", ["node1", "node2", "node3", "node4"], []
 
 
 def say(*words):
     print("BOOT_FIELD", *words, flush=True)
 
 
+def leaf(linux, slot):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    binding = json.loads((linux.workers[slot] / "fixed-host.json").read_bytes())
+    return x509.load_pem_x509_certificate((Path(binding["configSource"]) / "node-cert.pem").read_bytes()).fingerprint(hashes.SHA256()).hex()
+
+
+def again(linux, slot, action, **other):
+    """The field tool on one node PC."""
+    import node_return
+    given = {**dict(node=linux.ids[slot], container=linux.live[slot][0]), **other}
+    given.setdefault("certificate", leaf(linux, slot))
+    done = subprocess.run([sys.executable, "-I", node_return.__file__, action, "--lan", str(linux.r.tmp / "normal/deploy/lan"), "--worker-root", str(linux.workers[slot]),
+                           *(w for k, v in given.items() for w in ("--" + k, v))], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
+    return done.returncode, done.stdout.decode() + done.stderr.decode()
+
+
+def publish(linux, cycle, slot):
+    """The product's own way to start a stopped node whose last renewal is finished."""
+    node = linux.ids[slot]
+    done = subprocess.run([sys.executable, str(linux.r.tmp / "normal/deploy/lan/worker_leaf_rotation.py"), "resume-publication", "--worker-root", str(linux.workers[slot]), "--bundle", str(cycle.bundle / "nodes" / node),
+                           "--commit-receipt", str(cycle.output / "commits" / (node + ".json"))], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
+    if done.returncode:
+        print(slot, done.stdout.decode()[-300:], done.stderr.decode()[-300:], flush=True)
+    return done.returncode
+
+
+def observed(linux):
+    r = linux.r
+    return ObservationWorker(Database(r.runtime, recovery_epoch=r.epoch), NodeTLSClient(**{**tls(linux.state), "timeout": 35})).once(r.tenant)["observed"]
+
+
+def cut(linux, number, where):
+    """All four Linux nodes go down in the middle of a renewal, before anything is installed. The same renewal then goes on."""
+    begin = time.monotonic()
+    docker("kill", *(linux.live[s][0] for s in FOUR))
+    for slot in FOUR:
+        if number == 1:
+            code, out = again(linux, slot, "start")
+            assert code == 0 and "NODE_RETURN started" in out, out
+        else:
+            code, out = again(linux, slot, "start")
+            assert code and "resume-publication" in out, out
+            assert publish(linux, LAST[0], slot) == 0
+    time.sleep(3)
+    assert observed(linux) == 5
+    say(number, "FOUR_RETURNED", where, "SECONDS", round(time.monotonic() - begin, 1))
+
+
 def before_first_renewal(linux):
     """Founded, serving, never renewed. The power goes on all four Linux PCs at once; the field tool looks and starts."""
-    import node_return
-    r, tools, slots = linux.r, linux.r.tmp / "normal/deploy/lan", ["node1", "node2", "node3", "node4"]
+    r, tools, slots = linux.r, linux.r.tmp / "normal/deploy/lan", FOUR
     box = r.tmp / "return"
     box.mkdir(mode=0o700)
 
-    def run(*args):
-        done = subprocess.run([sys.executable, "-I", *map(str, args)], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
-        return done.returncode, done.stdout.decode() + done.stderr.decode()
-
-    def leaf_of(slot):
-        from cryptography import x509
-        from cryptography.hazmat.primitives import hashes
-        binding = json.loads((linux.workers[slot] / "fixed-host.json").read_bytes())
-        return x509.load_pem_x509_certificate((Path(binding["configSource"]) / "node-cert.pem").read_bytes()).fingerprint(hashes.SHA256()).hex()
-
-    def turn(slot, action, **other):
-        given = {**dict(node=linux.ids[slot], container=linux.live[slot][0]), **other}
-        given.setdefault("certificate", leaf_of(slot))
-        return run(node_return.__file__, action, "--lan", tools, "--worker-root", linux.workers[slot], *(w for k, v in given.items() for w in ("--" + k, v)))
-
+    leaf_of, turn = (lambda slot: leaf(linux, slot)), (lambda slot, action, **other: again(linux, slot, action, **other))
     status = lambda slot: docker("inspect", "--format", "{{.State.Status}}", linux.live[slot][0])
     observe = lambda: ObservationWorker(Database(r.runtime, recovery_epoch=r.epoch), NodeTLSClient(**{**tls(linux.state), "timeout": 35})).once(r.tenant)["observed"]
 
@@ -203,18 +237,8 @@ def check(linux, number, cycle):
         assert source() == 0
         ok("unpause", *common)
 
-    def publish(slot):
-        """The product's own way to start a stopped node whose last renewal is finished."""
-        node = linux.ids[slot]
-        done = subprocess.run([sys.executable, str(tools / "worker_leaf_rotation.py"), "resume-publication", "--worker-root", str(linux.workers[slot]), "--bundle", str(cycle.bundle / "nodes" / node),
-                               "--commit-receipt", str(cycle.output / "commits" / (node + ".json"))], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
-        if done.returncode:
-            print(slot, done.stdout.decode()[-300:], done.stderr.decode()[-300:], flush=True)
-        return done.returncode
-
-    four = ["node1", "node2", "node3", "node4"]
-    docker("kill", *(linux.live[s][0] for s in four))
-    assert all(publish(s) == 0 for s in four)
+    docker("kill", *(linux.live[s][0] for s in FOUR))
+    assert all(publish(linux, cycle, s) == 0 for s in FOUR)
     time.sleep(3)
     say(number, "FOUR_RETURNED_BY_RESUME_PUBLICATION OBSERVED", seen())
     with patch.dict(os.environ), patch("node_fixed_backup.datetime") as clock:
@@ -271,11 +295,11 @@ def check(linux, number, cycle):
         no("resume after a power loss without supervision", "resume", *common)
         ok("unpause", *common)
         no("request after a power loss without supervision", "request", *common, "--founding-first")
-        assert publish(SLOT)
+        assert publish(linux, cycle, SLOT)
         say(number, "REPUBLISH_REFUSED_WITHOUT_THE_PAUSE_MARK")
         marker = root / "boot-paused"
         r.put(marker, b"maintenance")
-        assert publish(SLOT) == 0
+        assert publish(linux, cycle, SLOT) == 0
         marker.unlink()
         time.sleep(3)
         final, sig = admitted("last")
@@ -289,6 +313,7 @@ def check(linux, number, cycle):
         say(number, "SUPERVISED_NODE_CAME_BACK")
         ok("pause", *common, "--supervision-only")
     assert seen() == 5
+    LAST[:] = [cycle]
     say(number, "DONE")
     if number == 2:
         blocks(linux, root, tools, cid, seen)

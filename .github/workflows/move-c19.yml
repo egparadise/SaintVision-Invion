@@ -2,7 +2,7 @@ name: Field move c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/move.py, tests/field_c19/boot_windows.py, tests/field_c19/hygiene.py, .github/workflows/move-c19.yml]
+    paths: [tests/field_c19/move.py, tests/field_c19/boot_windows.py, tests/field_c19/boot_sign.py, tests/field_c19/hygiene.py, .github/workflows/move-c19.yml]
 permissions:
   contents: read
 jobs:

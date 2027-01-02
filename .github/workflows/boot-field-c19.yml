@@ -116,6 +116,7 @@ jobs:
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" '${{ matrix.target }}' | tee "$RUNNER_TEMP/founding.log"
           test "$(grep -cE '^BOOT_FIELD [012] DONE' "$RUNNER_TEMP/founding.log")" = 3
           grep -qx 'BOOT_FIELD BLOCKS_DONE' "$RUNNER_TEMP/founding.log"
+          test "$(grep -cE '^BOOT_FIELD [12] FOUR_RETURNED AFTER_' "$RUNNER_TEMP/founding.log")" = 4
           grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
           if test "$INV_FOUR_RELAY" = 1; then
             for line in FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED FOUR_DEPARTURE_CLOSED FOUR_ACCESS_OPEN FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED FOUR_REMOVED_WRITE_REFUSED FOUR_ACTIVE_UNREACHABLE_STOPPED FOUR_CLOCK FOUR_LATE_INSTALL_REFUSED FOUR_FINALIZE_DISCONNECTED FOUR_RELAY_RETIRED; do

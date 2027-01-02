@@ -327,6 +327,9 @@ def split(linux, cycle, csrs, number, secret):
         assert (journal.read_bytes() if journal.exists() else None) == before
         assert not cycle.bundle.exists()
         print("OVERLAP_14400_REJECTED_NO_CHANGE", flush=True)
+    if os.getenv("INV_BOOT_FIELD") == "1":
+        from boot_field import cut
+        cut(linux, number, "AFTER_OBSERVATION_BEFORE_IMPORT")
     for retry in range(2):
         cycle.cp(
             "import-leaf-renewal",
@@ -405,6 +408,9 @@ def run(linux, doc):
             linux.operation = doc["operation"]
             journey(linux, cycle, req)
             break
+        if os.getenv("INV_BOOT_FIELD") == "1":
+            from boot_field import cut
+            cut(linux, number, "AFTER_IMPORT_BEFORE_INSTALL")
         cycle.preflight()
         for node, root in cycle.workers.items():
             print("INSTALL_SLOT", number, next(k for k,v in linux.ids.items() if v == node), flush=True)
