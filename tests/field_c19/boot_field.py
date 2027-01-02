@@ -24,7 +24,124 @@ def say(*words):
     print("BOOT_FIELD", *words, flush=True)
 
 
-def check(linux, number):
+def before_first_renewal(linux):
+    """Founded, serving, never renewed. The power goes on all four Linux PCs at once; the field tool looks and starts."""
+    import node_return
+    r, tools, slots = linux.r, linux.r.tmp / "normal/deploy/lan", ["node1", "node2", "node3", "node4"]
+    box = r.tmp / "return"
+    box.mkdir(mode=0o700)
+
+    def run(*args):
+        done = subprocess.run([sys.executable, "-I", *map(str, args)], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
+        return done.returncode, done.stdout.decode() + done.stderr.decode()
+
+    def leaf_of(slot):
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes
+        binding = json.loads((linux.workers[slot] / "fixed-host.json").read_bytes())
+        return x509.load_pem_x509_certificate((Path(binding["configSource"]) / "node-cert.pem").read_bytes()).fingerprint(hashes.SHA256()).hex()
+
+    def turn(slot, action, **other):
+        given = {**dict(node=linux.ids[slot], container=linux.live[slot][0]), **other}
+        given.setdefault("certificate", leaf_of(slot))
+        return run(node_return.__file__, action, "--lan", tools, "--worker-root", linux.workers[slot], *(w for k, v in given.items() for w in ("--" + k, v)))
+
+    status = lambda slot: docker("inspect", "--format", "{{.State.Status}}", linux.live[slot][0])
+    observe = lambda: ObservationWorker(Database(r.runtime, recovery_epoch=r.epoch), NodeTLSClient(**{**tls(linux.state), "timeout": 35})).once(r.tenant)["observed"]
+
+    def ok(slot, action, word):
+        code, out = turn(slot, action)
+        assert code == 0 and "NODE_RETURN " + word in out, (slot, action, out)
+
+    def no(slot, label, **other):
+        code, out = turn(slot, "start", **other)
+        assert code and status(slot) == "exited", (slot, label, out)
+        say(0, "RETURN_REFUSED", label, out.strip())
+
+    def lost(*which):
+        docker("kill", *(linux.live[s][0] for s in which))
+        assert all(status(s) == "exited" for s in which)
+
+    def admitted(slot):
+        boot = lambda *args: subprocess.run([sys.executable, str(tools / "node_host_boot.py"), *map(str, args)], check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=150).stdout
+        common, name = ("--worker-root", linux.workers[slot]), lambda end: box / f"{slot}-{secrets.token_hex(4)}-{end}"
+        request, grant, sig, dsn = (name(x) for x in ("request", "grant", "sig", "dsn"))
+        r.put(request, boot("request", *common, "--founding-first"))
+        assert observe() == 5
+        r.put(dsn, r.runtime.encode())
+        r.put(grant, boot("admit", "--document", request, "--dsn-file", dsn))
+        r.put(sig, r.operator.sign(PURPOSE.encode() + b"\0" + grant.read_bytes()))
+        return boot, common, grant, sig
+
+    assert observe() == 5
+    ok("node1", "look", "running")
+    ok("node1", "start", "running")
+    lost("node1")
+    no("node1", "another node", node=linux.ids["node2"])
+    no("node1", "another container", container=linux.live["node2"][0])
+    no("node1", "another certificate", certificate="0" * 64)
+    root = linux.workers["node1"]
+    binding = json.loads((root / "fixed-host.json").read_bytes())
+    for label, path in (("isolated", root / "boot-isolated"), ("retired", root / "boot-retired"), ("registered", root / "boot-pin.json"), ("a renewal has begun", root / "leaf-rotation.json")):
+        r.put(path, b"{}")
+        no("node1", label)
+        path.unlink()
+    done = root / "founding-start.done"
+    done.rename(root / "kept")
+    no("node1", "first start not confirmed")
+    (root / "kept").rename(done)
+    config, kept = Path(binding["configSource"]), Path(binding["stateSource"])
+    other = Path(json.loads((linux.workers["node2"] / "fixed-host.json").read_bytes())["configSource"]) / "node-cert.pem"
+    mine = leaf_of("node1")
+    for label, path in (("certificate file changed", config / "node-cert.pem"), ("policy changed", kept / "peer-policy.json"),
+                        ("record floor changed", kept / "journal/.peer-policy"), ("record identity changed", kept / "journal/identity.json")):
+        raw = path.read_bytes()
+        half = len(raw) // 2
+        for content in (other.read_bytes() if "certificate" in label else raw[:half] + b"#" + raw[half + 1:], raw):
+            with path.open("r+b") as stream:  # the same file, so only its content differs
+                stream.write(content)
+                stream.truncate()
+            if content != raw:
+                no("node1", label, certificate=mine)
+        assert path.read_bytes() == raw
+    ok("node1", "look", "exited")
+    assert status("node1") == "exited"
+    ok("node1", "start", "started")
+    time.sleep(3)
+    assert observe() == 5
+    say(0, "ONE_RETURNED")
+    lost(*slots)
+    down = observe()
+    for slot in slots:
+        ok(slot, "start", "started")
+    time.sleep(3)
+    say(0, "FOUR_RETURNED OBSERVED", observe(), "WHILE_DOWN", down)
+    # Registered before the first renewal. One machine has one service name, so the next PC starts with it removed.
+    for slot in ["node1", "node3", "node4", SLOT]:
+        Path("/etc/systemd/system", UNIT).unlink(missing_ok=True)
+        subprocess.run(["systemctl", "daemon-reload"], check=True)
+        boot, common, grant, sig = admitted(slot)
+        boot("enable", *common, "--document", grant, "--signature", sig)
+        docker("kill", linux.live[slot][0])
+        for _ in range(60):
+            if status(slot) == "running":
+                break
+            time.sleep(1)
+        assert status(slot) == "running"
+        code, out = turn(slot, "start")
+        assert code, out
+        boot("pause", *common, "--supervision-only")
+        say(0, "REGISTERED_BEFORE_FIRST_RENEWAL_AND_CAME_BACK", slot)
+    lost(*slots)
+    for slot in slots:
+        ok(slot, "start", "started")
+    time.sleep(3)
+    assert observe() == 5
+    say(0, "FOUR_RETURNED_AFTER_SUPERVISION_WAS_TURNED_OFF")
+    say(0, "DONE")
+
+
+def check(linux, number, cycle):
     r, root = linux.r, linux.workers[SLOT]
     tools, box = r.tmp / "normal/deploy/lan", r.tmp / f"boot-{number}"
     box.mkdir(mode=0o700)
@@ -78,13 +195,28 @@ def check(linux, number):
     host = json.loads((root / "fixed-host.json").read_bytes())
     say(number, "GENERATION", host["generation"], "SAME_CONTAINER", host["container"] == cid, "ROTATION", json.loads((root / "leaf-rotation.json").read_bytes())["phase"])
     assert source() == 0
-    if number == 2:  # still paused from the first round, as the next renewal requires
+    if number:  # still paused from before this renewal, as the product requires
         ok("unpause", *common)
         assert source()
         say(number, "RENEWAL_REFUSED_AFTER_UNPAUSE_WITHOUT_ADMISSION")
         ok("pause", *common, "--supervision-only")
         assert source() == 0
         ok("unpause", *common)
+
+    def publish(slot):
+        """The product's own way to start a stopped node whose last renewal is finished."""
+        node = linux.ids[slot]
+        done = subprocess.run([sys.executable, str(tools / "worker_leaf_rotation.py"), "resume-publication", "--worker-root", str(linux.workers[slot]), "--bundle", str(cycle.bundle / "nodes" / node),
+                               "--commit-receipt", str(cycle.output / "commits" / (node + ".json"))], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
+        if done.returncode:
+            print(slot, done.stdout.decode()[-300:], done.stderr.decode()[-300:], flush=True)
+        return done.returncode
+
+    four = ["node1", "node2", "node3", "node4"]
+    docker("kill", *(linux.live[s][0] for s in four))
+    assert all(publish(s) == 0 for s in four)
+    time.sleep(3)
+    say(number, "FOUR_RETURNED_BY_RESUME_PUBLICATION OBSERVED", seen())
     with patch.dict(os.environ), patch("node_fixed_backup.datetime") as clock:
         clock.now.side_effect = lambda zone=None: datetime.fromisoformat(host["expires"]) + timedelta(seconds=1)
         clock.fromisoformat.side_effect = datetime.fromisoformat
@@ -135,13 +267,16 @@ def check(linux, number):
     assert source() == 0 and state()[0] == "running"
     say(number, "SUPERVISION_ONLY_OBSERVED_AGAIN", seen())
     if number == 2:
-        # The power goes between the second observation and the import: the container is down, nothing supervises it.
         docker("stop", cid)
         no("resume after a power loss without supervision", "resume", *common)
         ok("unpause", *common)
         no("request after a power loss without supervision", "request", *common, "--founding-first")
-        say(number, "POWER_LOSS_WITHOUT_SUPERVISION_HAS_NO_PRODUCT_WAY_BACK")
-        docker("start", cid)
+        assert publish(SLOT)
+        say(number, "REPUBLISH_REFUSED_WITHOUT_THE_PAUSE_MARK")
+        marker = root / "boot-paused"
+        r.put(marker, b"maintenance")
+        assert publish(SLOT) == 0
+        marker.unlink()
         time.sleep(3)
         final, sig = admitted("last")
         ok("enable", *common, "--document", final, "--signature", sig)
@@ -176,12 +311,13 @@ def blocks(linux, root, tools, cid, seen):
     first = {"첫 창설 노드면 founding, 교체한 노드면 이전 컨테이너 ID 64자": "founding"}
 
     def signature(raw, sha):
-        folder = Path(tempfile.mkdtemp(dir=PRIVATE))
+        folder = Path(tempfile.mkdtemp(dir=PRIVATE)) / ("boot-" + sha)
+        folder.mkdir(mode=0o700)
         r.put(folder / "grant.json", raw)
         evidence = SimpleNamespace(digest=digest, operator_key=lambda: r.operator, exclusive=lambda path, data: r.put(path, data))
         args = argparse.Namespace(folder=folder, pc3_sha256=sha, slot=SLOT, tenant=r.tenant, epoch=r.epoch, node=node, container=cid)
         with patch("builtins.input", lambda _: "SIGN " + SLOT):
-            boot_sign.sign(args, evidence, lambda path, **kw: path, Path("/root/no-key-here"))
+            boot_sign.sign(args, evidence, lambda path, **kw: path, folder.parent)
         return (folder / "grant.sig").read_bytes().hex()
 
     try:

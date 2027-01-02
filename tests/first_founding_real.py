@@ -382,6 +382,9 @@ def run(linux, doc):
         r.put(csrs[node], linux.csrs[slot])
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
+    if os.getenv("INV_BOOT_FIELD") == "1":
+        from boot_field import before_first_renewal
+        before_first_renewal(linux)
     labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
     for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
@@ -485,7 +488,7 @@ def run(linux, doc):
         r.mark(label + " five finalized and retired")
         if os.getenv("INV_BOOT_FIELD") == "1":
             from boot_field import check
-            check(linux, number)
+            check(linux, number, cycle)
         if os.getenv("INV_FOUR_RELAY") == "1":
             from four_live import depart
             depart(linux, cycle)

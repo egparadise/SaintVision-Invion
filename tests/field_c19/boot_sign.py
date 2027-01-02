@@ -63,11 +63,11 @@ def checked(raw, wanted, *, now=None, spare=SPARE):
     return doc
 
 
-def sign(args, evidence, protected, pc5_root):
+def sign(args, evidence, protected, handover):
     folder = args.folder
-    need(protected(folder).is_dir() and not folder.is_relative_to(pc5_root), "키 폴더와 다른 전송 폴더가 필요합니다")
+    need(folder == handover / ("boot-" + args.pc3_sha256) and protected(folder).is_dir(), "handover 아래 boot-<PC3 해시> 폴더가 아닙니다")
     grant, output = folder / "grant.json", folder / "grant.sig"
-    need(not output.exists(), "이미 서명이 있습니다. 새 폴더에서 request부터 다시 합니다")
+    need(not output.exists(), "이미 서명이 있습니다. request부터 다시 합니다")
     raw = protected(grant).read_bytes()
     need(evidence.digest(raw) == args.pc3_sha256, "PC3 화면에서 적은 해시와 다릅니다")
     wanted = dict(tenant=str(args.tenant), epoch=str(args.epoch), node=args.node, container=args.container)
@@ -102,7 +102,7 @@ def main():
     sys.path.insert(0, str(args.release / "tools"))
     import node_writer_evidence as evidence
     from node_bootstrap_windows import TRUST, secure
-    sign(args, evidence, secure, TRUST)
+    sign(args, evidence, secure, TRUST / "handover")
 
 
 if __name__ == "__main__":
