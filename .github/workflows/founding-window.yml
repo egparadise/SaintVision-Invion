@@ -23,10 +23,13 @@ jobs:
         run: |
           set -euo pipefail
           cd tests/founding_blocks
+          login_hash=$(sha256sum login_keys.py | cut -d' ' -f1)
+          site_hash=$(sha256sum site_inputs.py | cut -d' ' -f1)
+          [[ "$login_hash" =~ ^[0-9a-f]{64}$ && "$site_hash" =~ ^[0-9a-f]{64}$ ]]
           for block in NB-{154,155,179}.bash; do
-            grep -Fq "$(sha256sum login_keys.py | cut -d' ' -f1)" "$block"
+            grep -Fq "$login_hash" "$block"
           done
-          grep -Fq "$(sha256sum site_inputs.py | cut -d' ' -f1)" NB-197.bash
+          grep -Fq "$site_hash" NB-197.bash
           cd ../..
           (cd apps/web && npm ci --ignore-scripts && npm run build)
           sudo apt-get update -qq
