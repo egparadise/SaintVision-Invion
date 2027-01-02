@@ -81,7 +81,7 @@ jobs:
         with: {persist-credentials: false, ref: 96afd799d49717fd40e4ddabd538d82accbe1958, path: former}
       - uses: actions/checkout@v4
         with: {persist-credentials: false, ref: 85192d91d1a1a809baeb6f92e2aa1204113fccaf, path: client}
-      - run: bash tests/solo/reference.sh
+      - run: bash tests/solo/native.sh
       - uses: actions/upload-artifact@v4
         with:
           name: clean-reference
