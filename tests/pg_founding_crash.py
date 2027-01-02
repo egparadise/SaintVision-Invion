@@ -572,6 +572,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None):
         recovery.mark("closed")
         if initial:
             recovery.linux.budget(doc)
+        version = getattr(getattr(recovery, "linux", None), "channel_version", version)
         report = cli("complete")
         assert (
             report["ok"]

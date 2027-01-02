@@ -54,7 +54,7 @@ def docker(*args, env=None):
 def reserve():
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
-        or os.environ.get("GITHUB_REF") != "refs/heads/ci/claude/field-blocks-c19"
+        or os.environ.get("GITHUB_REF") != "refs/heads/ci/claude/first-start-recovery"
         or os.geteuid() != 0
         or TRUST.exists()
         or TRUST.is_symlink()
@@ -577,7 +577,7 @@ class Linux:
         from lan_execution import NodeTLSClient, NodeChannels, NodePrincipal, permit, seal_permit, verify_result
         from lan_pilot import tls
         r=self.r
-        assert os.environ["GITHUB_REF"]=="refs/heads/ci/claude/field-blocks-c19"
+        assert os.environ["GITHUB_REF"]=="refs/heads/ci/claude/first-start-recovery"
         db=Database(r.runtime,recovery_epoch=r.epoch)
         client=NodeTLSClient(**{**tls(self.state),"timeout":35})
         def gate(enabled):
