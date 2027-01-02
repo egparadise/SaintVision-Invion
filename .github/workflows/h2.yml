@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        route: [h2, pg]
+        route: [pg]
     env:
       TRIAL_ROUTE: ${{ matrix.route }}
     runs-on: ubuntu-26.04

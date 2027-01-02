@@ -240,10 +240,22 @@ def check(c,phase):
     log('INVENTORY',phase)
     now=inventory()
     diff=[k for k in now if c['before'][k]!=now[k]]
-    if diff:log('MISMATCH',*diff)
-    assert not diff
+    for name in diff:
+        old=c['before'][name];new=now[name]
+        log('MISMATCH',phase,name)
+        if isinstance(old,dict):
+            for field in sorted(old):
+                if old[field]==new[field]:continue
+                log('FIELD_DIFF',phase,name,field)
+                if field in ('defaultClientScopes','optionalClientScopes'):
+                    log('SCOPE_DIFF',len(set(old[field])-set(new[field])),len(set(new[field])-set(old[field])),set(new[field])-set(old[field])=={'kc-admin-api'})
+                if field=='attributes':log('ATTR_DIFF',*[k for k in old[field] if old[field][k]!=new[field][k]])
+                if field=='mappers':log('MAPPER_DIFF',len(old[field]),len(new[field]),[a[:2] for a in old[field]]==[a[:2] for a in new[field]])
+    if diff:
+        assert os.environ['TRIAL_ROUTE']=='pg' and phase in ('stage','final')
+        c['changed']=True
     browser_flow(c)
-    log('CHECK_OK',phase)
+    log('CHECK_DIFF' if diff else 'CHECK_OK',phase)
 def restore(c,vol):
     assert vol.startswith('test-') and vol not in docker('volume','ls','-q').splitlines()
     docker('volume','create',vol)
@@ -306,6 +318,7 @@ def main():
     ready(c)
     check(c,'old-restored')
     upgrade(c)
+    assert not c.get('changed')
     log('END_OK')
 if __name__=='__main__':
     try:main()
