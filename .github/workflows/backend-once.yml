@@ -1,0 +1,66 @@
+name: Single reviewed backend archive
+on:
+  push:
+    branches: [ci/codex/backend-once]
+permissions:
+  contents: read
+env:
+  REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
+  PACKAGE_KIND: official
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: trial
+          fetch-depth: 2
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: product
+          ref: ${{ env.REVISION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Confirm isolated first attempt and source identity
+        run: |
+          set -euo pipefail
+          (cd trial && python -B tests/backend_archive/test_once.py && python -B tests/backend_archive/once.py before 07df2656f428aaab56cff96e952f356e35f62f74)
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REF" = refs/heads/ci/codex/backend-once
+          test "$(git -C trial rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C product rev-parse HEAD^{tree})" = 74f674f16e04755f0efb6d9ed4965bee320fd149
+      - working-directory: product
+        run: python -B ../trial/tests/backend_archive/export_backend.py build "$RUNNER_TEMP/package" "$REVISION"
+      - name: Verify on a second isolated Docker engine without publication
+        working-directory: product
+        run: |
+          set -euo pipefail
+          D=$(mktemp -d)
+          echo '{"features":{"containerd-snapshotter":false}}' >"$D/daemon.json"
+          sudo dockerd --config-file "$D/daemon.json" --data-root "$D/data" --exec-root "$D/run" --pidfile "$D/docker.pid" --host "unix://$D/docker.sock" --bridge=none --iptables=false --ip6tables=false --ip-masq=false --ip-forward=false --storage-driver=vfs >"$D/log" 2>&1 &
+          export DOCKER_HOST="unix://$D/docker.sock"
+          for i in {1..60}; do if docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          test "$(docker info -f '{{.DockerRootDir}}')" = "$D/data"
+          python -B ../trial/tests/backend_archive/export_backend.py verify "$RUNNER_TEMP/package" "$REVISION"
+      - name: Bind the seven reviewed files to the independent job record
+        run: python -B trial/tests/backend_archive/publish_plain.py
+      - working-directory: trial
+        run: python -B tests/backend_archive/once.py after 07df2656f428aaab56cff96e952f356e35f62f74
+      - uses: actions/upload-artifact@v4
+        with:
+          name: approved-backend
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/delivery/backend.tar
+            ${{ runner.temp }}/delivery/evidence.json
+            ${{ runner.temp }}/delivery/verified.json
+            ${{ runner.temp }}/delivery/packages.json
+            ${{ runner.temp }}/delivery/audit.json
+            ${{ runner.temp }}/delivery/distributions.json
+            ${{ runner.temp }}/delivery/public-blobs.json
