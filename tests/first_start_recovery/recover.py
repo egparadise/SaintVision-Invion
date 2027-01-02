@@ -29,6 +29,7 @@ TOOL = HERE / "first_start_recovery.py"
 TOP, VOLUME = Path("/srv/saintvision-node"), Path("/var/lib/docker/volumes/sv-pc5-fixed/_data")
 CUT, WIN = Path("/root/cut"), Path("/root/windows")
 HAND, PLANS = Path("/etc/saintvision/handover"), Path("/etc/saintvision/founding-plans")
+LIMITED = "control-plane-approval-only"
 BLANKS_B = ("승인한 plan47.py의 절대 경로", "관리 DSN 파일의 절대 경로")
 SLOTS = ("node1", "node2", "node3", "node4", "node5")
 STEP = "stop, keep, names 중 하나. 다섯 자리가 모두 같은 단계를 마친 뒤 다음으로"
@@ -152,12 +153,16 @@ def conditions(self, doc, number):
             docker("start", "saintvision-control-plane")
             t.no("the server runs", "NB-206", given, "서버 정지가 맞지", 3)
             docker("stop", "saintvision-control-plane")
-            for name in ("saintvision-worker", "saintvision-observer", "control-plane-approval-only"):  # each alone, by a stand-in with its name
-                docker("rename", name, name + "-kept")
-                docker("run", "-d", "--name", name, "--network", "none", "--entrypoint", "sleep", "postgres:16", "300")
-                t.no(name + " runs", "NB-206", given, "STOP writer missing or not stopped", 3)
-                docker("rm", "-f", name)
-                docker("rename", name + "-kept", name)
+            docker("run", "-d", "--name", LIMITED, "--network", "none", "--entrypoint", "sleep", "postgres:16", "300")
+            t.no("a restricted server nobody recorded", "NB-206", given, "STOP untracked approval server", 3)
+            docker("rm", "-f", LIMITED)
+        # The first founding never had a restricted server; the succession left one, stopped and recorded.
+        for name in {1: ("saintvision-worker", "saintvision-observer"), 2: (LIMITED,)}.get(number, ()):  # each alone, by a stand-in with its name
+            docker("rename", name, name + "-kept")
+            docker("run", "-d", "--name", name, "--network", "none", "--entrypoint", "sleep", "postgres:16", "300")
+            t.no(name + " runs", "NB-206", given, "STOP writer missing or not stopped", 3)
+            docker("rm", "-f", name)
+            docker("rename", name + "-kept", name)
         rows = fs.ledger(self)
         if number == 1:
             t.no("another founding hash", "NB-206", {**given, NOW_SHA: "0" * 64}, "해시가 적은 값과", 2)
@@ -210,6 +215,15 @@ def everything(slot, kept=None):
             for i, r in enumerate(roots) for p in [r, *r.rglob("*")]}
 
 
+def held(worker):
+    """Each of the product's two locks in turn, held by the product's own code while the caller pastes a block."""
+    from node_fixed_runtime import exclusive
+    from node_host_container import boot_lock
+    for name, take in (("leaf-rotation.lock.v4", lambda: exclusive(worker / "leaf-rotation.lock")), ("boot.lock", lambda: boot_lock(worker))):
+        with take():
+            yield name
+
+
 def put_away(self, doc, number):
     cids, rows = dict(self.field["cid"]), fs.ledger(self)
     if number == 1:  # what the product's own look at a node leaves behind
@@ -252,12 +266,27 @@ def put_away(self, doc, number):
             t.no("the founding before this one", "NB-207", linux(self, doc, "node2", "stop", **{OP: self.gone["operation"]}), "STOP this node is already being kept", 3)
             t.no("a container of the founding before", "NB-207", linux(self, doc, "node2", "stop", **{fn.CID: self.gone["cid"]["node2"]}), "STOP another container was recorded", 3)
         assert states(cids) == before and {s: everything(s) for s in SLOTS} == saved
+        busy = "STOP another tool is working on this node"
+        if number == 1:  # the product's own locks are really held by another process of this machine: no node changes
+            running = states(cids)
+            assert not (TOP / "node1/worker/leaf-rotation.lock.v4").exists()
+            for lock in held(TOP / "node2/worker"):
+                t.no("stop while " + lock + " is held", "NB-207", linux(self, doc, "node2", "stop"), busy, 3)
+            for _ in held(VOLUME / "worker"):
+                pwsh("NB-208", pc5(self, doc, "stop"), busy, good=False)
+            assert states(cids) == running and {s: everything(s) for s in SLOTS} == saved and running["node2"].startswith("running")
         for slot in SLOTS[:4]:
             t.ok("NB-207", linux(self, doc, slot, "stop"), "RECOVERY_STOPPED " + slot)
         pwsh("NB-208", pc5(self, doc, "stop"), "RECOVERY_STEP_OK stop node5")
         now = states(cids)
         assert all(now[s].split()[0] == ("created" if before[s].startswith("created") else "exited") and now[s].split()[1] == "0" for s in SLOTS), now
         saved = {s: everything(s) for s in SLOTS}  # a stopped node has closed its files
+        if number == 1:
+            for lock in held(TOP / "node2/worker"):
+                t.no("keep while " + lock + " is held", "NB-207", linux(self, doc, "node2", "keep"), busy, 3)
+            for _ in held(VOLUME / "worker"):
+                pwsh("NB-208", pc5(self, doc, "keep"), busy, good=False)
+            assert states(cids) == now and {s: everything(s) for s in SLOTS} == saved and not any(k.exists() for k in kept.values())
         for slot, steps in (("node3", 3), ("node5", 5)):
             cut(self, doc, slot, "before")
             assert not kept[slot].exists() and cids[slot] in docker("ps", "-aq", "--no-trunc")
@@ -269,9 +298,21 @@ def put_away(self, doc, number):
                 t.no("a changed record", "NB-207", linux(self, doc, slot, "keep"), "STOP the stored record differs", 3)
                 assert cids[slot] in docker("ps", "-aq", "--no-trunc")
                 (kept[slot] / "inspect.json").write_bytes(whole)
+                lock = TOP / slot / "worker/leaf-rotation.lock.v4"
+                lock.rename(CUT / "lock")
+                t.no("a recorded node without its lock", "NB-207", linux(self, doc, slot, "keep"), "STOP a lock of the recorded node is missing", 3)
+                assert not lock.exists() and cids[slot] in docker("ps", "-aq", "--no-trunc")
+                (CUT / "lock").rename(lock)
             for left in range(steps - 1):
                 cut(self, doc, slot, "after")
                 assert cids[slot] not in docker("ps", "-aq", "--no-trunc")
+            moved = kept[slot] / ("worker" if slot == "node5" else "node/worker")  # the worker has left its first place: its locks went with it
+            assert moved.exists()
+            for _ in held(moved):
+                if slot == "node5":
+                    pwsh("NB-208", pc5(self, doc, "keep"), busy, good=False)
+                else:
+                    t.no("going on while a lock is held in the kept place", "NB-207", linux(self, doc, slot, "keep"), busy, 3)
             note("OK", slot, "lost before the record and after each of", steps, "lasting steps; the block goes on")
         for slot in SLOTS[:4]:
             t.ok("NB-207", linux(self, doc, slot, "keep"), "RECOVERY_KEPT " + slot)

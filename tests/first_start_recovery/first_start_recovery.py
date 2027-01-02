@@ -6,6 +6,7 @@ Nothing here prints what a file, a log or an inspection holds: only names, numbe
 """
 import argparse
 import base64
+import contextlib
 import hashlib
 import json
 import os
@@ -297,8 +298,42 @@ def recorded(place, args):
     return target
 
 
+@contextlib.contextmanager
+def alone(place, args):
+    """Hold the product's two node locks, in its order, until every change of this step is done.
+
+    Nothing is made in a node that was not verified. Once a record exists its locks exist too, in the first or in the kept place."""
+    import fcntl
+    began = os.path.lexists(place.keep)
+    if began:
+        recorded(place, args)
+    elif args.mode == "keep":
+        still(verified(place, args)[1])
+    else:
+        verified(place, args)
+    here = [p for p in (place.worker, place.keep / ("worker" if place.pc5 else "node/worker")) if os.path.lexists(p)]
+    need(len(here) == 1, "the worker folder is missing or in both places")
+    worker, held = owned(here[0], "directory"), []
+    try:
+        for name in (LOCK, "boot.lock"):
+            path = worker / name
+            need(os.path.lexists(path) or not began, "a lock of the recorded node is missing")
+            fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC | (0 if began else os.O_CREAT), 0o600)
+            held.append(fd)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Stop("another tool is working on this node") from None
+            owned(path, "file")
+            need(os.path.samestat(os.fstat(fd), path.lstat()) and not os.path.lexists(worker / "leaf-rotation.lock"), "a lock changed")
+        sync(worker)
+        yield
+    finally:
+        for fd in reversed(held):
+            os.close(fd)
+
+
 def stop(place, args):
-    need(not os.path.lexists(place.keep), "this node is already being kept")
     _, row = verified(place, args)
     if row["State"]["Status"] == "running":
         docker("container", "stop", "-t", "30", args.container)
@@ -394,7 +429,12 @@ def main():
     fd = os.open(owned(place.root, "directory"), os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        dict(stop=stop, keep=keep, names=names)[args.mode](place, args)
+        if args.mode == "names":  # the container is gone and the folders are kept: nothing of the node is changed here
+            names(place, args)
+        else:
+            need(args.mode == "keep" or not os.path.lexists(place.keep), "this node is already being kept")
+            with alone(place, args):
+                dict(stop=stop, keep=keep)[args.mode](place, args)
     finally:
         os.close(fd)
 
