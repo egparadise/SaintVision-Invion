@@ -25,6 +25,7 @@ TRUST = "etc/node-transition-approval"
 MARK = ".sv-founding-id"
 LABEL = "saintvision.first-start-recovery"
 WORKER = {"boot.lock", "fixed-host.json", "fixed-host.sig", "founding-start.json", "founding-start.sig", "founding-start.done"}
+LOCK = "leaf-rotation.lock.v4"  # the product's own lock: it is left behind, empty, by a mere look at the node
 JOURNAL = {MARK, ".lock", ".peer-policy", "identity.json"}
 EVIDENCE = ("target.json", "inspect.json", "stdout.log", "stderr.log", "diff.txt", "tree.json")
 SECRET = re.compile(rb"PRIVATE KEY|postgres(ql)?://|(password|passwd|secret|token|dsn)[\"']?\s*[=:]|Bearer [A-Za-z0-9]", re.I)
@@ -145,7 +146,10 @@ def bound(place, args, one):
         need(folder.lstat().st_ino == want["inode"] and sha(read(mark)) == want["markerSha256"] and mark.lstat().st_ino == want["markerInode"],
              "folder is not the signed one: " + name)
     names = set(os.listdir(owned(place.worker, "directory")))
-    need(names <= WORKER, "this node went further than its first start")
+    need(names <= WORKER | {LOCK}, "this node went further than its first start")
+    if LOCK in names:
+        info = owned(place.worker / LOCK, "file").lstat()
+        need(info.st_size == 0 and stat.S_IMODE(info.st_mode) == 0o600, "the lock file is not the product's empty one")
     if "founding-start.json" in names:
         start = json.loads(read(place.worker / "founding-start.json"))
         need((start["operation"], start["container"], start["slot"]) == (args.operation, args.container, place.slot), "another first start")

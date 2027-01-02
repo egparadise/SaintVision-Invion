@@ -212,6 +212,11 @@ def everything(slot, kept=None):
 
 def put_away(self, doc, number):
     cids, rows = dict(self.field["cid"]), fs.ledger(self)
+    if number == 1:  # what the product's own look at a node leaves behind
+        from node_fixed_runtime import exclusive
+        for root in (TOP / "node2/worker", VOLUME / "worker"):
+            with exclusive(root / "leaf-rotation.lock"):
+                pass
     volumes, before = docker("volume", "ls", "-q"), states(cids)
     saved, present = {s: everything(s) for s in SLOTS}, set(docker("ps", "-aq", "--no-trunc").split())
     kept = {s: (VOLUME if s == "node5" else TOP) / f"kept-{doc['operation']}-{s}" for s in SLOTS}
@@ -221,6 +226,12 @@ def put_away(self, doc, number):
             t.no("another slot's container", "NB-207", linux(self, doc, "node1", "stop", **{fn.CID: cids["node2"]}), "STOP another container was recorded", 3)
             t.no("another operation", "NB-207", linux(self, doc, "node1", "stop", **{OP: "0" * 8 + doc["operation"][8:]}), "STOP another founding operation", 3)
             t.no("another image", "NB-207", linux(self, doc, "node1", "stop", **{IMAGE: self.job_image}), "STOP address, port or image", 3)
+            lock = TOP / "node1/worker/leaf-rotation.lock.v4"
+            self.r.put(lock, b"x")
+            t.no("a lock file that is not empty", "NB-207", linux(self, doc, "node1", "stop"), "STOP the lock file is not", 3)
+            lock.rename(lock.with_name("leaf-rotation.json"))
+            t.no("a node that went further", "NB-207", linux(self, doc, "node1", "stop"), "STOP this node went further", 3)
+            lock.with_name("leaf-rotation.json").unlink()
             docker("create", "--name", "foreign", "-v", f"{TOP}/node1/config:/x", self.job_image)
             t.no("a foreign container on the folder", "NB-207", linux(self, doc, "node1", "stop"), "STOP another container uses", 3)
             docker("rm", "foreign")
