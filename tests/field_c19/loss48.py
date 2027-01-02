@@ -71,13 +71,16 @@ def close_by_four(linux, cycle):
         print("NB48_REFUSED", label, code, flush=True)
     code, out = paste(proofs)
     lines = [x.strip() for x in out.splitlines() if "WARNING" in x or "Recovery ledger" in x or "Error" in x or "failed" in x]
-    if code or not lines or not any(x.startswith("Recovery ledger closed ") for x in lines) or json.loads(journal.read_bytes())["phase"] != "finalized":
+    # Keys were not carried between PCs here, so there is no exchange ledger to close. The page says: the product's own closing stands, only the recovery waits.
+    hold = ["STOP: owner recovery not confirmed (FileNotFoundError)", "WARNING: RECOVERY ON HOLD. Keep all original ledger files."]
+    if code or lines[-2:] != hold or "Recovery ledger closed" in out or json.loads(journal.read_bytes())["phase"] != "finalized":
         raise RuntimeError("NB48", code, json.loads(journal.read_bytes())["phase"], lines[-5:])
     assert "finalized" in out and "INSTALL_LOGIN_OK" in out
     for name in ("service.conf", "pass", "login"):
         (home/name).unlink()
     home.rmdir()
-    print("NB48_FINALIZED_BY_FOUR_OK", lines[-1].split()[3], flush=True)
+    print("NB48_FINALIZED_BY_FOUR_OK", flush=True)
+    print("NB48_RECOVERY_ON_HOLD without an exchange ledger; closing one is not tested here", flush=True)
 '''
 
 
