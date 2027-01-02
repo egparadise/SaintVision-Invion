@@ -7,8 +7,8 @@ import footprint as fp
 import job_channels
 job_channels.hosted = lambda: fp.need(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.geteuid() == 0, "hosted runner only")
 
-# The workflow asks for this when a mode takes too long. A child that has not become its program yet answers too.
-faulthandler.register(signal.SIGUSR1, all_threads=True)
+# Where it stands, when a mode takes far longer than it should. It starts no program, which the guard would see.
+faulthandler.dump_traceback_later(240, repeat=True)
 mode = sys.argv[1]
 WORK = Path(os.environ["RUNNER_TEMP"])
 DOC = here / "trial-blocks.md"
@@ -183,9 +183,9 @@ def machines():
     sh("docker", "restart", "-t", "0", "trial-help")
     expect("container restarted", ("container", "pc3", "trial-help", "started"))
     sh("docker", "volume", "create", "trial-help")
-    expect("volume made", ("volume", "pc3", "trial-help", "made"))
+    expect("volume made", *[("file", "pc3", "/var/lib/docker/volumes/trial-help" + p, "made") for p in ("", "/_data")], ("volume", "pc3", "trial-help", "made"))
     inside("pc2", "docker volume create inner-help >/dev/null")
-    expect("volume in the inner engine", ("volume", "pc2", "inner-help", "made"))
+    expect("volume in the inner engine", *[("file", "pc2", "/var/lib/docker/volumes/inner-help" + p, "made") for p in ("", "/_data")], ("volume", "pc2", "inner-help", "made"))
     sh("systemctl", "stop", "cron.service")
     includes("service stopped", "pc3", ("unit", "cron.service"))
     def sql(text):
@@ -224,7 +224,7 @@ def blocks():
         return "GO"
     rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), helped)])
     fp.need(rc == 0, "asking block")
-    expect("help while a block waits", ("action", "pc3", "trial_guard.py:sh<inside<blocks.helped:subprocess.Popen", "made"), ("file", "pc2", "/srv/one/quiet", "made"))
+    expect("help while a block waits", ("action", "pc3", "trial_guard.py:sh<inside<blocks.helped<blocks:subprocess.Popen", "made"), ("file", "pc2", "/srv/one/quiet", "made"))
 
     # Another machine is changed through the trial's own channel while a block waits.
     def elsewhere(_):
@@ -232,7 +232,7 @@ def blocks():
         return "GO"
     rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), elsewhere)])
     fp.need(rc == 0, "asking block")
-    includes("another machine changed while a block waits", None, ("file", "/srv/meanwhile"), ("action", "trial_guard.py:blocks.elsewhere:subprocess.Popen"))
+    includes("another machine changed while a block waits", None, ("file", "/srv/meanwhile"), ("action", "trial_guard.py:blocks.elsewhere<blocks<module:subprocess.Popen"))
     inside("pc2", "nohup sh -c 'sleep 20; echo x >/srv/one/later; sleep 600' >/dev/null 2>&1 &")
     includes("a helper left running", "pc2", ("process", "sh"))
     inside("pc2", "for i in $(seq 60); do [ -e /srv/one/later ] && exit 0; sleep 1; done; exit 1")
@@ -296,7 +296,7 @@ def waiting():
         with socket.create_connection((address, 5432), timeout=10):
             pass
     go("pc2", ask, talk)
-    includes("a connection made by Python", "pc3", ("action", "trial_guard.py:waiting.talk<waiting.go.answer:socket.connect"))
+    includes("a connection made by Python", "pc3", ("action", "trial_guard.py:waiting.talk<waiting.go.answer<waiting.go<waiting:socket.connect"))
     def unseen():
         libc = ctypes.CDLL(None)
         where = (2).to_bytes(2, "little") + (5432).to_bytes(2, "big") + socket.inet_aton(address) + bytes(8)
@@ -357,9 +357,9 @@ def large():
     expect("a block writes into a large folder")
     Path("/usr/share/trial-block/after").write_text("x")
     sh("apt-get", "update", "-qq")
-    sh("apt-get", "install", "-yqq", "--no-install-recommends", "tree")
-    raw = Path("/usr/bin/tree").read_bytes()
-    Path("/usr/bin/tree").write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+    sh("apt-get", "install", "-yqq", "--no-install-recommends", "hello")
+    raw = Path("/usr/bin/hello").read_bytes()
+    Path("/usr/bin/hello").write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
     for name, script in (("two originals in one paste", T0 + "\n" + LOOK + LOOK),):
         windows = guard.windows
         ctx["prompt"]("pc2", script)
@@ -367,10 +367,10 @@ def large():
         expect.bad += guard.windows != windows
     guard.finish(complete=False)
     found = {(k, w) for k, _, w, _ in guard.found}
-    for want in (("file", "/usr/share/trial-block/after"), ("package", "tree:amd64"), ("file", "/usr/bin/tree"), ("file", "/usr/lib/python3/dist-packages/trial-early")):
+    for want in (("file", "/usr/share/trial-block/after"), ("package", "hello:amd64"), ("file", "/usr/bin/hello"), ("file", "/usr/lib/python3/dist-packages/trial-early")):
         print("TRIAL_CAUGHT" if want in found else "TRIAL_MISS", want, flush=True)
         expect.bad += want not in found
-    extra = {w for k, w in found if k == "file" and w in ("/usr/share/trial-block", "/usr/share/trial-block/made", "/usr/share/man/man1/tree.1.gz")}
+    extra = {w for k, w in found if k == "file" and w in ("/usr/share/trial-block", "/usr/share/trial-block/made", "/usr/share/man/man1/hello.1.gz")}
     print("TRIAL_MISS" if extra else "TRIAL_QUIET", "the block's own and the package's own", *extra, flush=True)
     expect.bad += bool(extra)
 

@@ -33,7 +33,7 @@ def seal(_, ctx, ids, releases):
             print("REAL_OPEN", *key, n, flush=True, file=out)
         # The old site's stand-in is built only in a run that begins at S0. Then finish() still requires every entry to be used.
         later = [r["id"] for r in guard.doc["allow"] if r["id"] not in guard.used and r["id"].startswith("old-")]
-        unused = [r["id"] for r in guard.doc["allow"] if r["id"] not in guard.used and r["id"] not in later]
+        unused = [r["id"] for r in guard.doc["allow"] if r["id"] not in guard.used and r["id"] not in later and not r.get("hosted")]
         print("REAL_LATER", *later, flush=True, file=out)
         print("REAL_UNUSED", *unused, flush=True, file=out)
         guard.finish(complete=False)

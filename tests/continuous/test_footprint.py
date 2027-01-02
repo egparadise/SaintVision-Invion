@@ -87,6 +87,14 @@ class Allow(unittest.TestCase):
     def test_entry(self):
         check_allow(dict(self.base, allow=[self.row]))
 
+    def test_hosted(self):
+        """Only what the hosted machine held before the first block may stay unused."""
+        row = dict(self.row, id="h", machine="pc3", kind="package", what="nginx:amd64", change=["changed"], stage="machines", category="virtual-pc", hosted=True)
+        check_allow(dict(self.base, allow=[row]))
+        for key, value in (("stage", "S3"), ("machine", "pc2"), ("category", "human-stand-in"), ("kind", "container"), ("hosted", False)):
+            with self.assertRaises(Refused):
+                check_allow(dict(self.base, allow=[dict(row, **{key: value})]))
+
     def test_refused(self):
         for bad in (dict(what="/etc/*"), dict(what="/*"), dict(what="/root/*"), dict(what="/etc/saintvision/a"), dict(what="/etc/sa*"), dict(what="/etc/../root/x/y"),
                     dict(what="/opt/saintvision/repo/x"), dict(what="/root/sv-tools/x"), dict(what="/etc/ssh*/x"), dict(reason="ok"), dict(category="field-gap"), dict(machine="*"),

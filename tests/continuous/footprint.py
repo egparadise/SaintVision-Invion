@@ -31,9 +31,10 @@ FORMAT = r"%y\t%m\t%U\t%G\t%s\t%T@\t%C@\t%n\t%i\t%l\t%p\0"
 # The service manager does the same with an empty folder for a service. What is put inside is still read.
 ENGINE = re.compile(r"/tmp/runc-process\d+|/(?:var/)?tmp/systemd-private-[0-9a-f]{32}-[A-Za-z0-9@_.-]+\.service-[A-Za-z0-9]{6}(?:/tmp)?"
                     # The files of a scope say nothing that the container list and the process list do not.
-                    r"|/run/systemd/transient(?:/(?:docker-[0-9a-f]{64}|session-\w+)\.scope)?|/run/systemd/transient/docker-[0-9a-f]{64}\.scope\.d(?:/50-Device(?:Allow|Policy)\.conf)?")
+                    r"|/run/systemd/transient(?:/(?:docker-[0-9a-f]{64}|session-\w+)\.scope)?|/run/systemd/transient/docker-[0-9a-f]{64}\.scope\.d(?:/50-Device(?:Allow|Policy)\.conf)?|/run/credentials/getty@tty1\.service")
 # Small system services which are started on a question and leave by themselves when idle. None belongs to the product.
-IDLE = {"systemd-timedated.service", "systemd-hostnamed.service", "systemd-localed.service", "netavark-dhcp-proxy.service", "packagekit.service", "fwupd.service"}
+# The login prompt of the first console is here because every virtual PC opens the same console of the shared kernel, and the last one wins.
+IDLE = {"getty@tty1.service", "systemd-timedated.service", "systemd-hostnamed.service", "systemd-localed.service", "netavark-dhcp-proxy.service", "packagekit.service", "fwupd.service"}
 # The hosted runner's own programs, and the sudo this runs under.
 RUNNER = re.compile(r"provjobd\d*|Runner\.[A-Za-z]+|sudo")
 # Set anew by the hosted runner or by sudo for every step.
@@ -293,12 +294,14 @@ def check_allow(doc):
         need(set(row) == {"blocks", "reason"} and len(row["blocks"]) == 2 and all(re.fullmatch(r"[A-Za-z0-9.~-]+", b) for b in row["blocks"]) and len(row["reason"]) >= 10, "joined entry")
     seen = set()
     for row in doc["allow"]:
-        need(set(row) - {"stage"} == {"id", "machine", "kind", "what", "change", "category", "reason"}, "allow entry shape")
+        need(set(row) - {"stage", "hosted"} == {"id", "machine", "kind", "what", "change", "category", "reason"}, "allow entry shape")
         need(row["id"] not in seen, "duplicate id " + row["id"])
         seen.add(row["id"])
         need(row["category"] in CATEGORIES and row["kind"] in KINDS and len(row["reason"]) >= 10, "allow entry " + row["id"])
         need(row["machine"] in machines, "one machine for " + row["id"])
         need(isinstance(row["change"], list) and row["change"] and "*" not in row["change"], "changes of " + row["id"])
+        # Depends on what the hosted machine held already. Only before the first block, only there, and it is printed when it was not needed.
+        need("hosted" not in row or row["hosted"] is True and row["machine"] == "pc3" and row.get("stage") == "machines" and row["category"] == "virtual-pc" and row["kind"] in ("file", "package", "sysctl"), "hosted entry " + row["id"])
         if row["kind"] == "file":
             narrow(row["what"], 2, row["id"], row["change"])
         elif row["kind"] == "container-file":
@@ -1026,6 +1029,8 @@ class Guard:
                 for kind, what, change in compare(start, state):
                     if (kind, what) in (("unit", "container engine"), ("network", "firewall rules")) and name != "pc3" or kind == "sysctl" and name != "pc3":
                         continue   # a plain image is not a running machine
+                    if kind == "network" and name != "pc3" and what in ("host", "none") and change == ("changed",):
+                        continue   # every engine makes these two itself, with its own number
                     if kind == "image" and "@" in what:
                         tag, _, number = what.rpartition("@")
                         what = tag + origins.get(number, "@" + number)
@@ -1216,6 +1221,9 @@ class Guard:
                 # Only these exact states are the block's work. Whatever comes later in the same folder is not.
                 self.slow = {k: v for k, v in self.slow.items() if not any(inside(k, p) for p in paths)} | self.around(paths)
                 self.active.remove(token)
+                watcher = None if self.active else self.watcher
+            if watcher and watcher is not threading.current_thread():
+                watcher.join(60)     # what comes after the block is not seen as something held during it
 
     def alone(self, name):
         quiet, self.local.quiet = getattr(self.local, "quiet", False), True
@@ -1288,7 +1296,9 @@ class Guard:
             self.violation("file", "pc3", "seal", ("removed",))
         if complete:
             for row in self.doc["allow"]:
-                if row["id"] not in self.used:
+                if row["id"] not in self.used and row.get("hosted"):
+                    self.say("GUARD_NOT_NEEDED", row["id"])
+                elif row["id"] not in self.used:
                     self.violation(row["kind"], row["machine"], "unused entry " + row["id"], ("removed",))
             for row in self.doc["recipes"]:
                 if row["machine"] not in self.cooked:
