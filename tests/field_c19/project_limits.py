@@ -188,11 +188,21 @@ def lost(t, away, values):
     hook, start, real, cut = hooks[0] / "sv_cut.py", hooks[0] / "sv_cut.pth", away.with_name("away-real"), Path("/var/tmp/sv-cut")
     assert not hook.exists() and not start.exists()
     run("umount", str(away))
-    (away / "wal").mkdir()
-    (away / "wal" / ".here").write_text("a plain folder of this PC")
-    run("chown", "-R", WHO, str(away / "wal"))
     real.mkdir()
     run("mount", "-o", "loop", str(away.with_name("away.img")), str(real))
+
+    def local():  # what the path names once the mount is gone. Made then: FUSE 2 refuses to mount over a folder that holds something
+        (away / "wal").mkdir(exist_ok=True)
+        (away / "wal" / ".here").write_text("a plain folder of this PC")
+        run("chown", "-R", WHO, str(away / "wal"))
+
+    def mount():
+        if (away / "wal").exists():
+            shutil.rmtree(away / "wal")
+        got = subprocess.run(["bindfs", str(real), str(away)], stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+        if got.returncode:
+            note("FAIL bindfs", got.returncode, got.stderr.decode(errors="replace")[-300:])
+            raise AssertionError("the stand-in for sshfs did not mount")
 
     def once(at, old=False):
         shutil.rmtree(cut, ignore_errors=True)
@@ -202,7 +212,7 @@ def lost(t, away, values):
         start.write_text("import sv_cut\n")
         hook.chmod(0o644)
         start.chmod(0o644)
-        run("bindfs", str(real), str(away))
+        mount()
         assert os.path.ismount(away)
         did = []
 
@@ -211,7 +221,8 @@ def lost(t, away, values):
                 if (cut / "asked").exists():
                     subprocess.run(["pkill", "-KILL", "-x", "bindfs"], check=True)
                     run("umount", "-l", str(away))
-                    did.append((away / "wal" / ".here").exists())
+                    local()
+                    did.append(not os.path.ismount(away))
                     (cut / "done").touch()
                     return
                 time.sleep(0.05)
@@ -243,7 +254,7 @@ def lost(t, away, values):
     finally:
         run("umount", str(real))
         real.rmdir()
-        shutil.rmtree(away / "wal")
+        shutil.rmtree(away / "wal", ignore_errors=True)
         shutil.rmtree(cut, ignore_errors=True)
         run("mount", "-o", "loop", str(away.with_name("away.img")), str(away))
 
