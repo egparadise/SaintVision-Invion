@@ -7,7 +7,7 @@ permissions:
   actions: read
 jobs:
   linux:
-    if: ${{ !contains(github.event.head_commit.message, '[windows only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[windows only]') && !contains(github.event.head_commit.message, '[restart only]') }}
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -34,7 +34,7 @@ jobs:
           cd "$GITHUB_WORKSPACE"; sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" WEB_PROOF=/root/web.json /opt/saintvision/venv/bin/python -B accept/test_linux.py | tee "$RUNNER_TEMP/log"
           grep '^LINUX_TRIAL_DONE' "$RUNNER_TEMP/log"
   windows:
-    if: ${{ !contains(github.event.head_commit.message, '[linux only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[linux only]') && !contains(github.event.head_commit.message, '[restart only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,3 +61,26 @@ jobs:
           if (!$p.WaitForExit(900000)) { 'TIMEOUT' }
           Get-Content C:\out\log.txt -Encoding UTF8
           if (!(Select-String -Path C:\out\log.txt -Pattern '^WINDOWS_TRIAL_DONE')) { exit 1 }
+  restart:
+    if: ${{ !contains(github.event.head_commit.message, '[linux only]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - shell: powershell
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          Copy-Item -Recurse (Split-Path (Get-Command python).Source) C:\Py
+          & C:\Py\python.exe -m pip install -q pywinpty; if ($LASTEXITCODE) { exit 1 }
+          & C:\Py\python.exe -B accept\test_restart.py; exit $LASTEXITCODE
