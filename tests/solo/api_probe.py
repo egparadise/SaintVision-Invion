@@ -12,7 +12,7 @@ def probe(c,record,log):
             assert not docker('ps','-aq','--filter','name=^/saintvision-'+n+'$')
         assert job.check_live(c)==c['move_live']
         with c['connect']['new']() as db:
-            for name,where in [('nodes','true'),('resource_leases','released_at is null'),('tool_claims','true'),('run_attempts','true'),('execution_sessions',"node_state<>'stopped'")]:
+            for name,where in [('nodes',"status is distinct from 'offline'"),('resource_leases','released_at is null'),('tool_claims','true'),('run_attempts','true'),('execution_sessions',"node_state<>'stopped'")]:
                 assert not db.execute('select 1 from inv.'+name+' where '+where).fetchone()
             assert not db.execute('select 1 from public.workspace_edit_locks where released_at is null').fetchone()
     quiet()

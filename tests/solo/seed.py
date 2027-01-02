@@ -9,7 +9,7 @@ def seed(c,T,E,N):
    insert('inv.tenants','tenant_id,name',T,'sample')
    c.execute("insert into inv.tenant_controls(tenant_id,kill_switch) values(%s,false) on conflict do nothing",(T,))
    insert('inv.projects','tenant_id,project_id',T,Pj)
-   # This standalone trial has no registered execution nodes.
+   insert('inv.nodes','tenant_id,node_id,status,recovery_epoch,clock_skew_seconds',T,N,'offline',E,0)
    insert('inv.project_grants','tenant_id,project_id,subject_id,can_request',T,Pj,S,True)
    insert('public.tenants','tenant_id,slug,display_name',T,T,'sample')
    insert('public.projects','tenant_id,project_id,code,display_name',T,Pj,Pj,'sample')

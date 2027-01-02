@@ -171,7 +171,7 @@ def main():
             for ns,t in db.execute("select schemaname,tablename from pg_tables where schemaname not in ('pg_catalog','information_schema') order by 1,2").fetchall():
                 q=sql.SQL("select sha256(convert_to(row_to_json(x)::text,'UTF8')) from only {} x").format(sql.Identifier(ns,t))
                 snaps[ns+'.'+t]=Counter(h for h, in db.execute(q))
-                col=sql.SQL("select k,sha256(convert_to(v::text,'UTF8')) from only {} x cross join lateral jsonb_each(to_jsonb(x)) e(k,v)").format(sql.Identifier(ns,t))
+                col=sql.SQL("select e.k,sha256(convert_to(e.v::text,'UTF8')) from only {} x cross join lateral jsonb_each(to_jsonb(x)) e(k,v)").format(sql.Identifier(ns,t))
                 columns[ns+'.'+t]=Counter(db.execute(col))
             events=db.execute("select run_id,event_type,payload->>'reason' from inv.outbox").fetchall()
             run=db.execute('select r.run_id,r.state,r.attempt,r.version from inv.runs r join inv.workspace_starts w using(tenant_id,project_id,run_id)').fetchall()
