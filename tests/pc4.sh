@@ -7,7 +7,7 @@ umask 077
 export DEBIAN_FRONTEND=noninteractive
 docker build -t local-restore - <<'DOCKER'
 FROM ubuntu:24.04
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git age docker.io openssh-server python3-venv && useradd -m -s /bin/bash -G docker -p "*" restore && mkdir -p /run/sshd && ssh-keygen -A && python3 -m venv /opt/tools && /opt/tools/bin/pip install -q 'psycopg[binary]' cryptography
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git age postgresql-client-16 docker.io openssh-server python3-venv && useradd -m -s /bin/bash -G docker -p "*" restore && mkdir -p /run/sshd && ssh-keygen -A && python3 -m venv /opt/tools && /opt/tools/bin/pip install -q 'psycopg[binary]' cryptography
 DOCKER
 docker network create replay-private
 docker run -d --name pc4 --privileged --network replay-private local-restore bash -ec '/usr/sbin/sshd -E /root/ssh-events -o LogLevel=VERBOSE; exec dockerd --storage-driver=vfs >/root/engine.log 2>&1'
