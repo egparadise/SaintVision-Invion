@@ -100,7 +100,8 @@ def run(linux, doc, csrs, secret, normal):
                     assert not running(slot)
                 checked_json(cycle.worker, "resume-publication", *base(node), *more)
                 assert running(slot)
-        checked_json(cycle.worker, "finalize", *base(node), *more)
+        if not (slot in CLOSING and again):     # a finished member refuses a second finalize
+            checked_json(cycle.worker, "finalize", *base(node), *more)
         say("FINALIZED", slot, "after a cut" if slot in CLOSING else "")
         path = cycle.output / "settled" / (node + ".json")
         publish_json(path, checked_json(cycle.worker, "attest-finalized", *base(node)))
