@@ -71,7 +71,8 @@ class RealLogin:
     browser = None
 
     def __init__(self, tmp_path: Path, port: int, monkeypatch):
-        self.origin = f"https://portal.test:{port}"
+        self.portal_host = "127.0.0.1" if os.getenv("LOOP_ONLY")=="1" else "portal.test"
+        self.origin = f"https://{self.portal_host}:{port}"
         self.folder = tmp_path / "login"
         self.folder.mkdir(mode=0o700)
         self.home = tmp_path / "browser-home"
@@ -129,7 +130,7 @@ class RealLogin:
         self.ca = self.folder / "ca.crt"
         self.ca.write_bytes(pem)
         self.tls = {}
-        for host in ("portal.test", "idp.test"):
+        for host in (self.portal_host, "idp.test"):
             _, certificate, key = _generate_server_cert(ca_key, ca, host)
             folder = self.folder / host
             folder.mkdir(mode=0o700)

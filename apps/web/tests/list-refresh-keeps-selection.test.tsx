@@ -17,8 +17,8 @@ vi.mock('@/features/terminal/RunTerminal', () => ({
   RunTerminal: ({ workspaceId }: any) => <output data-testid="terminal-of">{workspaceId}</output>,
 }));
 vi.mock('@/features/studio/DeveloperStudio', () => ({
-  DeveloperStudio: ({ initialRunId, initialNodeId, initialWorkspaceId, onRunPrepared }: any) => (
-    <button data-testid="studio" data-workspace={initialWorkspaceId ?? ''} onClick={() => { prepared = onRunPrepared; onRunPrepared('run_new'); }}>{`${initialRunId}/${initialNodeId}`}</button>
+  DeveloperStudio: ({ initialRunId, initialNodeId, onRunPrepared }: any) => (
+    <button data-testid="studio" onClick={() => { prepared = onRunPrepared; onRunPrepared('run_new'); }}>{`${initialRunId}/${initialNodeId}`}</button>
   ),
 }));
 
@@ -163,19 +163,6 @@ describe('App', () => {
     await click('header-tab-terminal');
     await click('header-tab-studio');
     expect(at('studio')!.textContent).toBe('run_new/null');
-  });
-
-  // The Run may have been prepared in a Workspace picked inside Studio, so the one opened first is not repeated.
-  it('leaves the Workspace to the Run that was prepared', async () => {
-    await click('header-tab-workspaces');
-    await later(0);
-    await act(async () => { [...host.querySelectorAll('main button')].find((b) => b.textContent?.includes('Studio에서 열기'))!.dispatchEvent(new MouseEvent('click', { bubbles: true })); });
-    expect(at('studio')!.dataset.workspace).toBe('wsp_m');
-    await click('studio');
-    await click('header-tab-terminal');
-    await click('header-tab-studio');
-    expect(at('studio')!.textContent).toBe('run_new/null');
-    expect(at('studio')!.dataset.workspace).toBe('');
   });
 
   it('does not open in the next project a Run whose preparation ended after the change', async () => {

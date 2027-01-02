@@ -103,8 +103,8 @@ def proof(row):
 
 def assert_channel(conn, expected):
     row = conn.execute(
-        "SELECT * FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s AND recovery_epoch=%s FOR SHARE",
-        (expected.tenant_id,expected.node_id,expected.recovery_epoch),
+        "SELECT * FROM inv.node_channels WHERE node_id=%s FOR SHARE",
+        (expected.node_id,),
     ).fetchone()
     now = conn.execute("SELECT clock_timestamp() AS now").fetchone()["now"]
     if (

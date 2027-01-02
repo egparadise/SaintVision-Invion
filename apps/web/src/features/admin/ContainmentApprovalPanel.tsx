@@ -4,7 +4,7 @@ import { ApiError, apiClient } from '@/shared/api/client';
 import { nodeReportText } from '@/shared/api/nodeObservation';
 import { Button } from '@/shared/ui/Button';
 import {
-  applyProtective, approvalStaleReason, challengeContainment, controlPath, decideContainment, evidenceText, executeContainment,
+  applyProtective, approvalStaleReason, challengeContainment, controlPath, decideContainment, executeContainment,
   fetchContainmentApproval, fetchPendingApprovals, fetchQuarantineSource, isContainmentApproval, isGlobalOperation, isProtective, isSameApprovalContent, isUncertainFailure,
   isValidContainmentResult, isValidContainmentView, isValidUuid, newIdempotencyKey, proposeContainment, serverReason, STOPPED_INTERVALS,
   type ContainmentApproval, type ContainmentOperation, type ContainmentProposal, type ContainmentReason,
@@ -38,20 +38,6 @@ export const IMPACT: Record<ContainmentOperation, string> = {
 /** What a stop by the one operator is called once the target itself shows it. */
 const APPLIED_LABEL: Partial<Record<ContainmentOperation, string>> = { kill: '차단됨', drain: '비우기 적용됨', quarantine: '격리됨' };
 const NOT_APPLIED = '접수됨, 아직 적용되지 않음';
-/** What a stop that did not go through is called, and one whose answer was lost. */
-const STOP_FAILED: Partial<Record<ContainmentOperation, { not: string; unsure: string; already: string }>> = {
-  kill: { not: '차단되지 않았습니다', unsure: '차단됐는지 확인하지 못했습니다', already: '차단 상태' },
-  drain: { not: '비우기가 적용되지 않았습니다', unsure: '비우기가 적용됐는지 확인하지 못했습니다', already: '비우기 상태' },
-  quarantine: { not: '격리되지 않았습니다', unsure: '격리됐는지 확인하지 못했습니다', already: '격리 상태' },
-};
-
-type StopInput = Omit<ContainmentProposal, 'expectedVersion'>;
-/** A request of one operator that is already noted down. `uncertain` once it was sent to be carried out and no answer came. */
-interface HeldStop { approval: ContainmentApproval; uncertain: boolean }
-interface StopFailure { input: StopInput; held: HeldStop | null; reason: string; already: boolean }
-
-const sameStop = (a: StopInput, b: StopInput) => a.operation === b.operation && a.nodeId === b.nodeId &&
-  a.reasonCode === b.reasonCode && evidenceText(a.quarantine) === evidenceText(b.quarantine);
 
 export interface ContainmentPreset { operation: ContainmentOperation; nodeId: string | null; serial: number }
 
@@ -65,8 +51,6 @@ interface Props {
 }
 
 const isSingle = (approval: ContainmentApproval) => singleOperatorFacts(approval) !== null;
-/** A stop the one operator carries out in one press. */
-const isStop = (approval: ContainmentApproval) => isSingle(approval) && isProtective(approval.operation);
 
 interface Loaded { approval: ContainmentApproval; control: ControlView | null; gateVersion: number | null }
 
@@ -118,11 +102,10 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   const [ownRequests, setOwnRequests] = useState<ReadonlySet<string>>(new Set());
   const [ownDecisions, setOwnDecisions] = useState<ReadonlyMap<string, 'approve' | 'reject'>>(new Map());
   const [unconfirmedUse, setUnconfirmedUse] = useState<string | null>(null);
-  const [stopping, setStopping] = useState<StopInput | null>(null);
-  const [stopFailure, setStopFailure] = useState<StopFailure | null>(null);
   const proposalKey = useRef<{ fingerprint: string; key: string } | null>(null);
   const pendingVote = useRef<{ approvalId: string; decision: 'approve' | 'reject'; nonce: string; key: string } | null>(null);
   const shown = useRef<ContainmentApproval | null>(null);
+  const shownControl = useRef<ControlView | null>(null);
   const busyRef = useRef(false);
   const mounted = useRef(true);
   const callbacks = useRef({ onApproval, onResult });
@@ -189,12 +172,9 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   const show = useCallback((next: Loaded | null) => {
     if (!mounted.current) return;
     shown.current = next?.approval ?? null;
+    shownControl.current = next?.control ?? null;
     setLoaded(next);
     setNow(Date.now());
-    // Once the request is seen as used, its failure is over: the next press is a new one.
-    if (next?.approval.status === 'consumed') {
-      setStopFailure((current) => current?.held?.approval.approvalId === next.approval.approvalId ? null : current);
-    }
     if (next) callbacks.current.onApproval(next.approval);
   }, []);
 
@@ -213,7 +193,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     }
   }, []);
 
-  const run = async (work: () => Promise<void>, failed?: (cause: unknown) => void) => {
+  const run = async (work: () => Promise<void>) => {
     if (busyRef.current) return;
     busyRef.current = true;
     setBusy(true);
@@ -221,9 +201,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
     try {
       await work();
     } catch (cause) {
-      if (!mounted.current) return;
-      if (failed) failed(cause);
-      else setError(shown.current && isSingle(shown.current) ? singleFailure(cause, '요청을 처리하지 못했습니다.') : serverReason(cause));
+      if (mounted.current) setError(shown.current && isSingle(shown.current) ? singleFailure(cause, '요청을 처리하지 못했습니다.') : serverReason(cause));
     } finally {
       busyRef.current = false;
       if (mounted.current) setBusy(false);
@@ -274,39 +252,31 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
 
   const targetReady = isGlobalOperation(operation) || nodes.some((node) => node.id === nodeId);
 
-  const request = async (stop: StopInput): Promise<Loaded> => {
-    const control = await readControl(stop.nodeId);
-    const input: ContainmentProposal = { ...stop, expectedVersion: control.version };
+  const propose = () => run(async () => {
+    const target = isGlobalOperation(operation) ? null : nodeId;
+    if (operation === 'quarantine' && (!source || !stoppedInterval)) return;
+    const current = await readControl(target);
+    const input: ContainmentProposal = {
+      operation, nodeId: target, expectedVersion: current.version, reasonCode,
+      ...(operation === 'quarantine' && source && stoppedInterval ? { quarantine: { ...source, stoppedInterval } } : {}),
+    };
     const fingerprint = JSON.stringify(input);
     if (proposalKey.current?.fingerprint !== fingerprint) {
       proposalKey.current = { fingerprint, key: newIdempotencyKey('containment_request') };
     }
     const created = await proposeContainment(input, proposalKey.current.key).catch((cause) => {
       // A refusal may mean that the Node's connection record moved on; show what it is now.
-      if (stop.operation === 'quarantine' && mounted.current) setSourceRead((count) => count + 1);
+      if (operation === 'quarantine' && mounted.current) setSourceRead((count) => count + 1);
       throw cause;
     });
     proposalKey.current = null;
-    const next = { approval: { ...created, requestedBy: actor ?? undefined }, control, gateVersion: created.gateVersion };
-    if (mounted.current) {
-      setStoppedInterval('');
-      setOwnRequests((current) => new Set(current).add(created.approvalId));
-      show(next);
-      setWaitingRead((count) => count + 1);
-    }
-    return next;
-  };
-
-  const propose = () => {
-    if (operation === 'quarantine' && (!source || !stoppedInterval)) return;
-    const input: StopInput = {
-      operation, nodeId: isGlobalOperation(operation) ? null : nodeId, reasonCode,
-      ...(operation === 'quarantine' && source && stoppedInterval ? { quarantine: { ...source, stoppedInterval } } : {}),
-    };
-    if (!singleMode || !isProtective(operation)) return void run(async () => { await request(input); });
-    // Pressed again after a failure, it goes on with the same request instead of leaving another one behind.
-    void stop(input, stopFailure && sameStop(stopFailure.input, input) ? stopFailure.held : null, true);
-  };
+    if (!mounted.current) return;
+    setStoppedInterval('');
+    setOwnRequests((current) => new Set(current).add(created.approvalId));
+    show({ approval: { ...created, requestedBy: actor ?? undefined }, control: current, gateVersion: created.gateVersion });
+    setWaitingRead((count) => count + 1);
+    if (singleMode && isSingle(created) && isProtective(created.operation)) await carryOut(created);
+  });
 
   const open = (id: string) => run(async () => {
     show(null);
@@ -368,89 +338,29 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
       // The server consumed the approval in the same transaction that produced this result.
       show({ approval: { ...target, status: 'consumed' }, control: isSingle(target) ? null : result.control, gateVersion: null });
     } catch (cause) {
-      if (mounted.current && !isStop(target)) setUnconfirmedUse(isUncertainFailure(cause) ? target.approvalId : null);
+      if (mounted.current) setUnconfirmedUse(isUncertainFailure(cause) ? target.approvalId : null);
       throw cause;
     }
     // One operator has nobody to notice a mistake, so the target itself is read again before the screen says it is done.
     if (isSingle(target)) await reload(target.approvalId);
   };
 
-  /**
-   * The one operator's stop: noted down, decided and carried out in one press, going on from wherever it stands.
-   * With `renew`, a request that can no longer be used is replaced by a new one.
-   */
-  const stop = (input: StopInput, from: HeldStop | null, renew: boolean) => {
-    let held = from;
-    const carryOut = async (seen: Loaded) => {
-      let next = seen.approval;
-      held = { approval: next, uncertain: false };
-      if (next.status === 'pending') {
-        try {
-          next = { ...await applyProtective(next), requestedBy: next.requestedBy };
-        } catch (cause) {
-          // The decision may have been taken although its answer was lost; only the server knows.
-          const again = isUncertainFailure(cause) ? await read(next.approvalId).catch(() => null) : null;
-          if (!again || again.next.approval.status === 'pending') throw cause;
-          next = again.next.approval;
-        }
-        held = { approval: next, uncertain: false };
-        show({ ...seen, approval: next });
-      }
-      if (next.status === 'rejected') throw new Error(approvalStaleReason(next, null, Date.now())!);
-      try {
-        await use(next);
-      } catch (cause) {
-        held = { approval: next, uncertain: isUncertainFailure(cause) };
-        throw cause;
-      }
-    };
-    return run(async () => {
-      setStopFailure(null);
-      setStopping(input);
-      try {
-        if (held) {
-          const { next, controlError } = await read(held.approval.approvalId);
-          show(next);
-          // Already used: the same key brings the recorded result back and changes nothing.
-          if (next.approval.status === 'consumed') return await carryOut(next);
-          const over = held.uncertain && next.approval.status === 'approved' ? null
-            : controlError ?? approvalStaleReason(next.approval, { control: next.control!.version, gate: next.gateVersion! }, Date.now());
-          if (!over) return await carryOut(next);
-          held = { approval: next.approval, uncertain: false };
-          if (controlError || !renew) throw new Error(over);
-          held = null;
-        }
-        // What an earlier request did must not stand here as if this press had done it.
-        show(null);
-        const made = await request(input);
-        held = { approval: made.approval, uncertain: false };
-        if (!isStop(made.approval)) throw new Error('승인 방식이 바뀌어 바로 적용하지 못했습니다. 아래의 요청을 확인하세요.');
-        await carryOut(made);
-      } finally {
-        if (mounted.current) setStopping(null);
-      }
-    }, (cause) => {
-      const reason = cause instanceof TypeError ? '서버의 답을 받지 못했습니다.' : singleFailure(cause, '서버가 요청을 처리하지 못했습니다.');
-      if (held && shown.current?.approvalId === held.approval.approvalId && shown.current.status === 'consumed') {
-        setError(`이 요청은 적용됐습니다. 다만 결과를 다시 읽지 못했습니다. ${reason}`);
-        return;
-      }
-      const failure: StopFailure = { input, held, reason, already: false };
-      setStopFailure(failure);
-      // The target may be stopped all the same, by this request or an earlier one. Only its own state can say so.
-      readControl(input.nodeId).then((control) => {
-        if (mounted.current && stillApplies(input.operation, control)) {
-          setStopFailure((current) => current === failure ? { ...failure, already: true } : current);
-        }
-      }, () => undefined);
-    });
+  /** The one operator's stop: noted down, decided and carried out in one press, going on from wherever it stands. */
+  const carryOut = async (from: ContainmentApproval) => {
+    let next = from;
+    if (next.status === 'pending') {
+      next = { ...await applyProtective(next), requestedBy: next.requestedBy };
+      show({ approval: next, control: shownControl.current, gateVersion: next.gateVersion });
+    }
+    if (next.status === 'approved') await use(next);
   };
-  const retryStop = () => stopFailure && void stop(stopFailure.input, stopFailure.held, true);
-  const applyNow = () => {
+  const applyNow = () => run(async () => {
     if (!approval) return;
-    const { operation: kind, nodeId: target, reasonCode: why, quarantine } = approval;
-    void stop({ operation: kind, nodeId: target, reasonCode: why, ...(quarantine ? { quarantine } : {}) }, { approval, uncertain: false }, false);
-  };
+    const { next, controlError } = await read(approval.approvalId);
+    show(next);
+    if (controlError) throw new Error(controlError);
+    await carryOut(next.approval);
+  });
 
   const refuse = () => run(async () => {
     if (!approval) return;
@@ -481,8 +391,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
   // A used request of one operator says what it did in its status; being used is no fault of it.
   const stale = approval && !(facts && approval.status === 'consumed') ? approvalStaleReason(approval, versions, now) : null;
   const applied = approval?.status === 'consumed' && loaded?.control ? stillApplies(approval.operation, loaded.control) : null;
-  const unsure = stopFailure?.held?.uncertain === true;
-  const singleStatus = approval && facts && (unsure && stopFailure?.held?.approval.approvalId === approvalId ? '적용됐는지 확인하지 못했습니다' : approval.status === 'consumed'
+  const singleStatus = approval && facts && (approval.status === 'consumed'
     ? (applied === null ? '적용했다는 답을 받았습니다. 대상의 지금 상태는 아직 확인하지 못했습니다'
       : applied ? APPLIED_LABEL[approval.operation] ?? '적용됨' : '적용됐지만 그 뒤에 상태가 다시 바뀌었습니다')
     : approval.status === 'rejected' ? '거절됨'
@@ -572,24 +481,6 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
             {OPERATION_LABEL[operation]} {singleMode && isProtective(operation) ? '바로 적용' : '승인 요청'}
           </Button>
         </div>
-        {stopping && <p role="status" data-testid="containment-stopping" style={note}>
-          {OPERATION_LABEL[stopping.operation]}: 서버에 요청하고 적용 여부를 확인하는 중입니다.
-        </p>}
-        {stopFailure && (
-          <div role="alert" data-testid="containment-stop-failed" data-uncertain={unsure} className="containment-stop-failed">
-            <strong data-testid="containment-stop-failed-title">
-              {stopFailure.already ? (unsure ? '이번 요청이 적용됐는지 확인하지 못했습니다' : '이번 요청은 적용되지 않았습니다') : STOP_FAILED[stopFailure.input.operation]![unsure ? 'unsure' : 'not']}
-            </strong>
-            <span>대상: {nodeName(stopFailure.input.nodeId)}</span>
-            <span data-testid="containment-stop-failed-reason">이유: {stopFailure.reason}</span>
-            {stopFailure.already
-              ? <span data-testid="containment-stop-already">대상을 다시 읽어 보니 지금은 {STOP_FAILED[stopFailure.input.operation]!.already}입니다.</span>
-              : unsure && <span>적용된 것으로 여기지 말고 결과를 확인하세요. 다시 눌러도 두 번 적용되지 않습니다.</span>}
-            <Button size="sm" variant="danger" data-testid="containment-stop-retry" disabled={!actor || busy} onClick={retryStop}>
-              {unsure ? '결과 확인하고 이어서 적용' : '다시 시도'}
-            </Button>
-          </div>
-        )}
       </div>
 
       <div style={card}>
@@ -663,7 +554,7 @@ export const ContainmentApprovalPanel: React.FC<Props> = ({ nodes, nodesCurrent,
               <SingleOperatorApproval key={facts.requestId} target={{ kind: 'containment', approvalId: approval.approvalId }} facts={facts}
                 digest={approval.contentDigest} expiresAt={approval.expiresAt} reviewed={loaded?.control != null} />
             )}
-            {facts && !stale && !(unsure && stopFailure?.held?.approval.approvalId === approvalId) && !mustConfirmUse && (approval.status === 'pending' || (protective && approval.status === 'approved')) && (
+            {facts && !stale && !mustConfirmUse && (approval.status === 'pending' || (protective && approval.status === 'approved')) && (
               <div style={row}>
                 {protective && <Button size="sm" variant="danger" data-testid="containment-apply-now" disabled={!actor || busy} onClick={applyNow}>
                   {OPERATION_LABEL[approval.operation]} 지금 적용

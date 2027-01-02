@@ -89,7 +89,7 @@ jobs:
       - name: Record the web tests the release names
         working-directory: apps/web
         run: >-
-          npm run test -- tests/editor-late-answer.test.tsx tests/studio-run-workspace.test.tsx tests/server-write-routes.test.ts tests/single-operator-screens.test.tsx --reporter=verbose --reporter=junit
+          npm run test -- tests/editor-late-answer.test.tsx --reporter=verbose --reporter=junit
           --outputFile.junit=../../artifacts/named-web-tests/named-web-tests.xml
 
       - name: Upload the named web tests

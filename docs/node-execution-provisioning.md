@@ -22,26 +22,6 @@ python tools/provision_node_execution.py --tenant "$TENANT" --node "$NODE" \
 
 `executionSize`에서 서버의 `max_cpu_millis`와 `max_memory_bytes`가 각각 장비의 `maxCpuMillisPerExecution`과 `maxMemoryBytesPerExecution` 이하인지 확인한다. 서버 항목을 빼면 기본값 1000 mCPU와 536870912바이트를 비교한다. `PROFILE_EXCEEDS_NODE`가 나오면 표시된 두 쌍의 값에 따라 서버 프로필을 낮추고 다시 점검한다. 장비의 한도를 올리지 않는다. Studio에서도 갱신형 실행을 준비할 때 선택한 장비에 요청 크기가 들어가는지 확인한다. 초과하면 승인 요청이 만들어지지 않는다.
 
-## 정지 허가 접속 준비와 회수
-
-PC3에서 창설 마감 직후에 한 번 준비한다. 첫 갱신은 기존 첫 마감 절차를 그대로 따른다. 둘째 갱신을 준비하기 전에 같은 경로에서 다시 확인한다. 설치 작업 중에만 직접 접속하는 DBA의 INV_PROVISION_DSN을 쓴다. 대상 DB와 주소를 명시하고 로컬 접속이나 검증된 TLS를 사용한다. 전용 파일의 부모는 root 소유 0700 디렉터리로 미리 준비하고 경로에 심볼릭 링크를 두지 않는다. 다른 접속 파일이나 백업 대상 폴더에 겹쳐 쓰지 않는다.
-
-```sh
-python tools/provision_renewal_login.py create --dsn-file "$STOP_DSN" --check
-python tools/provision_renewal_login.py create --dsn-file "$STOP_DSN" --apply --confirm "$CONFIRM" --reason renew
-```
-
-첫 출력의 database, worker, target, state, connectionLimit과 파일 존재 여부를 확인한 뒤 그 출력의 confirm을 넣는다. 적용은 접속을 실제 확인한다. 실패하면 갱신을 시작하지 않는다. 같은 경로에서 다시 확인하고 적용하면 기존 파일과 로그인을 재사용한다. 파일이나 계정이 기대와 다르면 덮어쓰지 말고 설치 담당에게 확인한다. worker를 아래 WORKER_LOGIN으로 사용한다. 범위 등록 후에는 설치용 환경 변수를 해제하고 node_renewal_control.py의 --dsn-file에 STOP_DSN 경로를 준다. 파일 내용은 출력하거나 노드로 복사하지 않는다.
-
-정지 허가 사용을 영구 종료할 때에만 서버와 등록 도구의 새 요청을 멈추고 모든 범위가 종료됐는지 확인한다. 접속이 남았거나 끝나지 않은 범위가 있으면 회수하지 않는다.
-
-```sh
-python tools/provision_renewal_login.py revoke --dsn-file "$STOP_DSN" --check
-python tools/provision_renewal_login.py revoke --dsn-file "$STOP_DSN" --apply --confirm "$CONFIRM" --reason retire
-```
-
-회수 확인값은 새로 받는다. 회수하면 기존 접속을 다시 켜지 않는다. 이력 대조를 위해 계정 식별자와 보호된 파일은 남긴다. 회수 후 같은 경로에서는 새로 만들 수 없다.
-
 ## 고정 장비의 정기 갱신
 
 첫 전환과 신규 장비의 첫 설치에는 쓰지 않는다. 신뢰할 수 있는 경로에 풀어 둔 검토 완료 정기 갱신 패키지, 제어 서버 상태 디렉터리, 직전 완료 묶음 원본이 필요하다. 모두 root 소유의 보호된 절대 경로를 쓴다. 전용 로그인은 inv_kernel을 상속하고 inv_renewal_worker에 SET만 가능해야 한다. 실행과 겹치는 시험에서는 실행 전에 범위를 미리 준비한다.

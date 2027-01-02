@@ -15,7 +15,7 @@ BASE_FILES = ("tools/lan_pilot.py","tools/lan_pki.py","deploy/lan/peer_policy_ph
               "deploy/lan/worker_config.py","deploy/lan/worker_leaf_rotation.py",
               "deploy/lan/worker_peer_floor.py","deploy/lan/worker_plain_rotation.py")
 HELPERS = ("node_offline_renewal.py", "node_renewal_exchange.py", "node_issuance_authority.py",
-           "node_bootstrap_windows.py", "node_bootstrap_issuance.py", "node_authority.py","node_founding_legacy.py","node_departure_session.py","node_renewal_unknown.py","node_withdrawal_command.py","node_withdrawal_lineage.py","node_withdrawal_release.py","install_renewal_departures.py","node_renewal_survivors.py","node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
+           "node_bootstrap_windows.py", "node_bootstrap_issuance.py", "node_authority.py","node_founding_legacy.py","node_renewal_unknown.py","node_withdrawal_command.py","node_withdrawal_lineage.py","node_withdrawal_release.py","install_renewal_departures.py","node_renewal_survivors.py","node_fleet_preflight.py","node_replacement_registration.py","node_replacement_key.py","node_transition_ledger.py","node_first_record_command.py","node_first_record.py","node_restore_guard.py","node_work_preflight.py", "node_batch_bridge.py","node_fleet_handover.py", "node_membership_claim.py","node_membership_cancel.py","node_membership_approval.py",
            "node_transition_approval.py","node_transition_closure.py","node_preserved_registration.py")
 
 

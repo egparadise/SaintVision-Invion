@@ -294,7 +294,7 @@ export function isContainmentApproval(value: unknown): value is ContainmentAppro
     (operation === 'quarantine' ? isQuarantineEvidence(value.quarantine) : !('quarantine' in value));
 }
 
-export const evidenceText = (value?: QuarantineEvidence) => value
+const evidenceText = (value?: QuarantineEvidence) => value
   ? JSON.stringify([value.mode, value.certificate, value.channelVersion, value.stoppedInterval, value.revokedAt ?? null])
   : '';
 
@@ -428,15 +428,11 @@ export async function decideContainment(
   return approval;
 }
 
-/**
- * A stop by the one operator: the next step is to carry it out. The server refuses the decision without a key.
- * It comes from the request, so sending the same press again is the same decision and a new press, which
- * makes a new request, is a new one.
- */
+/** A stop by the one operator: the next step is to carry it out. */
 export async function applyProtective(shown: ContainmentApproval): Promise<ContainmentApproval> {
   const approval = checkedApproval(await apiClient<unknown>(
     `${APPROVALS}/${encodeURIComponent(shown.approvalId)}/decision`, {
-      method: 'POST', expectedStatus: 200, idempotencyKey: `containment_protect_${shown.approvalId}`,
+      method: 'POST', expectedStatus: 200,
       body: JSON.stringify({ decision: 'protective', contentDigest: shown.contentDigest }),
     }));
   if (!isSameApprovalContent(shown, approval)) throw new Error('결정 응답이 화면의 요청 내용과 다릅니다.');

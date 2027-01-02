@@ -299,20 +299,6 @@ a:hover {
   }
 }
 
-.studio-terminal-unavailable {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 16px;
-  overflow-wrap: anywhere;
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-  background-color: var(--color-bg-surface);
-  border: 1px solid var(--color-border-strong);
-  border-radius: var(--radius-md);
-}
-
 .studio-start-error {
   padding: 16px;
   background-color: var(--color-bg-subtle);
@@ -590,23 +576,4 @@ a:hover {
 .approval-single-note {
   margin: 4px 0 0;
   font-size: 0.75rem;
-}
-
-.containment-stop-failed {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  padding: 12px 16px;
-  overflow-wrap: anywhere;
-  font-size: 0.875rem;
-  color: var(--color-text-primary);
-  background-color: var(--color-bg-surface);
-  border: 2px solid var(--color-status-offline);
-  border-radius: var(--radius-md);
-}
-
-.containment-stop-failed strong {
-  font-size: 1rem;
-  color: var(--color-status-offline);
 }

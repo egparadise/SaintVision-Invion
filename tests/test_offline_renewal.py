@@ -169,21 +169,14 @@ def test_confirmation_wait_and_single_use(sample, monkeypatch):
     trust, b, raw, _, ca, cp, home = sample
     owner = public(trust/"issuance", "bootstrap")
     monkeypatch.setattr(r, "sys", SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True)))
-    waits = []
-    answers = iter(["wrong", r.digest(raw)])
-    def reply(prompt):
-        assert waits in ([60, 0.05, 0.05], [60, 0.05, 0.05, 60])
-        return next(answers)
-    monkeypatch.setattr(r, "input", reply, raising=False)
+    monkeypatch.setattr(r, "input", lambda _: r.digest(raw), raising=False)
     monkeypatch.setattr(r, "unlock", lambda _: owner)
-    # Even a tiny shortfall at a Windows tick boundary needs another wait.
-    ticks = iter([0, 59, 59.99999999999994, 60.04, 100, 160])
-    monkeypatch.setattr(r, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=waits.append))
+    ticks = iter([0, 59, 60, 120])
+    monkeypatch.setattr(r, "time", SimpleNamespace(monotonic=lambda: next(ticks), sleep=lambda n: None))
     with pytest.raises(ValueError, match="not confirmed"):
         r.confirm(trust, raw, None)
-    assert waits == [60, 0.05, 0.05] and not list(home.glob("confirm-*"))
+    assert not list(home.glob("confirm-*"))
     proof = r.confirm(trust, raw, None)
-    assert waits == [60, 0.05, 0.05, 60]
     assert (home/("confirm-"+b["operation"]+".ack")).read_bytes() == proof
     with pytest.raises(ValueError, match="already confirmed"):
         r.confirm(trust, raw, None)

@@ -125,14 +125,6 @@ def _rows(cur, tenant, node, runs, lock, *, closed=False):
     if not runs:
         return {}
     params = (tenant, sorted(runs))
-    # A retired command on an unrelated, settled run is historical evidence.
-    # Never mix an older recovery generation into the runs being closed here.
-    _require(cur.execute("""
-        SELECT 1 FROM inv.tool_claims WHERE tenant_id=%s AND run_id=ANY(%s::text[])
-          AND recovery_epoch IS DISTINCT FROM (SELECT epoch FROM inv.control_epoch WHERE singleton)
-        UNION ALL SELECT 1 FROM inv.resource_leases WHERE tenant_id=%s AND run_id=ANY(%s::text[])
-          AND recovery_epoch IS DISTINCT FROM (SELECT epoch FROM inv.control_epoch WHERE singleton)
-        LIMIT 1""", params + params).fetchone() is None)
     # A run shared with a different node cannot be closed by this approval.
     for table, source, owner in (
         ("runs", "inv.runs v", "NULL::text"),

@@ -1075,12 +1075,11 @@ def test_no_screen_test_file_holds_a_test_that_no_case_runs():
         assert {node.name for node in tree.body if isinstance(node, ast.FunctionDef)
                 and node.name.startswith("test_")} == names, path
     # Core skips these files, so the collection report must leave each of them to this workflow.
-    # It collects only test_*.py. A file with another name is never in its report and would be stale there.
     left = [row["filesRunElsewhere"] for run in _journey()[0]["runs"] for row in run.get("reports", [])
             if "filesRunElsewhere" in row]
     assert len(left) == 1
     assert {path for path, where in left[0].items() if where == "next-core-resume-journey.yml"} == {
-        *(path for path in run_here if Path(path).name.startswith("test_")), "tests/integration/test_resume_disconnect_matrix.py"}
+        *run_here, "tests/integration/test_resume_disconnect_matrix.py"}
 
 
 @pytest.mark.parametrize("state,expected", [("passed", "PASS"), ("skipped", "FAIL"), ("absent", "FAIL")])
