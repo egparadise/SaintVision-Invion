@@ -1,0 +1,665 @@
+[
+ {
+  "seq": 1,
+  "pc": 3,
+  "id": "136b",
+  "phase": "capture",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "TENANT",
+   "STATE",
+   "OUT"
+  ],
+  "direct": []
+ },
+ {
+  "seq": 2,
+  "pc": 3,
+  "id": "258a",
+  "phase": "capture",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "OUT",
+   "PIN"
+  ],
+  "direct": [
+   "PIN"
+  ]
+ },
+ {
+  "seq": 3,
+  "pc": 5,
+  "id": "258b",
+  "phase": "manual-sign",
+  "role": "win-user",
+  "barrier": true,
+  "word": "SIGN",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "WANT",
+   "EVIDENCE"
+  ],
+  "direct": [
+   "PYTHON",
+   "REPO",
+   "WANT",
+   "EVIDENCE"
+  ]
+ },
+ {
+  "seq": 4,
+  "pc": 3,
+  "id": "T0",
+  "phase": "reconnect",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 5,
+  "pc": 3,
+  "id": "T1",
+  "phase": "reconnect",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "REPO",
+   "APPROVED_SHA",
+   "PRIVATE"
+  ],
+  "direct": []
+ },
+ {
+  "seq": 6,
+  "pc": 3,
+  "id": "378",
+  "phase": "reconnect",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "TENANT",
+   "EPOCH",
+   "STATE",
+   "OUT",
+   "PIN"
+  ],
+  "direct": [
+   "PIN"
+  ]
+ },
+ {
+  "seq": 7,
+  "pc": 3,
+  "id": "258c",
+  "phase": "reconnect",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "OUT",
+   "PIN",
+   "SIG"
+  ],
+  "direct": [
+   "PIN",
+   "SIG"
+  ]
+ },
+ {
+  "seq": 8,
+  "pc": 3,
+  "id": "136d",
+  "phase": "reconnect",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "INSTALL",
+  "fields": [
+   "TENANT",
+   "EPOCH",
+   "OUT",
+   "PIN"
+  ],
+  "direct": [
+   "EPOCH",
+   "PIN",
+   "TENANT"
+  ]
+ },
+ {
+  "seq": 9,
+  "pc": 3,
+  "id": "263a",
+  "phase": "reconnect",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "WHEN",
+   "TENANT",
+   "EPOCH",
+   "FOUNDING",
+   "OUT"
+  ],
+  "direct": []
+ },
+ {
+  "seq": 10,
+  "pc": 3,
+  "id": "begin",
+  "phase": "found",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "BEGIN",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 11,
+  "pc": 3,
+  "id": "status",
+  "phase": "found",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 12,
+  "pc": 3,
+  "id": "prepared",
+  "phase": "found",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 13,
+  "pc": 3,
+  "id": "enroll",
+  "phase": "found",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "ENROLL",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 14,
+  "pc": 3,
+  "id": "switched",
+  "phase": "found",
+  "role": "linux-root",
+  "barrier": false,
+  "word": "",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 15,
+  "pc": 3,
+  "id": "149",
+  "phase": "found",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "APPROVAL",
+   "STATE",
+   "OUT"
+  ],
+  "direct": []
+ },
+ {
+  "seq": 16,
+  "pc": 5,
+  "id": "carry",
+  "phase": "window-048",
+  "role": "win-user",
+  "barrier": true,
+  "word": "",
+  "fields": [],
+  "direct": []
+ },
+ {
+  "seq": 17,
+  "pc": 1,
+  "id": "150",
+  "phase": "window-044",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "CREATE",
+  "fields": [
+   "SLOT",
+   "TAR",
+   "TAR_SHA",
+   "KEY",
+   "ARGV",
+   "IMAGE",
+   "PROFILE",
+   "WORK_IMAGE",
+   "WORK_EXECUTABLE",
+   "LIMITS",
+   "LIMITS_SHA",
+   "TOOLS",
+   "PY"
+  ],
+  "direct": [
+   "LIMITS_SHA",
+   "TAR_SHA"
+  ]
+ },
+ {
+  "seq": 18,
+  "pc": 2,
+  "id": "150",
+  "phase": "window-045",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "CREATE",
+  "fields": [
+   "SLOT",
+   "TAR",
+   "TAR_SHA",
+   "KEY",
+   "ARGV",
+   "IMAGE",
+   "PROFILE",
+   "WORK_IMAGE",
+   "WORK_EXECUTABLE",
+   "LIMITS",
+   "LIMITS_SHA",
+   "TOOLS",
+   "PY"
+  ],
+  "direct": [
+   "LIMITS_SHA",
+   "TAR_SHA"
+  ]
+ },
+ {
+  "seq": 19,
+  "pc": 3,
+  "id": "150",
+  "phase": "window-046",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "CREATE",
+  "fields": [
+   "SLOT",
+   "TAR",
+   "TAR_SHA",
+   "KEY",
+   "ARGV",
+   "IMAGE",
+   "PROFILE",
+   "WORK_IMAGE",
+   "WORK_EXECUTABLE",
+   "LIMITS",
+   "LIMITS_SHA",
+   "TOOLS",
+   "PY"
+  ],
+  "direct": [
+   "LIMITS_SHA",
+   "TAR_SHA"
+  ]
+ },
+ {
+  "seq": 20,
+  "pc": 4,
+  "id": "150",
+  "phase": "window-047",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "CREATE",
+  "fields": [
+   "SLOT",
+   "TAR",
+   "TAR_SHA",
+   "KEY",
+   "ARGV",
+   "IMAGE",
+   "PROFILE",
+   "WORK_IMAGE",
+   "WORK_EXECUTABLE",
+   "LIMITS",
+   "LIMITS_SHA",
+   "TOOLS",
+   "PY"
+  ],
+  "direct": [
+   "LIMITS_SHA",
+   "TAR_SHA"
+  ]
+ },
+ {
+  "seq": 21,
+  "pc": 5,
+  "id": "151b",
+  "phase": "window-048",
+  "role": "win-user",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TAR",
+   "TARSHA",
+   "SHA",
+   "HOSTS",
+   "MANAGER"
+  ],
+  "direct": [
+   "SHA",
+   "TARSHA"
+  ]
+ },
+ {
+  "seq": 22,
+  "pc": 5,
+  "id": "151c",
+  "phase": "window-048",
+  "role": "win-user",
+  "barrier": false,
+  "word": "CREATE",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TAR",
+   "TARSHA",
+   "KEY",
+   "LIMITS",
+   "LIMITSSHA",
+   "SHA",
+   "IMAGE",
+   "WORK",
+   "PROFILENAME",
+   "EXECUTABLE"
+  ],
+  "direct": [
+   "LIMITSSHA",
+   "SHA",
+   "TARSHA"
+  ]
+ },
+ {
+  "seq": 23,
+  "pc": 5,
+  "id": "171",
+  "phase": "window-048",
+  "role": "win-user",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "PUBLIC",
+   "PIN"
+  ],
+  "direct": [
+   "PIN"
+  ]
+ },
+ {
+  "seq": 24,
+  "pc": 1,
+  "id": "215a",
+  "phase": "window-044",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "SLOT",
+   "PY",
+   "PROBE",
+   "IMAGE",
+   "CHECK"
+  ],
+  "direct": [
+   "CHECK"
+  ]
+ },
+ {
+  "seq": 25,
+  "pc": 2,
+  "id": "215a",
+  "phase": "window-045",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "SLOT",
+   "PY",
+   "PROBE",
+   "IMAGE",
+   "CHECK"
+  ],
+  "direct": [
+   "CHECK"
+  ]
+ },
+ {
+  "seq": 26,
+  "pc": 3,
+  "id": "215a",
+  "phase": "window-046",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "SLOT",
+   "PY",
+   "PROBE",
+   "IMAGE",
+   "CHECK"
+  ],
+  "direct": [
+   "CHECK"
+  ]
+ },
+ {
+  "seq": 27,
+  "pc": 4,
+  "id": "215a",
+  "phase": "window-047",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "SLOT",
+   "PY",
+   "PROBE",
+   "IMAGE",
+   "CHECK"
+  ],
+  "direct": [
+   "CHECK"
+  ]
+ },
+ {
+  "seq": 28,
+  "pc": 5,
+  "id": "215b",
+  "phase": "window-048",
+  "role": "win-user",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "MANAGER",
+   "NODEIMAGE",
+   "CHECK"
+  ],
+  "direct": [
+   "CHECK"
+  ]
+ },
+ {
+  "seq": 29,
+  "pc": 5,
+  "id": "371-show",
+  "phase": "admin-before",
+  "role": "win-admin",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "Step",
+   "Pin"
+  ],
+  "direct": [
+   "Pin"
+  ]
+ },
+ {
+  "seq": 30,
+  "pc": 5,
+  "id": "371-add",
+  "phase": "admin-before",
+  "role": "win-admin",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "Step",
+   "Pin"
+  ],
+  "direct": [
+   "Pin"
+  ]
+ },
+ {
+  "seq": 31,
+  "pc": 5,
+  "id": "152",
+  "phase": "start-five",
+  "role": "win-user",
+  "barrier": true,
+  "word": "START",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "FOUNDING",
+   "SHA",
+   "IMAGE",
+   "FOUNDED",
+   "CA_END",
+   "POLICY_END"
+  ],
+  "direct": [
+   "SHA"
+  ]
+ },
+ {
+  "seq": 32,
+  "pc": 5,
+  "id": "371-check",
+  "phase": "admin-after",
+  "role": "win-admin",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "Step",
+   "Pin"
+  ],
+  "direct": [
+   "Pin"
+  ]
+ },
+ {
+  "seq": 33,
+  "pc": 3,
+  "id": "372-1",
+  "phase": "probe3-first",
+  "role": "linux-user",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "SRC",
+   "DST",
+   "PORT"
+  ],
+  "direct": [
+   "DST",
+   "PORT"
+  ]
+ },
+ {
+  "seq": 34,
+  "pc": 2,
+  "id": "372-2",
+  "phase": "manual-denial",
+  "role": "linux-user",
+  "barrier": false,
+  "word": "",
+  "fields": [
+   "SRC",
+   "DST",
+   "PORT"
+  ],
+  "direct": [
+   "SRC",
+   "DST",
+   "PORT"
+  ]
+ },
+ {
+  "seq": 35,
+  "pc": 3,
+  "id": "372-3",
+  "phase": "probe3-last",
+  "role": "linux-user",
+  "barrier": true,
+  "word": "",
+  "fields": [
+   "SRC",
+   "DST",
+   "PORT"
+  ],
+  "direct": [
+   "DST",
+   "PORT"
+  ]
+ },
+ {
+  "seq": 36,
+  "pc": 5,
+  "id": "168",
+  "phase": "close-five",
+  "role": "win-user",
+  "barrier": true,
+  "word": "CLOSE",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "OPERATION",
+   "SHA"
+  ],
+  "direct": [
+   "OPERATION",
+   "SHA"
+  ]
+ },
+ {
+  "seq": 37,
+  "pc": 3,
+  "id": "complete",
+  "phase": "close-query",
+  "role": "linux-root",
+  "barrier": true,
+  "word": "",
+  "fields": [],
+  "direct": []
+ }
+]
