@@ -1,0 +1,22 @@
+( start || exit
+SLOT='<node1~node4>'
+[[ $EUID == 0 && $SLOT =~ ^node[1-4]$ ]]
+/usr/bin/age --version | grep -E '^v?1\.'
+sha256sum /usr/bin/age
+if [[ $SLOT = node4 ]]; then
+  /usr/bin/age-keygen --version | grep -E '^v?1\.'
+  sha256sum /usr/bin/age-keygen
+fi
+if [[ $SLOT = node3 || $SLOT = node4 ]]; then
+for tool in /usr/lib/postgresql/16/bin/pg_dump /usr/bin/{psql,pg_dump,pg_dumpall,pg_restore,pg_isready}; do
+    v=$(LC_ALL=C "$tool" --version) || exit 2
+    [[ $v == *" (PostgreSQL) 16."* ]] || exit 2
+    if [[ $tool == /usr/bin/* ]]; then
+        [[ $(type -t "${tool##*/}") == file && $(readlink -e "$(type -P "${tool##*/}")") == "$(readlink -e "$tool")" ]] || exit 2
+    fi
+done
+echo PG16_CLIENT_READY
+sha256sum /usr/lib/postgresql/16/bin/pg_dump /usr/bin/{psql,pg_dump,pg_dumpall,pg_restore,pg_isready}
+fi
+echo "BACKUP_HOST_OK $SLOT S0"
+)

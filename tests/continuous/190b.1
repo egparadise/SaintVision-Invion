@@ -1,0 +1,9 @@
+& {
+$ErrorActionPreference = 'Stop'
+$seen = @(& docker info --format '{{.NCPU}}:{{.MemTotal}}:{{.OSType}}')
+if ($LASTEXITCODE -or $seen.Count -ne 1 -or $seen[0] -cnotmatch '^([1-9][0-9]*):([1-9][0-9]*):linux$') { throw '중단: Docker Desktop의 자원을 읽지 못했습니다' }
+$cpu = $Matches[1]; $memory = $Matches[2]
+$windows = [string](Get-CimInstance -ClassName Win32_ComputerSystem).TotalPhysicalMemory
+if ($windows -cnotmatch '^[1-9][0-9]*$') { throw '중단: Windows의 메모리를 읽지 못했습니다' }
+"RESOURCE node5 ${cpu}:${memory}:${windows}"
+}

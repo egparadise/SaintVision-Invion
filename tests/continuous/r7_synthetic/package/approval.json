@@ -1,0 +1,18 @@
+{
+  "window_start": "",
+  "window_end": "",
+  "operator": "",
+  "cipher_medium": "",
+  "key_medium": "",
+  "key_custodian": "",
+  "public_key_home": "",
+  "primary_fpr": "",
+  "enc_fpr": "",
+  "ca": "",
+  "api_ready": "",
+  "api_container": "",
+  "api_jwks_path": "",
+  "backup_dir": "",
+  "offline_drill_record": "",
+  "startup_reserve_evidence": ""
+}

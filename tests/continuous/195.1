@@ -1,0 +1,38 @@
+( start || exit
+[[ $EUID == 0 ]]; umask 077
+STEP=''; T=/etc/saintvision/node-transition-approval
+P=/etc/saintvision/founding-public
+case "$STEP" in
+server)
+  CP_ID=''; CP_SHA=''; CP_IP=''
+  [[ $CP_ID =~ ^sha256:[0-9a-f]{64}$ && $CP_SHA =~ ^[0-9a-f]{64}$ && $APPROVED_SHA =~ ^[0-9a-f]{40}$ ]]
+  filled "$CP_IP"
+  [[ $(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$CP_ID") == "$CP_ID $APPROVED_SHA" ]]
+  mkdir -m700 "$T/executables"
+  docker run --rm --pull=never --read-only --network none --entrypoint /usr/local/bin/python3 "$CP_ID" -IBc 'import os,sys,shutil; shutil.copyfileobj(open("/proc/self/exe","rb"),sys.stdout.buffer)' > "$T/executables/cp"
+  printf '%s  %s\n' "$CP_SHA" "$T/executables/cp" | sha256sum -c -
+  "$PYTHON_BIN" -B "$REPO/tools/founding_prepare.py" server --ip "$CP_IP" --executable "$T/executables/cp" --out /etc/saintvision/founding-server
+  ;;
+evidence)
+  SEARCH=''; SEARCH_SHA=''; RESTORE=''; LEGACY_DIR=''; CA_SHA=''; DEV_SHA=''; SIGN_SHA=''
+  NODE_EXE=''; NODE_SHA=''; LOGIN_CA=''; LOGIN_SHA=''
+  files "$SEARCH" "$RESTORE/result.json" "$RESTORE/witness.json" "$NODE_EXE" "$LOGIN_CA"
+  filled "$LEGACY_DIR"
+  verify_file() { files "$1"; [[ $2 =~ ^[a-f0-9]{64}$ ]]; printf '%s  %s\n' "$2" "$1" | sha256sum -c -; }
+  copy_new() { verify_file "$1" "$2"; (set -C; cat -- "$1" > "$3"); verify_file "$3" "$2"; }
+  verify_file "$SEARCH" "$SEARCH_SHA"
+  [[ $(stat -c %s "$LEGACY_DIR/signer.pub") == 32 ]]
+  copy_new "$LEGACY_DIR/ca.pem" "$CA_SHA" "$P/old-chain.pem"
+  copy_new "$LEGACY_DIR/devices.pem" "$DEV_SHA" "$P/old-devices.pem"
+  copy_new "$LEGACY_DIR/signer.pub" "$SIGN_SHA" "$P/old-signer.pub"
+  for slot in node1 node2 node3 node4 node5; do
+    [[ $(jq -er .executable "$P/$slot.json") == "$NODE_SHA" ]]
+    copy_new "$NODE_EXE" "$NODE_SHA" "$T/executables/$slot"
+  done
+  if [[ -e $T/login-ca.pem ]]; then verify_file "$T/login-ca.pem" "$LOGIN_SHA"; else copy_new "$LOGIN_CA" "$LOGIN_SHA" "$T/login-ca.pem"; fi
+  "$PYTHON_BIN" -B "$REPO/tools/founding_prepare.py" evidence --search "$SEARCH" --confirm-not-found "$SEARCH_SHA" --legacy "$LEGACY_DIR" --restore "$RESTORE" --out /etc/saintvision/founding-evidence
+  ;;
+*) exit 2;;
+esac
+echo "FOUNDING_INPUT_OK $STEP"
+)
