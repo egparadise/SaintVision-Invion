@@ -422,6 +422,8 @@ def login_sequence():
         assert run('docker','inspect','--format','{{.Id}} {{.State.Running}}','sv-idp').strip()==cid+' true'
         log(phase+'-same-container')
     cold('S1')
+    global prior_build
+    prior_build=verify_s1_archive()
     r7_trial.recheck(realm,measured_backup)
     assert len(records)==2 and records[0]==records[1]
     ctx['IDP_ID']=records[-1][1]
@@ -464,7 +466,7 @@ target('RUNTIME',owner_dsn.replace('127.0.0.1','s4-other'))
 target('BUSINESS',owner_dsn.replace('127.0.0.1','s4-other'))
 run('docker','rm','-f','s4-other')
 log('targets-verified')
-login_context=login_sequence()
+
 old=Path('/etc/saintvision/upload/previous.env')
 old.parent.mkdir(parents=True)
 settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_LOGIN_','INV_RELEASE_BACKUP','INV_MIGRATION','INV_RELEASE_EXECUTE','INV_RELEASE_APPROVED','INV_RELEASE_SOURCE'))}
@@ -620,7 +622,7 @@ def verify_before_founding():
     pin,archive=[h.sha(original_dir/f) for f in ('manifest.json','snapshot.dump')]
     assert pin in capture and archive in capture
     export=root/'approved-restore'
-    built=console('163a','root',[Path('/root/restore'),env['PRODUCT'],export])
+    built=prior_build
     tools=re.search(r'^TOOLS (sha256:[a-f0-9]{64})$',built,re.M)[1]
     pg=run('docker','image','inspect','-f','{{.Id}}','postgres:16').strip()
     # Preinstalled PC4 PG16, independently rechecked by NB-164b.
@@ -649,7 +651,60 @@ def verify_before_founding():
     log('S3-verified-and-returned')
     return dest
 
+def verify_s1_archive():
+    started=now()
+    backup_dir=root/'s1-old'
+    measured=block('54a',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,OWNER='',BACKUP=backup_dir)
+    pin=h.sha(backup_dir/'manifest.json')
+    assert pin in measured
+    export=root/'approved-restore'
+    built=console('163a','root',[Path('/root/restore'),env['PRODUCT'],export])
+    tools=re.search(r'^TOOLS (sha256:[a-f0-9]{64})$',built,re.M)[1]
+    pg=run('docker','image','inspect','-f','{{.Id}}','postgres:16').strip()
+    out=hand(backup_dir,['manifest.json','snapshot.dump'])
+    for name in ('verify.tar','pc4_restore.py'):
+        assert h.sha(export/name) in built
+        run('install','-o','sender','-g','sender','-m','600',export/name,out/name)
+        assert h.sha(out/name)==h.sha(export/name)
+    command=original('T0')+'\n'+original('178',PROFILE='0074',OWNER='',TOOLS=tools,POSTGRES=pg,
+        TAR_SHA=h.sha(export/'verify.tar'),LAUNCHER_SHA=h.sha(export/'pc4_restore.py'),PIN=pin)
+    proc=pexpect.spawn('docker',['exec','-it','-u','restore','-w','/home/restore','pc4','bash','-c',command],
+                        env=dict(os.environ,LANG='C.UTF-8'),echo=False,encoding='utf8',timeout=300)
+    try:
+        proc.expect(r'WORK (/home/restore/saintvision-share/pc4-check\.[A-Za-z0-9]{8})\r?\n')
+        work=proc.match[1]
+        proc.expect(r'번호 ([0-9]{4}): ')
+        reply='COPIED '+proc.match[1]
+        console('191send','sender',[out,'pc4',work,'178'])
+        proc.sendline(reply)
+        proc.expect_exact('PC4_RESTORE_OK')
+        proc.expect_exact('PC3 화면에 나온 해시를 적으세요: ')
+        returned=console('191return','sender',['pc4',work,'S1'])
+        result=Path(returned.splitlines()[0])/'pc4-restore.json'
+        digest=h.sha(result)
+        assert digest in returned and json.loads(result.read_bytes())['manifestSha256']==pin
+        proc.sendline(digest)
+        proc.expect_exact('PC4_COPY_REMOVED')
+        proc.expect(pexpect.EOF)
+        proc.close()
+        assert proc.exitstatus==0 and proc.signalstatus is None
+        log('S1-178-returned-cleaned','elapsed',round(now()-started,3))
+        return built
+    finally:
+        if proc.isalive():proc.close(force=True)
+
+login_context=login_sequence()
 s3_result=verify_before_founding()
+def check_key_window():
+    for step,expected in [('hold','KEY_USE_CLEAR'),('check','KEY_USE_CLEAR'),('release','RELEASED')]:
+        start_time=now()
+        text=original('T0')+'\n'+original('167',STEP=step,ACCESS='/root/sv-access')
+        output=run('docker','exec','-i','-u','root','pc2','bash','-c',text)
+        assert expected in output
+        log('NB-167-'+step,'elapsed',round(now()-start_time,3))
+    run('docker','exec','pc2','systemctl','is-active','--quiet','cron.service')
+check_key_window()
+
 log('pre-stop')
 start=last=now()
 def stop_once():

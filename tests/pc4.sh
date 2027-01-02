@@ -69,7 +69,31 @@ ssh-keygen -A
 /usr/sbin/sshd -o "ListenAddress=$bridge" -p 2243 -o PidFile=/run/lab-sshd.pid -o AllowUsers=sender -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no
 test ! -e /home/sender/.ssh/authorized_keys
 install -o sender -g sender -m 600 /home/sender/.ssh/id_ed25519.pub /home/sender/.ssh/authorized_keys
-for node in pc1 pc2; do
+# Disposable PC2, no host system bus, system paths, or published ports.
+set -Eeuo pipefail
+[[ "${GITHUB_ACTIONS-}" = true && "${RUNNER_ENVIRONMENT-}" = github-hosted && $EUID = 0 && "${GITHUB_REF-}" = refs/heads/ci/codex/field-linkage ]] || exit 1
+docker build -t local-issuer - <<'DOCKER'
+FROM local-restore
+ENV container=docker
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq systemd systemd-sysv dbus libpam-systemd procps iproute2 cron sudo && systemctl enable ssh.service cron.service && systemctl disable ssh.socket
+RUN ssh-keygen -q -t ed25519 -N "" -f /etc/ssh/issuer-host && printf '%s\n' 'HostKey /etc/ssh/issuer-host' 'PasswordAuthentication no' 'PermitRootLogin no' >/etc/ssh/sshd_config.d/09-issuer.conf
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
+DOCKER
+docker run -d --name pc2 --hostname pc2 --privileged --cgroupns=private --network replay-private --tmpfs /run --tmpfs /tmp local-issuer
+for i in {1..50}; do
+  if docker exec pc2 systemctl is-active --quiet ssh.service && docker exec pc2 loginctl list-sessions --no-legend >/dev/null; then break; fi
+  sleep 1
+done
+docker exec pc2 systemctl is-active --quiet ssh.service
+docker exec pc2 loginctl list-sessions --no-legend >/dev/null
+docker exec pc2 systemctl is-active --quiet cron.service
+docker exec -i -u restore pc2 bash -ec 'umask 077; mkdir /home/restore/.ssh; cat >/home/restore/.ssh/authorized_keys' </home/sender/.ssh/id_ed25519.pub
+docker exec pc2 install -d -m 0700 /root/sv-access
+docker cp "$DRIVER/sv-keytime.sh" pc2:/root/sv-access/sv-keytime.sh
+echo pc4-pc2-system-bus-ready >&3
+
+for node in pc1; do
   docker run -d --name "$node" --hostname "$node" --network replay-private local-restore bash -ec '
     ssh-keygen -q -t ed25519 -N "" -f /run/lab-host
     exec /usr/sbin/sshd -D -h /run/lab-host -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no'
@@ -85,7 +109,10 @@ for node in pc1 pc2 pc3; do
   else
     address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
     account=restore
-    host=$(docker exec "$node" cat /run/lab-host.pub)
+    case "$node" in
+      pc2) host=$(docker exec pc2 cat /etc/ssh/issuer-host.pub);;
+      *) host=$(docker exec "$node" cat /run/lab-host.pub);;
+    esac
   fi
   printf 'Host %s\n HostName %s\n Port %s\n User %s\n IdentityFile /home/sender/.ssh/id_ed25519\n IdentitiesOnly yes\n HostKeyAlias %s\n' "$node" "$address" "$port" "$account" "$node" >>/home/sender/.ssh/config
   printf '%s %s\n' "$node" "$host" >>/home/sender/.ssh/known_hosts
