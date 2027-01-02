@@ -174,10 +174,16 @@ def publication(case):
     if case=="reuse": put(folder/"request.json",request)
     if case=="other": put(visible/"prior"/"permit.json",raw)
     if case=="collision":
-        put(visible/nonce/"permit.json",release.canonical(dict(grant,expires=(now-timedelta(seconds=10)).isoformat())))
+        put(visible/nonce/"permit.json",release.canonical(dict(grant,node="nod_"+"2"*26)))
+    if case in ("retained","old_visible"):
+        old=release.canonical(dict(grant,verifiedAt=(now-timedelta(seconds=305)).isoformat(),
+                                   expires=(now-timedelta(seconds=5)).isoformat()))
+        where=visible if case=="old_visible" else visible.parent/(".retained-"+nonce)/"permits"
+        put(where/nonce/"permit.json",old)
+        put(where/nonce/"permit.sig",key.sign(release.PURPOSE.encode()+b"\0"+old))
     prior={p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}
     def issue(out):
-        assert case not in ("other","fourth","unclear")
+        assert case not in ("other","fourth","unclear","retained","old_visible")
         if case=="parallel":
             publish(base,scope,pem,pin,issue,history=())
         if case=="arrived":
@@ -212,7 +218,7 @@ def publication(case):
         assert len(originals)==1 and pair==[(originals[0]/k).read_bytes() for k in ("permit.json","permit.sig")]
         assert all(not os.path.samefile(originals[0]/k,visible/nonce/k) for k in ("permit.json","permit.sig"))
     except (ValueError,OSError,InvalidSignature) as exc:
-        reasons={"before_sync":"simulated sync failure","failed":"not completed","interrupted":"",
+        reasons={"retained":"previous issue retained","old_visible":"previous issue visible","before_sync":"simulated sync failure","failed":"not completed","interrupted":"",
                  "reuse":"expected one new exchange","different":"wrong signed body","path":"output paths",
                  "other":"live candidate","arrived":"live candidate","collision":"publication refused",
                  "bad_sig":"","expired":"invalid release time","parallel":"issue busy",
@@ -238,7 +244,7 @@ def publication(case):
     print("PUBLICATION",case,"OK")
 
 
-for case in ("ok","manual","no_confirm","too_early","has_response","parallel","arrived","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
+for case in ("ok","retained","old_visible","manual","no_confirm","too_early","has_response","parallel","arrived","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
     publication(case)
 for controller,prefix,suffix in [(True,"received","json"),(True,"grant","json"),(False,"request","json"),
                                  (False,"grant","json"),(False,"grant","sig")]:
@@ -253,4 +259,4 @@ for history in [("unsigned-unexecuted",)*3,("unknown",),("signed",),("executed",
     try: before_request(base,"node2",controller=True,history=history)
     except ValueError as exc: assert str(exc)=="stop and report"
     else: raise AssertionError("attempts")
-print("PASS publication=20 capacity=5 attempts=4")
+print("PASS publication=22 capacity=5 attempts=4")

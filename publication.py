@@ -72,10 +72,19 @@ def publish(base, scope, pem, pin, issue, *, history, confirm=None):
     visible.mkdir(mode=0o700,exist_ok=True)
     secure(visible)
     def unused():
+        for retained in top.glob(".retained-*"):
+            nonce=retained.name[len(".retained-"):]
+            folder=secure(retained/"permits"/nonce)
+            other=document(snapshot(folder/"permit.json")[0],b"")
+            require(other["nonce"]==nonce and other["batch"]==scope["batch"] and
+                    len(snapshot(folder/"permit.sig")[0])==64, "retention incomplete")
+            require(other["node"]!=scope["node"], "previous issue retained")
         for folder in visible.iterdir():
             secure(folder)
             other=document(snapshot(folder/"permit.json")[0], b"")
-            require(other["node"]!=scope["node"] or stamp(other["expires"])<=utc(), "live candidate")
+            if other["node"]==scope["node"]:
+                require(stamp(other["expires"])<=utc(), "live candidate")
+                raise ValueError("previous issue visible")
     with (top/".issue.lock").open("a+b") as lock:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
