@@ -34,10 +34,10 @@ def batch(folder):
     raw=json.dumps(dict(nodes=rows)).encode(); (folder/"batch.json").write_bytes(raw)
     return raw,rows
 
-def paste(block,node=None,bundle=None,window=False):
+def paste(block,node=None,bundle=None,window=False,broken=None):
     if node:
         assert block.count("<NB-42에서 회수한 노드 ID>")==1; block=block.replace("<NB-42에서 회수한 노드 ID>",node)
-    env=dict(os.environ,STATE=str(W/"state"),BUNDLE=str(bundle or W/"bundle"),REG=str(REG),PYTHON_BIN=sys.executable); env.pop("PYTHONPATH",None)
+    env=dict(os.environ,STATE=str(W/"state"),BUNDLE=str(bundle or W/"bundle"),REG=str(REG),PYTHON_BIN=str(broken or sys.executable)); env.pop("PYTHONPATH",None)
     if window:
         p=pexpect.spawn("bash",["--norc","--noprofile","-i"],env=env,encoding="utf8",timeout=60,dimensions=(50,300)); p.setecho(False)
         p.send(HELP+"\n"+block+"\n"); p.expect("종료 코드 (\\d+)"); return int(p.match[1]),p.before
@@ -81,12 +81,28 @@ rc,text=paste(ADD,second["nodeId"]); assert rc==0 and " 4 " in text,text
 assert json.loads(REG.read_bytes())[:2]==old and accepted(first) and accepted(second) and not accepted(third)
 print("RESULT again-and-second-departure",flush=True)
 good=REG.read_bytes(); record([n["nodeId"] for n in (first,second,third)])
-for bad,why in ((good[:-9],"폐기 목록을 바꾸지 못했습니다"),(b'[{"certificateSHA256":"x"}]\n',"목록이 손상됐습니다"),(b"{}\n","목록이 손상됐습니다")):
+for bad,why in ((good[:-9],"목록에 들어갔는지 확인하지 못했습니다"),(b'[{"certificateSHA256":"x"}]\n',"목록이 손상됐습니다"),(b"{}\n","목록이 손상됐습니다")):
     REG.write_bytes(bad); refused(why,third["nodeId"])
 REG.write_bytes(good); os.chmod(REG,0o644); refused("root 소유 0600",third["nodeId"]); os.chmod(REG,0o600)
 os.chown(REG,65534,0); refused("root 소유 0600",third["nodeId"]); os.chown(REG,0,0)
 os.chmod(REG.parent,0o777); refused("root만 바꿀 수",third["nodeId"]); os.chmod(REG.parent,0o755)
 cert=W/"bundle/nodes"/third["nodeId"]/NAMES[1]; keep=cert.read_bytes(); shutil.copy(W/"other/nodes"/third["nodeId"]/NAMES[1],cert)
 refused("묶음 목록과 다릅니다",third["nodeId"]); cert.write_bytes(keep)
-rc,text=paste(ADD,third["nodeId"]); assert rc==0 and accepted(third),text
-print("RESULT damaged-and-foreign-refused; REVOCATION_TRIAL_DONE 4",flush=True)
+saved=(W/"state/private-state.json").read_text()
+for field,value in (("credentialRevocationReason",None),("credentialRevokedAt",""),("credentialRevocationReason",7)):
+    doc=json.loads(saved); next(n for n in doc["nodes"] if n["nodeId"]==third["nodeId"])[field]=value
+    (W/"state/private-state.json").write_text(json.dumps(doc)); refused("사유나 시각이 없습니다",third["nodeId"])
+(W/"state/private-state.json").write_text(saved)
+os.link(REG,REG.parent/"second-name"); refused("root 소유 0600",third["nodeId"]); (REG.parent/"second-name").unlink()
+keep=REG.read_bytes(); REG.unlink(); os.mkfifo(REG,0o600); rc,text=paste(ADD,third["nodeId"]); assert rc!=0 and "REVOCATIONS_ADDED" not in text,text
+REG.unlink(); REG.write_bytes(keep); os.chmod(REG,0o600)
+# The block's own code, with one call of the system failing: first the replacement, then the step right after it.
+def broken(name,patch):
+    p=W/name; p.write_text("#!/bin/sh\nshift 2\nexec "+sys.executable+" -I -c 'import os,sys\n"+patch+"\nexec(compile(sys.stdin.read(),\"block\",\"exec\"))' \"$@\"\n"); p.chmod(0o755); return p
+refused("OSError",third["nodeId"],broken=broken("no-replace","def f(*a): raise OSError(5,\"replace\")\nos.replace=f"))
+print("RESULT failed-replace-leaves-nothing",flush=True)
+cut=broken("no-sync","real=os.fsync; seen=[]\ndef f(fd):\n    seen.append(fd)\n    if len(seen)==2: raise OSError(5,\"sync\")\n    real(fd)\nos.fsync=f")
+rc,text=paste(ADD,third["nodeId"],broken=cut); assert rc==3 and "REVOCATIONS_ADDED" not in text and "NB-44로 넘어가지 말고" in text and accepted(third),text
+late=REG.read_bytes(); rc,text=paste(ADD,third["nodeId"]); assert rc==0 and REG.read_bytes()==late and "REVOCATIONS_ADDED "+third["nodeId"]+" 6 " in text,text
+print("RESULT cut-after-replace-then-same-answer",flush=True)
+print("RESULT damaged-and-foreign-refused; REVOCATION_TRIAL_DONE 6",flush=True)
