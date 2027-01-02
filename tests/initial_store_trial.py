@@ -24,7 +24,7 @@ def test_store():
     raw="".join((blocks/f"NB-{n}.bash").read_text() for n in ("T0","T1",193))
     args=dict(REPO=Path.cwd(),PYTHON_BIN=sys.executable,APPROVED_SHA=output("git","rev-parse","HEAD"),
               PRIVATE=base,STAGE="S4-new",NB193=base/"release_receipt.py",ENV_FILE=base/"trial.env",
-              SERVICE="trial",RECIPIENT=output("age-keygen","-y",base/"identity"),SET="none",REMOTE="none")
+              SERVICE="sv_backup",RECIPIENT=output("age-keygen","-y",base/"identity"),SET="none",REMOTE="none")
     def command(step,d,**extra):
         vals={**args, "STEP": step, "D": d, **extra}
         return ["bash","-c",re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",

@@ -9,7 +9,8 @@ for f in "$ENV_FILE" "$NB193"; do test "$(stat -c %u:%a "$f")" = 0:600; done
 printf '%s  %s\n' 6a499b4a61699572d65cde047d924b0e6ce91f48341f76545c807ac9ce1ff813 "$NB193" | sha256sum -c -
 readenv "$ENV_FILE" STEP STAGE NB193 SERVICE RECIPIENT D SET REMOTE PRIVATE PYTHON_BIN
 export NB_MC=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
-unset PGSERVICE PGSERVICEFILE PGPASSFILE PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGOPTIONS
+unset "${!PG@}"
+export PGSERVICEFILE=/root/sv-backup-db/service.conf PGPASSFILE=/root/sv-backup-db/pass
 case "$STEP" in
   copy) out="$(mktemp -d "${PRIVATE:?}/release.XXXXXXXX")"; echo "D $out"; "$PYTHON_BIN" -I "$NB193" copy "$out" "$STAGE" "$SERVICE" "$RECIPIENT";;
   finish) "$PYTHON_BIN" -I "$NB193" finish "$D" "$STAGE" "$SET" "$REMOTE";;

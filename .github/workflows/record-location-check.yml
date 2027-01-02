@@ -1,55 +1,59 @@
-name: Offline Windows tool compatibility
+name: Disposable initial store
 on:
   push:
     branches: [ci/codex/c19-record-probe]
 permissions:
   contents: read
-  actions: read
 jobs:
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      PYTHONUTF8: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
+  recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [store, schema, capture]
     steps:
       - uses: actions/checkout@v4
         with:
-          path: candidate
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14.7'
-          architecture: x64
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 53249536642
-          name: win-wheel-hashes
-          path: reference
-      - shell: powershell
+      - name: Verify a data-only copy and sealed receipt
         run: |
-          $ErrorActionPreference='Stop'
-          $candidate=(Resolve-Path candidate).Path
-          $expected=(Resolve-Path reference\wheel-list.txt).Path
-          $stash=(New-Item -Type Directory -Path wheels).FullName
-          $version=& py -3.14 -I -B -S -c 'import sys;print(sys.version.split()[0])'
-          if($LASTEXITCODE){throw 'no registered 3.14'}
-          Write-Host "registered $version"
-          if ($version -ne '3.14.7'){throw 'registration mismatch'}
-          python -IB -m pip download --only-binary=:all: -d $stash -r candidate\requirements-backend.txt 'setuptools>=77' wheel -q
-          if($LASTEXITCODE){throw 'wheels'}
-          Copy-Item $expected (Join-Path $stash SHA256SUMS)
-          $value=(Get-FileHash $expected).Hash.ToLowerInvariant()
-          $commit=git -C candidate rev-parse HEAD
-          if($LASTEXITCODE){throw 'revision'}
-          $treeId=git -C candidate rev-parse 'HEAD^{tree}'
-          if($LASTEXITCODE){throw 'tree'}
-          $null=New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE SaintVisionIssuance)
-          $src=Get-Content -Raw -Encoding UTF8 candidate\tests\windows_offline_trial.ps1
-          $vars='$Sha=$commit; $Tree=$treeId; $Source=$candidate; $Wheels=$stash; $ListSha=$value'
-          $src=$src.Replace('$Sha=''''; $Tree=''''; $Source=''''; $Wheels=''''; $ListSha=''''',$vars)
-          $script=[scriptblock]::Create($src)
-          try { $lines=@(& $script 2>&1) } catch { Write-Host $_.InvocationInfo.ScriptLineNumber; throw 'offline block stopped' }
-          if ($lines[-1] -cne 'PC5_TOOLS_READY'){throw 'missing completion'}
-          Write-Host 'isolated environment ready'
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y age postgresql-client-16 >/dev/null
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install -q -r requirements-backend.txt >/dev/null 2>&1
+          sudo git config --global --add safe.directory "$PWD"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash <<'INNER'
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          umask 077
+          export PATH=/usr/lib/postgresql/16/bin:$PATH
+          export HOME=/root
+          d=/root/interrupt
+          mkdir "$d"
+          install -m600 tests/site_release_receipt.py "$d/release_receipt.py"
+          bash deploy/release/prepare-workspace-data.sh
+          age-keygen -o "$d/identity" 2>/dev/null
+          export POSTGRES_PASSWORD=$(openssl rand -hex 32) MINIO_ROOT_PASSWORD=$(openssl rand -hex 32) MINIO_ROOT_USER=trialuser
+          img=$(sed -n 's/^export NB_MC=//p' tests/founding_blocks/NB-193.bash)
+          image="postgres@$(cat tests/public_pg_pin)"
+          docker pull "$image" >/dev/null 2>&1
+          docker tag "$image" postgres:16
+          docker pull "$img" >/dev/null 2>&1
+          printf "%s\n" "$POSTGRES_PASSWORD" >"$d/db-secret"
+          docker run -d --name saintvision-postgres --mount "type=bind,src=$d/db-secret,dst=/run/secret,readonly" -e POSTGRES_PASSWORD_FILE=/run/secret -e POSTGRES_DB=saintvision -p 127.0.0.1:5432:5432 -v trial-db:/var/lib/postgresql/data postgres:16
+          docker run -d --name saintvision-minio --network none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -v trial-store:/data "$img" server /data
+          printf '[trial]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n' >/root/.pg_service.conf
+          printf '127.0.0.1:5432:saintvision:postgres:%s\n' "$POSTGRES_PASSWORD" >/root/.pgpass
+          printf 'INV_POSTGRES_VOLUME=trial-db\nINV_MINIO_VOLUME=trial-store\nINV_MINIO_IMAGE=%s\nMINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$img" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >"$d/trial.env"
+          ready=0
+          for i in {1..60}; do
+            if psql -XAtw service=trial -c 'select 1' >/dev/null 2>&1 && docker exec saintvision-minio sh -ec 'mc ls --help' >/dev/null 2>&1; then ready=1; break; fi
+            sleep 1
+          done
+          test "$ready" = 1
+          sleep 5
+          export PYTHONPATH="$PWD/tools:$PWD/src:$PWD/deploy/lan:$PWD/services/control-plane/src"
+          /opt/saintvision/venv/bin/python -B tests/service_trial.py ${{ matrix.part }} 2>"$d/diagnostic" || { grep -oE 'line [0-9]+,|^[A-Za-z]+(Exception|Error):' "$d/diagnostic" || true; exit 1; }
+          INNER
