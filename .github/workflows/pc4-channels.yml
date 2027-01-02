@@ -1,0 +1,39 @@
+name: Isolated channel checks
+on:
+  push:
+    branches: [ci/codex/pc4-channels]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test two PTYs and exclusive streaming
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          cd tests/channel_trial
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0
+          "$RUNNER_TEMP/tty/bin/python" -B -m unittest -v test_job_channels
+      - name: Private PC4 engine and one-time copy
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/ci/codex/pc4-channels
+          cd tests/channel_trial
+          docker build -t channel-base - <<'EOF'
+          FROM ubuntu:24.04
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker.io python3 util-linux && (getent group docker || groupadd docker) && useradd -m -G docker operator
+          EOF
+          docker pull busybox:1.37
+          for role in pc1 pc2 pc5; do docker run -d --network none --name "$role" channel-base sleep 900; done
+          docker run -d --name pc4 --network none --privileged channel-base dockerd --storage-driver=vfs --iptables=false --bridge=none --ip-forward=false --ip-masq=false --host=unix:///var/run/docker.sock
+          if ! docker exec pc4 which docker; then docker cp "$(command -v docker)" pc4:/usr/bin/docker; fi
+          for i in {1..60}; do if docker exec pc4 docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          docker exec pc4 docker info --format '{{.ID}}'
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF "$RUNNER_TEMP/tty/bin/python" -B live.py
