@@ -70,10 +70,16 @@ def run(linux, doc, csrs, secret, normal):
             stage(node, checked_json(cycle.worker, "install", *base(node), "--fleet-check", permit(cycle, node)))
     command(cycle.worker, ["install", *base(last), "--fleet-check", permit(cycle, last)], case=install_cut, output=cycle.output)
     say("CUT install", name, install_cut, "phase", phase(), "running", running())
-    if install_cut.startswith("write"):     # it still runs as before: a new whole-fleet check is possible at any time
+    if install_cut.startswith("write"):     # it still runs as before; within ten minutes a new permit is enough
         assert running()
         renew("inspect-install", "--nonce", "c" * 64)
-        check_fleet(cycle)
+        try:
+            check_fleet(cycle)
+            checked = True
+        except RuntimeError:
+            checked = False
+        say("NEW whole-fleet check after", install_cut, "accepted" if checked else "refused")
+        assert checked is (install_cut == "write-before"), "only a member with its old certificate is checked again"
     else:
         resume()
     put("install", {"fleet-check.json": permit(cycle, last).read_bytes()})

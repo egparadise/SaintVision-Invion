@@ -53,9 +53,15 @@ def run(linux, doc, csrs, secret, normal):
             say("LOST the member runs but cannot be recorded any more")
             say("DONE resume-late")
             return
-        if point.startswith("write"):   # it still runs as before: a new whole-fleet check is possible at any time
+        if point.startswith("write"):   # it still runs as before; within ten minutes a new permit is enough
             assert running(slot)
-            check_fleet(cycle)
+            try:
+                check_fleet(cycle)
+                checked = True
+            except RuntimeError:
+                checked = False
+            say("NEW whole-fleet check after", point, "accepted" if checked else "refused")
+            assert checked is (point == "write-before"), "only a member with its old certificate is checked again"
         else:                           # changed: only the check from before the cut can still give a permit
             checked_json(cycle.worker, "resume-publication", *base(node))
             assert running(slot)
