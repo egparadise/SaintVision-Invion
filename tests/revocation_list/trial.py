@@ -64,6 +64,9 @@ raw,rows=batch(W/"bundle"); batch(W/"other"); first,second,third=rows[4],rows[1]
 (W/"state/leaf-rotation-batch.json").write_text(json.dumps(dict(batchDigest=digest(raw))))
 record([])
 rc,text=paste(FIRST); assert rc==0 and "REVOCATIONS_READY 0" in text,text
+os.link(REG,REG.parent/"second-name"); rc,text=paste(FIRST); assert rc==2 and "다른 이름이 없는" in text and REG.read_bytes()==b"[]\n",text
+(REG.parent/"second-name").unlink(); rc,text=paste(FIRST); assert rc==0 and "REVOCATIONS_READY 0" in text,text
+print("RESULT empty-list-once-and-single-name",flush=True)
 refused("아직 회수하지 않은 노드",first["nodeId"])
 record([first["nodeId"]])
 assert not accepted(first)
@@ -105,4 +108,4 @@ cut=broken("no-sync","real=os.fsync; seen=[]\ndef f(fd):\n    seen.append(fd)\n 
 rc,text=paste(ADD,third["nodeId"],broken=cut); assert rc==3 and "REVOCATIONS_ADDED" not in text and "NB-44로 넘어가지 말고" in text and accepted(third),text
 late=REG.read_bytes(); rc,text=paste(ADD,third["nodeId"]); assert rc==0 and REG.read_bytes()==late and "REVOCATIONS_ADDED "+third["nodeId"]+" 6 " in text,text
 print("RESULT cut-after-replace-then-same-answer",flush=True)
-print("RESULT damaged-and-foreign-refused; REVOCATION_TRIAL_DONE 6",flush=True)
+print("RESULT damaged-and-foreign-refused; REVOCATION_TRIAL_DONE 7",flush=True)
