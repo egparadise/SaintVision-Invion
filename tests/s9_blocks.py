@@ -8,29 +8,20 @@ OUT=Path('/etc/saintvision/handover/plan-full')
 TOOL=Path('/root/s9/plan47.py')
 
 
-def run(n,**fields):
-    assert os.environ['GITHUB_REF']=='refs/heads/ci/codex/pc3-compose'
-    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0
-    values=dict(REPO='/root/s9/product',APPROVED_SHA=os.environ['S9_PRODUCT'],PRIVATE='/root/s9',TOOL=TOOL,**fields)
-    def text(label):
-        data=(HERE/('NB-'+label+'.bash')).read_text()
-        return re.sub(r"([A-Z_0-9]+)='<[^'>]+>'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),data)
-    program='\n'.join(map(text,['T0','T1',n]))
-    assert "'<" not in text(n)
-    proc=subprocess.run(['bash','-c',program],stdin=subprocess.DEVNULL,capture_output=True,timeout=120)
-    if proc.returncode:
-        codes=re.findall(rb'PLAN47_STOP ([A-Za-z]{1,40}) ',proc.stderr)
-        print('STOP',n,proc.returncode,codes,flush=True)
-        raise RuntimeError('S9 block stopped')
-    return proc.stdout.decode().splitlines()
+def run(block,n,**fields):
+    rc,text=block("pc3",n,fields)
+    if rc: raise RuntimeError("S9 block stopped "+n)
+    return text.splitlines()
 
 
-def create(linux):
-    lines=run('220a',DSN=linux.dsn,PUBLIC=linux.public,EVIDENCE=linux.evidence,
+def create(linux,*,block):
+    lines=run(block,'220a',DSN=linux.dsn,PUBLIC=linux.public,EVIDENCE=linux.evidence,
               REQUESTER=linux.r.person,PREVIOUS='none')
     assert 'PLAN47_READY' in lines
     raw=(OUT/'plan.json').read_bytes()
     doc=json.loads(raw)
+    if doc["renewal"]["overlapSeconds"]!=14400 or "IMPORT_STRICTLY_BEFORE" not in " ".join(lines):
+        raise RuntimeError("S9 overlap")
     archive=Path('/etc/saintvision/founding-plans')/doc['operation']/'original'
     old=(archive/'plan.json').read_bytes()
     t=datetime.fromisoformat(doc['expires'])-timedelta(hours=4)
@@ -45,10 +36,10 @@ def create(linux):
     return OUT
 
 
-def register(linux,raw):
+def register(linux,raw,*,block):
     assert raw==(OUT/'plan.json').read_bytes()
     pin=hashlib.sha256(raw).hexdigest()
-    lines=run('220b',DSN=linux.dsn,OPERATION=json.loads(raw)['operation'],CONFIRM=pin)
+    lines=run(block,'220b',DSN=linux.dsn,OPERATION=json.loads(raw)['operation'],CONFIRM=pin)
     assert 'PLAN47_REGISTERED' in lines
     result,=[json.loads(line) for line in lines if line.startswith('{')]
     assert result['sha256']==pin

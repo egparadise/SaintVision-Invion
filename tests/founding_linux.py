@@ -552,7 +552,6 @@ class Linux:
             ("root", self.root[1]),
             ("issuer", self.issuer[1]),
             ("CP", bootstrap_leaf),
-            (ex.CLOSE, None),
         ):
             operation = str(uuid4()) if slot == "CP" else grant["planId"]
             if slot == "CP" and hasattr(r, "handover"):
@@ -573,11 +572,7 @@ class Linux:
                         request=req, ack=ack, result=b64encode(cert.public_bytes(Encoding.DER)).decode()
                     )
                 )
-            else:
-                body = dict(history=history, request=req, ack=ack)
-                sig = b64encode(self.issuer[0].sign(ex.SEAL + canonical(body))).decode()
-                r.put(home / "closure.json", canonical(dict(body=body, signature=sig)))
-        ex.verify_closure(TRUST, r.tenant)
+        self.prior = history
         self.previous = before / "approval.json"
 
     def documents(self, doc, cli, leaves):

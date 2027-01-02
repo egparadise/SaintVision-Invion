@@ -255,7 +255,9 @@ class Handover:
 
         assert db.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(HEAD,)]
         print("S5_0091_START_SYNTHETIC_LOGIN",flush=True)
-        mode("close-bootstrap")
+        from sealed_trial import seal
+        seal(self.linux)
+        self.linux.closed = mode("close-bootstrap")
         print("S5_BOOTSTRAP_CLOSED",flush=True)
         measurement, _ = auth.measure_login(db, r.tenant, actor)
         key = r.enable_key = Ed25519PrivateKey.generate()

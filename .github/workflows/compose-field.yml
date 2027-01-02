@@ -1,19 +1,19 @@
 name: Disposable PC3 Compose commands
 on:
   push:
-    branches: [ci/codex/pc3-compose]
+    branches: [ci/codex/sealed-241]
 permissions:
   contents: read
 jobs:
   rehearsal:
-    if: github.ref == 'refs/heads/ci/codex/pc3-compose'
+    if: github.ref == 'refs/heads/ci/codex/sealed-241'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 3
       - name: Keep the tested product revision and restore only disposable tests
         run: |
           set -euo pipefail
@@ -34,7 +34,7 @@ jobs:
         run: |
           set -Eeuo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$GITHUB_REF" = refs/heads/ci/codex/pc3-compose
+          test "$GITHUB_REF" = refs/heads/ci/codex/sealed-241
           f="$RUNNER_TEMP/compose-570"
           curl -fsSL --retry 3 https://github.com/docker/compose/releases/download/v5.7.0/docker-compose-linux-x86_64 -o "$f"
           echo "7758048ad38e580f22559603312874fec8bb638d021a9e64182385fc17cc12a2  $f" | sha256sum -c -
@@ -142,7 +142,7 @@ jobs:
           persist-credentials: false
           ref: 1efea494f026e932360c35ae811b6423d874a2e7
           path: baseline
-      - name: Verify real API and five agents
+      - name: Partial synthetic history through signed S5 closure and NB-241 only
         env:
           INV_FOUNDING_REAL_WAIT: "1"
         run: |
@@ -167,28 +167,11 @@ jobs:
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           sudo --preserve-env=S9_PRODUCT,RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
-            grep -E '^(E +[[:alnum:]_.]+:|[[:alnum:]_/]+\.py:[0-9]+:|REAL_|THREE_REAL_|STOP |FAILED )' "$RUNNER_TEMP/founding.log" | cut -c1-135 | tail -35
+            grep -E '^(PARTIAL_[A-Z_a-z0-9]+$|[[:alnum:]_/]+\.py:[0-9]+:)' "$RUNNER_TEMP/founding.log" | cut -d: -f1,2 | tail -35
             exit 1
           }
-          grep -E '^(THREE_REAL_SERVERS_OK|.*passed in)' "$RUNNER_TEMP/founding.log"
-          for event in REAL_CONFIG_STATUS_LOGS_OK REAL_ONE_OFF_AND_OVERLAY_OK REAL_RECREATE_ONLY_API_TWICE_OK REAL_RESTART_WITH_DATA_UNCHANGED_OK EMPTY_TO_0091_VERIFIED SYNTHETIC_PRE_S5_HISTORY S5_0091_START_SYNTHETIC_LOGIN S5_BOOTSTRAP_CLOSED S7_RUNTIME_KILL_OK S5_S6_INSTALLER_OK; do
-            grep -F "$event" "$RUNNER_TEMP/founding.log"
+          for event in EMPTY_TO_0091_VERIFIED SYNTHETIC_PRE_S5_HISTORY PARTIAL_REAL_SEAL_ACK_VERIFIED S5_BOOTSTRAP_CLOSED S7_RUNTIME_KILL_OK PARTIAL_WRONG_SLOT_REJECTED_pc3 PARTIAL_WRONG_SLOT_REJECTED_pc2 PARTIAL_NB241_BOTH_SAME_DB_BYTES S9_ORIGINAL_AND_SIX_VERIFIED PARTIAL_PLAN47_READY; do
+            test "$(grep -Fc "$event" "$RUNNER_TEMP/founding.log")" = 1
+            echo "$event"
           done
-          grep -F S9_ORIGINAL_AND_SIX_VERIFIED "$RUNNER_TEMP/founding.log"
-          grep -F S9_REGISTERED_AND_BOUND "$RUNNER_TEMP/founding.log"
-          grep -F FRESH_0091_S5_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
-          test "$(grep -Fc NB142C_OK "$RUNNER_TEMP/founding.log")" = 4
-          test "$(grep -Fc NB179_14400 "$RUNNER_TEMP/founding.log")" = 3
-          for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "FIVE_LIVE_LIMITS_MATCH" "OVER_LIMIT_REFUSED" "AT_LIMIT_V2_OK" "SIGNED_PROBE_OK" "FIELD_174 first" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
-            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
-          done
-          sudo -H bash -ec '
-            set -a
-            . /root/compose-final.env
-            set +a
-            docker compose --project-name second -f docker-compose.prod.yml stop control-plane worker observer postgres minio
-            for n in control-plane worker observer postgres minio; do
-              test "$(docker inspect -f "{{.State.Status}}" "saintvision-$n")" = exited
-            done
-            echo ALL_FIVE_STOPPED
-          '
+          grep -E '1 passed in [0-9.]+s' "$RUNNER_TEMP/founding.log"

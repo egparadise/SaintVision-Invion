@@ -490,6 +490,9 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         if handover:
             recovery.linux.backup(before_plan=True)
             recovery.handover.check()
+            from sealed_trial import check
+            check(recovery.linux)
+            return
         approval_path = recovery.linux.documents(doc, cli, leaves)
         recovery.linux.backup()
         cli("begin")
