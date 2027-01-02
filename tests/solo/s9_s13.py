@@ -288,9 +288,9 @@ class Later(Middle):
         value=signed["transferSignature"]
         signed["transferSignature"]=("A" if value[0]!="A" else "B")+value[1:]
         change(out/"plan-signatures.json",json.dumps(signed,sort_keys=True,separators=(",",":")).encode(),"중단: 인증서를 확인하거나 놓지 못했습니다")
-        kept={p.name:pin(p) for p in public.iterdir()}
+        kept={str(p.relative_to(public)):pin(p) for p in public.rglob("*") if p.is_file()}
         text=self.nb("310b",marker="LEAVES_READY "+self.op+" 6")
-        need("PUBLIC "+str(after) in text.splitlines() and {p.name:pin(p) for p in public.iterdir()}==kept and
+        need("PUBLIC "+str(after) in text.splitlines() and {str(p.relative_to(public)):pin(p) for p in public.rglob("*") if p.is_file()}==kept and
              all(pin(after/name(s))==pin(out/(s+".pem")) for s in slots) and pin(after/"plan-signatures.json")==pin(out/"plan-signatures.json"),"successor folder")
         shutil.rmtree(after)
         c["db_log"]("CHECK_310B_SUCCESSOR")
