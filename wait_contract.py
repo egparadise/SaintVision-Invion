@@ -45,6 +45,28 @@ def document(raw, ending):
     return body
 
 
+def room(folder, kinds):
+    if os.path.lexists(folder):
+        secure(folder)
+        for prefix,suffix in kinds:
+            names = list(folder.glob(prefix+"-*."+suffix))
+            require(len(names)<32, "boot file limit")
+            for name in names:
+                require(re.fullmatch(prefix+r"-[a-f0-9]{64}\."+suffix,name.name), "bad name")
+                snapshot(name)
+
+
+def before_request(base,slot,*,controller,history):
+    require(re.fullmatch(r"node[1-4]",slot), "slot")
+    require(type(history) is tuple and len(history)<3 and all(
+        status=="unsigned-unexecuted" for status in history), "stop and report")
+    folder=base/"boot-relay"/slot
+    if controller:
+        room(folder,[("received","json"),("grant","json")])
+    else:
+        room(folder,[("request","json"),("grant","json"),("grant","sig")])
+
+
 class Wait:
     def __init__(self, base, slot, scope, pin, reference, *, boot):
         require(re.fullmatch(r"node[1-4]", slot) and HEX.fullmatch(pin) and HEX.fullmatch(reference), "inputs")
@@ -72,6 +94,7 @@ class Wait:
                     and all(HEX.fullmatch(target[k]) for k in ("container","layout","host","certificate","policy"))
                     and (target["previous"] is None or HEX.fullmatch(target["previous"]))
                     and all(target[k] == v for k,v in scope.items()), "target")
+            room(self.home,[("grant","json"),("grant","sig")])
             self.requested = self.fixed.stat().st_mtime
             for name, item in self.files().items():
                 if name.endswith(".json"):

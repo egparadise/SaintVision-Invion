@@ -35,7 +35,7 @@ def trial(boot,slot,case):
         os.utime(fixed,(time.time()-901,)*2)
     reference=digest(original)
     now=utc()
-    end=now+timedelta(seconds=-1 if case=="expired" else 290)
+    end=now+timedelta(seconds=-1 if case=="expired" else (290 if case=="prior" else 300))
     if case=="target":
         scope_update=dict(node="nod_"+"2"*26)
     else:
@@ -99,4 +99,81 @@ for boot in (True,False):
         trial(boot,"node3",case)
 trial(True,"node3","multiple")
 trial(True,"node3","old_request")
-print("WAIT CONTRACT PASS 36")
+trial(True,"node3","prior")
+print("WAIT CONTRACT PASS 37")
+
+from publication import publish, match
+from cryptography.hazmat.primitives.asymmetric import rsa
+from node_first_release_signing import REQUEST
+reply=rsa.generate_private_key(public_exponent=65537,key_size=3072).public_key().public_bytes(
+    ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def publication(case):
+    base=Path(tempfile.mkdtemp(dir="/root"))
+    scope=dict(node="nod_"+"1"*26,tenant=str(uuid4()),epoch=str(uuid4()),batch="a"*64,
+               generation=1,operation=str(uuid4()))
+    exchange=base/"first-release-exchange"
+    exchange.mkdir()
+    visible=base/"s14-files"/scope["batch"]/"permits"
+    visible.mkdir(parents=True)
+    key=Ed25519PrivateKey.generate()
+    pem=key.public_key().public_bytes(ser.Encoding.PEM,ser.PublicFormat.SubjectPublicKeyInfo)
+    pin=digest(key.public_key().public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo))
+    now=utc()
+    grant=dict(scope,purpose=release.PURPOSE,verifiedAt=now.isoformat(),expires=(now+timedelta(
+        seconds=-1 if case=="expired" else 290)).isoformat(),nonce=str(uuid4()),inventory="1"*64,
+        checkpoint="2"*64,controlCommit="3"*64,restoreEvidence=None)
+    raw=release.canonical(grant)
+    nonce=grant["nonce"]
+    request=release.canonical(dict(purpose=REQUEST,grant=raw.decode(),replyKey=reply))
+    folder=exchange/nonce
+    if case=="reuse": put(folder/"request.json",request)
+    if case=="other": put(visible/"prior"/"permit.json",raw)
+    if case=="collision":
+        put(visible/nonce/"permit.json",release.canonical(dict(grant,expires=(now-timedelta(seconds=10)).isoformat())))
+    prior={p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}
+    def issue(out):
+        assert case!="other"
+        dest=out/nonce
+        put(folder/"request.json",request)
+        data=release.canonical(dict(grant,nonce=str(uuid4()))) if case=="different" else raw
+        sig=key.sign(release.PURPOSE.encode()+b"\0"+data)
+        put(dest/"permit.json",data)
+        put(dest/"permit.sig",b"x"*64 if case=="bad_sig" else sig)
+        if case=="interrupted": raise InterruptedError()
+        paths=dict(permit=str(dest/"permit.json"),signature=str(dest/"permit.sig"))
+        if case=="path": paths["signature"]=str(out/"permit.sig")
+        return (1 if case=="failed" else 0),json.dumps(paths),dict(request=str(folder/"request.json"),
+            requestSHA256=digest(request),expires=grant["expires"])
+    try:
+        dst=publish(base,scope,pem,pin,issue)
+    except (ValueError,OSError,InvalidSignature):
+        assert case!="ok"
+        assert {p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}==prior
+    else:
+        assert case=="ok" and dst==visible/nonce
+        pair=[(dst/name).read_bytes() for name in ("permit.json","permit.sig")]
+        assert match(request,digest(request),scope,*pair,pem,pin)==nonce
+        try: match(request,"0"*64,scope,*pair,pem,pin)
+        except ValueError: pass
+        else: raise AssertionError("PC5 accepted mismatched request")
+    print("PUBLICATION",case,"OK")
+
+
+for case in ("ok","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
+    publication(case)
+for controller,prefix,suffix in [(True,"received","json"),(True,"grant","json"),(False,"request","json"),
+                                 (False,"grant","json"),(False,"grant","sig")]:
+    base=Path(tempfile.mkdtemp(dir="/root"))
+    for i in range(32):
+        before_request(base,"node1",controller=controller,history=("unsigned-unexecuted",)*2)
+        put(base/"boot-relay/node1"/f"{prefix}-{i:064x}.{suffix}",b"x")
+    try: before_request(base,"node1",controller=controller,history=())
+    except ValueError: pass
+    else: raise AssertionError("capacity")
+for history in [("unsigned-unexecuted",)*3,("unknown",),("signed",),("executed",)]:
+    try: before_request(base,"node2",controller=True,history=history)
+    except ValueError: pass
+    else: raise AssertionError("attempts")
+print("PASS publication=10 capacity=5 attempts=4")
