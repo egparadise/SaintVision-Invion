@@ -13,7 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         case: [same, ask, changed, expired]
-    runs-on: ubuntu-24.04
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -39,7 +40,13 @@ jobs:
           sudo python3 -m venv /opt/saintvision/venv
           sudo /opt/saintvision/venv/bin/pip install -q -r requirements-backend.txt
           sudo chown -R root:root /opt/saintvision && sudo chmod -R go-w /opt/saintvision
-          ls /usr/lib/postgresql/16/bin/pg_dump
+          . /etc/os-release; echo "HOST $PRETTY_NAME $(python3 -V) $(docker --version)"
+          if [ ! -x /usr/lib/postgresql/16/bin/pg_dump ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq postgresql-common ca-certificates >/dev/null
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y >/dev/null
+            sudo apt-get install -y -qq postgresql-client-16 >/dev/null
+          fi
+          /usr/lib/postgresql/16/bin/pg_dump --version
           sudo docker build -q -t trial-old-api -f /opt/saintvision/legacy/deploy/Dockerfile.backend /opt/saintvision/legacy
           cd tests/old_stack_return
           for f in blocks/*.bash; do bash -n "$f"; done
