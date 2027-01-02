@@ -48,12 +48,64 @@ def terminal(argv, replies, env):
     return child.exitstatus, output
 
 
+STATE = Path("/etc/saintvision/founding-server")  # fixed in NB-159 and NB-256
+DATA = Path("/root/new-data")
+BACKUP = Path("/root/sv-backup-db")
+INSTALL = Path("/run/sv-install-db")
+
+
+def passed(number, step=""):
+    print("BLOCK_OK NB-" + str(number), step, flush=True)
+
+
 class Handover:
+    receipts = {}
+
+    def site_files(self):
+        """Stand-ins for the files of NB-231 and NB-240a. The database, its container and its password are the real ones here."""
+        from founding_linux import docker
+
+        word = conninfo_to_dict(self.r.owner)["password"]
+        assert re.fullmatch("[0-9a-f]{64}", word)
+        for folder in (DATA, BACKUP):
+            folder.mkdir(mode=0o700)
+        spec = json.loads(docker("inspect", "saintvision-postgres"))[0]
+        volume, = [m["Name"] for m in spec["Mounts"] if m["Destination"] == "/var/lib/postgresql/data"]
+        listed = dict(project="second", postgres=dict(container=spec["Id"], image=spec["Image"], volume=volume))
+        self.r.put(DATA / "data-services.json", json.dumps(listed).encode())
+        self.r.put(DATA / "server.env", ("INV_RELEASE_COMPOSE_PROJECT=second\nINV_POSTGRES_VOLUME=" + volume
+                                         + "\nPOSTGRES_PASSWORD=" + word + "\n").encode())
+        self.r.put(BACKUP / "pass", ("127.0.0.1:5432:saintvision:postgres:" + word + "\n").encode())
+        self.r.put(BACKUP / "service.conf", b"[sv_backup]\nhost=127.0.0.1\nport=5432\ndbname=saintvision\nuser=postgres\n"
+                   b"passfile=/root/sv-backup-db/pass\noptions=-c default_transaction_read_only=on\n")
+
+    def script(self, number, values):
+        source = "".join((BLOCKS / ("NB-" + n + ".bash")).read_text(encoding="utf-8") for n in ("T0", "T1", number))
+        values = dict(REPO=Path.cwd(), APPROVED_SHA=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                      PYTHON_BIN=sys.executable, PRIVATE=self.r.tmp, **values)
+        return re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
+                      lambda m: m[1] + "=" + shlex.quote(str(values[m[1]])), source)
+
+    def access(self, step, ledger="none"):
+        """NB-256 as its own text."""
+        path = self.r.tmp / ("access-" + step)
+        self.r.put(path, self.script("256", dict(STEP=step, OUT=DATA, PIN=sha(DATA / "data-services.json"), LEDGER=ledger, WHO="none")).encode())
+        code, output = terminal(["/bin/bash", path], [], clean())
+        token = dict(state="ADMIN_DSN_PLACED", open="INSTALL_DB_OPEN PGSERVICE=sv_install", close="INSTALL_DB_CLOSED")[step]
+        if code != 0 or token not in output:
+            raise RuntimeError(("NB-256", step, code, re.findall(r"중단: [^:\r\n]{1,90}", output)))
+        assert INSTALL.exists() == (step == "open")
+        passed(256, step)
+
     def __init__(self, r, linux):
         self.r, self.linux = r, linux
         self.role = "founding_" + uuid4().hex[:12]
         self.name = conninfo_to_dict(r.owner)["dbname"]
         self.live = linux.dsn
+        assert self.live == STATE / "admin.dsn"
+        self.site_files()
+        self.live.unlink()  # the harness wrote the runtime login here. The field has the installer's own, from NB-256
+        self.access("state")
         self.before = sha(self.live)
         self.service = r.tmp / "install.conf"
         self.password = r.tmp / "install.pass"
@@ -71,6 +123,16 @@ class Handover:
         self.block("read")
 
     def block(self, step, reject=False):
+        """The database login is opened right before the block that needs it and closed right after."""
+        if step not in ("install", "swap"):
+            return self.show(step, reject)
+        self.access("open", "none" if step == "install" else self.role)
+        try:
+            self.show(step, reject)
+        finally:
+            self.access("close")
+
+    def show(self, step, reject=False):
         installer = step in ("install", "swap")
         number = "138" if step == "install" else "180"
         values = dict(
@@ -84,9 +146,9 @@ class Handover:
             EPOCH=self.r.epoch,
             OWNER="none" if step == "read" else self.role,
             BEFORE=self.before if step == "swap" else "none",
-            SERVICE="trial" if installer else "none",
-            SERVICE_FILE=self.service if installer else "none",
-            PASS_FILE=self.password if installer else "none",
+            SERVICE="sv_install" if installer else "none",
+            SERVICE_FILE=INSTALL / "service.conf" if installer else "none",
+            PASS_FILE=INSTALL / "pass" if installer else "none",
         )
 
         def read(n):
@@ -132,6 +194,7 @@ class Handover:
                 )
             )
         print("NB-" + number, step, token, flush=True)
+        passed(number, step)
 
     def prepare(self, action):
         import founding_prepare as prep
@@ -254,7 +317,7 @@ class Handover:
 
         mode("close-bootstrap")
         measurement, _ = auth.measure_login(db, r.tenant, actor)
-        key = Ed25519PrivateKey.generate()
+        key = r.enable_key = Ed25519PrivateKey.generate()
         folder = r.trust / "approval-mode"
         r.put(
             folder / "owner.pub",
@@ -323,7 +386,14 @@ class Handover:
         print("ISOLATED_RESTORE_OK", directory.name, flush=True)
 
     def stop_login(self, step):
-        """The separate installer answers NB-181. Never pass that DSN to rotation."""
+        self.access("open", self.role)
+        try:
+            return self.stop_login_open(step)
+        finally:
+            self.access("close")
+
+    def stop_login_open(self, step):
+        """NB-181 reads the installation login from the files of NB-256. Nothing is typed but the confirmation."""
         import pexpect
 
         path = Path("/etc/saintvision/stop-permit/worker.dsn")
@@ -340,7 +410,6 @@ class Handover:
             PYTHON_BIN=sys.executable,
             PRIVATE=self.r.tmp,
             STEP=step,
-            DBA=conninfo_to_dict(self.r.owner)["user"],
         )
         source = re.sub(
             r"([A-Z_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
@@ -353,8 +422,6 @@ class Handover:
             "/bin/bash", [str(script)], env=clean(), encoding="utf-8", timeout=45, echo=False
         )
         try:
-            child.expect_exact("DSN(화면에 나오지 않음): ")
-            child.sendline(self.r.owner)
             child.expect_exact("DB=" + self.name + " 로그인=")
             child.expect(r"(sv_stop_[a-f0-9]{24}) ")
             worker = child.match[1]
@@ -374,6 +441,7 @@ class Handover:
         dsn = path.read_text().strip()
         assert conninfo_to_dict(dsn)["user"] == worker and worker != self.role
         print("NB181_OK", step, flush=True)
+        passed(181, step)
         return dsn
 
     def restart(self):
@@ -441,16 +509,22 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     hosted()
     assert os.environ["INV_INITIAL_WINDOW"] == "1" and os.environ["INV_FOUNDING_CONTAINERS"] == "1"
     assert os.environ["INV_FOUNDING_REAL_WAIT"] == "1"
+    from first_founding_real import install_normal
+    install_normal(tmp_path)
     dsn = os.environ["INV_TEST_ADMIN_DSN"]
     d = conninfo_to_dict(dsn)
     assert d["host"] == "127.0.0.1" and d["dbname"] == "postgres"
-    name = "inv_test_" + uuid4().hex[:28]
+    name = "saintvision"  # NB-137a literal. CREATE below must succeed on a fresh runner.
     epoch = str(uuid4())
-    role = "inv_lan_runtime"
+    role = "sv_runtime"  # the name of the field. NB-256 knows no other runtime login
+    STATE.mkdir(mode=0o700)
+    (STATE / "public").mkdir(mode=0o700)
+    (tmp_path / "state").mkdir(mode=0o700)  # the harness still reads this name. It is the same folder
+    subprocess.run(["mount", "--bind", STATE, tmp_path / "state"], check=True)
     password = uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
         assert admin.info.server_version // 10000 == 16
-        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        assert sorted(admin.execute("SELECT datname FROM pg_database WHERE NOT datistemplate").fetchall()) == sorted([("postgres",),(name,)])
     installer = make_conninfo(dsn, dbname=name)
     upgrade(installer, "0074_device_withdrawal")
     with psycopg.connect(installer, autocommit=True) as db:
