@@ -1,0 +1,15 @@
+( start || exit; umask 077
+STEP='<show, refused, discard 중 하나>' P4='<NB-191의 P4>' KNOWN='<NB-191의 KNOWN>' KEY='<NB-191의 KEY>'
+filled "$STEP" "$P4"; files "$KNOWN" "$KEY" "$KEY.pub"; [[ $EUID != 0 && $STEP =~ ^(show|refused|discard)$ && $P4 =~ ^[a-zA-Z0-9][a-zA-Z0-9_.@-]*$ && $(stat -c %u:%a "$KEY") = "$EUID:600" && $KNOWN != *[[:space:]]* ]] || { echo '중단: NB-191을 붙이던 PC3 계정으로, 같은 값을 적으세요' >&2; exit 2; }
+FP="$(ssh-keygen -lf "$KEY" | cut -d' ' -f2)"; [[ $FP = SHA256:* && $FP = "$(ssh-keygen -lf "$KEY.pub" | cut -d' ' -f2)" ]] || { echo '중단: 열쇠 파일의 짝이 다릅니다' >&2; exit 2; }
+opts=(-n -T -v -o BatchMode=yes -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o IdentitiesOnly=yes -i "$KEY" -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$KNOWN" -o ControlPath=none -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=15)
+RC=0; LOG="$(LC_ALL=C ssh "${opts[@]}" "$P4" true 2>&1 >/dev/null)" || RC=$?
+if [ "$STEP" = show ]; then
+  [ $RC = 0 ] && grep -qF "Server accepts key: $KEY" <<<"$LOG" || { echo '중단: 이 열쇠로 PC4에 들어가지지 않습니다. 이미 뺐다면 refused를 붙이세요' >&2; exit 2; }
+  echo "KEY_WORKS $FP"; exit 0
+fi
+# 망이 끊긴 것은 거절이 아니다. 서버가 이 열쇠를 받아 보고 거절한 것만 센다
+[ $RC = 255 ] && grep -qF "Offering public key: $KEY " <<<"$LOG" && grep -F "Offering public key: $KEY " <<<"$LOG" | grep -qF "$FP" && grep -q 'Permission denied (publickey' <<<"$LOG" && ! grep -qE 'Authenticated to|Server accepts key' <<<"$LOG" || { echo '중단: 거절을 확인하지 못했습니다. PC4의 노드 키를 만들지 마세요' >&2; exit 3; }
+echo "KEY_REFUSED $FP"; [ "$STEP" = discard ] || exit 0
+for f in "$KEY" "$KEY.pub"; do [ -O "$f" ] && [ ! -L "$f" ]; rm -- "$f"; [ ! -e "$f" ]; done; sync -- "$(dirname -- "$KEY")"; echo KEY_FILES_REMOVED
+)

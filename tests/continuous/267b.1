@@ -1,0 +1,13 @@
+( start || exit
+FAR_AT='<PC4의 WAL 보관 폴더를 둘 자리. 이미 있는 폴더>' FAR_NEED='<NB-267a가 낸 FAR_NEED의 = 뒤>'
+[[ $FAR_AT = /* && -d $FAR_AT && "$(realpath -e -- "$FAR_AT")" = "$FAR_AT" ]] || { echo '중단: 이미 있는 폴더의 바른 절대 경로가 아닙니다' >&2; exit 2; }
+[[ $FAR_NEED =~ ^(full|least):([1-9][0-9]{8,16})$ ]] || { echo '중단: NB-267a가 낸 FAR_NEED가 아닙니다' >&2; exit 2; }
+KIND="${BASH_REMATCH[1]}" NEED="${BASH_REMATCH[2]}"
+FREE="$(df -B1 --output=avail -- "$FAR_AT" | tail -n 1 | tr -d ' ')" && [[ $FREE =~ ^(0|[1-9][0-9]{0,16})$ ]] || { echo '중단: 디스크를 읽지 못했습니다' >&2; exit 2; }
+gib() { awk -v n="$1" 'BEGIN { printf "%.2fGiB", n / 1073741824 }'; }
+if [ "$FREE" -gt "$NEED" ]; then word=충분; else word="부족 $(gib $((NEED - FREE)))"; fi
+echo "PC4 WAL 보관 디스크 실제 여유 $(gib "$FREE") 필요 $(gib "$NEED") $word"
+[ "$word" = 충분 ] || { echo 'PREP_CAPACITY_SHORT PC4' >&2; exit 3; }
+[ "$KIND" = full ] || { echo 'PREP_CAPACITY_UNMEASURED 쓰기량을 뺀 최소치만 보았습니다. 통과가 아닙니다' >&2; exit 4; }
+echo 'PREP_CAPACITY_OK PC4'
+)
