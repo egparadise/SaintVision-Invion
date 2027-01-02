@@ -46,3 +46,7 @@ cd - >/dev/null
 git branch replay-source "$PRODUCT"
 git clone --single-branch -b replay-source --depth 1 --no-local --no-checkout . /root/export-tree
 tar -C /root/export-tree -cf - .git | docker exec -i -u restore -w /home/restore pc4 bash -ec 'mkdir product; cd product; tar xf -; git checkout --quiet replay-source'
+
+docker exec -u restore pc4 mkdir -m700 /home/restore/saintvision-share
+python3 tools/ci_images.py postgres:16
+docker save postgres:16 | docker exec -i pc4 docker load
