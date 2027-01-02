@@ -90,9 +90,24 @@ def test_pitr(postgres,tmp_path):
         try:measure410.verify(wrong,goal.isoformat())
         except ValueError:continue
         raise AssertionError('bad snapshot accepted')
-    bad=cmd.copy();bad[5]='0'*64
+    bad=cmd.copy();bad[6]='0'*64
     assert sp.run(bad,capture_output=True).returncode==2
     print('PITR_SNAPSHOTS_OK REFUSALS_OK',flush=True)
+    root=tmp_path/'private';root.mkdir(mode=0o700)
+    run('sudo','chown','root:root',root)
+    local=root/'target.json';run('sudo','cp',target,local)
+    folder=tmp_path/'release';folder.mkdir()
+    run('sudo','useradd','--system','--no-create-home','sv-archive')
+    run('sudo','chown','sv-archive',folder)
+    pin=hashlib.sha256(run('sudo','cat',local)).hexdigest()
+    send=['sudo',sys.executable,'proof410/return410.py','put',tmp_path,local,pin,'none']
+    run(*send)
+    assert sp.run(send,capture_output=True).returncode==2
+    send[3]='clear'
+    assert sp.run(send[:-2]+['0'*64,'none'],capture_output=True).returncode==2
+    run(*send)
+    assert not list(folder.iterdir()) and run('sudo','cat',local)==run('sudo','cat',target)
+    print('RETURN_COPY_OK',flush=True)
     assert after['counts']['public.projects']==before['counts']['public.projects']+1
     admin=make_conninfo(os.environ['INV_TEST_ADMIN_DSN'],port=55482)
     roles=source('pg_dumpall','-U','postgres','--roles-only','--no-role-passwords','-l',db)

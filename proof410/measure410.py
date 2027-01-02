@@ -21,6 +21,7 @@ def verify(shots,goal):
     a,b,t,s=[shots[n] for n in ['before','after','target','still']]
     tm=lambda v:dt.datetime.fromisoformat(v)
     begin,fail,done,end=[tm(x['takenAt']) for x in (a,b,t,s)]
+    need(isinstance(t.get('lastReplayAt'),str))
     replay=tm(t['lastReplayAt'])
     need(begin<=tm(goal)<fail<done<end and replay<=tm(goal))
     need(len({x['systemIdSha256'] for x in shots.values()})==1)
