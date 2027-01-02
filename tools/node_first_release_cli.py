@@ -86,31 +86,15 @@ def isolated_peer(conn, scope, node, proposed, row, survivors, *, staged=True):
 
 def founding_departure(pilot, conn, path, state, journal, batch, bundles, active, scope):
     """Read the one applied, still-open departure under the same membership fence."""
-    from node_renewal_survivors import (INSTALL, SWITCHED, history, installation_progress,
-                                       isolation, uses_next, validate_inventory)
+    from node_renewal_survivors import history, validate_inventory
     removed, = set(bundles) - set(active)
     records = history(conn, state)
     require(set(records) == {removed} and
             validate_inventory(conn, pilot, path, state, records, pending=removed) == set(active),
             "approved founding departure required")
-    doc, pin, closed = records[removed]
-    expected = [dict(nodeId=n, channelVersion=bundles[n][1]["targetChannelVersion"],
-                     certificate=bundles[n][1]["nextNodeCertificateSHA256"]) for n in active]
-    proposal = bundles[removed][1]
-    require(closed is None and doc["purpose"] in (INSTALL, SWITCHED)
-            and doc["batchSHA256"] == scope["batch"] and doc["batchId"] == batch["batchId"]
-            and doc["remaining"] == expected and doc["oldCertificate"] == proposal["currentNodeCertificateSHA256"]
-            and doc["nextCertificate"] == proposal["nextNodeCertificateSHA256"]
-            and doc["quarantine"]["mode"] == "operator"
-            and doc["quarantine"] == isolation(conn, scope["tenant"], scope["epoch"], removed, None),
-            "first departure evidence differs")
-    if doc["purpose"] == INSTALL:
-        installation_progress(pilot, doc, journal, bundles, replay=True)
-    else:
-        require(journal["stagedNodeIds"] == sorted(bundles)
-                and doc["journalSHA256"] == digest(pilot._canonical_json(journal)), "switch history differs")
-    require(uses_next(doc) == (removed in journal["stagedNodeIds"]), "revoked stage differs")
-    return doc, pin
+    from node_renewal_survivors import open_departure
+    return open_departure(conn, pilot, state, journal, batch, bundles, active, scope["batch"],
+                          removed, records[removed])
 
 
 def measure(pilot, conn, args, scope):

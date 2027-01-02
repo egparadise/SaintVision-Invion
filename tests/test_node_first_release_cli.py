@@ -305,7 +305,7 @@ def test_first_release_requires_exact_departure_and_survivor_stages(monkeypatch,
     monkeypatch.setattr(dep,"validate_inventory",lambda *a,**kw:set(active))
     monkeypatch.setattr(dep,"isolation",lambda *_:{} if kind=="changed" else isolation)
     def measure():
-        return cli.founding_departure(SimpleNamespace(_canonical_json=cli.release.canonical),None,None,{},
+        return cli.founding_departure(SimpleNamespace(_canonical_json=cli.release.canonical),None,None,dict(tenantId="t",epoch="e"),
             current,{"batchId":"batch"},bundles,active,dict(tenant="t",epoch="e",batch="1"*64))
     if kind==phase:
         assert measure()==(doc,"2"*64)

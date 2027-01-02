@@ -8,7 +8,38 @@ import psycopg
 from node_transition_approval import NODE, require, secure
 
 
+def local_input():
+    """Read one interactive confirmation or one anonymous pipe from the local operator."""
+    import getpass
+    import sys
+    import warnings
+    require(os.name == "posix" and os.geteuid() == 0, "installation console required")
+    stream = sys.stdin.buffer
+    fd = stream.fileno()
+    if os.isatty(fd):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            lines = [getpass.getpass("Installation user: "), getpass.getpass("Installation password: ")]
+    else:
+        info = os.fstat(fd)
+        require(stat.S_ISFIFO(info.st_mode) and info.st_uid == 0
+                and os.readlink("/proc/self/fd/" + str(fd)).startswith("pipe:["),
+                "local anonymous pipe required")
+        data = stream.read(8193)
+        require(len(data) <= 8192, "installation login unavailable")
+        try:
+            lines = data.decode("utf-8").splitlines()
+        except UnicodeDecodeError:
+            raise ValueError("installation login unavailable") from None
+    require(len(lines) == 2 and all(lines) and not any("\0" in line for line in lines)
+            and sum(len(line.encode("utf-8")) + 1 for line in lines) <= 8192,
+            "installation login unavailable")
+    return lines
+
+
 def credentials(path):
+    if str(path) == "-":
+        return local_input()
     # Never accept a replacement server, database, service, search path or connection option.
     require(stat.S_ISREG(secure(path).lstat().st_mode), "regular login file required")
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
@@ -103,5 +134,6 @@ def departure_connection(args, state, journal, members, pilot):
                 (expected[5],expected[1],expected[6],expected[6])).fetchone() == (True,),
                 "installation authority differs")
             require(source(conn, state)[:5] == expected[:5], "wrong database")
+            del password
             admission(conn, state, stopped)
             yield conn
