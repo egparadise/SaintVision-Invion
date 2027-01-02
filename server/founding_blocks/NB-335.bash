@@ -13,10 +13,16 @@ case "$STEP" in
   open) [[ $KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/]{68}$ ]] || { echo '중단: KEY에 NB-336이 낸 공개 열쇠 한 줄을 붙입니다' >&2; exit 2; }
     D="$(mktemp -d)"; trap 'rc=$?; rm -rf -- "$D"; echo "종료 코드 $rc"' EXIT; printf '%s\n' "$KEY" > "$D/watch.pub"; "$T" watch "$D/watch.pub"; enough;;
   check) enough;;
-  close) SEEN="$(shown)" || { echo '중단: 통로의 상태를 읽지 못했습니다. 바꾸지 않았습니다. 화면과 관측이 모두 끝났는지 본 뒤 sudo sv-screen off를 합니다' >&2; exit 2; }
-    printf '%s\n' "$SEEN"; [[ $SEEN != 'SCREEN CLOSED'* ]] || exit 0
+  close) state() { SEEN="$(shown)" || { echo '중단: 통로의 상태를 읽지 못했습니다. 닫혔다고 보지 말고 알려 주세요' >&2; return 2; }; printf '%s\n' "$SEEN"; }
+    state; [[ $SEEN != 'SCREEN CLOSED'* ]] || { echo WATCH_CLOSED; exit 0; }
     [[ $SEEN = 'WATCH OPEN. '* ]] || { echo '중단: 관측용이 아니라 화면용으로 열려 있습니다. 닫지 않았습니다' >&2; exit 2; }
-    sure '관측용 통로 닫기' sv-screen '관측이 끝났거나 시작하지 않습니다. 관측 중에 닫으면 그 관측은 통과하지 못합니다' "$T" off;;
+    read -r ID _ _ MODE < /run/sv-screen/window; [[ $ID =~ ^[0-9a-f]{32}$ && $MODE = watch && $SEEN = *" 창 ${ID:0:8}, "* ]] || { echo '중단: 그사이 창이 바뀌었습니다. 닫지 않았습니다. 다시 붙입니다' >&2; exit 2; }
+    # off는 그때 열린 것을 무엇이든 닫는다. expire는 sv-screen의 잠금 안에서 이 번호의 창일 때만 닫고, 새로 열린 다른 창은 그대로 둔다
+    sure '관측용 통로 닫기' sv-screen '관측이 끝났거나 시작하지 않습니다. 관측 중에 닫으면 그 관측은 통과하지 못합니다' timeout 120 "$T" expire "$ID" 0
+    state; [[ $SEEN = 'SCREEN CLOSED'* || $SEEN != *" 창 ${ID:0:8}, "* ]] || { echo '중단: 닫히지 않았습니다. 알려 주세요' >&2; exit 2; }
+    systemctl stop "sv-screen-close-$ID.service" 2>/dev/null || true   # 닫은 창의 시간을 재던 일
+    [[ $SEEN = 'SCREEN CLOSED'* ]] || { echo '그사이 새로 열린 다른 창이 있습니다. 그 창은 닫지 않았습니다. 위의 상태를 봅니다'; [[ $SEEN = 'SCREEN OPEN. '* ]] || exit 3; }
+    echo WATCH_CLOSED;;
   *) echo '중단: STEP을 고칩니다' >&2; exit 2;;
 esac
 )

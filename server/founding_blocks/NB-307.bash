@@ -31,8 +31,13 @@ need(volumes == ["sv-api-" + place.name, "sv-worker-" + place.name], "볼륨 이
 last = max(int(n[1]) for p in place.parent.iterdir() if (n := re.fullmatch(re.escape(m[1]) + "-([1-9][0-9]?)", p.name))); need(int(m[2]) == last, f"NB-300이 마지막으로 만든 폴더가 아닙니다. 마지막은 {m[1]}-{last}입니다")
 note = json.loads(private(place / "record.json")); env = private(Path(note["environment"])); need(hashlib.sha256(env).hexdigest() == note["sha256"], "NB-300이 본 뒤에 환경 파일이 바뀌었습니다. NB-300부터 다시 합니다")
 need(note["dsn"] in (None, dsn), "DSN_FILE이 NB-300이 낸 값과 다릅니다")
+value = lambda name: re.findall(rb"(?m)^[ \t]*(?:export[ \t]+)?" + name + rb"=[ \t]*['\"]?([a-z][a-z0-9_-]{2,90})['\"]?[ \t]*\r?$", env)
 used = [x["Name"] for x in json.loads(docker("지금 서버의 볼륨", "inspect", "--type", "container", "saintvision-control-plane"))[0]["Mounts"] if x["Destination"] == "/run/saintvision" and x["Type"] == "volume"]
-named = re.findall(rb"(?m)^[ \t]*(?:export[ \t]+)?INV_CONFIG_VOLUME=[ \t]*['\"]?([a-z][a-z0-9_-]{2,90})['\"]?[ \t]*\r?$", env); need(len(used) == 1 and named == [used[0].encode()], "그 폴더를 만든 뒤에 서버가 바뀌었습니다. NB-300부터 다시 합니다")
+need(len(used) == 1 and value(b"INV_CONFIG_VOLUME") == [used[0].encode()] and len(value(b"INV_WORKER_CONFIG_VOLUME")) == 1, "그 폴더를 만든 뒤에 서버가 바뀌었습니다. NB-300부터 다시 합니다")
+# NB-300은 맞는 DSN 파일을 찾지 못하면 기록을 비워 둔다. 그래서 늘 지금 observer의 볼륨에 든 것과 바이트로 견준다. 내용은 내지 않는다
+volume = value(b"INV_WORKER_CONFIG_VOLUME")[0].decode() + "-observer"; docker("observer의 볼륨", "volume", "inspect", volume); image = docker("DB의 이미지", "inspect", "--type", "container", "-f", "{{.Image}}", "saintvision-postgres").decode().strip()
+now = docker("지금 observer의 접속 파일", "run", "--rm", "--log-driver=none", "--pull=never", "--network", "none", "--read-only", "--user", "65532:65532", "--entrypoint", "cat", "--mount", f"type=volume,source={volume},target=/c,readonly,volume-nocopy", image, "/c/runtime.dsn")
+need(now and private(Path(dsn)) == now, "DSN_FILE이 지금 observer가 쓰는 접속 파일과 다릅니다. 아무것도 바꾸지 않았습니다")
 strange = {p.name for p in home.iterdir()} ^ {p.name for p in Path(note["source"]).iterdir()}; need(not strange, "NB-300이 넣지 않은 파일이 있거나 빠졌습니다. 지우거나 바꾸지 않았습니다: " + " ".join(sorted(strange)))
 path = home / "api.json"; s = path.lstat(); need(path.resolve() == path and (s.st_mode, s.st_uid, s.st_nlink) == (0o100600, 0, 1), "api.json이 NB-300이 만든 모양이 아닙니다")
 want = dict(client_id="inv-node-observer", project_id=project); api = json.loads(path.read_bytes())
