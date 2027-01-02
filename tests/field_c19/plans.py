@@ -416,8 +416,7 @@ def old_runs():
         turn(t, "kept after HOLD", "save", "none", 3, "동의한 기록이 없습니다")
         turn(owner, "another word", "show", "none", 2, "답을 적지 않았습니다", reads("yes"))
         turn(owner, "the owner agrees", "show", "none", 0, "OLD_RUNS_ANSWER CANCEL_OK", reads("CANCEL_OK"))
-        turn(t, "before the old servers stop", "check", "old", 0, "OLD_RUNS_SAME old")
-        turn(t, "nothing kept yet", "check", "stop", 3, "보관본이 없거나")
+        turn(t, "nothing kept yet", "check", "old", 3, "보관본이 없거나")
         # The power goes after the rows are down and before their record.
         (home / "archive-0001.jsonl").write_text("{}\n")
         out = turn(t, "kept", "save", "none", 0, "OLD_RUNS_SAVED")
@@ -429,6 +428,7 @@ def old_runs():
         assert before == sorted(p.name for p in home.iterdir()) and home.stat().st_mode & 0o777 == 0o700
         assert all(p.stat().st_mode & 0o777 == 0o600 and p.stat().st_uid == 0 for p in home.iterdir() if p.name != "archive-0001.jsonl")
         assert not any(secret in p.read_text("utf-8") for p in home.glob("*.json"))
+        turn(t, "before the old servers stop", "check", "old", 0, "OLD_RUNS_SAME old")
         good = kept.read_bytes()
         kept.write_bytes(good + b"\n")
         turn(t, "the kept file changed", "check", "stop", 3, "보관본이 없거나")
@@ -477,6 +477,12 @@ def old_runs():
         control = subprocess.run([sys.executable, "-B", "-c", CANCEL, dsn, tenant], capture_output=True, text=True, timeout=120)
         assert control.returncode == 0, control.stderr[-600:]
         turn(t, "the worker cancelled them", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
+        change("UPDATE inv.runs SET attempt=attempt+1 WHERE run_id=%s", ids[2])
+        turn(t, "another value moved as well", "check", "after", 3, "다른 값이 바뀌었습니다: inv.runs.attempt")
+        change("UPDATE inv.runs SET attempt=attempt-1 WHERE run_id=%s", ids[2])
+        change("UPDATE inv.approval_requests SET requester_id='other'")
+        turn(t, "the approval moved", "check", "after", 3, "다른 값이 바뀌었습니다: inv.approval_requests.requester_id")
+        change("UPDATE inv.approval_requests SET requester_id='asker'")
         change("UPDATE inv.runs SET state='failed' WHERE run_id=%s", ids[2])
         turn(t, "one ended another way", "check", "after", 3, "모두 취소되고")
     note("old runs PASS")
@@ -497,6 +503,8 @@ def gate():
         t.paste("export SSH_CONNECTION=synthetic")
         turn("NB-242", "an SSH window", False, "SSH 창입니다", rules(), 2)
         t.paste("unset SSH_CONNECTION")
+        for way in ("-I", "-D"):
+            subprocess.run(["sudo", "-n", "iptables", way, "INPUT", "-p", "tcp", "--dport", "18443", "-j", "DROP"], check=True)
         out = turn("NB-242", "read is not a pass", False, "아직 통과가 아닙니다", rules(), 3)
         pin = re.search(r"RULES_SHA256 ([0-9a-f]{64})", out)[1]
         assert "== nft" in out and "PC1_FIREWALL_OK" not in out
