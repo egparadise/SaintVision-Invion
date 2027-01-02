@@ -20,17 +20,22 @@ folder=TRUST/"transfer"
 for target in (TRUST,home,folder):
     target.mkdir()
     subprocess.run(["powershell.exe","-NoProfile","-Command",r"""
-    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    icacls $env:TRIAL_DIR /inheritance:r /grant:r "*$($me):(OI)(CI)F" | Out-Null
-    if ($LASTEXITCODE) {throw 'ACL'}
-    icacls $env:TRIAL_DIR /setowner "*$me" | Out-Null
-    if ($LASTEXITCODE) {throw 'owner'}
+    $ErrorActionPreference='Stop'
+    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($me)
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me,'FullControl','ObjectInherit,ContainerInherit','None','Allow'))
+    [IO.Directory]::SetAccessControl($env:TRIAL_DIR,$acl)
+    $check=Get-Acl -LiteralPath $env:TRIAL_DIR
+    if ($check.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $me.Value) {throw 'trial owner'}
+    if (!$check.AreAccessRulesProtected -or $check.Access.Count -ne 1) {throw 'trial ACL'}
     """],check=True,env=dict(os.environ,TRIAL_DIR=str(target)))
     try:secure(target,owner_only=True)
     except ValueError:
         err=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",CHECK],
              env=dict(os.environ,SV_CHECK_PATH=str(target),SV_OWNER_ONLY="1"),capture_output=True).stderr
-        print("TRIAL_CHECK",target.name,[s for s in ("owner","ACL","NTFS","point","Get-Acl") if s.encode() in err])
+        print("TRIAL_CHECK",target.name,[s for s in ("parent owner","owner only","owner","ACL","NTFS","point","Get-Acl","SecurityDescriptor","denied") if s.encode() in err])
         raise
 pwd=secrets.token_hex(16)
 def paste(text,answers,success=True):

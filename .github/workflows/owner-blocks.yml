@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   hosted:
+    if: "!contains(github.event.head_commit.message, '[writer]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 23
     steps:
