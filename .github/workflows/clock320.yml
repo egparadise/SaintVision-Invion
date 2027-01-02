@@ -23,6 +23,7 @@ jobs:
           sha256sum NB-320.ps1 NB-320.bash
           bash -n NB-320.bash
           python3 trial.py
+          python3 pty_check.py
           echo 'bba43ba14727d957e171a8729828a573bf866c8fbaf36ba6aa5b86d218ebd30d  sv-read-gate' | sha256sum -c -
           bash -n sv-read-gate
           pwsh -NoProfile -File ./trial.ps1
