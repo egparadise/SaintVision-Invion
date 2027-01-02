@@ -306,10 +306,14 @@ def setup(self, doc):
     identity.chmod(0o600)
     public = run("age-keygen", "-y", str(identity))
     db = conninfo_to_dict(os.environ["INV_TEST_ADMIN_DSN"])
-    service = Path("/root/.pg_service.conf")
-    assert not service.exists()
-    service.write_text("[cut-backup]\n" + "".join(f"{k}={db[k]}\n" for k in ("host", "port", "user", "password")) + "dbname=" + conninfo_to_dict(self.r.owner)["dbname"] + "\n")
-    service.chmod(0o600)
+    place, default = Path("/root/sv-backup-db"), Path("/root/.pg_service.conf")
+    assert not place.exists() and not default.exists()
+    place.mkdir(mode=0o700)
+    default.write_text("[cut-backup]\nhost=127.0.0.1\nport=1\n")  # the default file leads nowhere: only the two fixed files may be used
+    (place / "service.conf").write_text("[cut-backup]\n" + "".join(f"{k}={db[k]}\n" for k in ("host", "port", "user")) + "dbname=" + conninfo_to_dict(self.r.owner)["dbname"] + "\n")
+    (place / "pass").write_text(f"*:*:*:{db['user']}:{db['password']}\n")
+    for path in (place / "service.conf", place / "pass", default):
+        path.chmod(0o600)
     times = [doc["renewal"]["controlExpiry"], *doc["renewal"]["nodeExpiries"].values()]
     end = min([datetime.now(timezone.utc) + timedelta(hours=3), *(datetime.fromisoformat(x.replace("Z", "+00:00")) for x in times)]).strftime("%Y-%m-%dT%H:%M:%SZ")
     names = ("node1~node4", "최종 원문 절대 경로", "원문 SHA-256", "PC4 공개 수신자", "PC3 NB-191 서비스명 또는 none", "PC4 개인 키 절대 경로 또는 none", "PC4 새 보관 폴더 절대 경로 또는 none", "PC4 UTC 초 Z 또는 none")
