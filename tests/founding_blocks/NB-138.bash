@@ -27,7 +27,7 @@ SQL
 ask <<'SQL'
 SELECT format('GRANT CONNECT, CREATE ON DATABASE %I TO %I', current_database(), :'owner') \gexec
 SQL
-run "$PYTHON_BIN" tools/install_transition_guards.py install --ledger-owner "$OWNER" || { echo '다음에 할 일: 다시 붙이지 않습니다. 서버를 켜지 말고 총괄에게 알립니다. 돌아갈 때는 rollback-01b.md로 S4 직전 백업까지 갑니다' >&2; exit 3; }
+run "$PYTHON_BIN" tools/install_transition_guards.py install --ledger-owner "$OWNER"
 result="$(ask <<'SQL'
 SELECT concat_ws('|', (SELECT count(*) FROM sv_transition.installation_authority WHERE ledger_operator=:'owner'),
  has_database_privilege(:'owner', current_database(), 'CREATE'), to_regprocedure('sv_transition.renewal_departure_read(uuid,uuid,text)') IS NOT NULL)
