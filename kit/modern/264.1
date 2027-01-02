@@ -1,0 +1,131 @@
+( start || exit
+set +x
+STEP='<place 또는 remove>'
+[[ $STEP = place || $STEP = remove ]] || { echo '중단: STEP을 고칩니다' >&2; exit 2; }
+if [ "$STEP" = place ]; then
+  read -rs -p '로그인 서버 컨테이너 번호: ' IDP_ID </dev/tty; echo
+  read -rs -p '영역 이름: ' REALM </dev/tty; echo
+  [[ ${#S0_LOGIN_HOST} -le 253 && ${S0_LOGIN_HOST-} =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ && ${S0_LOGIN_ID-} == "$IDP_ID" && ${S0_LOGIN_PORT-} == 8443 ]] || { echo 'STOP LOGIN HOST OR ID' >&2; exit 2; }
+  export IDP_ID REALM S0_LOGIN_HOST
+fi
+PATH=/usr/bin:/bin /usr/bin/python3 -IB - "$STEP" <<'PY'
+import json, os, re, signal, stat, subprocess, sys
+from pathlib import Path
+D = Path("/root/sv-login-admin"); F, N = D / "kcadm", D / ".kcadm.new"
+HEAD = "\x23\x21/usr/bin/python3 -IB\n# NB-264 sv-portal callback only\n"
+RELAY = r"""
+import json, os, re, subprocess, sys
+CID, HOST, REALM = @CID@, @HOST@, @REALM@
+IMAGE = "quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165"  # 26.8.4
+CALLBACK = "http://127.0.0.1:3005/callback"
+FIELDS = ["id", "clientId", "publicClient", "standardFlowEnabled", "redirectUris"]
+GET = ["get", "clients", "-q", "clientId=sv-portal", "--fields", ",".join(FIELDS), "-r", REALM]
+ENV = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "LC_ALL": "C.UTF-8", "DOCKER_HOST": "unix:///var/run/docker.sock"}
+def stop(why, code=2):
+    sys.stderr.write("STOP ADMIN CLI " + why + "\n")
+    sys.exit(code)
+def docker(args, limit, body=None):
+    feed = dict(stdin=subprocess.DEVNULL) if body is None else dict(input=body)
+    try:
+        return subprocess.run(["/usr/bin/docker", *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=ENV, timeout=limit, **feed)
+    except (OSError, subprocess.TimeoutExpired):
+        stop("NO ANSWER")
+def same():
+    image = docker(["image", "inspect", "--format", "{{.Id}}", IMAGE], 5)
+    box = docker(["inspect", "--type", "container", "--format", "{{.Id}} {{.State.Running}} {{.Image}}", CID], 5)
+    if image.returncode or box.returncode or not image.stdout.startswith(b"sha256:") or box.stdout != CID.encode() + b" true " + image.stdout:
+        stop("CONTAINER OR IMAGE")
+def admin(args, limit, body=None):
+    return docker(["exec", *(["-i"] if body is not None else []), CID, "/opt/keycloak/bin/kcadm.sh", *args, "--server", "https://" + HOST + ":8443", "--realm", "master"], limit, body)
+def once(pairs):
+    if len(pairs) != len(dict(pairs)):
+        raise ValueError
+    return dict(pairs)
+def texts(v):
+    return type(v) is list and all(type(u) is str and re.fullmatch("[!-~]{1,2000}", u) for u in v) and len(v) == len(set(v))
+def client(raw):
+    try:
+        rows = json.loads(raw.decode("utf-8"), object_pairs_hook=once)
+        row, = rows
+        good = set(row) == set(FIELDS) and row["clientId"] == "sv-portal" and row["publicClient"] is True and row["standardFlowEnabled"] is True
+        good = good and type(row["id"]) is str and re.fullmatch("[0-9A-Za-z-]{1,64}", row["id"]) and texts(row["redirectUris"])
+    except Exception:
+        good = False
+    if not good:
+        stop("ANSWER")
+    return row
+def main(args):
+    if args == GET:
+        same()
+        r = admin(GET, 20)
+        if r.returncode:
+            stop("READ", r.returncode)
+        client(r.stdout)
+        sys.stdout.buffer.write(r.stdout)
+        return
+    if len(args) != 6 or args[0] != "update" or args[2:] != ["-f", "-", "-r", REALM] or not re.fullmatch("clients/[0-9A-Za-z-]{1,64}", args[1]):
+        stop("COMMAND")
+    body = sys.stdin.buffer.read(65537)
+    try:
+        want = json.loads(body.decode("utf-8"), object_pairs_hook=once)
+        good = len(body) < 65537 and type(want) is dict and set(want) == {"redirectUris"} and texts(want["redirectUris"])
+    except Exception:
+        good = False
+    if not good:
+        stop("BODY")
+    same()
+    r = admin(GET, 9)
+    if r.returncode:
+        stop("READ", r.returncode)
+    row = client(r.stdout)
+    if "clients/" + row["id"] != args[1] or set(row["redirectUris"]) ^ set(want["redirectUris"]) != {CALLBACK}:
+        stop("CHANGE")
+    r = admin(args, 9, body)
+    if r.returncode:
+        stop("WRITE UNKNOWN", r.returncode)
+if __name__ == "__main__":
+    main(sys.argv[1:])
+"""[1:]
+def need(ok, why):
+    if not ok: raise SystemExit("중단: " + why)
+def left():
+    """What lies there: nothing, or only files this block makes."""
+    if not os.path.lexists(D): return []
+    s = D.lstat(); need((s.st_mode, s.st_uid) == (0o40700, 0), "폴더가 이 블록이 만든 모양이 아닙니다. 지우지 않았습니다: " + str(D))
+    for p in D.iterdir():
+        s = p.lstat(); need(p in (F, N) and stat.S_ISREG(s.st_mode) and s.st_uid == 0 and s.st_nlink == 1, "이 블록이 만들지 않은 것이 있습니다. 지우지 않았습니다: " + str(D))
+        text = p.read_text("utf-8"); need(text.startswith(HEAD) or p == N and HEAD.startswith(text[:len(HEAD)]), "내용이 이 블록의 것이 아닙니다. 지우지 않았습니다: " + str(p))
+    return [F, N]
+def wipe():
+    if os.path.lexists(D):
+        for p in left(): p.unlink(missing_ok=True)
+        D.rmdir()
+    need(not os.path.lexists(D), "지운 것을 확인하지 못했습니다")
+def place(cid, host, realm):
+    need(re.fullmatch("[0-9a-f]{64}", cid) and re.fullmatch("[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", realm) and realm != "master", "번호나 영역 이름을 고칩니다")
+    need(not os.path.lexists(D), "앞에서 놓은 것이 남아 있습니다. STEP=remove와 NB-166부터 합니다")
+    text = HEAD + RELAY.replace("@CID@", repr(cid)).replace("@HOST@", repr(host)).replace("@REALM@", repr(realm))
+    done = False
+    try:
+        D.mkdir(0o700)
+        with open(os.open(N, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o700), "w", encoding="utf-8") as f:
+            f.write(text); f.flush(); os.fsync(f.fileno())
+        os.rename(N, F)
+        s = F.lstat(); need((s.st_mode, s.st_uid, s.st_nlink) == (0o100700, 0, 1) and F.read_text("utf-8") == text and not N.exists(), "놓은 파일이 다릅니다")
+        ask = ["get", "clients", "-q", "clientId=sv-portal", "--fields", "id,clientId,publicClient,standardFlowEnabled,redirectUris", "-r", realm]
+        try: r = subprocess.run([str(F), *ask], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40)
+        except (OSError, subprocess.TimeoutExpired): r = None
+        need(r is not None, "로그인 서버가 답하지 않습니다")
+        need(r.returncode == 0, "로그인 서버가 답하지 않습니다. " + r.stderr.decode("utf-8", "replace").strip()[:60])
+        here = "http://127.0.0.1:3005/callback" in json.loads(r.stdout)[0]["redirectUris"]
+        done = True
+    finally:
+        if not done: wipe(); print("놓은 파일을 지웠습니다. 바로 NB-166을 붙입니다", file=sys.stderr)
+    print("ADMIN_CLI_READY", F); print("TEMP_CALLBACK", int(here))
+for n in (signal.SIGHUP, signal.SIGTERM): signal.signal(n, lambda *_: sys.exit(1))
+os.umask(0o077)
+s = Path("/root").lstat(); need(os.geteuid() == 0 and stat.S_ISDIR(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022, "root 터미널이 아니거나 /root를 다른 계정이 바꿀 수 있습니다")
+if sys.argv[1] == "remove": left(); wipe(); print("ADMIN_CLI_REMOVED")
+else: place(os.environ["IDP_ID"], os.environ["S0_LOGIN_HOST"], os.environ["REALM"])
+PY
+)

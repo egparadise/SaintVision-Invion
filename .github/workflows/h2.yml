@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [existing, fresh]
+        scenario: [fresh]
     env:
       TRIAL_CASE: ${{ matrix.scenario }}
     runs-on: ubuntu-26.04
@@ -32,6 +32,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -B kit/modern/test_narrow.py
           sudo apt-get update -qq
           sudo apt-get install -y -qq tmux lsof libnss3-tools nginx gnupg
           sudo systemctl stop nginx
@@ -39,4 +40,4 @@ jobs:
           "$RUNNER_TEMP/browsers/bin/pip" -q install playwright pexpect cryptography
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
           "$RUNNER_TEMP/browsers/bin/python" -m playwright install --with-deps chromium
-          sudo --preserve-env=TRIAL_CASE,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,PLAYWRIGHT_BROWSERS_PATH env HOME=/root "$RUNNER_TEMP/browsers/bin/python" -B kit/field_trial.py
+          sudo --preserve-env=TRIAL_CASE,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,PLAYWRIGHT_BROWSERS_PATH env HOME=/root "$RUNNER_TEMP/browsers/bin/python" -B kit/narrow_trial.py

@@ -1,0 +1,12 @@
+( start || exit
+set +x
+TOOL=/opt/saintvision/s2_narrow.py
+files "$TOOL"
+test "$(stat -c '%u:%a:%h' "$TOOL")" = 0:600:1 || exit 2
+test "$(sha256sum <"$TOOL")" = '42f183bbcb28de6a8bc06a7d6309ca3abc9de53fb40c1db717945f2dbda23c06  -' || exit 2
+export IDP_ID REALM REALM_ID OWNER_ID ORIGIN S2_RECORD S2_KIT
+export S0_CA S0_CA_SHA256 S0_LEAF_SHA256 S0_LOGIN_HOST S0_LOGIN_IPV4 S0_LOGIN_ID S0_LOGIN_PORT S0_DNS_SHA256 S0_REVIEWED_SHA256
+STEP='<read, read-restore 또는 s17>'
+[[ "$STEP" = read || "$STEP" = read-restore || "$STEP" = s17 ]] || exit 2
+"$PYTHON_BIN" -IB "$TOOL" "$STEP"
+)

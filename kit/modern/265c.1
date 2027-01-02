@@ -1,0 +1,13 @@
+( start || exit
+set +x
+TOOL=/opt/saintvision/s2_narrow.py
+files "$TOOL"
+test "$(stat -c '%u:%a:%h' "$TOOL")" = 0:600:1 || exit 2
+test "$(sha256sum <"$TOOL")" = '42f183bbcb28de6a8bc06a7d6309ca3abc9de53fb40c1db717945f2dbda23c06  -' || exit 2
+export IDP_ID REALM REALM_ID OWNER_ID ORIGIN S2_RECORD S2_KIT
+export S0_CA S0_CA_SHA256 S0_LEAF_SHA256 S0_LOGIN_HOST S0_LOGIN_IPV4 S0_LOGIN_ID S0_LOGIN_PORT S0_DNS_SHA256 S0_REVIEWED_SHA256
+export NARROW_BEFORE NARROW_EVENTS NARROW_EVIDENCE NARROW_FROZEN NARROW_BACKUP
+test "${NARROW_DECISION-}" = RESTORE_APPROVED || exit 2
+export NARROW_DECISION
+sure '별표가 다시 열립니다. 승인된 변경 전 주소 복원' sv-portal '승인한 단일 복귀 경로만 변경하고 다시 대조' "$PYTHON_BIN" -IB "$TOOL" restore
+)
