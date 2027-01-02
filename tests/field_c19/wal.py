@@ -136,7 +136,7 @@ def early(t, db, wal, away):
     rows(out, "PC4 WAL 보관 디스크")
     for label, change in (("no such container", dict(box="absent")), ("no such folder", dict(wal=wal / "absent")), ("a relative folder", dict(base="srv")), ("another way to the folder", dict(wal=str(wal) + "/../archive")),
                           ("no number of days", dict(every="0")), ("no whole number", dict(floor="0.5"))):
-        t.no(label, "NB-267a", a(**change), "중단", 2)
+        t.no(label, "NB-267a", a(**change), "No such container" if label == "no such container" else "중단", 2)
     for label, need in (("nothing from PC3", "none"), ("another word", "OK:" + least[6:]), ("a number alone", least[6:]), ("a number too small to be one", "full:1000")):
         t.no(label, "NB-267b", b(need), "FAR_NEED가 아닙니다", 2)
     t.no("no such folder on PC4", "NB-267b", b(least, away / "absent"), "이미 있는 폴더", 2)
