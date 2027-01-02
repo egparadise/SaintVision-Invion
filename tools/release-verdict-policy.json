@@ -1364,14 +1364,15 @@
     },
     {
      "file": "web-container-tests\\.xml",
-     "minimumPassed": 10,
+     "minimumPassed": 11,
      "tests": {
       "tests.integration.test_web_container": [
        "test_built_studio_page_uses_mounted_config_without_caching_credentials",
        "test_callback_secrets_are_absent_from_http_and_https_access_logs",
        "test_canonical_run_events_are_not_buffered",
        "test_install_manifest_and_service_worker_are_served_as_files",
-       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read",
+       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read[/approval-callback]",
+       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read[/callback]",
        "test_portal_check_before_login_accepts_the_built_page_over_verified_tls_only",
        "test_proxy_fails_closed_and_reconnects_after_upstream_restart",
        "test_real_proxy_preserves_authorization_errors_and_readiness",
@@ -9366,11 +9367,15 @@
    "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
   },
   {
-   "test": "tests\\.test_gateway_access_log::test_real_approval_callback_keeps_its_code_out_of_both_logs_and_the_next_referer",
+   "test": "tests\\.test_gateway_access_log::test_real_login_callback_keeps_its_code_out_of_both_logs_and_the_next_referer\\[/approval\\-callback\\]",
    "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
   },
   {
-   "test": "tests\\.test_intranet_portal_deploy::test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server",
+   "test": "tests\\.test_gateway_access_log::test_real_login_callback_keeps_its_code_out_of_both_logs_and_the_next_referer\\[/callback\\]",
+   "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
+  },
+  {
+   "test": "tests\\.test_intranet_portal_deploy::test_both_login_callbacks_keep_their_code_out_of_logs_caches_and_referers_in_every_portal_server",
    "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
   },
   {

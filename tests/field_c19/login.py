@@ -33,12 +33,13 @@ def put(path, text):
     path.write_text(text)
 
 
-FILES = ("state, open, close 가운데 하나", "NB-231의 새 자료 폴더", "NB-231의 data-services.json 승인 SHA256", "NB-138이 끝난 뒤 open을 다시 붙일 때만 NB-138의 창설 표 계정 이름. 나머지는 none")
+FILES = ("state, open, close, record, record-close 가운데 하나", "NB-231의 새 자료 폴더", "NB-231의 data-services.json 승인 SHA256",
+         "open일 때 지금까지 정해서 만든 로그인 계정. NB-138 뒤에는 그 창설 표 계정. 여럿이면 한 칸씩. 나머지는 none", "record와 record-close일 때 백업 블록을 붙이는 Linux 계정. 나머지는 none")
 DATA = Path("/root/new-data")
 
 
-def placed(step, ledger="none", **change):
-    return {**dict(zip(FILES, (step, DATA, digest(DATA / "data-services.json"), ledger))), **change}
+def placed(step, ledger="none", who="none", **change):
+    return {**dict(zip(FILES, (step, DATA, digest(DATA / "data-services.json"), ledger, who))), **change}
 
 
 def installer_files(dsn, secret, state):
@@ -57,7 +58,7 @@ def installer_files(dsn, secret, state):
         assert not live.exists() and not home.exists()
     state.parent.mkdir(mode=0o755, exist_ok=True)
     with Site(pc3=True, hide=[secret]) as t:
-        for label, values in (("an unknown step", placed("drop")), ("an account for the folder", placed("state", OWNER)), ("not a name", placed("open", "A b")), ("no list when closing", placed("close", **{FILES[2]: "none"})), ("an account when closing", placed("close", OWNER))):
+        for label, values in (("an unknown step", placed("drop")), ("an account for the folder", placed("state", OWNER)), ("not a name", placed("open", "A b")), ("no list when closing", placed("close", **{FILES[2]: "none"})), ("an account when closing", placed("close", OWNER)), ("an operator when opening", placed("open", OWNER, "root")), ("the DBA in the list", placed("open", OWNER + " postgres")), ("nobody to record", placed("record")), ("a list when recording", placed("record", OWNER, "root"))):
             t.no(label, nb, values, "STEP에 맞는 칸만", 2)
         t.no("the server's keys are not there yet", nb, placed("state"), "파일이나 Docker를 읽지 못했습니다")
         assert not state.exists()
@@ -92,7 +93,7 @@ def installer_files(dsn, secret, state):
         t.no("a wrong password", nb, placed("open"), "접속하거나 읽지 못했습니다")
         put(DATA / "server.env", env)
         (DATA / "server.env").chmod(0o640)
-        t.no("settings others can read", nb, placed("open"), "root만 여는 것이 아닙니다")
+        t.no("settings others can read", nb, placed("open"), "주인만 여는 것이 아닙니다")
         (DATA / "server.env").chmod(0o600)
         put(DATA / "data-services.json", json.dumps({**doc, "postgres": {**doc["postgres"], "container": "0" * 64}}))
         t.no("another container", nb, placed("open"), "승인한 새 DB가 아닙니다")
@@ -113,9 +114,9 @@ def installer_files(dsn, secret, state):
             c.execute("CREATE ROLE none_ LOGIN")  # PostgreSQL itself reserves the name none
             t.no("one more login, no name given", nb, placed("state"), "정하지 않은 로그인 계정")
             c.execute("DROP ROLE none_")
-        for at in (1, 2):
+        for at in (1, 2, 3):
             t.cut(nb, placed("open"), at=at, path="/usr/bin:/bin")
-            assert not (home / "service.conf").exists()
+            assert not (home / "login").exists()
             left = {p.name: p.read_bytes() for p in home.iterdir()}
             t.no("a file half written", nb, placed("close"), "쓰다 만 파일이 남았습니다")
             assert left == {p.name: p.read_bytes() for p in home.iterdir()}
@@ -123,7 +124,10 @@ def installer_files(dsn, secret, state):
         opened = re.search(r"PGSERVICE=(\S+) SERVICE_FILE=(\S+) PASS_FILE=(\S+)", out).groups()
         kept = [Path(p).read_bytes() for p in opened[1:]]
         t.ok(nb, placed("open"), "INSTALL_DB_OPEN")
-        assert kept == [Path(p).read_bytes() for p in opened[1:]] and sorted(p.name for p in home.iterdir()) == ["pass", "service.conf"]
+        assert kept == [Path(p).read_bytes() for p in opened[1:]] and sorted(p.name for p in home.iterdir()) == ["login", "pass", "service.conf"]
+        assert out.rstrip().splitlines()[-2].endswith(f"LOGIN_FILE={home}/login") and (home / "login").read_text() == f"postgres\n{secret}\n" and (home / "login").stat().st_mode & 0o777 == 0o600
+        import node_departure_session as departing
+        assert departing.credentials(home / "login") == ["postgres", secret]  # as the departure commands read it
         assert home.stat().st_mode & 0o777 == 0o700 and all(Path(p).stat().st_mode & 0o777 == 0o600 for p in opened[1:])
         put(home / "pass", "other\n")
         t.no("another file is there", nb, placed("open"), "내용이 다른 파일")
@@ -144,7 +148,7 @@ def installer_files(dsn, secret, state):
         assert kept == [Path(p).read_bytes() for p in opened[1:]]
         put(home / "notes", "x")
         t.no("a file nobody knows", nb, placed("close"), "모르는 파일")
-        assert len(list(home.iterdir())) == 3
+        assert len(list(home.iterdir())) == 4
         (home / "notes").unlink()
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
@@ -164,7 +168,8 @@ def installer_files(dsn, secret, state):
     return opened
 
 
-KIND, WHO = "create, check, revoke 중 하나", "직접 접속할 DBA 계정 이름"
+KIND = "create, check, revoke 중 하나"
+HOME, ROAD = Path("/run/sv-install-db"), "host=127.0.0.1 port=5432 dbname=saintvision user=postgres passfile=/run/sv-install-db/pass"
 
 
 def stop_login(dsn, secret, epoch, tenant):
@@ -172,40 +177,132 @@ def stop_login(dsn, secret, epoch, tenant):
     import common
     made = Path("/etc/saintvision/stop-permit/worker.dsn")
     Path("/etc/saintvision").mkdir(mode=0o755, exist_ok=True)
-    with psycopg.connect(dsn, autocommit=True) as c:
-        c.execute(f"CREATE ROLE other_admin SUPERUSER LOGIN PASSWORD '{secret}'")
     weak = make_conninfo(dsn, user=READER)
     with psycopg.connect(dsn, autocommit=True) as c:
         c.execute(sql.SQL("ALTER ROLE {} PASSWORD {}").format(sql.Identifier(READER), sql.Literal(secret)))
 
-    def values(step, who="postgres"):
-        return {KIND: step, WHO: who}
+    def values(step):
+        return {KIND: step}
     with Site(pc3=True, hide=[secret]) as t:
         t.no("not created", "NB-181", values("check"), "root만 여는 폴더가 아닙니다", 2)
-        t.no("not a DBA", "NB-181", values("create", READER), "DBA의 직접 접속이 아닙니다", dsn=weak)
-        t.no("another DBA", "NB-181", values("create", "other_admin"), "DBA의 직접 접속이 아닙니다", dsn=dsn)
-        t.no("a switched role", "NB-181", values("create", "other_admin"), "DBA의 직접 접속이 아닙니다", dsn=make_conninfo(dsn, options="-c role=other_admin"))
-        t.no("still missing", "NB-181", values("check"), "로그인이 아직 없습니다", 3, dsn=dsn)
-        t.no("not confirmed", "NB-181", values("create"), "실행하지 않았습니다", dsn=dsn, answer=lambda n: "no " + n)
+        reading(t, dsn, secret)
+        t.no("still missing", "NB-181", values("check"), "로그인이 아직 없습니다", 3)
+        t.no("not confirmed", "NB-181", values("create"), "실행하지 않았습니다", answer=lambda n: "no " + n)
         assert not made.exists()
         named = {}
 
         def same(number):
             return named["worker"] + " " + number
-        out = t.no("another name typed", "NB-181", values("create"), "", dsn=dsn, answer=lambda n: "x " + n)
+        out = t.no("another name typed", "NB-181", values("create"), "", answer=lambda n: "x " + n)
         named["worker"] = re.search(r"로그인=(\S+)", out)[1]
-        t.ok("NB-181", values("create"), "STOP_LOGIN_READY " + named["worker"], dsn=dsn, answer=same)
+        t.ok("NB-181", values("create"), "STOP_LOGIN_READY " + named["worker"], answer=same)
         assert stat.S_IMODE(made.stat().st_mode) == 0o600
         raw = made.read_bytes()
-        t.ok("NB-181", values("create"), "STOP_LOGIN_READY", dsn=dsn, answer=same)
-        t.ok("NB-181", values("check"), "STOP_LOGIN_READY", dsn=dsn)
+        t.ok("NB-181", values("create"), "STOP_LOGIN_READY", answer=same)
+        t.ok("NB-181", values("check"), "STOP_LOGIN_READY")
         assert made.read_bytes() == raw
-    scopes(dsn, secret, epoch, tenant)
+    with Site(pc3=True, hide=[secret]) as t:
+        t.no("a login left out of the list", "NB-256", placed("open", OWNER), "정하지 않은 로그인 계정")
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute(sql.SQL("GRANT inv_app TO {}").format(sql.Identifier(named["worker"])))
+            t.no("the stop login can do more than its work", "NB-256", placed("open", OWNER + " " + READER), "권한이 큽니다")
+            c.execute(sql.SQL("REVOKE inv_app FROM {}").format(sql.Identifier(named["worker"])))
+        t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
+        t.no("closed", "NB-181", values("check"), "NB-256을 open으로 먼저", 2)
+        t.ok("NB-256", placed("open", OWNER + " " + READER), "INSTALL_DB_OPEN")
+        limits(t, tenant)
+    scopes(dsn, secret, epoch, tenant, weak)
     with Site(pc3=True, hide=[secret, conninfo_to_dict(raw.decode().strip())["password"]]) as t:
-        t.ok("NB-181", values("revoke"), "STOP_LOGIN_RETIRED", dsn=dsn, answer=same)
-        t.no("after the retirement", "NB-181", values("check"), "", dsn=dsn)
-        t.no("made again", "NB-181", values("create"), "", dsn=dsn)
-    assert common.SHA
+        t.ok("NB-181", values("revoke"), "STOP_LOGIN_RETIRED", answer=same)
+        t.no("after the retirement", "NB-181", values("check"), "")
+        t.no("made again", "NB-181", values("create"), "")
+        t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
+    assert common.SHA and not HOME.exists()
+
+
+def reading(t, dsn, secret):
+    """The one way every block reaches the installer's connection: each doubt about the file or the database ends it."""
+    ask = "usedb install && echo \"ROAD [$INV_PROVISION_DSN]\""
+
+    def no(label, wanted):
+        code, out, _ = t.paste(ask)
+        if code != 2 or wanted not in out or "ROAD" in out:
+            note("FAIL usedb", label, code, out[-600:])
+            raise AssertionError(label)
+        assert t.paste("[ -z \"${INV_PROVISION_DSN+x}\" ]")[0] == 0, label
+        note("REFUSED usedb", label)
+
+    def ok():
+        code, out, asked = t.paste(ask)
+        if code or "ROAD [" + ROAD + "]" not in out or asked:
+            note("FAIL usedb", code, out[-600:])
+            raise AssertionError("usedb")
+    no("before the files", "NB-256을 open으로 먼저")
+    t.ok("NB-256", placed("open", OWNER + " " + READER), "INSTALL_DB_OPEN")
+    ok()
+    t.paste("env; set; ps -ef")  # the screen check of this test fails if the password is in any of them
+    t.paste("export PGHOST=203.0.113.9 PGSERVICE=none PGOPTIONS='-c role=field_reader' PGPASSWORD=x INV_PROVISION_DSN=other")
+    ok()
+    code, out, _ = t.paste("env | grep ^PG")
+    assert code == 1 and not out, out
+    file, kept = HOME / "pass", (HOME / "pass").read_bytes()
+    HOME.chmod(0o755)
+    no("a folder others can read", "NB-256이 만든 모양이 아닙니다")
+    HOME.chmod(0o700)
+    file.chmod(0o640)
+    no("a file others can read", "소유자나 권한이 다릅니다")
+    file.chmod(0o600)
+    os.chown(file, 1, -1)
+    no("a file of another account", "소유자나 권한이 다릅니다")
+    os.chown(file, 0, -1)
+    os.link(file, "/run/second-name")
+    no("a second name for the file", "소유자나 권한이 다릅니다")
+    os.unlink("/run/second-name")
+    file.rename("/run/aside")
+    file.symlink_to("/run/aside")
+    no("a link", "소유자나 권한이 다릅니다")
+    file.unlink()
+    no("no password file", "NB-256을 open으로 먼저")
+    Path("/run/aside").rename(file)
+    for label, raw in (("another database in the file", kept.replace(b":saintvision:", b":*:")), ("two lines", kept + kept), ("not a password of this form", kept[:-2] + b"\n")):
+        file.write_bytes(raw)
+        no(label, "접속 파일의 모양이 다릅니다")
+    file.write_bytes(kept.replace(secret.encode(), b"0" * 64))
+    no("a wrong password", "접속하거나 읽지 못했습니다")
+    file.write_bytes(kept)
+    with psycopg.connect(dsn, options="-c default_transaction_read_only=off", autocommit=True) as c:
+        c.execute("ALTER ROLE postgres SET default_transaction_read_only=on")
+        no("a connection that cannot write", "정한 계정의 쓰기 접속이 아닙니다")
+        c.execute("ALTER ROLE postgres RESET default_transaction_read_only")
+    run("docker", "rename", "saintvision-postgres", "aside-postgres")
+    no("no container of that name", "컨테이너의 DB가 아닙니다")
+    run("docker", "run", "-d", "--name", "saintvision-postgres", "-e", "POSTGRES_PASSWORD=synthetic", "-e", "POSTGRES_DB=saintvision", "postgres:16")
+    for _ in range(60):
+        if subprocess.run(["docker", "exec", "saintvision-postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "saintvision", "-c", "SELECT 1"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
+            break
+        time.sleep(1)
+    no("another database behind the name", "컨테이너의 DB가 아닙니다")
+    run("docker", "rm", "-f", "saintvision-postgres")
+    run("docker", "rename", "aside-postgres", "saintvision-postgres")
+    ok()
+    code, out, _ = t.paste("usedb other")
+    assert code == 2 and "알 수 없는 접속" in out, out
+    note("OK usedb install: the file only, and nothing of the password in the shell, its environment or the process list")
+
+
+def limits(t, tenant):
+    """NB-185b through the same file."""
+    def values(step, confirm="none"):
+        return {"check 또는 apply": step, "조직 UUID": tenant, "조직 전체가 올릴 수 있는 바이트 수": "1048576", "동시에 올릴 수 있는 파일 수": "2",
+                "check가 낸 confirm 값. check면 none": confirm, "기록에 남길 사유": "field check"}
+    with psycopg.connect(ROAD) as c:
+        c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'synthetic','synthetic') ON CONFLICT DO NOTHING", (tenant,))
+    out = t.ok("NB-185b", values("check"), "UPLOAD_LIMITS_OK check")
+    confirm = re.search(r'"confirm": "([0-9a-f]{24})"', out)[1]
+    t.no("another confirmation", "NB-185b", values("apply", "0" * 24))
+    t.ok("NB-185b", values("apply", confirm), "UPLOAD_LIMITS_OK apply")
+    with psycopg.connect(ROAD) as c:
+        assert c.execute("SELECT max_bytes,max_active FROM inv.user_upload_limits WHERE tenant_id=%s", (tenant,)).fetchone() == (1048576, 2)
 
 
 SLOTS = "install이면 비울 자리. 다섯 대면 all, 아니면 남은 자리를 한 칸씩 띄어서. finalize면 none"
@@ -232,7 +329,7 @@ print(json.dumps(dict(plan, applied=not old)))
 """
 
 
-def scopes(dsn, secret, epoch, tenant):
+def scopes(dsn, secret, epoch, tenant, weak):
     import common
     (REPO / "tools/provision_renewal_scope.py").write_text(STANDIN)
     run("git", "-C", str(REPO), "-c", "user.name=field", "-c", "user.email=field@example.invalid", "commit", "-qam", "stand-in")
@@ -260,7 +357,7 @@ def scopes(dsn, secret, epoch, tenant):
         return {"설치 전이면 install, 서버 인증서를 바꾼 뒤면 finalize": stage, "따로 적어 둔 batch.json의 SHA-256 64자": batch, "이번 묶음 폴더의 절대 경로": bundle,
                 "바로 앞에서 마감한 묶음 폴더의 절대 경로": previous, "승인된 founding.json의 절대 경로": home / "founding.json",
                 "따로 적어 둔 창설 원문의 SHA-256 64자": digest(home / "founding.json"), "창설 상태 폴더의 절대 경로": state, "install이면 sv-drain의 절대 경로, finalize면 none": drain if stage == "install" else "none",
-                SLOTS: "all" if stage == "install" else "none", WHO: "postgres", "기록에 남길 사유": "field check", **change}
+                SLOTS: "all" if stage == "install" else "none", "기록에 남길 사유": "field check", **change}
     relay, same = Path("/etc/saintvision/renewal-relay"), str
     drain, site = PRIVATE / "sv-drain", Path("/etc/saintvision/sv-approval")
     drain.write_bytes((Path(__file__).parent / "sv-drain").read_bytes())
@@ -277,26 +374,25 @@ def scopes(dsn, secret, epoch, tenant):
         t.no("another drain tool", "NB-182", values("install", **{"install이면 sv-drain의 절대 경로, finalize면 none": home / "founding.json"}), "승인된 판이 아닙니다", 2)
         t.no("a slot that is not there", "NB-182", values("install", **{SLOTS: "node1 node6"}), "한 칸씩 띄어", 2)
         put(site / "slot", "node2")
-        t.no("slots not emptied", "NB-182", values("install"), "자리를 비우지 못해", 2, dsn=dsn)
+        t.no("slots not emptied", "NB-182", values("install"), "자리를 비우지 못해", 2, dsn=ROAD)
         put(site / "slot", "node3")
-        t.no("another batch", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": "0" * 64}), "묶음의 해시", dsn=dsn)
-        t.no("not a DBA", "NB-182", values("install", **{WHO: READER}), "DBA의 접속이어야 합니다", 2, dsn=make_conninfo(dsn, user=READER))
-        t.no("not a DBA", "NB-182", values("finalize", **{WHO: READER}), "DBA의 직접 접속이 아닙니다", dsn=make_conninfo(dsn, user=READER))
-        t.no("the other stage", "NB-182", values("finalize"), "지금 단계는 install", dsn=dsn)
+        t.no("another batch", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": "0" * 64}), "묶음의 해시", dsn=ROAD)
+        t.no("another login typed to the drain tool", "NB-182", values("install"), "DBA의 접속이어야 합니다", 2, dsn=weak)
+        t.no("the other stage", "NB-182", values("finalize"), "지금 단계는 install")
         mode("install", busy=nodes["node4"])
-        t.no("a node at work", "NB-182", values("install"), "진행 중인 작업", dsn=dsn)
+        t.no("a node at work", "NB-182", values("install"), "진행 중인 작업", dsn=ROAD)
         mode("install", refuse=nodes["node2"])
-        t.no("refused by the command", "NB-182", values("install"), "CLOSED_STEP_REQUIRED", dsn=dsn)
+        t.no("refused by the command", "NB-182", values("install"), "CLOSED_STEP_REQUIRED", dsn=ROAD)
         mode("install")
-        t.no("wrong code", "NB-182", values("install"), "아무것도 만들지 않았습니다", dsn=dsn, confirm=lambda code: "00000000")
+        t.no("wrong code", "NB-182", values("install"), "아무것도 만들지 않았습니다", dsn=ROAD, confirm=lambda code: "00000000")
         assert not relay.exists() and not list(state.glob("made.*"))
         mode("install", lost=nodes["node3"])
-        t.no("an answer was lost", "NB-182", values("install"), "승인된 명령이 거절했습니다", dsn=dsn, confirm=same)
+        t.no("an answer was lost", "NB-182", values("install"), "승인된 명령이 거절했습니다", dsn=ROAD, confirm=same)
         mode("install")
-        assert "DRAINED node1 node2 node3 node4 node5" in t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
-        t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=dsn, confirm=same)
+        assert "DRAINED node1 node2 node3 node4 node5" in t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=ROAD, confirm=same)
+        t.ok("NB-182", values("install"), "RENEWAL_SCOPES_READY install 5", dsn=ROAD, confirm=same)
         mode("finalize")
-        t.ok("NB-182", values("finalize"), "RENEWAL_SCOPES_READY finalize 5", dsn=dsn, confirm=same)
+        t.ok("NB-182", values("finalize"), "RENEWAL_SCOPES_READY finalize 5", confirm=same)
     remaining(dsn, secret, home, state, bundle, nodes, tenant, epoch, relay, mode, values)
     for stage, leaf in (("install", "previous-node-cert.pem"), ("finalize", "node-cert.pem")):
         for slot, node in nodes.items():
@@ -333,17 +429,17 @@ def remaining(dsn, secret, home, state, bundle, nodes, tenant, epoch, relay, mod
             wrong = [json.dumps(dict(reply, batch="0" * 64)), json.dumps(dict(reply, closed=[])), json.dumps(dict(reply, active=sorted(nodes.values()))), "", "{}"]
             for text in wrong if gone == ["node1"] else wrong[1:2]:
                 answer(text)
-                t.no("departure not proved", "NB-182", here, "이탈이 마감된 것을", dsn=dsn)
+                t.no("departure not proved", "NB-182", here, "이탈이 마감된 것을", dsn=ROAD)
             answer(json.dumps(reply), code=1)
-            t.no("roster refused", "NB-182", here, "이탈이 마감된 것을", dsn=dsn)
+            t.no("roster refused", "NB-182", here, "이탈이 마감된 것을", dsn=ROAD)
             assert not (relay / batch).exists() and not list(state.glob("made.*"))
             answer(json.dumps(reply))
-            out = t.ok("NB-182", here, "RENEWAL_SCOPES_READY install " + str(len(left)), dsn=dsn, confirm=same)
+            out = t.ok("NB-182", here, "RENEWAL_SCOPES_READY install " + str(len(left)), dsn=ROAD, confirm=same)
             assert "이탈이 마감된 자리 " + " ".join(gone) in out and out.count("SCOPE node") == len(left)
             assert {p.name for p in (relay / batch / "install").iterdir()} == set(left)
         for ids in ([nodes["node1"]], [*list(nodes.values())[:3], nodes["node1"]], [*list(nodes.values())[:3], "nod_" + "0" * 25 + "9"]):
             batch = batch_of(ids)
-            t.no("not a part of the five", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": batch}), "창설한 다섯 대의 일부", dsn=dsn)
+            t.no("not a part of the five", "NB-182", values("install", **{"따로 적어 둔 batch.json의 SHA-256 64자": batch}), "창설한 다섯 대의 일부", dsn=ROAD)
     endpoint.unlink()
     (bundle / "batch.json").write_bytes(kept)
     note("OK scopes for four, three and two nodes only after a closed departure; the roster answer here is a stand-in")

@@ -317,6 +317,7 @@ def _configure(tmp_path: Path, name: str, **extra_env):
     env = {
         **os.environ,
         "PATH": str(run_dir) + os.pathsep + os.environ.get("PATH", ""),
+        "S0_LOGIN_HOST": "idp.test",
         "SV_FAKE_DOCKER_LOG": str(log),
         "SV_FAKE_STATE": str(run_dir / "state.json"),
         "SV_IDP_USERS_ENV": str(users),

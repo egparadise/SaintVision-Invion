@@ -28,6 +28,7 @@ from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 from tools import role_gateway_apply as gateway
 from tools import role_release_manifest as release
+from held_port import hold_port
 
 
 pytestmark = pytest.mark.postgres
@@ -36,9 +37,7 @@ SOURCE_SHA = "a" * 40
 
 
 def free_port():
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+    return hold_port()
 
 
 class LiveServer:
@@ -263,12 +262,12 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     # the real backend, worker, observer and data services.
     inventory = {name: "saintvision-" + name for name in sorted(release.CANDIDATE)}
     fixtures = {name: {
-        "container_name": instance, "image": "nginx:1.27-alpine",
+        "container_name": instance, "image": "nginx:1.30.9-alpine",
         "network_mode": "none", "entrypoint": ["sleep", "600"],
         "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
     } for name, instance in inventory.items()}
     manifest_path.write_text(json.dumps({"services": {**fixtures, "gateway": {
-        "container_name": container, "image": "nginx:1.27-alpine", "restart": "unless-stopped",
+        "container_name": container, "image": "nginx:1.30.9-alpine", "restart": "unless-stopped",
         "extra_hosts": ["host.docker.internal:host-gateway"],
         "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
         "ports": [f"127.0.0.1:{gateway_port}:{internal_port}"],

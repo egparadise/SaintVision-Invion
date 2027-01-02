@@ -26,9 +26,10 @@ def split_transport(python, receiver, node, root):
         raise ValueError("fixture node required")
     root.mkdir(mode=0o700)
     Path("/run/sshd").mkdir(exist_ok=True, mode=0o755)
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
+    sock = socket.socket()  # bound but not listening, so nothing else is given this port before its server starts
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
     def pair(name):
         key = Ed25519PrivateKey.generate()
         path = root/name

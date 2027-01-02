@@ -72,10 +72,28 @@ def bindings(self, profile):
     with Site(pc3=True, hide=self.hidden) as t:
         who = conninfo_to_dict(self.ledger)["user"]
         named = {**self.images, "NB-138의 창설 표 계정 이름": who}
-        t.no("the DBA instead", "NB-159", named, "직접 접속이 아닙니다", dsn=self.site)
-        t.no("the DBA by name", "NB-159", {**named, "NB-138의 창설 표 계정 이름": "postgres"}, "큰 권한", dsn=self.site)
-        t.no("another image record", "NB-159", {**named, PIN: "0" * 64}, "RELEASE_PIN_DIFFERS", dsn=self.ledger)
-        out = t.ok("NB-159", named, "BINDINGS_READY", dsn=self.ledger)
+        # The product's own file points at the trial's database; the block wants the site's name, so the same login with that name is there for the time of the block.
+        file, kept = self.dsn, self.dsn.read_bytes()
+        assert file == self.state / "admin.dsn"
+
+        def road(dsn, **more):
+            part = {k: v for k, v in conninfo_to_dict(dsn).items() if k in ("user", "password")}
+            file.write_text(make_conninfo("", **{**dict(host="127.0.0.1", port="5432", dbname="saintvision"), **part, **more}) + "\n")
+        t.no("another database in the file", "NB-159", named, "대상이나 계정이 다릅니다")
+        road(self.site)
+        t.no("the DBA instead", "NB-159", named, "대상이나 계정이 다릅니다")
+        t.no("the DBA by name", "NB-159", {**named, "NB-138의 창설 표 계정 이름": "postgres"}, "큰 권한")
+        road(self.ledger, options="-c role=none")
+        t.no("more than the five parts", "NB-159", named, "대상이나 계정이 다릅니다")
+        road(self.ledger, password="0" * 64)
+        t.no("a wrong password", "NB-159", named, "읽거나 접속하지 못했습니다")
+        road(self.ledger)
+        file.chmod(0o640)
+        t.no("a file others can read", "NB-159", named, "root만 여는 접속 파일이 아닙니다")
+        file.chmod(0o600)
+        t.no("another image record", "NB-159", {**named, PIN: "0" * 64}, "RELEASE_PIN_DIFFERS")
+        out = t.ok("NB-159", named, "BINDINGS_READY")
+        file.write_bytes(kept)
     path = Path(re.search(r"저장: (\S+)", out)[1])
     self.given = json.loads(path.read_bytes())
     assert {s: b["nodeId"] for s, b in self.given["bindings"].items()} == self.ids
@@ -171,7 +189,7 @@ def serve(self):
 def assign(self, home):
     table = {**self.images, "node1.json부터 node5.json까지 있는 폴더의 절대 경로": self.limits, "지금 서버에 넣은 api.json 원본의 절대 경로": home / "api.json",
              "프로젝트 번호 prj_": PROJECT, "프로젝트의 총 밀리코어": "2500", "프로젝트의 총 바이트": str(5 * (64 << 20)),
-             "결과 저장 한도 바이트. 바꾸지 않으면 none": "none", "기록에 남길 사유": "field block check", "직접 접속할 DBA 계정 이름": "postgres"}
+             "결과 저장 한도 바이트. 바꾸지 않으면 none": "none", "기록에 남길 사유": "field block check"}
 
     def match(gate):
         return {"조직 UUID": self.r.tenant, "프로젝트 번호 prj_": PROJECT, "배정을 열기 전이면 closed, 연 뒤 첫 작업 직전이면 open": gate}
@@ -179,11 +197,14 @@ def assign(self, home):
     same = str
     with Site(pc3=True, hide=self.hidden) as t:
         t.no("nothing registered", "NB-161", match("closed"), "자원 등록이 없음")
-        t.no("the founding login instead", "NB-160", table, "DBA의 직접 접속이 아닙니다", dsn=self.ledger)
-        t.no("wrong code", "NB-160", table, "아무것도 바꾸지 않았습니다", dsn=self.site, confirm=lambda code: "00000000", limit=400)
+        t.no("no installer files", "NB-160", table, "NB-256을 open으로 먼저", 2)
+        part, road = conninfo_to_dict(self.site), Path("/run/sv-install-db")  # NB-256 itself is tested in login.py; here only its two files
+        road.mkdir(mode=0o700)
+        self.r.put(road / "pass", f"127.0.0.1:5432:saintvision:postgres:{part['password']}\n".encode())
+        t.no("wrong code", "NB-160", table, "아무것도 바꾸지 않았습니다", confirm=lambda code: "00000000", limit=400)
         with psycopg.connect(self.site) as c:
             assert c.execute("SELECT (SELECT count(*) FROM inv.node_execution_limits),(SELECT count(*) FROM inv.project_nodes)").fetchone() == (0, 0)
-        out = t.no("before the first renewal", "NB-160", table, "멈춘 줄: 6", dsn=self.site, confirm=same, limit=400)
+        out = t.no("before the first renewal", "NB-160", table, "멈춘 줄: 6", confirm=same, limit=400)
         assert "적용한 줄: 1 2 3 4 5" in out and "하지 않은 줄: 7 8 9 10 11 12 13 14 15 16" in out, out[-900:]
         self.r.put(self.scope / "source.path", str(home / "api.json").encode())
         self.r.put(self.state / "leaf-rotation-batch.json", canonical(dict(phase="finalized", stagedNodeIds=sorted(self.ids.values()))))
@@ -191,9 +212,9 @@ def assign(self, home):
         text = tool.read_text("utf-8")
         assert text.count("ch.version >= 2") == 1
         tool.write_text(text.replace("ch.version >= 2", "ch.version >= 1"), "utf-8")
-        out = t.ok("NB-160", table, "EXECUTION_READY 16", dsn=self.site, confirm=same, limit=400)
+        out = t.ok("NB-160", table, "EXECUTION_READY 16", confirm=same, limit=400)
         assert out.count("(이미 같음)") == 5
-        out = t.ok("NB-160", table, "EXECUTION_READY 16", dsn=self.site, confirm=same, limit=400)
+        out = t.ok("NB-160", table, "EXECUTION_READY 16", confirm=same, limit=400)
         assert out.count("(이미 같음)") == 11
         t.ok("NB-161", match("closed"), "WORKSPACE_MATCHES 5 nodes 5 assigned 5")
         t.no("gate still closed", "NB-161", match("open"), "GATE와 다름")

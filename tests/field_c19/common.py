@@ -19,13 +19,14 @@ SHA = run("git", "-C", str(REPO), "rev-parse", "HEAD")
 
 
 class Site(Terminal):
-    def __init__(self, pc3=False, hide=(), login=False):
-        super().__init__(hide=hide)
+    def __init__(self, pc3=False, hide=(), login=False, user=None):
+        super().__init__(hide=hide, user=user)
         self.login = login
         self.helper("NB-T0")
         if pc3:
-            PRIVATE.mkdir(mode=0o700, exist_ok=True)
-            self.helper("NB-T1", {"후보 저장소 폴더": REPO, "최종 승인 SHA 40자": SHA, "비공개 작업 폴더": PRIVATE})
+            private = PRIVATE if pc3 is True else pc3
+            user or private.mkdir(mode=0o700, exist_ok=True)
+            self.helper("NB-T1", {"후보 저장소 폴더": REPO, "최종 승인 SHA 40자": SHA, "비공개 작업 폴더": private})
 
     def paste(self, text, *args, **kw):
         """The lines about the login server's keys need a pinned login server: tests without one leave them out and say so."""

@@ -37,7 +37,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python:3.12-slim nginx:1.27-alpine
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" python:3.12-slim nginx:1.30.9-alpine
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -103,7 +103,7 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.27.1'
+          go-version: '1.26.12'
           cache: false
       - name: Build release observer and real disposable node
         run: |

@@ -18,6 +18,7 @@ from founding_linux import docker, digest, canonical
 from terminal import block
 
 WORK, FLAG, ENDINGS = Path("/root/field-nodes"), Path("/root/empty-once"), Path("/root/endings")
+FOUNDED = "창설일. 창설을 시작한 UTC 시각. 예: 2027-01-10T03:00:00Z"
 CID = "NB-152 목록에서 멈춘 자리의 container 64자"
 SOCKET = "unix:///var/run/docker.sock"
 
@@ -80,7 +81,7 @@ def pwsh(name, values):
     script = WORK / (name + ".ps1")
     script.write_text(text, encoding="utf-8")
     got = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, stdin=subprocess.DEVNULL, timeout=600,
-                         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "ProgramFiles": str(WORK / "program"), "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1"})
+                         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "ProgramFiles": str(WORK / "program"), "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "PYTHONDONTWRITEBYTECODE": "1"})
     return got.returncode, (got.stdout + got.stderr).decode(errors="replace")
 
 

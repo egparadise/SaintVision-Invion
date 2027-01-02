@@ -1,0 +1,100 @@
+"""Batch closing by four after a departure (NB-48), on the departure test of another branch.
+python loss48.py <blocks.json>   run once inside that checked-out tree: it changes three places and adds the two blocks.
+The five nodes finish one by one; the fifth then stops for good before the batch is closed."""
+import json
+from pathlib import Path
+import sys
+
+BODY = '''
+
+def close_by_four(linux, cycle):
+    """NB-41b and NB-48 as written. The installer is typed at the product's own questions."""
+    assert os.getenv("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
+    r, central = linux.r, cycle.field_proofs
+    journal = linux.state/"leaf-rotation-batch.json"
+    before = journal.read_bytes()
+    assert json.loads(before)["phase"] == "switched"
+    from pg_founding_handover import BLOCKS, clean
+    import shlex
+    access = psycopg.conninfo.conninfo_to_dict(r.owner)
+    proofs = [central/(s+".json") for s in ("node1","node2","node3","node4")]
+
+    def paste(receipts, *, asked=True):
+        raw = "".join((BLOCKS/("NB-"+n+".bash")).read_text() for n in ("T0","T1","41b","48"))
+        data = dict(linux.svc.args, GONE=linux.ids["node5"])
+        import re
+        raw = re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python|)'",
+                     lambda m: m[1]+"="+shlex.quote(str(data[m[1]])) if m[1] in data else m[0], raw)
+        for n, path in enumerate(receipts, 1):
+            blank = f"'<남은 노드 {n} 영수증>'"
+            assert raw.count(blank) == 1
+            raw = raw.replace(blank, shlex.quote(str(path)))
+        script = linux.svc.base/"step-48"
+        r.put(script, raw.encode())
+        env = dict(clean(), NORMAL=str(cycle.pilot.parents[1]), STATE=str(cycle.state), BUNDLE=str(cycle.bundle),
+                   DIR=str(cycle.departure_commits), REG=str(linux.revocations))
+        child = pexpect.spawn("/bin/bash", [str(script)], env=env, encoding="utf8", timeout=195, echo=False)
+        out = ""
+        try:
+            if asked:
+                for words, value in (("Installation user: ", access["user"]), ("Installation password: ", access["password"])):
+                    child.expect_exact(words)
+                    out += child.before
+                    child.sendline(value)
+            child.expect(pexpect.EOF)
+            out += child.before
+        except (pexpect.EOF, pexpect.TIMEOUT):
+            raise RuntimeError("NB48 did not ask or end") from None
+        finally:
+            child.close(force=True)
+        assert access["password"] not in out
+        return child.exitstatus, out
+
+    code, out = paste([*proofs[:3], central/"missing.json"], asked=False)
+    assert code and "missing.json" in out and journal.read_bytes() == before
+    print("NB48_MISSING_RECEIPT_REFUSED", code, flush=True)
+    for label, receipts in (("TWICE", [*proofs[:3], proofs[0]]), ("GONE_NODE", [*proofs[:3], central/"node5.json"])):
+        code, out = paste(receipts)
+        assert code and "finalized" not in out.replace("finalized-receipt", "") and "Recovery ledger closed" not in out and journal.read_bytes() == before, label
+        print("NB48_REFUSED", label, code, flush=True)
+    code, out = paste(proofs)
+    lines = [x.strip() for x in out.splitlines() if "WARNING" in x or "Recovery ledger" in x or "Error" in x or "failed" in x]
+    if code or not lines or not any(x.startswith("Recovery ledger closed ") for x in lines) or json.loads(journal.read_bytes())["phase"] != "finalized":
+        raise RuntimeError("NB48", code, json.loads(journal.read_bytes())["phase"], lines[-5:])
+    assert "finalized" in out
+    print("NB48_FINALIZED_BY_FOUR_OK", lines[-1].split()[3], flush=True)
+'''
+
+
+def change(name, *pairs):
+    path = Path("tests") / name
+    text = path.read_text(encoding="utf-8")
+    for old, new in pairs:
+        assert text.count(old) == 1, (name, text.count(old), old[:60])
+        text = text.replace(old, new)
+    path.write_text(text, encoding="utf-8", newline="\n")
+
+
+def main():
+    blocks = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["blocks"]
+    for name in ("NB-41b", "NB-48"):
+        (Path("tests/founding_blocks") / (name + ".bash")).write_text(blocks[name]["text"], encoding="utf-8", newline="\n")
+    change("field_first.py", ('        linux.svc.block(144,**args,PROOFS=central/"proofs")\n', '        cycle.field_proofs=central/"proofs"\n'))
+    path = Path("tests/loss_window.py")
+    text = path.read_text(encoding="utf-8")
+    head, tail = text.split("def after_close(linux, cycle):\n")
+    # The window that runs out was seen in the other run; here only the departure itself.
+    first, rest = tail.split("    start = time.monotonic()\n")
+    _, rest = rest.split('    print("API_WINDOW_TIMEOUT_CLOSED", flush=True)\n')
+    tail = first + rest
+    for old, new in (("    with psycopg.connect(r.owner) as db:\n        assert db.execute(\"\"\"SELECT count(*) FROM inv.renewal_departures JOIN",
+                      "    close_by_four(linux, cycle)\n    with psycopg.connect(r.owner) as db:\n        assert db.execute(\"\"\"SELECT count(*) FROM inv.renewal_departures JOIN"),
+                     ('    print("FOUR_AFTER_API_STOP_OK", flush=True)\n', '    print("FOUR_AFTER_API_STOP_OK", flush=True)\n    sys.stdout.flush()\n    os._exit(0)  # what follows belongs to the other run\n')):
+        assert tail.count(old) == 1, old[:60]
+        tail = tail.replace(old, new)
+    path.write_text(head.rstrip("\n") + "\n" + BODY + "\n\ndef after_close(linux, cycle):\n" + tail, encoding="utf-8", newline="\n")
+    compile(path.read_text(encoding="utf-8"), str(path), "exec")
+
+
+if __name__ == "__main__":
+    main()

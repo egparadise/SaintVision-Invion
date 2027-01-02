@@ -1,7 +1,6 @@
 """Actual Chromium against the real long-run PostgreSQL session and HTTP result views."""
 from dataclasses import replace
 import os
-import socket
 import time
 from uuid import uuid4
 
@@ -24,6 +23,7 @@ from inv.tooling import ToolGateway
 from test_tool_admission import gateway  # noqa: F401
 from jwt_support import jwt_fixture
 from tools import node_renewal_unknown as unknown
+from held_port import hold_port
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
@@ -41,9 +41,7 @@ def test_actual_browser_long_run_status_gate_timeout_and_reconnect(long, tmp_pat
         DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
     own(a, "INSERT INTO inv.operator_grants(tenant_id,subject_id,person_id,can_contain) VALUES(%s,%s,%s,true)",
         (a.e.tenant, subject, uuid4()))
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
          browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
@@ -151,9 +149,7 @@ def test_actual_browser_distinguishes_kill_switch_from_user_cancellation(  # noq
     own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
         VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
         DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
          browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
@@ -193,9 +189,7 @@ def test_actual_browser_tells_a_cancelled_record_from_the_confirmed_stop(long, t
         VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
         DO UPDATE SET enabled=true,can_request=true,can_approve=true""",
         (a.e.tenant, a.e.project, identity.subject('requester')))
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
          browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
@@ -235,9 +229,7 @@ def test_actual_browser_keeps_started_work_running_through_a_drain(long, tmp_pat
     own(a, """INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request,can_approve)
         VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
         DO UPDATE SET enabled=true,can_request=true,can_approve=true""", (a.e.tenant, a.e.project, subject))
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
          browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:
@@ -297,9 +289,7 @@ def test_actual_browser_shows_the_unknown_outcome_of_a_revoked_node(long, tmp_pa
         VALUES(%s,%s,%s,true,true) ON CONFLICT(tenant_id,project_id,subject_id)
         DO UPDATE SET enabled=true,can_request=true,can_approve=true""",
         (a.e.tenant, a.e.project, identity.subject('requester')))
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     with running_server(a.e, tmp_path, identity, allowed_origins=[origin]) as server, \
          browser_page(server.base_url, port, entry='/tests/browser/long-run.html') as page:

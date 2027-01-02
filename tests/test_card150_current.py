@@ -13,13 +13,13 @@ def test_latest_card150_is_the_hosted_artifact_and_matches_current_tools(monkeyp
     monkeypatch.chdir(ROOT)
     raw = REPORT.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == (
-        "30e1ce82a1d6901c5fa07c40626df22e3d0c604af0cc808e6aee22f1fb788250"
+        "29505eb33844ff84e05ab235442fdb65d9be3ed13bdf24a839690ad088003a88"
     )
     actual = json.loads(raw)
     assert actual["currentFieldVerification"] == "unverified"
     assert actual["fieldAcceptance"] is False
-    expected = record("HEAD", 52999459273)
-    expected["commit"] = "7156440656d3e093bde761a53829c73d69290ed9"
+    expected = record("HEAD", 53275042206)
+    expected["commit"] = "0c7579ec45258d8b7a595ba7b80972d37ee0b020"
     assert actual == expected, "Repeat the hosted Card150 synthetic workflow on changed inputs"
 
 

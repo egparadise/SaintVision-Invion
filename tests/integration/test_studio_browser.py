@@ -5,7 +5,6 @@ import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import secrets
-import socket
 from threading import Thread
 from urllib.parse import parse_qs, urlencode, urlsplit
 import psycopg
@@ -18,6 +17,7 @@ from test_configured_server import running_server
 from test_approval_browser import browser_page, pytestmark, ROOT
 from test_server_container import business_login
 from saintvision.ids import new_id as business_id
+from held_port import hold_port
 
 
 @pytest.fixture
@@ -118,8 +118,7 @@ def synthetic_idp(identity, origin, *, invalid_token=False):
 def test_full_studio_login_project_approval_and_logout(studio_business, tmp_path, invalid_token):
     from playwright.sync_api import expect
     a = studio_business; row = request(a)
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     with synthetic_idp(a.jwt, origin, invalid_token=invalid_token) as (config, observations), \
          running_server(a.e, tmp_path, a.jwt, allowed_origins=[origin], business=True) as server, \

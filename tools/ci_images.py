@@ -23,7 +23,7 @@ PINS = {
     "python:3.12-slim": "df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76",
     "python:3.12-bookworm": "1881c05f01b230414fa4b1fc23f0ac4890a34d1ebdfddbf8e06324dc0bf02ff3",
     "nginx:alpine": "25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8",
-    "nginx:1.27-alpine": "65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10",
+    "nginx:1.30.9-alpine": "83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce",
     "curlimages/curl:8.12.1": "94e9e444bcba979c2ea12e27ae39bee4cd10bc7041a472c4727a558e213744e6",
     "docker/dockerfile:1": "572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183",
 }
@@ -115,7 +115,7 @@ def github_images(keys):
         if key not in PINS and not name:
             raise ValueError(f"no CI consumer for {hub}")
         ref = fetch(key)
-        if name and (key not in PINS or key == "nginx:1.27-alpine"):
+        if name and (key not in PINS or key == "nginx:1.30.9-alpine"):
             # Retain the original spelling on a Hub hit, including docker.io/.
             actual = ref if ref == mirror or key in PINS else key
             lines.append(f"{name}={actual}\n")

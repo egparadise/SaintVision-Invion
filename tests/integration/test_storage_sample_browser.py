@@ -10,7 +10,6 @@ import hashlib
 import json
 import os
 import select
-import socket
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -36,6 +35,7 @@ from test_snapshots import storage  # noqa: F401
 from test_start_browser import served, sign_in
 from test_studio_browser import synthetic_idp
 from browser_routing import stop_routing
+from held_port import hold_port
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Node")]
 MIB = 1024 ** 2
@@ -51,9 +51,7 @@ def screen(remote, storage, monkeypatch, tmp_path, request):  # noqa: F811
     working = tmp_path / "working"
     working.mkdir(mode=0o700)
     mode = getattr(request, "param", "configured")
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = hold_port()
     origin = f"http://127.0.0.1:{port}"
     realm = tmp_path / "sample-browser"
     realm.mkdir()

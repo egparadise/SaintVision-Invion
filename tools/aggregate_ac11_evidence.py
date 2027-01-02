@@ -46,12 +46,17 @@ V2_0090_BLOB = "843535354af9571d0dd477dcdbb0681f5fc5d637"
 V2_0090_DIGEST = "222e709eb1d84ae85dd02826467960da9fd6240cb7223dacf35aa84e97dd428a"
 V2_0091_43_BLOB = "fb7a8886f6eade9f0e7208ac50a93b9eddbbb5b7"
 V2_0091_43_DIGEST = "28cd96d592b3b85d6bc1092070b41e0e32a82697637fca76a47839b39f5ee5c8"
-ALLOWLIST_BLOB = "212ebadd88a9caf0ac273f455d8a17bd6b0e8763"
-ALLOWLIST_CANONICAL_SHA256 = "c33bfeb9e843f83fe56790e54b3e516baa821688446c9c0f6164b11fb0cb5fe7"
+V2_PRE_PORT_BLOB = "212ebadd88a9caf0ac273f455d8a17bd6b0e8763"
+V2_PRE_PORT_DIGEST = "c33bfeb9e843f83fe56790e54b3e516baa821688446c9c0f6164b11fb0cb5fe7"
+PRE_PORT_WORKFLOW = "c233e90dd7739374768e5ed8d20c27affd9b1356"
+BROWSER_WORKFLOW = "25d3689622a7faf62ab9fe4dda025f26893e28f3"
+ALLOWLIST_BLOB = "447c1dacc235d9187e6d9e7bf18d16c5b314b516"
+ALLOWLIST_CANONICAL_SHA256 = "fd284a440f4afd0949590c9b7a2dc23ed7850802c21e29717b0d079e31ae6f87"
 # Each source policy pins exactly one Desktop Browser workflow. Keep historical
 # policies independently reproducible when a release includes older receipts.
 REVIEWED_POLICY_DIGESTS = {
     ALLOWLIST_BLOB: ALLOWLIST_CANONICAL_SHA256,
+    V2_PRE_PORT_BLOB: V2_PRE_PORT_DIGEST,
     V2_0091_43_BLOB: V2_0091_43_DIGEST,
     V2_0090_BLOB: V2_0090_DIGEST,
     "5a2480e7a29eaa73c4376101b0a78d4fbf471f38": "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5",
@@ -67,6 +72,7 @@ REVIEWED_POLICY_DIGESTS = {
 # Each count belongs to one reviewed policy; every policy before 0077 lists exactly 15 functions.
 DEFINER_SIGNATURES = {
     ALLOWLIST_CANONICAL_SHA256: 44,
+    V2_PRE_PORT_DIGEST: 44,
     V2_0091_43_DIGEST: 43,
     V2_0090_DIGEST: 24,
     "77be5141d2dbd9d161e02541f873698d99eb4cb251b24d489e87a7deedd88ba5": 24,
@@ -1937,11 +1943,12 @@ def _security_observations(
     elif workflow_blob == "e4735bc6f9d36c4e3b1985a543d9c5761e13c550":
         policy_path = V1_ALLOWLIST_REPO_PATH
         policy_blob = V1_ALLOWLIST_BLOB
-    elif workflow_blob == "c233e90dd7739374768e5ed8d20c27affd9b1356":
+    elif workflow_blob in (PRE_PORT_WORKFLOW, BROWSER_WORKFLOW):
         policy_path = ALLOWLIST_REPO_PATH
-        # Both v2 releases used the same browser workflow. Select the complete
-        # source tuple before accepting even a partial envelope.
         policy_blob = git.blob(source, policy_path)
+        # Even a partial receipt must pair the workflow with its own policy.
+        if (workflow_blob == BROWSER_WORKFLOW) != (policy_blob == ALLOWLIST_BLOB):
+            return Verdict.INVALID_RUN
         if policy_blob == V2_0090_BLOB:
             files = V2_0090_DEFINER_FILES
             if git.blob(source, RLS_CENSUS_REPO_PATH) != V2_0090_CENSUS_BLOB:
@@ -1949,8 +1956,8 @@ def _security_observations(
             census_0090 = (git.show(source, RLS_CENSUS_REPO_PATH).rstrip("\n") + "\n").encode()
             if _pinned_census(census_0090, V2_0090_CENSUS_BLOB) is None:
                 return Verdict.INVALID_RUN
-        elif policy_blob in (ALLOWLIST_BLOB, V2_0091_43_BLOB):
-            files = DEFINER_FILES if policy_blob == ALLOWLIST_BLOB else V2_0091_43_DEFINER_FILES
+        elif policy_blob in (ALLOWLIST_BLOB, V2_PRE_PORT_BLOB, V2_0091_43_BLOB):
+            files = V2_0091_43_DEFINER_FILES if policy_blob == V2_0091_43_BLOB else DEFINER_FILES
             if git.blob(source, RLS_CENSUS_REPO_PATH) != RLS_CENSUS_BLOB:
                 return Verdict.INVALID_RUN
         else:

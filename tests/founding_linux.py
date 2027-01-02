@@ -184,7 +184,7 @@ class Linux:
                 assert client.get("/healthz").json().get("version")
                 yield client
             return
-        path = self.r.tmp / (options["purpose"] + ".json")
+        path = self.r.tmp / (options["purpose"] + "-" + options["operation"] + ".json")
         args=("node_approval_server","target","--approval",self.input_approval,"--document",self.input_document,
               "--dsn-file",self.state/"admin.dsn","--out",path)
         assert tool(*args).startswith(b"APPROVAL_TARGET_READY ")
@@ -476,6 +476,9 @@ class Linux:
         tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
         plan = json.loads((out / "plan.json").read_bytes())
         if self.initial:
+            if os.environ.get("INV_FIRST_START_RECOVERY") == "1":  # unsigned: the first expiry must really pass
+                from datetime import timedelta
+                plan["expires"] = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=12)).isoformat()
             self.deadline = datetime.fromisoformat(plan["expires"])
             # Only the unsigned fixture changes. All six signed leaves are checked by production.
             from datetime import timedelta

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import pwd
 import re
 import select
 import signal
@@ -66,7 +67,7 @@ def where():
 
 
 class Terminal:
-    def __init__(self, cwd="/", env=None, hide=()):
+    def __init__(self, cwd="/", env=None, hide=(), user=None):
         self.hide = [h for h in hide if h]
         self.pid, self.fd = pty.fork()
         if not self.pid:
@@ -74,6 +75,12 @@ class Terminal:
             # The operator's PATH has no permanent Python; a block must name it or set it itself.
             keep["PATH"] = ":".join(p for p in keep["PATH"].split(":") if not p.startswith("/opt/saintvision"))
             keep.update(dict(TERM="xterm", LC_ALL="C.UTF-8", PS1="$ ", HISTFILE="/dev/null", PAGER="cat"), **(env or {}))
+            if user:  # an ordinary account of the site
+                who = pwd.getpwnam(user)
+                os.initgroups(user, who.pw_gid)
+                os.setgid(who.pw_gid)
+                os.setuid(who.pw_uid)
+                keep["HOME"] = who.pw_dir
             os.chdir(cwd)
             os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], keep)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))

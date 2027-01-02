@@ -6,7 +6,6 @@ from the product API and the operator's two commands; no business row is written
 
 from contextlib import contextmanager
 import re
-import socket
 import sys
 from threading import Event, Thread
 import time
@@ -29,6 +28,7 @@ from test_snapshots import storage  # noqa: F401
 from test_studio_browser import synthetic_idp
 from test_workspace_start import first  # noqa: F401
 from browser_routing import stop_routing
+from held_port import hold_port
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux first Workspace execution")]
 PROGRAM = ("from pathlib import Path\nPath('outputs').mkdir(exist_ok=True)\n"
@@ -39,9 +39,7 @@ GIB = 1024 ** 3
 
 @contextmanager
 def served(app):
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = hold_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error", lifespan="off"))
     thread = Thread(target=server.run, daemon=True)
     thread.start()
@@ -128,9 +126,7 @@ def enable_terminal(f):
 def screen(first, monkeypatch, tmp_path, request):  # noqa: F811
     f = first
     authority = enable_terminal(f) if getattr(request, "param", None) == "terminal" else None
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = hold_port()
     origin = f"http://127.0.0.1:{port}"
     from jwt_support import jwt_fixture
     realm = tmp_path / "start-browser"

@@ -298,6 +298,12 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         return {"check 또는 apply": step, "조직 UUID": tenant, "조직 전체가 올릴 수 있는 바이트 수": change.get("size", 1048576), "동시에 올릴 수 있는 파일 수": 2,
                 "check가 낸 confirm 값. check면 none": confirm, "기록에 남길 사유": "synthetic capacity"}
 
+    def allow(*more):
+        got = subprocess.run([PY, "-B", str(REPO / "tools/provision_upload_limits.py"), *more, "--tenant", tenant, "--max-bytes", "1048576", "--max-active", "2"],
+                             env={"PATH": "/usr/bin:/bin", "INV_PROVISION_DSN": owner}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert got.returncode == 0, got.stderr[-400:]
+        return got.stdout
+
     def start_gate(t, file, tag, good):
         got, out, _ = t.paste("( start || exit\ncd \"${REPO:?}\"; API_VOLUME='" + tag + "-api'; readenv '" + str(file) + "' API_VOLUME\n" + gate() + "echo GATE_PASSED\n)")
         assert (got == 0 and "GATE_PASSED" in out) if good else (got == 3 and "GATE_PASSED" not in out), (tag, got, out[-500:])
@@ -350,10 +356,11 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         run("systemctl", "start", "sv-upload-writer.service")
         assert subprocess.run(["systemctl", "start", "sv-upload-maintain.service"], capture_output=True, stdin=subprocess.DEVNULL).returncode, "no limits: maintenance must fail"
         assert "UPLOADS_NOT_PROVED" in start_gate(t, on, "on", False)
-        out = t.ok("NB-185b", limits("check"), "UPLOAD_LIMITS_OK check", dsn=owner)
-        confirm = re.search(r'"confirm": "([0-9a-f]{24})"', out)[1]
-        t.no("another confirmation", "NB-185b", limits("apply", "0" * 24), dsn=owner)
-        t.ok("NB-185b", limits("apply", confirm), "UPLOAD_LIMITS_OK apply", dsn=owner)
+        # NB-185b itself takes the placed connection file of the real database name: login.py tests it. Here only its product command sets the limits.
+        t.no("no connection file", "NB-185b", limits("check"))
+        confirm = re.search(r'"confirm": "([0-9a-f]{24})"', allow("--check"))[1]
+        allow("--apply", "--confirm", confirm, "--reason", "synthetic capacity")
+        note("FACT the limits were set by the product command, not by NB-185b")
         run("systemctl", "start", "sv-upload-writer.service")
         run("systemctl", "start", "sv-upload-maintain.service")
         run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-maintain.timer")
