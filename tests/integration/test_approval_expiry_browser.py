@@ -9,6 +9,7 @@ from test_control_api import api  # noqa: F401
 from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business  # noqa: F401
 from test_ui_gaps_browser import prod_bundle_page, running_business_server, synthetic_idp_for
+from browser_routing import stop_routing
 
 NODES = re.compile(r'/v1/(projects/[^/]+/)?nodes(\?|$)')
 
@@ -137,7 +138,7 @@ def check_loading_placeholder(page):
     page.emulate_media(reduced_motion='reduce')
     page.wait_for_function(f'{still} && {count} === 0', timeout=1_000)
     assert held
-    page.unroute(NODES)  # This also lets the held requests go on.
+    stop_routing(page, NODES)  # This also lets the held requests go on.
     expect(placeholder).to_have_count(0)
 
 

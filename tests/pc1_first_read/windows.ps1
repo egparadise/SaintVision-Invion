@@ -39,7 +39,7 @@ function Read-First { param([string]$Label,[hashtable]$Want,[string]$Print=$fp,[
   $bad=@($full.Keys | Sort-Object | Where-Object { $full[$_] -in 'DIFF','UNREAD' })
   $end=if ($bad.Count) { '22번 다름 또는 읽지 못함: '+($bad -join ', ')+'번.' } else { '첫 읽기에서 막는 것 없음' }
   if ($code -or $wrong.Count -or !($out -contains 'PC1_FIRST_READ_DONE') -or !(@($out | Where-Object { $_.StartsWith($end) }).Count)) {
-    "WRONG NB-225b $Label code $code $($wrong -join '; ')"; $out | Where-Object { $_ -match '중단|rror' } | Select-Object -First 3; throw 'stop' }
+    "WRONG NB-225b $Label code $code $($wrong -join '; ')"; $out | Where-Object { $_ -match '중단|rror|denied|refused|verification|UNPROTECTED|timed out|No .* host key' } | Select-Object -First 6 | ForEach-Object { $_ -replace '(\d{1,3}\.){3}\d{1,3}|SHA256:\S+','#' }; throw 'stop' }
   $kept=@(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'SaintVisionFirstRead') -Filter 'pc1-*.txt' | Sort-Object LastWriteTime)[-1]
   if (@(Get-Content -LiteralPath $kept.FullName -Encoding UTF8)[-1] -cne 'END') { throw 'record' }
   "OK NB-225b $Label"

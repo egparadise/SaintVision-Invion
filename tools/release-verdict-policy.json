@@ -824,12 +824,17 @@
     },
     {
      "file": "placement-reservation\\.xml",
-     "minimumPassed": 2,
+     "minimumPassed": 7,
      "artifact": "saintvision-core-evidence",
      "tests": {
       "tests.integration.placement_field_trial": [
        "test_signed_reservation_integrity_report_latency[2]",
-       "test_signed_reservation_integrity_report_latency[50]"
+       "test_signed_reservation_integrity_report_latency[50]",
+       "test_wait_for_room_keeps_its_limit[room-in-time]",
+       "test_wait_for_room_keeps_its_limit[room-too-late]",
+       "test_wait_for_room_keeps_its_limit[room-at-limit]",
+       "test_wait_for_room_keeps_its_limit[never-room]",
+       "test_wait_for_room_keeps_its_limit[limit-passed-while-waiting]"
       ]
      }
     },
@@ -902,12 +907,17 @@
     },
     {
      "file": "placement-reservation\\.xml",
-     "minimumPassed": 2,
+     "minimumPassed": 7,
      "artifact": "core-preflight",
      "tests": {
       "tests.integration.placement_field_trial": [
        "test_signed_reservation_integrity_report_latency[2]",
-       "test_signed_reservation_integrity_report_latency[50]"
+       "test_signed_reservation_integrity_report_latency[50]",
+       "test_wait_for_room_keeps_its_limit[room-in-time]",
+       "test_wait_for_room_keeps_its_limit[room-too-late]",
+       "test_wait_for_room_keeps_its_limit[room-at-limit]",
+       "test_wait_for_room_keeps_its_limit[never-room]",
+       "test_wait_for_room_keeps_its_limit[limit-passed-while-waiting]"
       ]
      }
     }
@@ -7898,6 +7908,26 @@
   {
    "test": "tests\\.integration\\.placement_field_trial::test_signed_reservation_integrity_report_latency\\[50\\]",
    "reason": "Require 50 signed reservations, no overbooking and verified cleanup on four disposable Nodes. Report latency separately from the physical gate."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[room\\-in\\-time\\]",
+   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[room\\-too\\-late\\]",
+   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[room\\-at\\-limit\\]",
+   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[never\\-room\\]",
+   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
+  },
+  {
+   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[limit\\-passed\\-while\\-waiting\\]",
+   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
   },
   {
    "test": "tests\\.test_pitr_archive::test_the_command_keeps_a_file_once_and_never_overwrites_another",
