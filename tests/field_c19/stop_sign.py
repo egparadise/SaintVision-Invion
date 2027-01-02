@@ -266,6 +266,12 @@ def back_on(t, raw, stop, ids, secret):
     assert running() == set(SERVERS)
     t.ok(nb, who, "SERVER_BACK_ON", **yes)
     t.ok("NB-136a", stop, "FOUNDING_STOP_DONE")
+    # A query still at work outlives the container that asked for it; its address no longer belongs to one of the three.
+    left = "FROM pg_stat_activity WHERE query LIKE '%pg_sleep(600)' AND pid<>pg_backend_pid()"
+    assert sql("SELECT count(*) " + left) == "1", "the query of the stopped API is not there"
+    t.no("a query of the stopped API is still at work", nb, who, "DB 접속이 1개", 3)
+    assert running() == set()
+    assert sql("SELECT pg_terminate_backend(pid, 10000) " + left) == "t"
     timed(t, nb, who, "SERVER_BACK_ON", **yes)
     t.ok("NB-136a", stop, "FOUNDING_STOP_DONE")
     with psycopg.connect(dsn) as conn:
