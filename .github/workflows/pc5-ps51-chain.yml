@@ -1,44 +1,30 @@
-name: PS51 synthetic file handover
+name: Windows 5.1 role and recovery checks
 on:
   push:
     branches: ['ci/codex/pc5-ps51-chain']
 permissions:
   contents: read
 jobs:
-  windows:
+  roles:
     runs-on: windows-2022
-    timeout-minutes: 22
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: baseline
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Run isolated PowerShell 5.1 windows
-        shell: powershell
+      - shell: powershell
         run: |
           $ErrorActionPreference='Stop'
           $PSVersionTable.PSVersion.ToString()
           python -m pip install --only-binary=:all: cryptography
           $rc=$LASTEXITCODE
           if ($rc){throw 'deps'}
-          python -B -X utf8 tests/ps51synthetic/test261.py
-          $rc=$LASTEXITCODE
-          if ($rc){throw 'look and back'}
-          if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows'){throw 'CI only'}
-          $user='trial'+[guid]::NewGuid().ToString('N').Substring(0,10)
-          $pw=ConvertTo-SecureString ('T!5a'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
-          $account=New-LocalUser -Name $user -Password $pw -AccountExpires (Get-Date).AddHours(1)
-          try {
-            $group=Get-LocalGroup -SID 'S-1-5-32-545'
-            if(!(Get-LocalGroupMember -Group $group | Where-Object {$_.SID -eq $account.SID})){Add-LocalGroupMember -Group $group -Member $account}
-            $cred=[PSCredential]::new("$env:COMPUTERNAME\$user",$pw)
-            $output=Join-Path $env:RUNNER_TEMP 'isolated.out'
-            $errors=Join-Path $env:RUNNER_TEMP 'isolated.err'
-            $p=Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList "-B -X utf8 -u tests/ps51synthetic/section.py $env:GITHUB_ACTIONS $user" -WorkingDirectory $PWD.Path -Credential $cred -LoadUserProfile -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError $errors -Wait -PassThru
-            Get-Content $output,$errors -Encoding UTF8
-            if($p.ExitCode -ne 0){throw 'handover'}
-          } finally {
-            Remove-LocalUser -SID $account.SID
-          }
+          & .\tests\ps51synthetic\launch.ps1
