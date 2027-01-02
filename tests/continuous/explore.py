@@ -11,6 +11,12 @@ def docker(*args,data=None):
         raise ValueError("container step")
     return r.stdout.strip()
 
+def disk_read(text):
+    fields=text.split()
+    require(len(fields)==8,"disk count")
+    for d,part,space in zip(("/srv","/var/lib/docker","/var","/"),fields[::2],fields[1::2]):
+        require(part in (d+":/",d+":"+d) and re.fullmatch("[1-9][0-9]*",space),"disk read")
+
 def main():
     job_channels.hosted()
     start=time.monotonic()
@@ -90,11 +96,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
             if any(x[2] in ("UNREAD","DIFF") for x in rows):return False
             details={x[1]:x[3] for x in rows}
             require(details["18"]=="no containers","inventory")
-            disks=details["21"].split()
-            require(len(disks)==4,"disk count")
-            for d,part in zip(("/srv","/var/lib/docker","/var","/"),disks):
-                mount,space=part.split(":")
-                require(mount==d and space.isdecimal() and int(space)>0,"disk read")
+            disk_read(details["21"])
             phase("NB-242")
             return True
         ctx["pc5_surrogate"]=surrogate
