@@ -8,6 +8,7 @@ def answer(method, path, body):
     find = lambda k: next((c for c in here["containers"] if k in (c["Id"], c["Name"][1:])), None)
     if w == ["info"]: code, out = 200, {"OSType": "linux", "OperatingSystem": "Docker Desktop", "DriverStatus": [["driver-type", "io.containerd.snapshotter.v1"]] if s["store"] == "containerd" else [["Backing Filesystem", "extfs"]]}
     elif w == ["containers", "json"]: code, out = 200, [{"Id": c["Id"]} for c in here["containers"]]
+    elif w == ["v1.44", "system", "df"]: code, out = 200, {"Volumes": [dict(v, UsageData={"Size": 5000}) for v in s["volumes"]]}
     elif w == ["volumes"]: code, out = 200, {"Volumes": s["volumes"]}
     elif w == ["networks"]: code, out = 200, s["networks"]
     elif w == ["images", "json"]: code, out = 200, [{"RepoTags": [n]} for n in here["images"]]
@@ -20,6 +21,7 @@ def answer(method, path, body):
     elif w[0] == "containers" and find(w[1]):
         c = find(w[1])
         if w[2] == "json": code, out = 200, c
+        elif w[2] in ("export", "archive"): code, out = 200, TAR
         elif w[2] == "changes": code, out = 200, c["Changes"] if s["store"] == "classic" else []
         elif w[2] in ("stop", "start"): c["State"].update(Status="running" if w[2] == "start" else "exited", Running=w[2] == "start"); code, out = 204, b""
     STATE.write_text(json.dumps(s), "utf-8"); return code, out if isinstance(out, bytes) else json.dumps(out).encode()
