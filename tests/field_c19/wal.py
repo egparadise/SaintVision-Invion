@@ -311,8 +311,12 @@ def main():
         past = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
         t.no("about to open, the statistics began after S1", "NB-214", at("open", past), "통계가 처음부터 다시 쌓였습니다", 3)
         filler = fill(wal, 300 << 20)
-        out = t.no("about to open, the archive disk filled since", "NB-214", at("open", since), "보관 디스크가", 3)
+        out = t.no("about to open, the archive disk almost full", "NB-214", at("open", since), "경보가 있습니다: ARCHIVE_DISK_LOW", 3)  # the alarm speaks before the room does
         assert days(out, wal, away) == 0, out[-800:]  # what is free now is less than the base backups still to come
+        filler.unlink()
+        filler = fill(wal, 3 << 30)
+        out = t.no("about to open, the archive disk filled since", "NB-214", at("open", since), "보관 디스크가", 3)
+        assert 0 < days(out, wal, away) < 1, out[-800:]
         filler.unlink()
         # A base backup the product accepts as one, then the confirmation.
         sql("SELECT pg_switch_wal()")
