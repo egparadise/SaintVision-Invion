@@ -58,4 +58,18 @@ Read-First 'normal' @{}
 wsl.exe -d pc1 -u root -- systemctl stop docker.socket docker.service
 Read-First 'docker does not answer' @{12='UNREAD';13='UNREAD';18='UNREAD'}
 Read-First 'another host fingerprint' @{} ('SHA256:'+('A'*43)) -Refused
+# The preparation day ends here: the same text once more, after PC1 has taken the key out. A PC1 that does not answer must not look like a refusal.
+function Read-Gone { param([string]$Label,[bool]$Denied)
+  $text=$block.text; $values=@{Address=$address;Account='pc1user';KeyFile=$key;Pinned=$known;HostFp=$fp;Ports='34501,34502'}
+  foreach ($n in $values.Keys) { $text=$text.Replace([regex]::Match($text,"(?m)^\`$$n='<[^'\r\n]+>'").Value,"`$$n='"+$values[$n]+"'") }
+  $file=Join-Path $w 'b.ps1'; [IO.File]::WriteAllText($file,"[Console]::OutputEncoding=[Text.Encoding]::UTF8`r`n"+$text,(New-Object Text.UTF8Encoding $true))
+  $ErrorActionPreference='Continue'; $out=(@(& "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $file 2>&1 | ForEach-Object { "$_" }) -join ''); $code=$LASTEXITCODE; $ErrorActionPreference='Stop'
+  $said=[regex]::Match($out,'Permission denied \([a-z,-]+\)').Value
+  if ($code -eq 0 -or $out -match 'PC1_FIRST_READ_DONE' -or $out -notmatch 'PC1을 읽지 못했습니다\(종료 255\)' -or [bool]$said -ne $Denied) { throw "WRONG $Label" }
+  "REFUSED NB-225b $Label | $said"
+}
+Invoke-Machine gone
+Read-Gone 'after the key was taken out' $true
+Invoke-Machine stopped
+Read-Gone 'PC1 does not answer, which is not a refusal' $false
 'PC1_WINDOWS_READ_PASS'
