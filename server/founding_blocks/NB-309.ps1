@@ -47,7 +47,7 @@ if ($step -cne 'report') {
 }
 $after = Join-Path $keep "$window-after"; if (-not (Test-Path -LiteralPath $after)) { throw '중단: after를 먼저 합니다' }
 # 관측이 시작되기 전에 뜬 것 가운데 가장 늦은 것을 쓴다. 시각이 맞는지는 제품의 보고서가 다시 본다
-$began = ([IO.File]::ReadLines($samples[0].FullName) | Select-Object -First 1 | ConvertFrom-Json).startedAt
+$open = New-Object IO.StreamReader $samples[0].FullName; try { $began = ($open.ReadLine() | ConvertFrom-Json).startedAt } finally { $open.Dispose() }
 if ($began -isnot [string] -or $began -cnotmatch '^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d):(\d\d)') { throw '중단: 관측의 시작 시각을 읽지 못했습니다' }
 $mark = 'before-' + $Matches[1] + $Matches[2] + $Matches[3] + 'T' + $Matches[4] + $Matches[5] + $Matches[6] + 'Z'
 $before = Get-ChildItem -LiteralPath $keep -Directory | Where-Object { $_.Name -cmatch '^before-\d{8}T\d{6}Z$' -and [string]::CompareOrdinal($_.Name, $mark) -le 0 } | Sort-Object Name | Select-Object -Last 1
