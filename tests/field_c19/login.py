@@ -15,7 +15,7 @@ import psycopg
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 
-from common import PRIVATE, PY, REPO, Site, note, run
+from common import BLOCKS, SLOT, PRIVATE, PY, REPO, Site, note, run
 from terminal import block, where
 
 OWNER, READER = "field_ledger", "field_reader"
@@ -207,7 +207,9 @@ def stop_login(dsn, secret, epoch, tenant):
             c.execute(sql.SQL("GRANT inv_app TO {}").format(sql.Identifier(named["worker"])))
             t.no("the stop login can do more than its work", "NB-256", placed("open", OWNER + " " + READER), "권한이 큽니다")
             c.execute(sql.SQL("REVOKE inv_app FROM {}").format(sql.Identifier(named["worker"])))
+        callers(t, True)
         t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
+        callers(t, False)
         t.no("closed", "NB-181", values("check"), "먼저 NB-256을 붙입니다. STEP=open", 2)
         t.ok("NB-256", placed("open", OWNER + " " + READER), "INSTALL_DB_OPEN")
         limits(t, tenant)
@@ -313,6 +315,49 @@ def limits(t, tenant):
     t.ok("NB-185b", values("apply", confirm), "UPLOAD_LIMITS_OK apply")
     with psycopg.connect(ROAD) as c:
         assert c.execute("SELECT max_bytes,max_active FROM inv.user_upload_limits WHERE tenant_id=%s", (tenant,)).fetchone() == (1048576, 2)
+
+
+CALLED = """import json, os, sys
+open("/root/called", "a").write(json.dumps([os.path.basename(__file__), os.environ.get("INV_PROVISION_DSN"), [k for k in os.environ if k.startswith("PG")], sys.argv[1:]]) + "\\n")
+if "--register" in sys.argv: print(json.dumps(dict(registration="a" * 64, ready=False)))
+if "--verify" in sys.argv: print(json.dumps(dict(registration="a" * 64, ready=True)))
+"""
+
+
+def callers(t, opened):
+    """The small blocks that only hand the installer's connection to one command. The commands are stand-ins that write down what reached them."""
+    log, lan, names = Path("/root/called"), Path("/root/called-lan"), ("install_renewal_departures", "provision_renewal_scope", "provision_project_execution", "provision_storage_baseline")
+    lan.mkdir(exist_ok=True)
+    log.unlink(missing_ok=True)
+    kept = {REPO / f"tools/{n}.py": (REPO / f"tools/{n}.py").read_bytes() for n in names}
+    for path in (*kept, lan / "node_contribution_enrollment.py"):
+        path.write_text(CALLED)
+    paper = PRIVATE / "called-paper"
+    put(paper, "x")
+
+    def filled(name, **known):
+        return {s: known.get(s, "x") for s in SLOT.findall(BLOCKS[name]["text"])}
+    action = {"--check 또는 적용 인자": "--check"}
+    store = {**filled("NB-57b"), "표본 정책의 폴더 판본": "1", "위치 판본. 새 위치는 1": "1", "NB-57a의 BYTES": "5", "NB-57a의 SHA256": "b" * 64, "제공 노드 번호 nod_": "nod_x",
+             **{k: paper for k in ("제어 서버 CA 파일", "제어 서버 인증서 파일", "제어 서버 비공개키 파일")}}
+    t.paste("NORMAL=/root/n STATE=/root/s DIR=/root/d REG=/root/r")
+    try:
+        for name, values, script, times in (("NB-07", {}, names[0], 1), ("NB-46b", filled("NB-46b", **action), names[1], 1), ("NB-53", filled("NB-53", **action), names[2], 1), ("NB-57b", store, names[3], 2)):
+            if opened:
+                t.ok(name, values, "", answer=lambda n: "nod_x " + n)
+            else:
+                t.no("closed", name, values, "먼저 NB-256을 붙입니다. STEP=open", 2)
+            rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+            assert [r[:3] for r in rows] == ([[script + ".py", ROAD, []]] * times if opened else []), (name, rows)
+            log.unlink(missing_ok=True)
+        t.ok("NB-60", filled("NB-60"), "ENROLL_HELPERS_DEFINED")
+        code, out, _ = t.paste(f"LAN={lan} SITE=/root/site; enroll_run prepare")
+        rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        assert (code == 0 and rows == [["node_contribution_enrollment.py", ROAD, [], ["prepare", "--site", "/root/site"]]]) if opened else (code == 2 and not rows and "STEP=open" in out), (code, rows, out[-400:])
+    finally:
+        for path, raw in kept.items():
+            path.write_bytes(raw)
+    note("OK NB-07, 46b, 53, 57b and 60", "reach their command with the file's connection only" if opened else "stop before their command without the file", "; the commands are stand-ins")
 
 
 SLOTS = "install이면 비울 자리. 다섯 대면 all, 아니면 남은 자리를 한 칸씩 띄어서. finalize면 none"
