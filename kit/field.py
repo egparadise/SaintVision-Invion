@@ -25,8 +25,15 @@ def write(p,content):
     tmp=p.with_name('.partial-'+os.urandom(12).hex())
     with tmp.open('xb') as f:
         f.write(content);f.flush();os.fsync(f.fileno())
-    os.link(tmp,p)
-    tmp.unlink()
+    publish(tmp,p)
+def publish(tmp,p):
+    import ctypes
+    rename=ctypes.CDLL(None,use_errno=True).renameat2
+    rename.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
+    rename.restype=ctypes.c_int
+    need(tmp.parent==p.parent)
+    if rename(-100,os.fsencode(tmp),-100,os.fsencode(p),1)!=0:
+        raise OSError(ctypes.get_errno(),'renameat2')
     flushdir(p.parent)
 def flushdir(folder):
     fd=os.open(folder,os.O_DIRECTORY)
@@ -232,8 +239,7 @@ def package():
         for k,v in new.items():write(tmp/k,v)
         flushdir(tmp)
         need(not R8.exists())
-        tmp.rename(R8)
-        flushdir(BASE)
+        publish(tmp,R8)
     safe(R8,True)
     need({f.name for f in R8.iterdir()}==set(new) and all(safe(R8/k)==v for k,v in new.items()))
     if not (BASE/'r8.sha256').exists():write(BASE/'r8.sha256',manifest)
@@ -244,6 +250,8 @@ def main(action):
     need(os.getuid()==0 and os.environ.get('TMUX'))
     os.umask(0o077)
     safe(BASE,True)
+    import ctypes
+    need(hasattr(ctypes.CDLL(None),'renameat2'))
     files=checkkit(R7,BASE/'r7.sha256',os.environ['H2_R7_SHA'])
     site=json.loads(files['site.json'])
     src=site['id']

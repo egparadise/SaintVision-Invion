@@ -248,6 +248,18 @@ def main():
         assert match
         return match[1] if match.groups() else None
     params['H2_PLAN']=block('prepare','H2_READY ([a-f0-9]{64})')
+    def cut(mode):
+        env=''.join('export '+k+'='+shlex.quote(v)+'\n' for k,v in params.items())
+        raw=cf.terminal(c,'interrupt',env+'python3 -B '+str(D/'cut.py')+' '+mode)
+        assert 'CUT_OK' in raw.splitlines()
+        log('CUT_OK',mode)
+    if fresh:
+        cut('trial')
+        block('rollback','H2_ORIGINAL_RESTORED')
+        assert jwks()==baseline
+        field.W.rename(base/'retained-cut-proof')
+        params['H2_PLAN']=block('prepare','H2_READY ([a-f0-9]{64})')
+        log('INTERRUPTED_FREEZE_ROLLBACK_OK')
     old_admin,old_close,old_kc=admin,close,kc
     def https_admin():
         secret=(HOME/'env').read_text().split('SV_IDP_ADMIN_PASSWORD=')[1].splitlines()[0]
@@ -339,6 +351,7 @@ def main():
         params['H2_LOGIN_VERIFIED']=cid
         tick=clock()
     assert block('confirm','LOGIN_CONTAINER ([a-f0-9]{64}) KEYCLOAK_26.8.4')==cid
+    if fresh:cut('package')
     os.environ['H2_R8_SHA']=block('package','H2_NEW_BACKUP_REVIEW ([a-f0-9]{64})')
     c['login_id']=c['old_args']['LOGIN']=cid
     for tag in 'abc':c['login_blocks']['156'+tag]=(D/('r8'+tag+'.1')).read_text()
