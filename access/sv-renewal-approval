@@ -2,6 +2,7 @@
 
 usage: sv-renewal-approval open BATCH | (worker|issue|begin|check) SLOT BATCH ACTION NODE
        sv-renewal-approval roster BATCH ACTION | slots BATCH
+       sv-renewal-approval departure (fleet|permit|stage) BATCH [SLOT]   before each step of the owner's departure window
        sv-renewal-approval (s14-check|s14-install) SLOT BATCH NODE   first renewal, before any stop relay
 Everything is read from root-owned files. Nothing is written. Any doubt is a refusal.
 The product verifies the same mapping once, when the controller assembles the batch
@@ -161,6 +162,15 @@ def main(role, *args):
             except subprocess.CalledProcessError:      # the ledger is already past the install stage
                 departed(proof, batch, "finalize")
         print(scope["slot"], proof[1]["operation"], int(proof[7].timestamp()))
+        return
+    if role == "departure":
+        kind, batch, *slot = args
+        require(kind in ("fleet", "permit", "stage") and len(slot) == (kind != "fleet") and re.fullmatch("[0-9a-f]{64}", batch),
+                "unknown operation")
+        proof = approved(batch)
+        require(proof[0]["slot"] == "node3" and set(slot) <= set(active(proof)), "controller and approved nodes only")
+        # An install that ended just in time may still be recorded.
+        in_time(proof, "finalize" if kind == "stage" else "install")
         return
     if role == "slots":
         batch, = args

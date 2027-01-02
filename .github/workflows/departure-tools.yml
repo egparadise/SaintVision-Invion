@@ -1,0 +1,41 @@
+name: Departure window trial
+on:
+  push:
+    branches: [ci/claude/departure-tools]
+permissions:
+  contents: read
+concurrency:
+  group: departure-tools
+  cancel-in-progress: true
+jobs:
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - run: |
+          sudo chmod go-w / /opt /etc /usr /usr/local /usr/local/sbin /run
+          sudo mkdir -p /opt/saintvision/repo/deploy /opt/saintvision/repo/fieldtrial /run/trial
+          sudo cp -r product/tools /opt/saintvision/repo/ && sudo cp -r product/deploy/lan /opt/saintvision/repo/deploy/ && sudo cp step/*.py /opt/saintvision/repo/fieldtrial/
+          sudo chown -R root:root /opt/saintvision && sudo chmod -R go-w /opt/saintvision
+          sudo python3 -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/pip -q install cryptography==46.0.3 pexpect
+          bad=0
+          for c in notes normal questions killed_before killed_after limits dump; do
+            echo "::group::$c"
+            sudo env -u PYTHONPATH PYTHONUTF8=1 LANG=C.UTF-8 /opt/saintvision/venv/bin/python -B window_test.py $c || { bad=1; echo "WINDOW FAIL $c"; }
+            echo "::endgroup::"
+            sudo systemctl stop 'run-*.scope' 2>/dev/null || true
+            sudo rm -rf /run/trial /run/sv-departure /var/trial /etc/saintvision; sudo mkdir -p /run/trial
+          done
+          exit $bad
