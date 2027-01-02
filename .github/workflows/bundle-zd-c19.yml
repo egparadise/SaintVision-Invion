@@ -1,8 +1,8 @@
-name: Field checks zc c19
+name: Field checks zd c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [.github/workflows/bundle-zc-c19.yml]
+    paths: [.github/workflows/bundle-zd-c19.yml]
 permissions:
   contents: read
 jobs:

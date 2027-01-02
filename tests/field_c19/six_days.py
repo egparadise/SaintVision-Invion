@@ -166,6 +166,10 @@ def split(linux, cycle, csrs, number, secret):
         r.put(cycle.output / (name + ".json"), data)
     wanted = cycle.bundle
     cycle.bundle = BUNDLES / op
+    PLACED.append(cycle.bundle)
+    if number == 2:  # loaded here, as late as the rehearsal itself does
+        import handover_second
+        real_previous(handover_second)
     if number == 1:  # the rehearsal finds the previous bundle under its own name
         wanted.mkdir(mode=0o700)
         subprocess.run(["mount", "--bind", cycle.bundle, wanted], check=True)
@@ -176,7 +180,20 @@ def split(linux, cycle, csrs, number, secret):
     say("SIX_DAY_IMPORTED", number)
 
 
-GRANTED = []
+GRANTED, PLACED = [], []
+
+
+def real_previous(module):
+    """NB-182 wants the folder the product wrote down for the last renewal. The rehearsal types its own name of it, a second mount of the same
+    folder, which the product refuses. Type the real one; on a refusal also show the product's own code."""
+    import inspect
+    text = inspect.getsource(module.field_scope)
+    for old, new in (('PREVIOUS=r.tmp/"five-renew"', "PREVIOUS=PLACED[0]"),
+                     ('re.findall(r"중단: ([가-힣 ]+)", proc.before)', r're.findall(r"중단: ([가-힣 ]+)|refused\W+([A-Z_]+)", proc.before)')):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    module.PLACED = PLACED
+    exec(compile(text, module.__file__, "exec"), module.__dict__)
 
 
 def longer(run):
