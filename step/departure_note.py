@@ -109,7 +109,8 @@ def line_of(sock, until, most):
 def reason(err):
     """The name of the last error and, only for a text that we know by heart, that text."""
     last = err.strip().split(b"\n")[-1].decode("utf-8", "replace")
-    found = re.fullmatch(r"(?:[A-Za-z_]+[.])*([A-Za-z]{1,40})(?:: (.*))?", last) or re.fullmatch(r".*[(]([A-Za-z]{1,40})[)]()", last)
+    found = re.fullmatch(r"(?:[A-Za-z_]+[.])*([A-Za-z]{1,40})(?:: (.*))?", last) or \
+        re.fullmatch(r"(?:.*[(]|refused )([A-Za-z]{1,40})[)]?()", last)
     if found and found[1] and found[2] in PHRASES:
         return found[1] + ": " + found[2]
     return found[1] if found and re.search("(Error|Exception|Privilege|Canceled|Available|Timeout|refused)$", found[1]) else "refused"
