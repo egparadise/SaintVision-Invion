@@ -11,12 +11,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [store, schema, capture]
+        part: [exchange]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify a data-only copy and sealed receipt
+      - name: Check database identity through interrupted exchanges
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -55,5 +55,8 @@ jobs:
           test "$ready" = 1
           sleep 5
           export PYTHONPATH="$PWD/tools:$PWD/src:$PWD/deploy/lan:$PWD/services/control-plane/src"
-          /opt/saintvision/venv/bin/python -B tests/service_trial.py ${{ matrix.part }} 2>"$d/diagnostic" || { grep -oE 'line [0-9]+,|^[A-Za-z]+(Exception|Error):' "$d/diagnostic" || true; exit 1; }
+          mkdir -m700 /root/sv-backup-db
+          mv /root/.pgpass /root/sv-backup-db/pass
+          unset POSTGRES_PASSWORD MINIO_ROOT_PASSWORD
+          /opt/saintvision/venv/bin/python -B tests/exchange_trial.py 2>"$d/diagnostic" || { grep -oE 'line [0-9]+,|^[A-Za-z]+(Exception|Error):' "$d/diagnostic" || true; exit 1; }
           INNER
