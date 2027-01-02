@@ -49,7 +49,7 @@ def restore(raw,done,edits):
 
 
 HERE=Path(__file__).resolve().parent
-PLAN='fe2db68227d510848f74463360fbd368d30817ee1c1f8fc7c9886c43ed4dcb1d'
+PLAN='252830f492406e213e4e84d0ca073a39cc8f6645ed439a4c2b6e1353d5846a38'
 REG='970a2168bc2e35ce0b08c2704a22d63da0c4d599bced7a22d4896583b33e71d6'
 def load():
     return checked(readfile(HERE/'plan.json'),PLAN),checked(readfile(HERE/'blocks.json'),REG)
@@ -82,7 +82,8 @@ def fill(r,b,values):
     for k,(data,h) in {'10b':('REQUEST','REQUEST_SHA'),'10c':('GRANT','GRANT_SHA'),'235a':('GRANT','SHA')}.items():
         if r['key']==k:require(digest(base64.b64decode(values[data],validate=True))==values[h])
     if r['key']=='272' and r['mode']=='import':require(re.fullmatch(JOB,values['JOB']))
-    if r['key']=='174' and r['mode']!='observe':require(re.fullmatch(HEX,values['BATCH']))
+    if r['key']=='174' and r['mode']!='observe':
+        require(values['BATCH']=='-' if r['mode']=='gather' else re.fullmatch(HEX,values['BATCH']))
     if r['key']=='179' and r['mode']=='after':require(values['BUNDLE']!='none')
     return out
 def say(*a):print(*a,file=sys.stderr,flush=True)
@@ -137,15 +138,18 @@ def run():
             require(started.is_file() and rc=='0')
             checks=r['expected'].split(' 및 ')
             if r['key']=='T2':checks=['NORMAL= 경로','STATE= 경로','BUNDLE= 경로','중단이나 오류 표시 없음']
-            for check in checks:
-                require(ask('직접 확인: '+check+' · 화면에 맞게 나왔습니까? 맞으면 YES')=='YES')
+            say('다음 항목을 모두 확인하세요.')
+            for check in checks:say('  •',check)
+            require(ask('모두 맞습니까? 맞으면 YES')=='YES')
             done.touch(exist_ok=False);return
         require(op=='prepare' and not started.exists())
         data=checked(readfile(Path(path)),pin)
         require((data['pc'],data['phase'],data['plan'])==(int(pc),phase,PLAN))
         require(set(data['rows'])=={str(x['seq']) for x in steps})
         say('터미널 준비',r['setup'],'· 중단 시',r['stop'])
-        if r['wait']:require(ask(r['wait']+' Enter')=='')
+        if r['wait']:
+            if r.get('barrier',True):require(ask(r['wait']+' Enter')=='')
+            else:say(r['wait'])
         if r['manual']:
             require(data['rows'][seq]=={})
             say('별도 창에서 직접 붙일 예정입니다. 아직 실행하지 마세요.',r['manual'],b['file'],b['sha'])

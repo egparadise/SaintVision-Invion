@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as temp:
             if mode!='fail':
                 assert b'BOOT_REQUEST_SHA' in c.until('맞으면 YES')
                 c.send('YES\n' if mode=='ok' else 'NO\n')
-                if mode=='ok':c.until('맞으면 YES');c.send('YES\n')
+
             result=c.until('SV# ')
             assert ('단계 종료'.encode() if mode=='ok' else b'STOP') in result,result
             assert (state/'lab-pc1/15.done').exists()==(mode=='ok')
@@ -89,7 +89,7 @@ with tempfile.TemporaryDirectory() as temp:
     try:
         c.cmd('REPO=/repo; ready(){ echo STOP; unset STATE; }')
         c.send(f'source ./start.sh 3 lab "$PWD/card.json" {pin} "$PWD"\n')
-        c.until('대조한다. Enter');c.send('\n')
+        c.until('대조한다.')
         c.until('다른 입력은 중단');c.send('\n')
         assert b'STOP NB-T2 ready' in c.until('SV# ')
         assert not (d/'lab-pc3/68.done').exists()

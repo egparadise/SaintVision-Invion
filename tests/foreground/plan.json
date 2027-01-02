@@ -1,6 +1,7 @@
 [
  {
   "action": "서버 설정 기준 확인·설치·연결",
+  "barrier": false,
   "expected": "CHECKED preview 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -28,6 +29,7 @@
  },
  {
   "action": "서버 설정 기준 확인·설치·연결",
+  "barrier": false,
   "expected": "CHECKED install 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -60,6 +62,7 @@
  },
  {
   "action": "다섯 노드의 연결 정보 기록",
+  "barrier": false,
   "expected": "BINDINGS_READY 및 종료 코드 0",
   "fields": [
    "IMAGES",
@@ -83,6 +86,7 @@
  },
  {
   "action": "새 서버 설정과 볼륨 준비",
+  "barrier": false,
   "expected": "SERVER_CONFIG_READY 및 종료 코드 0",
   "fields": [
    "USE",
@@ -114,6 +118,7 @@
  },
  {
   "action": "서버 설정 기준 확인·설치·연결",
+  "barrier": false,
   "expected": "CHECKED source 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -150,6 +155,7 @@
  },
  {
   "action": "배정을 닫고 서버 기동",
+  "barrier": false,
   "expected": "FOUNDED_SERVER_READY 및 종료 코드 0",
   "fields": [
    "ENV_FILE",
@@ -181,6 +187,7 @@
  },
  {
   "action": "화면 접속 자료 대조",
+  "barrier": false,
   "expected": "auth-config.js의 SHA-256 및 종료 코드 0",
   "fields": [
    "ISSUER",
@@ -206,6 +213,7 @@
  },
  {
   "action": "화면 접속 시작",
+  "barrier": false,
   "expected": "SCREEN OPEN",
   "fields": [],
   "fixed": {},
@@ -225,6 +233,7 @@
  },
  {
   "action": "화면을 별도 창에서 유지",
+  "barrier": true,
   "expected": "SCREEN READY",
   "fields": [],
   "fixed": {},
@@ -244,6 +253,7 @@
  },
  {
   "action": "화면 접속 종료",
+  "barrier": true,
   "expected": "SCREEN CLOSED",
   "fields": [],
   "fixed": {},
@@ -263,6 +273,7 @@
  },
  {
   "action": "로컬 화면 포트 종료 확인",
+  "barrier": true,
   "expected": "SCREEN LOCAL CLOSED",
   "fields": [],
   "fixed": {},
@@ -282,6 +293,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": false,
   "expected": "PC5_OTHERS",
   "fields": [
    "STEP",
@@ -308,6 +320,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS_NONE",
   "fields": [
    "STEP",
@@ -334,6 +347,7 @@
  },
  {
   "action": "PC5 노드 정지 또는 기동",
+  "barrier": false,
   "expected": "PC5_NODE_OFF",
   "fields": [
    "STEP",
@@ -360,6 +374,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": true,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -385,6 +400,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -413,6 +429,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -450,6 +467,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -477,6 +495,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": true,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -502,6 +521,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -530,6 +550,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -567,6 +588,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -594,6 +616,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": true,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -619,6 +642,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -647,6 +671,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -684,6 +709,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -711,6 +737,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": true,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -736,6 +763,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -764,6 +792,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -801,6 +830,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -828,6 +858,7 @@
  },
  {
   "action": "PC5 노드 정지 또는 기동",
+  "barrier": true,
   "expected": "PC5_NODE_ON",
   "fields": [
    "STEP",
@@ -854,6 +885,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS_BACK",
   "fields": [
    "STEP",
@@ -880,6 +912,7 @@
  },
  {
   "action": "다섯 대 시각 확인",
+  "barrier": false,
   "expected": "CLOCK_OK 5",
   "fields": [
    "KEY"
@@ -901,6 +934,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -924,6 +958,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -947,6 +982,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -970,6 +1006,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -993,6 +1030,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": true,
   "expected": "OBSERVED 5 대 및 ROUND_STEP_OK observe",
   "fields": [
    "PYTHON",
@@ -1022,6 +1060,7 @@
  },
  {
   "action": "빈 폐기 목록 준비",
+  "barrier": true,
   "expected": "REVOCATIONS_READY 0 및 종료 코드 0",
   "fields": [],
   "fixed": {},
@@ -1041,6 +1080,7 @@
  },
  {
   "action": "갱신 요청 생성 또는 반입",
+  "barrier": false,
   "expected": "RENEWAL_REQUEST 및 currentSHA256 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -1073,6 +1113,7 @@
  },
  {
   "action": "겹침과 기한 확인",
+  "barrier": false,
   "expected": "OVERLAP_OK 및 만료 시각 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -1101,6 +1142,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS",
   "fields": [
    "STEP",
@@ -1127,6 +1169,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS_NONE",
   "fields": [
    "STEP",
@@ -1153,6 +1196,7 @@
  },
  {
   "action": "PC5 노드 정지 또는 기동",
+  "barrier": false,
   "expected": "PC5_NODE_OFF",
   "fields": [
    "STEP",
@@ -1179,6 +1223,7 @@
  },
  {
   "action": "PC5에 현재 구성 배치",
+  "barrier": false,
   "expected": "CURRENT_READY node5",
   "fields": [
    "PYTHON",
@@ -1205,6 +1250,7 @@
  },
  {
   "action": "요청 대조·발급 왕복·반입 전달",
+  "barrier": false,
   "expected": "RENEWAL_STEP_OK request",
   "fields": [
    "PYTHON",
@@ -1232,6 +1278,7 @@
  },
  {
   "action": "요청 대조·발급 왕복·반입 전달",
+  "barrier": false,
   "expected": "RENEWAL_STEP_OK confirm",
   "fields": [
    "PYTHON",
@@ -1257,6 +1304,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -1280,6 +1328,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": false,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -1305,6 +1354,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -1333,6 +1383,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -1370,6 +1421,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -1397,6 +1449,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": false,
   "expected": "NODE_PAUSED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -1420,6 +1473,7 @@
  },
  {
   "action": "키 작업 시작 또는 종료",
+  "barrier": true,
   "expected": "KEY_USE_CLEAR 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -1444,6 +1498,7 @@
  },
  {
   "action": "발급 도구 검증",
+  "barrier": false,
   "expected": "PC2_FILES_MATCH 및 종료 코드 0",
   "fields": [
    "T",
@@ -1467,6 +1522,7 @@
  },
  {
   "action": "PC2에 현재 구성 배치",
+  "barrier": false,
   "expected": "CURRENT_READY node2 및 종료 코드 0",
   "fields": [
    "JOB",
@@ -1492,6 +1548,7 @@
  },
  {
   "action": "요청 대조·발급 왕복·반입 전달",
+  "barrier": true,
   "expected": "RENEWAL_STEP_OK issue",
   "fields": [
    "PYTHON",
@@ -1517,6 +1574,7 @@
  },
  {
   "action": "인증서 발급 서명",
+  "barrier": true,
   "expected": "RENEWAL_SIGNED 및 response.json 해시 및 종료 코드 0",
   "fields": [
    "JOB"
@@ -1540,6 +1598,7 @@
  },
  {
   "action": "키 작업 시작 또는 종료",
+  "barrier": true,
   "expected": "RELEASED 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -1564,6 +1623,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "NODE_RESUMED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -1587,6 +1647,7 @@
  },
  {
   "action": "PC5 노드 정지 또는 기동",
+  "barrier": true,
   "expected": "PC5_NODE_ON",
   "fields": [
    "STEP",
@@ -1613,6 +1674,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -1636,6 +1698,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS_BACK",
   "fields": [
    "STEP",
@@ -1662,6 +1725,7 @@
  },
  {
   "action": "요청 대조·발급 왕복·반입 전달",
+  "barrier": false,
   "expected": "RENEWAL_STEP_OK import",
   "fields": [
    "PYTHON",
@@ -1687,6 +1751,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": false,
   "expected": "OBSERVED 5 대 및 ROUND_STEP_OK observe",
   "fields": [
    "PYTHON",
@@ -1716,6 +1781,7 @@
  },
  {
   "action": "겹침과 기한 확인",
+  "barrier": true,
   "expected": "OVERLAP_OK 및 만료 시각 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -1744,6 +1810,7 @@
  },
  {
   "action": "갱신 요청 생성 또는 반입",
+  "barrier": false,
   "expected": "RENEWAL_IMPORTED 및 BUNDLE 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -1775,6 +1842,7 @@
  },
  {
   "action": "현재 창에 갱신 경로 설정",
+  "barrier": false,
   "expected": "오류 없이 변수 설정 완료",
   "fields": [
    "NORMAL",
@@ -1798,6 +1866,7 @@
  },
  {
   "action": "겹침과 기한 확인",
+  "barrier": false,
   "expected": "OVERLAP_OK 및 만료 시각 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -1824,6 +1893,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": true,
   "expected": "ROUND READY 및 ROUND_STEP_OK round",
   "fields": [
    "PYTHON",
@@ -1854,6 +1924,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": true,
   "expected": "FIRST FILES DONE 및 ROUND_STEP_OK first",
   "fields": [
    "PYTHON",
@@ -1884,6 +1955,7 @@
  },
  {
   "action": "Linux 설치 시간 확인",
+  "barrier": true,
   "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
   "fields": [
    "HOURS",
@@ -1908,6 +1980,7 @@
  },
  {
   "action": "해당 노드 인증서 설치",
+  "barrier": true,
   "expected": "NODE_INSTALLED",
   "fields": [
    "PYTHON",
@@ -1936,6 +2009,7 @@
  },
  {
   "action": "영수증 해시 대조 후 설치 기록",
+  "barrier": true,
   "expected": "\"staged\": true 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -1954,7 +2028,7 @@
   "stage": "install",
   "stop": "NB-140 (04:217) · 04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행",
   "target": 1,
-  "wait": "PC5 #73 NB-139  완료 뒤",
+  "wait": "PC5 #73 NB-139  완료 뒤 · PC3 새 T2의 BUNDLE은 67번 반입 결과 BUNDLE= 경로입니다. 요청 전 STATE 경로를 쓰지 마세요.",
   "why": {
    "BATCH": "PC3에서 확인한 이번 묶음 지문"
   },
@@ -1962,6 +2036,7 @@
  },
  {
   "action": "Linux 설치 시간 확인",
+  "barrier": true,
   "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
   "fields": [
    "HOURS",
@@ -1986,6 +2061,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": true,
   "expected": "ROUND READY 및 ROUND_STEP_OK round",
   "fields": [
    "PYTHON",
@@ -2016,6 +2092,7 @@
  },
  {
   "action": "해당 노드 인증서 설치",
+  "barrier": false,
   "expected": "NODE_INSTALLED",
   "fields": [
    "PYTHON",
@@ -2044,6 +2121,7 @@
  },
  {
   "action": "영수증 해시 대조 후 설치 기록",
+  "barrier": true,
   "expected": "\"staged\": true 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2070,6 +2148,7 @@
  },
  {
   "action": "Linux 설치 시간 확인",
+  "barrier": false,
   "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
   "fields": [
    "HOURS",
@@ -2094,6 +2173,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": true,
   "expected": "ROUND READY 및 ROUND_STEP_OK round",
   "fields": [
    "PYTHON",
@@ -2124,6 +2204,7 @@
  },
  {
   "action": "해당 노드 인증서 설치",
+  "barrier": false,
   "expected": "NODE_INSTALLED",
   "fields": [
    "PYTHON",
@@ -2152,6 +2233,7 @@
  },
  {
   "action": "영수증 해시 대조 후 설치 기록",
+  "barrier": true,
   "expected": "\"staged\": true 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2178,6 +2260,7 @@
  },
  {
   "action": "Linux 설치 시간 확인",
+  "barrier": true,
   "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
   "fields": [
    "HOURS",
@@ -2202,6 +2285,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": true,
   "expected": "ROUND READY 및 ROUND_STEP_OK round",
   "fields": [
    "PYTHON",
@@ -2232,6 +2316,7 @@
  },
  {
   "action": "해당 노드 인증서 설치",
+  "barrier": false,
   "expected": "NODE_INSTALLED",
   "fields": [
    "PYTHON",
@@ -2260,6 +2345,7 @@
  },
  {
   "action": "영수증 해시 대조 후 설치 기록",
+  "barrier": true,
   "expected": "\"staged\": true 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2286,6 +2372,7 @@
  },
  {
   "action": "PC5 설치 시간 확인",
+  "barrier": true,
   "expected": "INSTALL_WINDOW_OK",
   "fields": [
    "HOURS",
@@ -2310,6 +2397,7 @@
  },
  {
   "action": "갱신 파일 중계",
+  "barrier": false,
   "expected": "ROUND READY 및 ROUND_STEP_OK round",
   "fields": [
    "PYTHON",
@@ -2340,6 +2428,7 @@
  },
  {
   "action": "해당 노드 인증서 설치",
+  "barrier": false,
   "expected": "NODE_INSTALLED",
   "fields": [
    "PYTHON",
@@ -2368,6 +2457,7 @@
  },
  {
   "action": "영수증 해시 대조 후 설치 기록",
+  "barrier": true,
   "expected": "\"staged\": true 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2394,6 +2484,7 @@
  },
  {
   "action": "다섯 노드의 서버 인증서 전환",
+  "barrier": false,
   "expected": "\"committed\": true, nodeCount 5, nodeOverlapFinalizationRequired true 및 종료 코드 0",
   "fields": [
    "COMMITS"
@@ -2415,6 +2506,7 @@
  },
  {
   "action": "PC4 복구 자료 확인",
+  "barrier": true,
   "expected": "LAYOUTS_READY 및 종료 코드 0",
   "fields": [
    "BACKUPS",
@@ -2438,6 +2530,7 @@
  },
  {
   "action": "PC3 호스트 공개키 확인",
+  "barrier": true,
   "expected": "HOST_KEY_SHOWN 및 종료 코드 0",
   "fields": [],
   "fixed": {},
@@ -2457,6 +2550,7 @@
  },
  {
   "action": "PC4 임시 공개키 준비",
+  "barrier": true,
   "expected": "RELEASE_KEY_READY 및 종료 코드 0",
   "fields": [
    "HOST_LINE",
@@ -2482,6 +2576,7 @@
  },
  {
   "action": "PC3 임시 측정 접속 허용",
+  "barrier": true,
   "expected": "MEASURE_ACCESS_OPEN 및 종료 코드 0",
   "fields": [
    "ACCOUNT",
@@ -2514,6 +2609,7 @@
  },
  {
   "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "barrier": true,
   "expected": "permit 및 signature 경로 및 종료 코드 0",
   "fields": [
    "NODE",
@@ -2550,6 +2646,7 @@
  },
  {
   "action": "PC4 화면과 대조하고 마감 서명",
+  "barrier": true,
   "expected": "SIGNED",
   "fields": [
    "PYTHON",
@@ -2580,6 +2677,7 @@
  },
  {
   "action": "이 노드의 옛 인증서 사용 종료",
+  "barrier": true,
   "expected": "저장: 및 증명 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2604,6 +2702,7 @@
  },
  {
   "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "barrier": true,
   "expected": "permit 및 signature 경로 및 종료 코드 0",
   "fields": [
    "NODE",
@@ -2640,6 +2739,7 @@
  },
  {
   "action": "PC4 화면과 대조하고 마감 서명",
+  "barrier": true,
   "expected": "SIGNED",
   "fields": [
    "PYTHON",
@@ -2670,6 +2770,7 @@
  },
  {
   "action": "이 노드의 옛 인증서 사용 종료",
+  "barrier": true,
   "expected": "저장: 및 증명 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2694,6 +2795,7 @@
  },
  {
   "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "barrier": true,
   "expected": "permit 및 signature 경로 및 종료 코드 0",
   "fields": [
    "NODE",
@@ -2730,6 +2832,7 @@
  },
  {
   "action": "PC4 화면과 대조하고 마감 서명",
+  "barrier": true,
   "expected": "SIGNED",
   "fields": [
    "PYTHON",
@@ -2760,6 +2863,7 @@
  },
  {
   "action": "이 노드의 옛 인증서 사용 종료",
+  "barrier": true,
   "expected": "저장: 및 증명 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2784,6 +2888,7 @@
  },
  {
   "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "barrier": true,
   "expected": "permit 및 signature 경로 및 종료 코드 0",
   "fields": [
    "NODE",
@@ -2820,6 +2925,7 @@
  },
  {
   "action": "PC4 화면과 대조하고 마감 서명",
+  "barrier": true,
   "expected": "SIGNED",
   "fields": [
    "PYTHON",
@@ -2850,6 +2956,7 @@
  },
  {
   "action": "이 노드의 옛 인증서 사용 종료",
+  "barrier": true,
   "expected": "저장: 및 증명 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -2874,6 +2981,7 @@
  },
  {
   "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "barrier": true,
   "expected": "permit 및 signature 경로 및 종료 코드 0",
   "fields": [
    "NODE",
@@ -2910,6 +3018,7 @@
  },
  {
   "action": "PC4 화면과 대조하고 마감 서명",
+  "barrier": true,
   "expected": "SIGNED",
   "fields": [
    "PYTHON",
@@ -2940,6 +3049,7 @@
  },
  {
   "action": "PC5의 옛 인증서 사용 종료",
+  "barrier": true,
   "expected": "PC5_RENEWAL_STEP_OK finalize",
   "fields": [
    "PYTHON",
@@ -2970,6 +3080,7 @@
  },
  {
   "action": "임시 접속 닫기",
+  "barrier": true,
   "expected": "MEASURE_ACCESS_REMOVED 및 종료 코드 0",
   "fields": [],
   "fixed": {},
@@ -2989,6 +3100,7 @@
  },
  {
   "action": "임시 열쇠 제거",
+  "barrier": true,
   "expected": "RELEASE_KEY_REMOVED 및 종료 코드 0",
   "fields": [],
   "fixed": {},
@@ -3008,6 +3120,7 @@
  },
  {
   "action": "잔여 접속 확인",
+  "barrier": true,
   "expected": "NO_MEASURE_ACCESS 및 종료 코드 0",
   "fields": [
    "BATCH",
@@ -3032,6 +3145,7 @@
  },
  {
   "action": "전체 마감과 복구 원장 닫기",
+  "barrier": true,
   "expected": "finalized 및 Recovery ledger closed 및 종료 코드 0",
   "fields": [
    "PROOFS"
@@ -3047,12 +3161,13 @@
   "stage": "close",
   "stop": "NB-144 (04:353) · PC3 단계와 전체 증명, 원래 승인 명단 확인. 끝난 회차는 재발급 금지. 판정 불명은 보고",
   "target": 0,
-  "wait": "다섯 증명과 네 finish archived, first 창 정상 종료 뒤",
+  "wait": "다섯 증명과 네 finish archived, first 창 정상 종료 뒤 · PC3 새 T2의 BUNDLE은 67번 반입 결과 BUNDLE= 경로입니다. 요청 전 STATE 경로를 쓰지 마세요.",
   "why": {},
   "word": "CLOSE"
  },
  {
   "action": "새 서버 설정과 볼륨 준비",
+  "barrier": true,
   "expected": "SERVER_CONFIG_READY 및 종료 코드 0",
   "fields": [
    "USE",
@@ -3084,6 +3199,7 @@
  },
  {
   "action": "서버 설정 기준 확인·설치·연결",
+  "barrier": false,
   "expected": "CHECKED source 및 종료 코드 0",
   "fields": [
    "STEP",
@@ -3120,6 +3236,7 @@
  },
  {
   "action": "배정을 닫고 서버 기동",
+  "barrier": false,
   "expected": "FOUNDED_SERVER_READY 및 종료 코드 0",
   "fields": [
    "ENV_FILE",
@@ -3151,6 +3268,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS",
   "fields": [
    "STEP",
@@ -3177,6 +3295,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS_NONE",
   "fields": [
    "STEP",
@@ -3203,6 +3322,7 @@
  },
  {
   "action": "PC5 노드 정지 또는 기동",
+  "barrier": false,
   "expected": "PC5_NODE_OFF",
   "fields": [
    "STEP",
@@ -3229,6 +3349,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -3252,6 +3373,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": false,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -3277,6 +3399,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -3305,6 +3428,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -3342,6 +3466,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -3369,6 +3494,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -3392,6 +3518,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": false,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -3417,6 +3544,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -3445,6 +3573,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -3482,6 +3611,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -3509,6 +3639,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -3532,6 +3663,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": false,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -3557,6 +3689,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -3585,6 +3718,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -3622,6 +3756,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -3649,6 +3784,7 @@
  },
  {
   "action": "노드 감독 상태 전환",
+  "barrier": true,
   "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
   "fields": [
    "STEP"
@@ -3672,6 +3808,7 @@
  },
  {
   "action": "부팅 요청 생성",
+  "barrier": false,
   "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
   "fields": [
    "LINEAGE",
@@ -3697,6 +3834,7 @@
  },
  {
   "action": "PC3에서 5분 허가 발행",
+  "barrier": true,
   "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
   "fields": [
    "REQUEST",
@@ -3725,6 +3863,7 @@
  },
  {
   "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "barrier": true,
   "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
   "fields": [
    "PYTHON",
@@ -3762,6 +3901,7 @@
  },
  {
   "action": "부팅 등록 적용",
+  "barrier": true,
   "expected": "BOOT_REGISTERED 및 종료 코드 0",
   "fields": [
    "GRANT",
@@ -3789,6 +3929,7 @@
  },
  {
   "action": "PC5 노드 정지 또는 기동",
+  "barrier": true,
   "expected": "PC5_NODE_ON",
   "fields": [
    "STEP",
@@ -3815,6 +3956,7 @@
  },
  {
   "action": "기존 컨테이너 목록 확인",
+  "barrier": true,
   "expected": "PC5_OTHERS_BACK",
   "fields": [
    "STEP",
