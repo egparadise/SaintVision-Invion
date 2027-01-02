@@ -132,11 +132,12 @@ Before enrollment, each Ubuntu worker must meet all of these conditions:
   or Docker `DOCKER-USER` path and verify a non-server source is denied.
 - TCP 18081 outbound to the server is available only for bootstrap downloads.
 - The Node journal is on a Linux filesystem or a Docker local volume that supports
-  `O_TMPFILE` and linking the finished file through `/proc/self/fd`. The Node writes
-  each new journal record this way and has no fallback, so on any other filesystem
-  its first start is refused. Do not place the journal in a folder mounted from a
-  Windows drive. Prove support with a separate empty directory or trial volume on the
-  same filesystem before the first start, never with the real journal.
+  `O_TMPFILE` and linking the finished file through `/proc/self/fd`. The Node uses
+  this method to create its initial journal identity and peer policy records, with no
+  fallback. If either operation is unsupported, the first start is refused. Do not
+  place the journal in a folder mounted from a Windows drive. Before the first start,
+  prove both operations in the same Node runtime environment, with a separate empty
+  directory or trial volume on the same filesystem, never with the real journal.
 
 On each Ubuntu worker, download and verify its archive, extract it into a fresh
 private directory, and run the shipped scripts from that directory:
