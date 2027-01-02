@@ -388,7 +388,7 @@ LOCAL = threading.local()
 class Machine:
     def __init__(self, name, prefix, noise, own=()):
         self.name, self.prefix, self.noise, self.own = name, list(prefix), noise, set(own)
-        self.error, self.timed, self.pg, self.boxes, self.cut = "", None, {}, {}, []
+        self.error, self.timed, self.pg, self.boxes, self.cut, self.waited = "", None, {}, {}, [], set()
 
     def run(self, *args, data=None, ok=(0,), limit=120):
         p = subprocess.run([*self.prefix, *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=limit, env=dict(os.environ, LC_ALL="C"))
@@ -524,7 +524,7 @@ class Machine:
                 for m in mounts:
                     self.pg[m["Source"]] = self.pg.get(m["Source"], False) or up
                 if up and not paused:
-                    running.append(name)
+                    running.append((name, (cid, c["State"]["StartedAt"])))
             if up:
                 walks["/proc/" + str(c["State"]["Pid"]) + "/root/"] = name
             else:
@@ -534,19 +534,24 @@ class Machine:
             for line in self.run("docker", *args).decode().splitlines():
                 name, _, value = line.partition("\t")
                 out[kind, name] = value
-        for name in running:
+        for name, start in running:
             raw, idle = None, 0
-            for attempt in range(30):
+            # One start of a container is waited for once. Later readings ask it again every time, but only once each.
+            known = start in self.waited
+            for attempt in range(1 if known else 30):
                 try:
                     p = subprocess.run([*self.prefix, "docker", "exec", "-i", name, "sh", "-s"], input=READ_DB.encode(), capture_output=True, timeout=90)
                     idle = idle + 1 if p.returncode == 7 else 0
-                    if p.returncode == 0 or idle == 5:
+                    if p.returncode == 0 or idle == (1 if known else 5):
                         # A container made from the database image may run something else. Then it holds no server to ask.
                         raw = p.stdout if p.returncode == 0 else b"role\tserver:\tnone\n"
                         break
                 except subprocess.TimeoutExpired:
                     pass
-                time.sleep(1)
+                if not known:
+                    time.sleep(1)
+            if raw is None or idle:
+                self.waited.add(start)
             if raw is None:
                 out["db-role", name + "/unreadable"] = "unreadable"
                 continue
@@ -798,7 +803,7 @@ class Guard:
         self.found, self.used, self.windows, self.labels = [], set(), 0, set()
         self.strays = {}
         self.stage_name, self.last, self.sites, self.seen = "begin", "-", [], []
-        self.sealed, self.chosen = {}, {}
+        self.sealed, self.chosen, self.took = {}, {}, []
         self.ids, self.reached, self.sources, self.cooked, self.lists0 = {}, set(), {}, set(), None
         self.env0, self.done, self.slow, self.fds, self.named = None, False, None, set(), set()
         self.pid, self.watcher, self.clock = os.getpid(), None, None
@@ -921,6 +926,7 @@ class Guard:
 
     # -- readings
     def snapshot(self):
+        began = time.monotonic()
         def one(m):
             self.local.quiet = True
             try:
@@ -931,7 +937,8 @@ class Guard:
             out = dict(pool.map(one, list(self.machines.values())))
         for name, found in processes(self.ids, {m.name: m.boxes for m in self.machines.values()}).items():
             if name in out:
-                out[name]["rest"].update({("process", what): began for what, began in found.items()})
+                out[name]["rest"].update({("process", what): since for what, since in found.items()})
+        self.took.append(time.monotonic() - began)
         return out
 
     def settle(self):
@@ -1377,6 +1384,7 @@ class Guard:
         self.done = True
         for label, where in sorted(self.sources.items()):
             self.say("GUARD_SOURCE", label, "from", where)
+        self.say("GUARD_TIME readings=" + str(len(self.took)), "total=" + str(round(sum(self.took), 1)), "longest=" + str(round(max(self.took, default=0), 1)))
         good = complete and not self.found
         self.say("GUARD_" + ("PASS" if good else "FAIL"), "blocks=" + str(len(self.labels)), "windows=" + str(self.windows), "changes=" + str(self.changes),
                  "allowed=" + str(len(self.used)), "violations=" + str(len(self.found)), "allow=" + self.allow_pin, "official=" + self.known_pin, "complete=" + str(int(complete)))

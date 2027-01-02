@@ -1,5 +1,6 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
 import copy, json, unittest
+from unittest import mock
 import footprint
 from footprint import Blocks, Refused, Window, absent, blocks_in, carry, check_allow, choices, compare, empties, excuses, managed, place, places, plain_hosts, read_all, settings, sha, shown
 
@@ -200,6 +201,33 @@ class Differences(unittest.TestCase):
 
 
 class Reading(unittest.TestCase):
+    def test_a_container_without_a_server_is_waited_for_once(self):
+        """Five of them once cost 160 seconds at every reading."""
+        box = lambda at: {"Id": "a" * 64, "Name": "/x", "Image": "sha256:1", "State": {"Running": True, "Paused": False, "StartedAt": at, "Pid": 7}, "Config": {"Image": "postgres:16", "Env": ["PGDATA=/d"]}, "HostConfig": {}, "Mounts": [], "NetworkSettings": {"Networks": {}}}
+        m, asked, state = footprint.Machine("pc3", [], []), [], {"at": "1", "rc": 7}
+        class P:
+            stdout = b"role\ta\tb\n"
+            def __init__(self):
+                self.returncode = state["rc"]
+        def ask(*a, **k):
+            asked.append(1)
+            return P()
+        m.run = lambda *a, **k: json.dumps([box(state["at"])]).encode() if a[:2] == ("docker", "inspect") else b"a\n" if a[:2] == ("docker", "ps") else b""
+        m.walk = lambda job, limit=120: b"f\t644\t0\t0\t1\t1\t1\t1\t1\t\t/proc/7/root/a\0"
+        def read():
+            asked.clear()
+            out = {}
+            with mock.patch.object(footprint.subprocess, "run", ask), mock.patch.object(footprint.time, "sleep", lambda s: None):
+                m.engine(out)
+            return len(asked), sorted(k[1] for k in out if k[0] == "db-role")
+        self.assertEqual(read(), (5, ["x/server:"]))
+        self.assertEqual(read(), (1, ["x/server:"]))
+        state["rc"] = 0          # a server that starts there later is still read
+        self.assertEqual(read(), (1, ["x/a"]))
+        state.update(at="2", rc=9)
+        self.assertEqual(read(), (30, ["x/unreadable"]))
+        self.assertEqual(read(), (1, ["x/unreadable"]))
+
     def test_own_reading_is_marked(self):
         """The guard's own reading threads are never taken for the trial's work. Once they were, and a run waited for itself."""
         m, seen = footprint.Machine("pc3", [], []), []
