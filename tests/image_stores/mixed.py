@@ -17,8 +17,11 @@ def want(good, what, *more):
     say("OK", what, *more)
 one = lambda k: dict(template, images=[work[k]]); mark = lambda ks: fe.fingerprint(dict(default=one(ks[0]), destinations=[one(k) for k in ks[1:]]))
 SAME, MIXED = ["manifest"] * 5, ["manifest"] * 4 + ["imageId"]   # PC5 shows imageId
-code, out = tool("preview", work["manifest"] + "," + work["imageId"]); want(code and "STOP" in out, "NB-197 takes one number only", code, out)
+for path in (R, state, images, Path(TOOL)):
+    try: fe.secure(path); say("SEEN safe", path)
+    except ValueError: say("SEEN not safe", path, [(str(q), oct(q.lstat().st_mode), q.lstat().st_uid) for q in (path, *path.parents)])
 code, out = tool("preview", work["manifest"]); want(code == 0 and mark(SAME) in out, "NB-197 preview with one number", out.split("\n")[-1])
+code, out = tool("preview", work["manifest"] + "," + work["imageId"]); want(code and "STOP" in out, "NB-197 takes one number only", code, out)
 code, out = tool("install", work["manifest"], tenant, epoch, mark(MIXED)); want(code and "STOP" in out and not (scope / "baseline.sha256").exists(), "NB-197 install refuses the approved value of a mixed five", code, out)
 code, out = tool("install", work["manifest"], tenant, epoch, mark(SAME)); want(code == 0 and "CHECKED install" in out, "NB-197 install with one number", out.split("\n")[-1])
 limits = top / "limits"; limits.mkdir(); env = dict(os.environ, INV_PROVISION_DSN=os.environ["TRIAL_DSN"])

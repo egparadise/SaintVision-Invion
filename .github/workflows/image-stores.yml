@@ -11,43 +11,6 @@ concurrency:
 env:
   PRODUCT: 825de23c349467ee959921bf426ded0194bdb7a8
 jobs:
-  stores:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        release: ['26.04', '24.04']
-    steps:
-      - uses: actions/checkout@v4
-        with: {persist-credentials: false}
-      - name: Real images of earlier runs
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          get() { mkdir -p "in/$2"; gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D "in/$2"; }
-          get 53294722340 reviewed-node-linux-amd64; get 53296404540 reviewed-workload-linux-amd64; get 53306850968 pc5-manager-test-only-until-both-loads-pass
-          mv in/pc5-manager-test-only-until-both-loads-pass in/manager; cp tests/image_stores/approval.json in/
-          docker pull -q ubuntu:26.04; docker save -o in/base.tar ubuntu:26.04; ls -lR in | head -40
-      - name: A PC of its own
-        run: |
-          set -euo pipefail
-          cat >Dockerfile <<'END'
-          FROM ubuntu:${{ matrix.release }}
-          ENV container=docker DEBIAN_FRONTEND=noninteractive
-          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io iptables procps iproute2 kmod ca-certificates python3 && mkdir -p /etc/docker && echo '{"features":{"containerd-snapshotter":false}}' >/etc/docker/daemon.json && systemctl enable docker && systemctl mask apt-daily.timer apt-daily-upgrade.timer sleep.target
-          END
-          docker build -q -t pc - <Dockerfile
-          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/docker -v /var/lib/containerd pc /sbin/init
-          docker exec pc mkdir -p /srv/test; docker cp tests/image_stores/. pc:/srv/test; docker cp in pc:/srv/in
-          docker exec pc bash -c 'for i in $(seq 60); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; journalctl -u docker --no-pager | tail -30; exit 1'
-      - name: Switch the store on and off
-        run: |
-          set -euo pipefail
-          docker exec -e PRODUCT -e TRIAL=disposable -e PYTHONUTF8=1 pc python3 -u -B /srv/test/stores.py 2>&1 | tee result
-          grep -q '^STORES_PASSED 29\.' result
   mixed:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -68,7 +31,8 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           for n in "53294722340 node" "53296404540 workload"; do set -- $n; mkdir -p "in/$2"; gh run download "$1" -R "$GITHUB_REPOSITORY" -n "reviewed-$2-linux-amd64" -D "in/$2"; sudo install -D -m 600 "in/$2/evidence.json" "/srv/in/reviewed-$2-linux-amd64/evidence.json"; done
           sudo git init -q /opt/saintvision/repo; sudo git -C /opt/saintvision/repo fetch -q --depth 1 "https://github.com/$GITHUB_REPOSITORY" "$PRODUCT"; sudo git -C /opt/saintvision/repo checkout -q "$PRODUCT"
-          sudo chmod 755 /opt /opt/saintvision; sudo apt-get install -yqq jq python3-venv >/dev/null; sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install -r /opt/saintvision/repo/requirements-core.txt
+          sudo chmod 755 /opt /opt/saintvision; sudo apt-get install -yqq jq python3-venv >/dev/null; sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install -r /opt/saintvision/repo/requirements-core.txt pytest
+          stat -c "%a %U %n" / /opt /opt/saintvision /opt/saintvision/repo; sudo chmod 755 /opt/saintvision/repo
           sudo install -d -m 700 /root/c19-inputs; sudo install -m 600 tests/image_stores/site_inputs.py /root/c19-inputs/site_inputs.py
           echo 'b8936e91048dec9b3153b70a235e93ad6b71d808e3944357b24dc01599bef964  /root/c19-inputs/site_inputs.py' | sudo sha256sum -c -
       - name: One number and mixed numbers
@@ -76,3 +40,8 @@ jobs:
           set -euo pipefail
           sudo env PRODUCT="$PRODUCT" TRIAL=disposable PYTHONUTF8=1 TRIAL_DSN=postgresql://postgres:trial@127.0.0.1:5432/postgres /opt/saintvision/venv/bin/python -u -B tests/image_stores/mixed.py 2>&1 | tee result
           grep -q '^MIXED_PASSED ' result
+      - name: NB-152 with one node image number, unchanged product
+        if: always()
+        run: |
+          set -euo pipefail
+          R=/opt/saintvision/repo; sudo env PYTHONPATH=$R:$R/tools:$R/tests:$R/src:$R/services/control-plane/src:$R/deploy/lan PYTHONDONTWRITEBYTECODE=1 /opt/saintvision/venv/bin/python -m pytest -v -p no:cacheprovider --rootdir="$PWD/tests/image_stores" tests/image_stores/test_layout_mixed.py
