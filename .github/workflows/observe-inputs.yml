@@ -1,0 +1,21 @@
+name: Observation inputs trial
+on:
+  push:
+    branches: [ci/claude/observe-inputs]
+permissions:
+  contents: read
+jobs:
+  client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+          sudo setfacl -b -k /opt /opt/saintvision 2>/dev/null || true
+          sudo sh -c 'umask 022; cd /opt/saintvision && git init -q repo && cd repo && git fetch -q --depth=1 https://github.com/egparadise/SaintVision-Invion 825de23c349467ee959921bf426ded0194bdb7a8 && git checkout -q FETCH_HEAD'
+          sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv && /opt/saintvision/venv/bin/pip install -q "/opt/saintvision/repo/services/control-plane"' || { sudo apt-get update -qq; sudo apt-get install -qq -y python3-venv >/dev/null; sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv && /opt/saintvision/venv/bin/pip install -q "/opt/saintvision/repo/services/control-plane"'; }
+          sudo env PATH="$PATH:$JAVA_HOME_17_X64/bin" python3 -B observe/test_305.py
