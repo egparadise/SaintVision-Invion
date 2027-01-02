@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import socket
 import ssl
 import subprocess
@@ -264,6 +265,38 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
             return error.code, error.read()[:300].decode("utf-8", "replace")
     with owner_engine.begin() as c:
         c.execute(sql("INSERT INTO inv.storage_budgets(tenant_id,project_id,quota_bytes) VALUES(:t,:p,:q) ON CONFLICT(tenant_id,project_id) DO UPDATE SET quota_bytes=:q"), dict(t=tenant, p=project, q=1 << 28))
+    # First the site as it will be: a new empty storage, no server of ours yet, the old one under another name.
+    old_api = run("docker", "run", "-d", "--name", "old-server", "--network", "none", "--entrypoint", "sleep", IMAGE, "900")
+    with Site(pc3=True, hide=[root[1]]) as t:
+        only, step = {"저장소를 켤 때 쓴 환경 파일의 절대 경로": PRIVATE / "data.env"}, "check, apply, undo 가운데 하나"
+        gone = {"check, request, apply, rotate, undo 가운데 하나": "check", "관문 키와 요청서를 둘 새 폴더의 절대 경로. 예: /etc/saintvision/gateway-20270102": "/none", **only,
+                "승인된 backend 이미지의 sha256: ID": image, "PC2에서 가져온 fullchain.pem의 절대 경로": "/none", "PC2에서 가져온 ca.pem의 절대 경로": "/none",
+                "PC2 화면에서 읽은 CERT_SHA256": "0" * 64, "PC2 화면에서 읽은 CA_SHA256": "0" * 64}
+        t.no("new storage, no account yet", "NB-188c", gone, "GAP 쓰기 계정이 없음", 3)
+        out = t.ok("NB-188a", {step: "check", **only}, "STORAGE_ACCOUNT_USABLE")
+        assert "ACCOUNT_NOW new bucket no policy no pitr no server none" in out and not SHARED.exists()
+        t.ok("NB-188a", {step: "apply", **only}, "STORAGE_ACCOUNT_READY new")
+        t.ok("NB-188a", {step: "apply", **only}, "STORAGE_ACCOUNT_READY same")
+        t.ok("NB-188c", gone, "GATEWAY_USABLE 관문은 아직 돌지 않음")
+        first = box / "first"
+        shutil.copytree(source, first)
+        first.chmod(0o700)
+        put(first / "object-store.json", (SHARED / "object-store.json").read_bytes())
+        done = subprocess.run([PY, "-B", REPO / "tools/prepare_server_config.py", "--directory", first, "--volume", "first-api", "--worker-volume", "first-worker", "--image", image, "--observer-dsn-file", dsn],
+                              capture_output=True, timeout=240, stdin=subprocess.DEVNULL)
+        assert not done.returncode, done.stderr.decode()[-300:]
+        settings = dict(env, INV_CONFIG_VOLUME="first-api", INV_WORKER_CONFIG_VOLUME="first-worker")
+        serve(put(box / "first.env", "".join(f"{k}={shlex.quote(v)}\n" for k, v in settings.items()).encode()))
+        out = t.ok("NB-188a", {step: "check", **only}, "STORAGE_ACCOUNT_USABLE")
+        assert "ACCOUNT_NOW same bucket yes policy yes" in out, out[-300:]
+        t.ok("NB-188c", gone, "GATEWAY_USABLE 관문은 아직 돌지 않음")
+        t.no("the first server uses it", "NB-188a", {step: "undo", **only}, "서버 설정이 이 계정을 씁니다", 3)
+        run("docker", "rm", "-f", "saintvision-control-plane", "saintvision-worker")
+        t.ok("NB-188a", {step: "undo", **only}, "STORAGE_ACCOUNT_UNDONE policy removed, bucket removed")
+    assert run("docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", "old-server") == old_api + " true"
+    run("docker", "rm", "-f", "old-server")
+    shutil.rmtree(SHARED)
+    note("NEW STORAGE the first server starts with the writing account and no administrator value in its settings")
     serve(now)
     # The recovery copies that already use the storage, on its old address, from before the first block to after the last.
     pitr = (os.urandom(9).hex(), os.urandom(20).hex())
@@ -277,13 +310,13 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
     hide = [root[1], pitr[1], WORDS, conninfo_to_dict(kernel_dsn)["password"]]
 
     def account(step, env=now):
-        return {"check, apply, undo 가운데 하나": step, "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env}
+        return {"check, apply, undo 가운데 하나": step, "저장소를 켤 때 쓴 환경 파일의 절대 경로": env}
 
     def gate(step, new, got=None, env=now, **change):
         row = dict(image=image, cert="/none", ca="/none", certsum="0" * 64, casum="0" * 64)
         row.update(got or {}, **change)
         return {"check, request, apply, rotate, undo 가운데 하나": step, "관문 키와 요청서를 둘 새 폴더의 절대 경로. 예: /etc/saintvision/gateway-20270102": new,
-                "지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env, "승인된 backend 이미지의 sha256: ID": row["image"], "PC2에서 가져온 fullchain.pem의 절대 경로": row["cert"],
+                "저장소를 켤 때 쓴 환경 파일의 절대 경로": env, "승인된 backend 이미지의 sha256: ID": row["image"], "PC2에서 가져온 fullchain.pem의 절대 경로": row["cert"],
                 "PC2에서 가져온 ca.pem의 절대 경로": row["ca"], "PC2 화면에서 읽은 CERT_SHA256": row["certsum"], "PC2 화면에서 읽은 CA_SHA256": row["casum"]}
 
     def authority(step, request="/none", digest="0" * 64):
