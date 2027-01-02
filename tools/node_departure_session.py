@@ -111,17 +111,24 @@ def departure_connection(args, state, journal, members, pilot):
     live = {n["nodeId"] for n in pilot.active_configured_nodes(state)}
     require(set(members) - live == {stopped} and live < set(members),
             "confirm the one physically stopped device")
-    with psycopg.connect(state["adminDSN"]) as witness:
+    with _verified_session(state, stopped, lambda: credentials(args.installation_login)) as conn:
+        yield conn
+
+
+@contextmanager
+def _verified_session(state, stopped, read_login, *, timeout=None):
+    options = {} if timeout is None else {"connect_timeout": timeout}
+    with psycopg.connect(state["adminDSN"], **options) as witness:
         witness.execute("SET LOCAL search_path=pg_catalog,pg_temp")
         expected = source(witness, state)
         require(witness.execute("""SELECT NOT (rolsuper OR rolbypassrls)
                 FROM pg_catalog.pg_roles WHERE rolname=current_user""").fetchone() == (True,),
                 "expected restricted founding login")
-        user, password = credentials(args.installation_login)
+        user, password = read_login()
         require(user == expected[4] and user != expected[6], "wrong installation identity")
         # Reuse only the trusted endpoint. Keep the witness connected across both transactions.
         with psycopg.connect(state["adminDSN"], user=user, password=password,
-                             options="-csearch_path=pg_catalog,pg_temp") as conn:
+                             options="-csearch_path=pg_catalog,pg_temp", **options) as conn:
             require(conn.execute("""SELECT current_user=session_user AND r.rolsuper
                 AND current_setting('session_replication_role')='origin'
                 AND current_setting('search_path')='pg_catalog,pg_temp'
@@ -137,3 +144,69 @@ def departure_connection(args, state, journal, members, pilot):
             del password
             admission(conn, state, stopped)
             yield conn
+
+def publication_options(parser):
+    parser.add_argument("--installation-fd", type=int)
+    parser.add_argument("--stopped-node")
+    parser.add_argument("--departure-id")
+
+
+def publication_input(args):
+    """Only the local parent supplies this pipe. Never consume a measurement frame."""
+    from uuid import UUID
+    import select
+    import time
+    fd, node, key = (getattr(args, field, None) for field in
+                     ("installation_fd", "stopped_node", "departure_id"))
+    if (fd, node, key) == (None, None, None):
+        return None
+    require(type(fd) is int and fd > 2 and os.name == "posix" and os.geteuid() == 0,
+            "local publication pipe required")
+    with os.fdopen(fd, "rb", buffering=0) as source:
+        import fcntl
+        info = os.fstat(fd)
+        require(NODE.fullmatch(node or "") and key and str(UUID(key)) == key
+                and stat.S_ISFIFO(info.st_mode) and info.st_uid == 0
+                and os.readlink("/proc/self/fd/" + str(fd)).startswith("pipe:[")
+                and fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY
+                and all((info.st_dev, info.st_ino) != (os.fstat(i).st_dev, os.fstat(i).st_ino)
+                        for i in (0, 1, 2)), "invalid publication input")
+        deadline = time.monotonic() + 2
+        data = bytearray()
+        while True:
+            left = deadline - time.monotonic()
+            require(left > 0 and select.select([source], [], [], left)[0], "publication input timed out")
+            part = source.read(8193 - len(data))
+            if not part:
+                break
+            data.extend(part)
+            require(len(data) <= 8192, "invalid publication input")
+    try:
+        lines = data.decode("utf8").split("\n")
+    except UnicodeDecodeError:
+        raise ValueError("invalid publication input") from None
+    finally:
+        data[:] = b""
+    require(len(lines) == 3 and not lines[2] and all(lines[:2])
+            and all(v.isprintable() for v in lines[:2]), "invalid publication input")
+    return node, key, lines[:2]
+
+
+@contextmanager
+def publication_session(local, state, journal, members, pilot, phases):
+    from node_renewal_survivors import fence
+    node, key, login = local
+    active = {n["nodeId"] for n in pilot.active_configured_nodes(state)}
+    require(state.get("origin") == "fleet-founding" and journal["phase"] in phases
+            and len(members) == 5 and len(active) == 4 and set(members) - active == {node},
+            "unexpected departure cohort")
+    with _verified_session(state, node, lambda: login, timeout=5) as conn:
+        tenant, epoch = state["tenantId"], state["epoch"]
+        fence(conn, tenant, epoch)
+        rows = conn.execute("""SELECT d.authorization_id::text,d.removed_node,d.batch_sha
+            FROM inv.renewal_departures d LEFT JOIN inv.renewal_departure_closures c
+            USING(tenant,epoch,authorization_id)
+            WHERE d.tenant=%s AND d.epoch=%s AND c.authorization_id IS NULL""",
+                            (tenant, epoch)).fetchall()
+        require(rows == [(key, node, journal["batchDigest"])], "current departure required")
+        yield conn

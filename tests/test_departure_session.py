@@ -114,3 +114,121 @@ def test_live_departure_scope_before_login(session, monkeypatch, command, phases
         with pytest.raises(ValueError, match="evidence required"):
             with session.departure_connection(args,state,journal,members,pilot):
                 pytest.fail("unexpected admission")
+
+@pytest.mark.parametrize("case", ["two", "named", "regular", "other", "extra", "oversize", "invalid"])
+def test_local_pipe_is_bounded_and_anonymous(session, monkeypatch, case):
+    import io, sys, stat
+    data = dict(extra=b"a\nb\nc\n", oversize=b"a\n"+b"x"*8192, invalid=b"a\n\xff\n").get(case,b"a\nb\n")
+    stream = io.BytesIO(data)
+    stream.fileno = lambda: 0
+    info = SimpleNamespace(st_mode=stat.S_IFREG if case=="regular" else stat.S_IFIFO,
+                           st_uid=int(case=="other"))
+    fake = SimpleNamespace(name="posix",geteuid=lambda:0,isatty=lambda _:False,
+        fstat=lambda _:info,readlink=lambda _:"named" if case=="named" else "pipe:[123]")
+    monkeypatch.setattr(session,"os",fake)
+    monkeypatch.setattr(sys,"stdin",SimpleNamespace(buffer=stream))
+    if case=="two":
+        assert session.credentials(Path("-"))==["a","b"]
+    else:
+        with pytest.raises(ValueError):
+            session.credentials(Path("-"))
+
+
+@pytest.mark.parametrize("case", ["live", "another-batch", "two-open", "missing", "enabled", "changed-audit",
+                                  "extra-stage", "unapproved", "no-gate", "missing-stage", "old-epoch"])
+def test_approved_open_departure_is_exact(session,monkeypatch,case):
+    import json
+    from datetime import datetime, timezone, timedelta
+    import node_renewal_survivors as dep
+    import renewal_roster as roster
+    import node_authority
+    nodes = ["nod_"+str(i)*26 for i in range(1,6)]
+    names, removed = nodes[:-1], nodes[-1]
+    now = datetime.now(timezone.utc)
+    canonical = lambda d:json.dumps(d,sort_keys=True).encode()
+    state = dict(origin="fleet-founding",tenantId="t",epoch="e")
+    pilot = SimpleNamespace(_canonical_json=canonical,
+        configured_nodes=lambda _:[dict(nodeId=n,credentialRevoked=n==removed) for n in nodes],
+        node_by_id=lambda _,n:dict(nodeId=n,nodeIP="localhost",nodePort=443),
+        _channel_row=lambda *a,**k:(2,"b"*64,now+timedelta(hours=2),True,"https://localhost:443"))
+    bundles = {n:(b"",dict(currentChannelVersion=1,targetChannelVersion=2,
+        currentNodeCertificateSHA256="a"*64,nextNodeCertificateSHA256="b"*64),{}) for n in nodes}
+    batch = dict(batchId="batch",nodes=[dict(nodeId=n) for n in nodes],
+                 overlapExpiresAt=(now+timedelta(hours=1)).isoformat())
+    approved = dict(tenant="t",epoch="other" if case=="old-epoch" else "e",approvalMode="single",
+                    approvalModeVersion=1,nodes=names if case=="unapproved" else nodes)
+    start = dict(phase="prepared",stagedNodeIds=[],batchDigest="0"*64)
+    staged = nodes if case=="extra-stage" else names[:-1] if case=="missing-stage" else names
+    journal = dict(start,phase="switched",stagedNodeIds=staged)
+    q = dict(mode="operator",receipt={"receiptId":"one"})
+    doc = dict(purpose=dep.INSTALL,installation=start,removedNodeId=removed,quarantine=q,
+               journalSHA256=dep.digest(canonical(start)),batchSHA256="0"*64,
+               batchId="other" if case=="another-batch" else "batch",
+               remaining=[dict(nodeId=n,channelVersion=2,certificate="b"*64) for n in names],
+               oldCertificate="a"*64,nextCertificate="b"*64,revokedAt=now.isoformat())
+    records = {removed:(doc,"1"*64,None)}
+    if case=="missing":records.clear()
+    if case=="two-open":records[names[0]]=records[removed]
+    monkeypatch.setattr(dep,"history",lambda *a:records)
+    monkeypatch.setattr(dep,"isolation",lambda *a:q)
+    monkeypatch.setattr(dep,"validate_inventory",lambda *a,**kw:set(nodes if case=="enabled" else names))
+    monkeypatch.setattr(node_authority,"lock_mode",lambda *a:("single",1))
+    audit = [(1,"provision","a"*64,now-timedelta(seconds=1)),
+             (2,"revoke","c"*64 if case=="changed-audit" else "a"*64,now)]
+    conn=SimpleNamespace(execute=lambda *a:SimpleNamespace(fetchone=lambda:(case!="no-gate",),fetchall=lambda:audit))
+    def check():
+        active, closed = roster.membership(conn,pilot,None,state,batch,bundles,approved,journal)
+        roster.channels(conn,pilot,state,batch,bundles,journal,active)
+        return active,closed
+    if case=="live":
+        assert check()==(names,[removed])
+    else:
+        with pytest.raises(ValueError):
+            check()
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"stopped_node": "nod_" + "1"*26}, {"departure_id": "bad"},
+    {"installation_fd": 0}, {"installation_fd": 1}, {"installation_fd": 2},
+])
+def test_publication_options(session, fields):
+    if not fields:
+        assert session.publication_input(SimpleNamespace()) is None
+    else:
+        with pytest.raises(ValueError):
+            session.publication_input(SimpleNamespace(**fields))
+
+
+@pytest.mark.parametrize("case", ["valid", "wrong-id", "closed", "batch", "different-stop", "phase", "three"])
+def test_publication_session(session, monkeypatch, case):
+    from contextlib import contextmanager
+    import node_renewal_survivors as survivors
+
+    members = ["nod_" + str(i)*26 for i in range(1, 6)]
+    pilot = SimpleNamespace(active_configured_nodes=lambda _: [
+        {"nodeId": n} for n in members[1 + (case == "three"):]])
+    state = dict(tenantId="tenant", epoch="epoch", origin="fleet-founding")
+    journal = dict(phase="switched", batchDigest="a"*64)
+    ended = []
+    rows = [] if case == "closed" else [("old" if case == "wrong-id" else "id",
+                                         members[0], "b"*64 if case == "batch" else "a"*64)]
+
+    @contextmanager
+    def checked(*args, **kwargs):
+        try:
+            yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: rows))
+        finally:
+            ended.append(True)
+
+    monkeypatch.setattr(session, "_verified_session", checked)
+    monkeypatch.setattr(survivors, "fence", lambda *_: None)
+    local = (members[int(case == "different-stop")], "id", [])
+    cm = session.publication_session(local, state, journal, members, pilot,
+                                     ("staging",) if case == "phase" else ("switched",))
+    if case == "valid":
+        with pytest.raises(EOFError), cm:
+            raise EOFError
+    else:
+        with pytest.raises(ValueError), cm:
+            pytest.fail("invalid publication admitted")
+    assert ended == ([] if case in ("different-stop", "phase", "three") else [True])
