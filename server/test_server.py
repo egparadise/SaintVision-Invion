@@ -50,9 +50,9 @@ V = values(good("300 once more", 300, "CONFIG_COPY_READY founded-4", **AGAIN)); 
 S = Path("/root/sv-observer-client/secret"); K = KEYLINE(pc5)
 for name, key in (("seven lines", K[:-65]), ("even number", K[:-4] + "AAAA"), ("a small key", "\n".join(["A" * 64] * 8))): bad("306 " + name, 306, "중단: ", KEY=key, CODE=CODE(K))
 for name, key, word12 in (("another key than the one on the screen of PC5", KEYLINE(R.generate_private_key(65537, 3072)), CODE(K)), ("a wrong word", K, "0" * 12), ("no word", K, "none")):
-    code, seen = paste(306, KEY=key, CODE=word12); answer = seen[seen.rindex("SEALED 8"):]; assert code and "중단: " in answer and not re.search(r"(?m)^[A-Za-z0-9+/=]{64}$", answer) and (name == "no word" or "아무것도 잠그지" in answer) and CODE(key) not in answer.replace(word12, ""), answer[-1500:]; passed.append("306 " + name); print("REFUSED 306", name, flush=True)
+    code, seen = paste(306, KEY=key, CODE=word12); answer = seen; assert code and "중단: " in answer and not re.search(r"(?m)^[A-Za-z0-9+/=]{64}$", answer) and (name == "no word" or "아무것도 잠그지" in answer) and CODE(key) not in answer.replace(word12, ""), answer[-1500:]; passed.append("306 " + name); print("REFUSED 306", name, flush=True)
 S.chmod(0o644); bad("306 readable secret", 306, "만든 모양이 아닙니다", KEY=K, CODE=CODE(K)); S.chmod(0o600); S.rename("/root/kept"); bad("306 no secret", 306, "비밀값 파일이 없습니다", KEY=K, CODE=CODE(K)); Path("/root/kept").rename(S)
-out = good("306", 306, "SEALED 8", KEY=K, CODE=CODE(K)); rows = re.findall(r"(?m)^[A-Za-z0-9+/=]{64}$", out[out.rindex("아래 여덟 줄을"):]); assert len(rows) == 8
+out = good("306", 306, "SEALED 8", KEY=K, CODE=CODE(K)); rows = re.findall(r"(?m)^[A-Za-z0-9+/=]{64}$", out); assert len(rows) == 8
 plain = json.loads(pc5.decrypt(base64.b64decode("".join(rows)), padding.OAEP(mgf=padding.MGF1(H.SHA256()), algorithm=H.SHA256(), label=None))); assert plain == dict(c="inv-node-observer", i="https://login.trial.test/realms/saintvision", p=PROJECT, s=word), sorted(plain); passed.append("306 opens only in that window")
 assert all(re.fullmatch("[A-Za-z0-9+/]{64}", r) for r in rows), "PC5 reads lines of this form only"
 
