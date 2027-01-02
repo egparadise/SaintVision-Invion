@@ -197,10 +197,10 @@ if CASE.startswith("expired"):  # a few days later: the login trust has really r
     for seen in ("same", "no"): alive(seen, "옛 서버가 돌아오지 않았습니다", refuse=True)
     LOGIN.down(); renew("renew", "새 자료를 받지 못했습니다", refuse=True)
     LOGIN.key = public(rsa.generate_private_key(public_exponent=65537, key_size=2048)); LOGIN.up(); renew("renew", "승인한 것과 다릅니다", refuse=True); LOGIN.key = public(KEY); assert held() == dead
-    renew("renew", "^OLD_LOGIN_RENEWED 16[67]"); assert held() != dead; s = (KITOLD / "jwks.json").stat(); assert (s.st_uid, s.st_gid, s.st_mode & 0o777) == (65532, 65532, 0o600) and not [p.name for p in KITOLD.iterdir() if p.name.startswith(".")]
+    renew("renew", "^OLD_LOGIN_RENEWED 16[78]"); assert held() != dead; s = (KITOLD / "jwks.json").stat(); assert (s.st_uid, s.st_gid, s.st_mode & 0o777) == (65532, 65532, 0o600) and not [p.name for p in KITOLD.iterdir() if p.name.startswith(".")]
     t = time.time(); assert person(1) == mine; print(f"the old API came back by itself {time.time() - t:.0f}s after the renewal", flush=True); alive()
     # the order of the guide: everything stopped, run out, renew first, then the way back
-    stack("stop", "^OLD_STACK_STOPPED", pin); move("precheck", "SOURCE_68_OK"); stack("db", "^OLD_DB_STOPPED"); runs_out(); renew("renew", "^OLD_LOGIN_RENEWED 16[67]"); renew("look", "^OLD_LOGIN_ENOUGH 16[67]")
+    stack("stop", "^OLD_STACK_STOPPED", pin); move("precheck", "SOURCE_68_OK"); stack("db", "^OLD_DB_STOPPED"); runs_out(); renew("renew", "^OLD_LOGIN_RENEWED 16[78]"); renew("look", "^OLD_LOGIN_ENOUGH 16[78]")
     stack("back", "^OLD_STACK_RESTORED"); assert person(2) == mine == person(3); alive(); print("TIMES", marks); print("OLD_STACK_RETURN_PASS", CASE, count); sys.exit()
 
 # bring it back, look, stop it again
