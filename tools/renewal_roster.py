@@ -99,7 +99,7 @@ def channels(conn, pilot, state, manifest, bundles, journal, active=None):
                 and until > utc(manifest["overlapExpiresAt"]), "renewal channel changed")
 
 
-def roster(batch, action):
+def roster(batch, action, *, local=None):
     from build_normal_renewal_pilot import RESULT
     require(HEX.fullmatch(batch) and action in ("install", "finalize"), "invalid batch selection")
     # Only the installed, pinned normal renewal pilot understands the current journal and peer schema.
@@ -121,7 +121,13 @@ def roster(batch, action):
         pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=manifest, bundle=folder)
         require(digest(raw) == batch, "batch changed")
         approved = verify_packet(path, manifest, bundles, journal["phase"])
-        with pilot.psycopg.connect(state["adminDSN"], connect_timeout=5) as conn:
+        if local is None:
+            connection = pilot.psycopg.connect(state["adminDSN"], connect_timeout=5)
+        else:
+            from node_departure_session import publication_session
+            phases = ("prepared", "staging", "staged") if action == "install" else ("switched",)
+            connection = publication_session(local, state, journal, bundles, pilot, phases)
+        with connection as conn:
             active, closed = membership(conn, pilot, path, state, manifest, bundles, approved, journal)
             channels(conn, pilot, state, manifest, bundles, journal, active)
             require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal

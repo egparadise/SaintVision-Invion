@@ -190,6 +190,8 @@ def serve(args):
     import lan_pilot as pilot
     import psycopg
     import select
+    from node_departure_session import publication_input, publication_session
+    local = publication_input(args)
     incoming = sys.stdin.buffer.raw
     scope = read_frame(incoming)
     release.validate_scope(scope)
@@ -207,14 +209,30 @@ def serve(args):
         require(command in ("measure","final"),"unexpected measurement request")
         # No filesystem writer lock is created. An already active publisher,
         # or a journal change across the observed interval, invalidates the read.
-        with psycopg.connect(pilot.load(state)["adminDSN"]) as conn:
+        current = pilot.load(state)
+        if local is None:
+            connection = psycopg.connect(current["adminDSN"])
+        else:
+            before = pilot._load_batch_journal(state)
+            raw, manifest, members = pilot._batch_material(args.batch)
+            pilot._assert_batch_journal(before, manifest_raw=raw, manifest=manifest, bundle=args.batch)
+            require(digest(raw) == scope["batch"] and scope["node"] in set(members) - {local[0]},
+                    "unexpected departure measurement")
+            connection = publication_session(local, current, before, members, pilot, ("switched",))
+        with connection as conn:
             conn.execute("SET LOCAL lock_timeout='750ms'")
             conn.execute("SET LOCAL statement_timeout='3s'")
             conn.execute("SET LOCAL idle_in_transaction_session_timeout='4s'")
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(scope["tenant"],))
             require(not (state/"leaf-rotation.lock").exists(),"active CP writer")
             journal=secure(pilot._batch_journal_path(state)).read_bytes()
+            if local is not None:
+                require(pilot.load(state) == current and pilot._load_batch_journal(state) == before,
+                        "publication changed before measurement")
             result=measure(pilot,conn,args,scope)
+            if local is not None:
+                require(result.get("departure") and pilot.load(state) == current,
+                        "departure changed during measurement")
             require(not (state/"leaf-rotation.lock").exists() and journal==secure(pilot._batch_journal_path(state)).read_bytes(),
                     "CP journal changed during measurement")
             if command=="final":
@@ -395,7 +413,10 @@ def issue(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command",required=True)
-    cp = sub.add_parser("serve")
+    cp = sub.add_parser("serve", allow_abbrev=False)
+    cp.add_argument("--installation-fd", type=int)
+    cp.add_argument("--stopped-node")
+    cp.add_argument("--departure-id")
     for name in ("state","batch","commits"):
         cp.add_argument("--"+name,type=Path,required=True)
     custodian = sub.add_parser("issue")
