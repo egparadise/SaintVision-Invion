@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   server:
+    if: ${{ !contains(github.event.head_commit.message, '[windows only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -33,3 +34,31 @@ jobs:
           cd ..; sudo sh -c 'chmod 0440 /etc/sudoers.d/*'
           sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SV_REPO=/opt/trial-repo SV_MINIO="$minio" /opt/trial-venv/bin/python -B server/test_server.py | tee "$RUNNER_TEMP/log"
           grep '^SERVER_TRIAL_DONE' "$RUNNER_TEMP/log"
+  report:
+    if: ${{ !contains(github.event.head_commit.message, '[linux only]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - shell: powershell
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          Copy-Item -Recurse (Split-Path (Get-Command python).Source) C:\Py
+          & C:\Py\python.exe -m pip install -q pywinpty pytest; if ($LASTEXITCODE) { exit 1 }
+          & C:\Py\python.exe -B server\test_report_win.py "$PWD\product"; exit $LASTEXITCODE
