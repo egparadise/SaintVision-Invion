@@ -1,0 +1,13 @@
+(
+set -euo pipefail; export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+trap 'r=$?; echo "종료 코드 $r"' EXIT
+miss=
+for c in git ssh ssh-keygen jq openssl curl tar gzip ip find flock sha256sum docker python3.12 age age-keygen; do command -v $c >/dev/null || miss="$miss $c"; done
+[ -z "$miss" ] || { echo "중단: 아직 없는 프로그램:$miss" >&2; exit 2; }
+python3.12 -IB -c 'import sys,venv,ensurepip; assert sys.version_info[:2]==(3,12)' || { echo '중단: Python 3.12의 가상환경 모듈이 없습니다' >&2; exit 2; }
+age --version >/dev/null || { echo '중단: age가 실행되지 않습니다' >&2; exit 2; }
+docker version --format '{{.Server.Version}}' >/dev/null || { echo '중단: Docker가 답하지 않습니다' >&2; exit 2; }
+comp="$(docker compose version --short)" || { echo '중단: Docker Compose가 없습니다' >&2; exit 2; }
+[[ $comp =~ ^v?2\. ]] || { echo '중단: PC1의 Docker Compose가 2판이 아닙니다' >&2; exit 2; }
+echo PC1_TOOLS_READY
+)

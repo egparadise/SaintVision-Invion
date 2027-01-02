@@ -1,0 +1,30 @@
+( start || exit
+PC='<PC1, PC2, PC3, PC4 중 이 PC>'; SHA='<최종 승인 SHA 40자>'
+[ "$(id -u)" = 0 ] || { echo '중단: 이 PC의 root 창에서 NB-T0부터 붙입니다' >&2; exit 2; }
+[[ $PC =~ ^PC[1-4]$ && $SHA =~ ^[0-9a-f]{40}$ ]] || { echo '중단: 빈칸을 확인하세요' >&2; exit 2; }
+unset "${!GIT_@}"; R=/opt/saintvision/repo; F="$R/fieldtrial"; X="$R/.git/info/exclude"; cd -P -- "$R"
+WANT='f9605991db1ce5bd6f73d5794fe2d11612fdef64467911cc1ec61a1a632c627b  s12.py
+e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf  s14.py
+e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe  renewal_step.py
+f5bf98ecd4ca65419cd7c243ef32660a9493c52f597b9ef811df5b5f1e9ca455  cut_stop.py
+1781b51dbe73c7b412c4586a3bc8997a62498366ad6bf6fce6fe1e11fe389f01  node_record_trial.py'
+[ "$PC" != PC3 ] || WANT+=$'\n5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68  departure_note.py'
+owned() { local p="$1"; while :; do [ ! -L "$p" ] && [ "$(stat -c %u -- "$p")" = 0 ] && [ $(( 8#$(stat -c %a -- "$p") & 8#022 )) = 0 ] || { echo "중단: root만 바꿀 수 있는 경로가 아닙니다: $p" >&2; return 2; }; [ "$p" != / ] || return 0; p="$(dirname -- "$p")"; done; }
+[ -d "$F" ] && [ -d "$R/.git" ] && [ -f "$X" ] || { echo '중단: 도구 폴더나 저장소의 제외 목록 파일이 없습니다' >&2; exit 2; }
+owned "$F"; owned "$X"
+LIST="$(find "$F" -mindepth 1 -printf '%y %U %n %P\n' | LC_ALL=C sort)"; NAMES="$(sed 's/^[0-9a-f]*  /f 0 1 /' <<<"$WANT" | LC_ALL=C sort)"
+[ "$LIST" = "$NAMES" ] || { echo '중단: 도구 폴더에 빠진 것이나 승인되지 않은 것이 있습니다. 지우지 말고 알립니다' >&2; diff <(echo "$NAMES") <(echo "$LIST") | grep '^[<>]' | cat -v >&2 || :; exit 2; }
+LOOSE="$(find "$F" -mindepth 1 -perm /022)"; [ -z "$LOOSE" ] || { echo '중단: root 말고도 고칠 수 있는 도구가 있습니다' >&2; exit 2; }
+(cd -- "$F" && sha256sum --strict --quiet -c - <<<"$WANT") || { echo '중단: 승인된 도구와 내용이 다릅니다. 지우지 말고 알립니다' >&2; exit 2; }
+OURS="$(git ls-files -- fieldtrial)" || { echo '중단: 저장소를 읽지 못했습니다' >&2; exit 2; }
+[ "$(git rev-parse HEAD)" = "$SHA" ] && [ -z "$OURS" ] || { echo '중단: 승인한 커밋의 저장소가 아닙니다' >&2; exit 2; }
+NUL="$(tr -dc '\0' <"$X" | wc -c)"; [ "$NUL" = 0 ] || { echo '중단: 제외 목록이 글 파일이 아닙니다. 고치지 말고 알립니다' >&2; exit 2; }
+MINE="$(grep -vE '^(#.*)?$' -- "$X" || [ $? = 1 ])"
+[ "$MINE" != /fieldtrial/ ] || { echo "FIELD_TOOLS_HIDDEN $PC"; exit 0; }
+[ -z "$MINE" ] || { echo '중단: 제외 목록에 다른 줄이 있습니다. 지우지 말고 알립니다' >&2; exit 2; }
+DIRTY="$(git -c core.excludesFile=/dev/null status --porcelain --untracked-files=all -- . ':(top,exclude)fieldtrial')"
+[ -z "$DIRTY" ] || { echo '중단: 도구 폴더 밖에 바뀌거나 더해진 파일이 있습니다' >&2; exit 2; }
+N="$(mktemp "$X.new-XXXXXX")"; { cat -- "$X"; printf '\n%s\n' /fieldtrial/; } >"$N"; chmod 0644 -- "$N"; sync -- "$N"
+mv -T -- "$N" "$X"; sync -- "${X%/*}"; [ "$(tail -n 1 -- "$X")" = /fieldtrial/ ]
+echo "FIELD_TOOLS_HIDDEN $PC"
+)

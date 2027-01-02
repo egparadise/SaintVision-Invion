@@ -1,0 +1,10 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T4부터 다시 붙입니다' >&2; exit 2; }
+LINEAGE='<첫 창설 노드면 founding, 교체한 노드면 이전 컨테이너 ID 64자>'
+SLOT='<파일로 나르면 이 PC의 자리 node1부터 node4, 화면 글자로 옮기면 none>'
+[[ $SLOT =~ ^(none|node[1-4])$ ]] || { echo '중단: SLOT을 고치세요' >&2; exit 2; }
+case "$LINEAGE" in founding) L=(--founding-first);; *) [[ $LINEAGE =~ ^[0-9a-f]{64}$ ]] || { echo '중단: LINEAGE를 고치세요' >&2; exit 2; }; L=(--previous "$LINEAGE");; esac
+save request.json "$PY" "${LAN:?}/node_host_boot.py" request --worker-root "${ROOT:?}" "${L[@]}" | tee /dev/stderr | { IFS= read -r line; F="${line#저장: }"; files "$F"
+  "$PY" -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print("노드",d["node"]); print("컨테이너",d["container"])' "$F"
+  if [ "$SLOT" = none ]; then echo "BOOT_REQUEST $(base64 -w0 <"$F")"; else /usr/local/sbin/sv-round boot-keep request "$SLOT" <"$F"; fi; echo "BOOT_REQUEST_SHA $(sha256sum <"$F" | cut -c1-64)"; }
+)
