@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: c9dbf43c04a7f0554585b47f0aedc762b047f690
+          ref: 30224a91d22b5e7e7ef4e9b203a8121c4cbd3943
           path: linkage
           persist-credentials: false
       - name: First reading of the host
@@ -46,7 +46,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: c9dbf43c04a7f0554585b47f0aedc762b047f690
+          ref: 30224a91d22b5e7e7ef4e9b203a8121c4cbd3943
           path: linkage
           persist-credentials: false
       - uses: actions/checkout@v4

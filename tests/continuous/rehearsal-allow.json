@@ -1,6 +1,6 @@
 {
  "format": "sv-rehearsal-allow/2",
- "channels": "2b4e5cd4e94a0565cc708ad4d18b0153516bda8c02f4885a1bea62e5f7fd9292",
+ "channels": "50f45ebfb8f0adbfbaac0fe030f73b2bf0c7aef09e8e20c9e5feecbf0b072a23",
  "noise": [
   {"path": "/var/log", "reason": "system and container logs are written all the time"},
   {"path": "/var/cache", "reason": "package and font caches"},
@@ -99,8 +99,16 @@
  "services": [],
  "standins": [],
  "recipes": [],
- "reaches": [],
- "joined": [],
+ "reaches": [
+  {"block": "82b.1", "machines": ["pc4"], "reason": "PC3에서 PC4로 백업 사본을 보내고 PC4에서 이름을 바꿔 놓는 블록"},
+  {"block": "90b.1", "machines": ["pc4"], "reason": "PC3에 PC4의 폴더를 연결하고 그 안에 표식을 쓰는 블록"},
+  {"block": "191.1", "machines": ["pc4"], "reason": "PC3에서 PC4의 작업 폴더로 복원 묶음을 보내는 블록"},
+  {"block": "191a.2", "machines": ["pc4"], "reason": "PC3에서 PC4로 시험 파일을 보냈다가 되받고 지우는 블록"},
+  {"block": "225b.1", "machines": ["pc1"], "reason": "PC5에서 네 PC에 접속해 보는 블록. 접속한 PC에 접속 기록이 남는다. 예행에서는 PC1만 접속을 받는다"}
+ ],
+ "joined": [
+  {"blocks": ["200s.2", "200t.1"], "reason": "문서에서 NB-200t는 NB-200s가 같은 창에 남긴 변수와 함수를 이어서 쓴다"}
+ ],
  "allow": [
   {"id": "image-pc1", "machine": "pc3", "kind": "image", "what": "trial-pc1:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual pc1", "stage": "machines"},
   {"id": "image-pc2", "machine": "pc3", "kind": "image", "what": "trial-pc2:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual pc2", "stage": "machines"},

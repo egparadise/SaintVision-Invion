@@ -948,6 +948,10 @@ class Guard:
             took = time.monotonic() - began
             made = {name: look("inspect", cid)[0] for name, cid in ids.items()}
             images = {name: look("image", "inspect", c["Image"])[0] for name, c in made.items()}
+            for base in sorted(set(bases.values())):
+                # A builder keeps the plain image to itself. This one is only read, and a tag which has moved meanwhile does not fit the recipe.
+                if subprocess.run(["docker", "image", "inspect", base], capture_output=True, timeout=120).returncode:
+                    subprocess.run(["docker", "pull", "-q", "--platform", "linux/amd64", base], capture_output=True, check=True, timeout=600)
             floor = {base: look("image", "inspect", base)[0] for base in set(bases.values())}
             # A virtual PC's disk is explained by the exact commands that made it, or file by file.
             starts = dict(bases)

@@ -77,7 +77,7 @@ guard.stage("trial")
 if mode == "closed":
     found = set(guard.found)
     for want in (("file", "pc3", "origin", "removed"), ("file", "pc5", "/etc/saintvision/early", "made"), ("account", "pc1", "passwd:helper", "made"),
-                 ("package", "pc1", "tree:amd64", "made"), ("file", "pc1", "/srv/extra", "made"), ("file", "pc1", "/etc/shells", "content"), ("file", "pc1", "/etc/profile", "written"),
+                 ("package", "pc1", "tree:amd64", "made"), ("file", "pc1", "/srv/extra", "made"), ("file", "pc1", "/etc/shells", "content"), ("file", "pc1", "/etc/profile", "written+inode"),
                  ("setting", "pc4", "env:HELP:" + fp.sha("HELP=1")[:12], "made"), ("setting", "pc4", "host:storage.sv.internal:192.0.2.9", "made"), ("file", "pc4", "/etc/hosts", "size+written+inode"),
                  ("action", "pc3", "channels are not the reviewed ones", "changed")):
         print("TRIAL_CAUGHT" if want in found else "TRIAL_MISS", want, flush=True)
