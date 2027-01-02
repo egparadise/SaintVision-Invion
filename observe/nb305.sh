@@ -19,11 +19,11 @@ ID, MARK = "[0-9A-Za-z-]{1,64}", "SaintVision S16 node observer NB-305"
 def mapper(name, kind, **config): return {"name": name, "protocol": "openid-connect", "protocolMapper": kind, "config": config}
 WANT = {"clientId": NAME, "description": MARK, "enabled": True, "publicClient": False, "bearerOnly": False, "clientAuthenticatorType": "client-secret",
         "standardFlowEnabled": False, "directAccessGrantsEnabled": False, "implicitFlowEnabled": False, "serviceAccountsEnabled": True,
-        "redirectUris": [], "webOrigins": [], "defaultClientScopes": ["acr", "basic", SCOPE], "optionalClientScopes": [],
+        "redirectUris": [], "webOrigins": [], "fullScopeAllowed": True, "defaultClientScopes": ["acr", "basic", SCOPE, "service_account"], "optionalClientScopes": [],
         "attributes": {"access.token.header.type.rfc9068": "true", "access.token.lifespan": "300", "client_credentials.use_refresh_token": "false", "use.refresh.tokens": "false"},
         "protocolMappers": [
-            mapper(API + "-audience", "oidc-audience-mapper", **{"included.client.audience": API, "access.token.claim": "true", "id.token.claim": "false"}),
-            mapper("client-id", "oidc-hardcoded-claim-mapper", **{"claim.name": "client_id", "claim.value": NAME, "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false"}),
+            mapper(API + "-audience", "oidc-audience-mapper", **{"included.client.audience": API, "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"}),
+            mapper("client-id", "oidc-hardcoded-claim-mapper", **{"claim.name": "client_id", "claim.value": NAME, "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"}),
             mapper("service-role", "oidc-usermodel-client-role-mapper", **{"usermodel.clientRoleMapping.clientId": NAME, "claim.name": "inv_service_roles", "jsonType.label": "String", "multivalued": "true", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false"})]}
 def need(ok, why):
     if not ok: raise SystemExit("중단: " + why)

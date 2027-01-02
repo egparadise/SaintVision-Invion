@@ -52,11 +52,17 @@ class Window:
         self.child.wait()
 
 
+def tail(seen):
+    text = seen[1] if isinstance(seen, tuple) and len(seen) == 2 and isinstance(seen[1], str) else str(seen)
+    text = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).replace("\r", "")
+    return "\n".join(text.split("\n")[-9:])[-900:]
+
+
 class Checks:
     ok = bad = 0
 
     def __call__(self, name, passed, seen=""):
         if passed: self.ok += 1; print("ok  ", name, flush=True)
-        else: self.bad += 1; print("FAIL", name, "|", str(seen)[-1200:], flush=True)
+        else: self.bad += 1; print("FAIL", name, "|", tail(seen), flush=True)
 
     def done(self, label): print("RESULT", label, f"ok={self.ok} bad={self.bad}"); sys.exit(bool(self.bad))
