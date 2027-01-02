@@ -482,7 +482,7 @@ def main():
         t.no("the old login", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
         t.ok("NB-180", values("swap"), "FOUNDING_LOGIN_OK", target=OWNER)
         assert digest(live) == second
-        t.no("the founding login is there already", "NB-256", placed("state", state), "이미 시작됐습니다")
+        t.no("the founding login is there already", "NB-256", placed("state", state), "접속 파일을 바꾸는 일이 이미 시작됐습니다")
         t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
         assert not Path("/run/sv-install-db").exists() and digest(live) == second
     logs = subprocess.run(["docker", "logs", "saintvision-postgres"], capture_output=True, stdin=subprocess.DEVNULL)
