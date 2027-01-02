@@ -1,0 +1,25 @@
+name: Folder check of a departure
+on:
+  push:
+    branches: [ci/claude/departure-folder]
+permissions:
+  contents: read
+jobs:
+  folder:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: |
+          set -euo pipefail
+          git diff --exit-code 825de23c349467ee959921bf426ded0194bdb7a8 HEAD -- services packages tools deploy apps
+          python3 -m venv --system-site-packages "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/python" -m pip install -q ./services/control-plane cryptography
+          sudo --preserve-env=RUNNER_ENVIRONMENT "$RUNNER_TEMP/v/bin/python" -B tests/dir41/dir_trial.py
