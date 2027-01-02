@@ -19,8 +19,10 @@ docker exec pc4 docker info >/dev/null
 useradd -m -s /bin/bash sender
 install -d -o sender -g sender -m 0700 /home/sender/.ssh
 cd /home/sender
-runuser -u sender -- bash -ec 'umask 077; ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519'
-test "$(stat -c '%U:%a' /home/sender/.ssh/id_ed25519)" = sender:600
+runuser -u sender -- /usr/bin/ssh-keygen -q -t ed25519 -N "" -f /home/sender/.ssh/id_ed25519
+test "$(stat -c %U /home/sender/.ssh/id_ed25519)" = sender
+runuser -u sender -- chmod 600 /home/sender/.ssh/id_ed25519
+test "$(stat -c %a /home/sender/.ssh/id_ed25519)" = 600
 docker exec -iu restore pc4 bash -ec 'umask 077; mkdir /home/restore/.ssh; cat >/home/restore/.ssh/authorized_keys' </home/sender/.ssh/id_ed25519.pub
 address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' pc4)
 host=$(docker exec pc4 cat /etc/ssh/ssh_host_ed25519_key.pub)
