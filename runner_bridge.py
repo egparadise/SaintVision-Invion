@@ -19,6 +19,8 @@ def numbered(full):
 def boot_screen(status, lines, slot, grant):
     require(type(status) is int and status==0 and re.fullmatch("node[1-4]",slot),"boot status")
     rows=lines.splitlines()
+    require(rows and rows[-1]=="종료 코드 0","boot trailer")
+    rows=rows[:-1]
     hashes=[row for row in rows if row.startswith("BOOT_GRANT_SHA")]
     require(len(hashes)==1 and rows[-1]==hashes[0] and
             hashes[0]=="BOOT_GRANT_SHA "+digest(grant),"boot digest")
@@ -46,6 +48,16 @@ def prepare(scope, card, out):
     return packet(body.replace(OUT,"OUT='"+str(out)+"'"))
 
 
+def terminal_result(stdout, status):
+    require(type(status) is int and status in (0,1),"terminal status")
+    suffix=f"종료 코드 {status}\n".encode()
+    require(stdout.endswith(suffix),"terminal trailer")
+    body=stdout[:-len(suffix)]
+    require((status==1 and not body) or
+            (status==0 and body.endswith(b"\n") and body.count(b"\n")==1),"terminal payload")
+    return body
+
+
 def run_pc4(base,scope,card,pem,pin,history,launch,display,confirm=None):
     def issue(out):
         with launch(prepare(scope,card,out)) as child:
@@ -59,6 +71,7 @@ def run_pc4(base,scope,card,pem,pin,history,launch,display,confirm=None):
             display(scope["node"],numbered(report["requestSHA256"]),report["expires"])
             # The first line is consumed through an unbuffered pipe before communicate.
             stdout,rest=child.communicate(timeout=320)
+            stdout=terminal_result(stdout,child.returncode)
             if child.returncode==1 and rest==(TIMEOUT_TEXT+"\n").encode() and stdout==b"":
                 return 1,"",dict(request=report,stderr=TIMEOUT_TEXT)
             require(not rest and child.returncode==0 and stdout.count(b"\n")==1 and

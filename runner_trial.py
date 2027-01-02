@@ -65,7 +65,7 @@ grant=dict(scope,purpose=release.PURPOSE,verifiedAt=now.isoformat(),expires=(now
 card=dict(LAYOUT="/trial/layout",BACKUPS="/trial/backup",IDENTITY="/trial/identity",ISOLATED="none",
           CP_HOST="example.invalid",CP_PORT="22",CP_USER="test",PY=sys.executable)
 shim="""set -eu
-start(){ :; }
+start() { set -euo pipefail; exec </dev/null; trap 'echo "종료 코드 $?"' EXIT; }
 files(){ :; }
 filled(){ :; }
 run(){ "$TEST_PY" -B runner_trial.py "$@"; }
@@ -121,7 +121,7 @@ def finish(gate,action):
     def execute(actual,packet):
         assert actual==action
         shell="""set -eu
-start(){ :; }
+start() { set -euo pipefail; exec </dev/null; trap 'echo "종료 코드 $?"' EXIT; }
 files(){ :; }
 save(){ [ "$4" = finalize ] && echo trial-finalize; }
 run(){ [ "$3" = enable ] && echo trial-enable; }
@@ -131,7 +131,8 @@ source packet_trial.sh
 """
         result=subprocess.run(["bash","-c",shell,"test",packet],stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,check=True,timeout=10)
-        assert result.stdout==(b"trial-finalize\n" if action=="142c" else b"trial-enable\nBOOT_REGISTERED\n")
+        assert result.stdout.endswith("종료 코드 0\n".encode())
+        assert result.stdout.removesuffix("종료 코드 0\n".encode())==(b"trial-finalize\n" if action=="142c" else b"trial-enable\nBOOT_REGISTERED\n")
         return result.returncode
     assert run_node(gate,state,ask,execute)==action and len(entered)==1
     try:
@@ -154,7 +155,16 @@ grant=dict(purpose="saintvision/node-host-boot/v1",target=request,observed=now.i
            expires=(now+timedelta(seconds=300)).isoformat())
 body=release.canonical(grant)+b"\n"
 from runner_bridge import boot_screen
-line="BOOT_GRANT_SHA "+digest(body)+"\n"
+from runner_bridge import terminal_result
+ok="종료 코드 0\n".encode()
+bad="종료 코드 1\n".encode()
+assert terminal_result(b"{}\n"+ok,0)==b"{}\n" and terminal_result(bad,1)==b""
+for output,code in ((ok,0),(bad,0),(b"{}\n",0),(b"{}\n"+ok+ok,0),(b"{}\n"+bad,1),(ok,1)):
+    try: terminal_result(output,code)
+    except ValueError: pass
+    else: raise AssertionError("unexpected terminal result")
+print("RUNNER T0 exit trailer OK")
+line="BOOT_GRANT_SHA "+digest(body)+"\n종료 코드 0\n"
 screen=boot_screen(0,line,slot,body)
 full=notice(screen)
 for status,lines in ((1,line),(0,line+line),(0,line[:-3]+"xx"),(0,"")):
