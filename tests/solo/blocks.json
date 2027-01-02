@@ -7,7 +7,7 @@
  "move check\n",
  "move apply --confirm '<이 DB에서 방금 대조한 CHECK_68 뒤 값>'\n",
  "move base APPROVE_72_TO_74\n",
- "card='<검토한 0600 입력 카드>'\ncandidate() (\n  set -euo pipefail\n  cd -P \"$kit\"\n  echo '64a5d0ad653010e5798767ff648355b37c561cee8053736795676097d7545ac5  candidate-step.sh' | sha256sum -c\n  echo '5d0a648e2eb8a7eb2077c6ddbfd27c03aa847efaff31a0b17a94721ad79f581a  candidate-check.py' | sha256sum -c\n  echo '03bc34c0ae32d778cbb4008b0cf1117a2d362228e72b049dbe9d3f29d5899558  before91.py' | sha256sum -c\n  frozen=\n  if [[ $1 = ready || $1 = upgrade ]]; then\n    read -r -p \"0074 동결 백업·독립 복원 확인 후 FROZEN_74_BACKUP_VERIFIED 입력: \" frozen\n    test \"$frozen\" = FROZEN_74_BACKUP_VERIFIED\n  fi\n  env -i PATH=/usr/bin:/bin HOME=/root bash ./candidate-step.sh \"$1\" \"$card\" \"$2\" \"$frozen\" \"${3-}\"\n)\ncandidate ready CHECK\n",
+ "card='<검토한 0600 입력 카드>'\ncandidate() (\n  set -euo pipefail\n  cd -P \"$kit\"\n  echo '63b80c0cfdbe4686c368ec104b4c8f7f873c368e6bbbc9e82507feaae501f07f  candidate-step.sh' | sha256sum -c\n  echo '5d0a648e2eb8a7eb2077c6ddbfd27c03aa847efaff31a0b17a94721ad79f581a  candidate-check.py' | sha256sum -c\n  echo '03bc34c0ae32d778cbb4008b0cf1117a2d362228e72b049dbe9d3f29d5899558  before91.py' | sha256sum -c\n  frozen=\n  if [[ $1 = ready || $1 = upgrade ]]; then\n    read -r -p \"0074 동결 백업·독립 복원 확인 후 FROZEN_74_BACKUP_VERIFIED 입력: \" frozen\n    test \"$frozen\" = FROZEN_74_BACKUP_VERIFIED\n  fi\n  env -i PATH=/usr/bin:/bin HOME=/root bash ./candidate-step.sh \"$1\" \"$card\" \"$2\" \"$frozen\" \"${3-}\"\n)\ncandidate ready CHECK\n",
  "candidate upgrade APPROVE_0074_TO_0091 '<검토한 PRE_MIGRATION_LIST_CONFIRMED 뒤 지문>'\n",
  "candidate start WRITERS_STOPPED_OK\n",
  "candidate verify CHECK\n"

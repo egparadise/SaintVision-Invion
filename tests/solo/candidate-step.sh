@@ -101,7 +101,8 @@ def prove():
         "sh","select row_to_json(t) from ("+identity+") t"))
     with ExitStack() as held:
         def local(role):
-            dsn=os.environ["INV_"+role+"_DSN"].replace("postgresql+psycopg:","postgresql:",1)
+            dsn=os.environ["INV_"+role+"_DSN"]
+            if role=="MIGRATION": dsn=dsn.replace("postgresql+psycopg:","postgresql:",1)
             c=held.enter_context(psycopg.connect(dsn,connect_timeout=5,application_name=secrets.token_hex(16)))
             c.read_only=True
             return c

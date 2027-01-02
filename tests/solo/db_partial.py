@@ -121,6 +121,21 @@ def main():
     c.update(frozen_manifest=frozen/'manifest.json',frozen_pin=answer['transferSha256'],pc4_result=p/'independent.json')
     write(c['pc4_result'],cmd(*tool,'restore','--directory',p/'proof','--manifest-sha256',c['frozen_pin'],'--image',pg))
     log('FROZEN_RESTORED')
+    original_run=c['run']
+    def check_audit(script,answer):
+        if c['run'] is original_run:return original_run(script,answer)
+        audit=p/'audit'
+        original=audit.read_bytes()
+        try:
+            audit.write_bytes((p/'installer').read_bytes())
+            rc,out=original_run(script,answer)
+            assert rc and 'STOP target ProgrammingError' in out and 'PRE_MIGRATION_LIST_CONFIRMED' not in out
+            assert job.check_live(c,'0074_device_withdrawal')==c['move_live']
+            log('AUDIT_FORMAT_REFUSED_74')
+        finally:audit.write_bytes(original)
+        c['run']=original_run
+        return original_run(script,answer)
+    c['run']=check_audit
     upgrade(c)
     if env['CASE']=='rollback':return rollback(c)
     key=ed25519.Ed25519PrivateKey.generate()
@@ -136,13 +151,32 @@ def main():
     c['config_inputs']=dict(IMAGE=ids['CONTROL_PLANE_ID'],POLICY='trial-1',PROFILE=json.loads((repo/'deploy/release/training-profile.example.json').read_bytes())['version'],STORE='local',STORE_KEY='none',CA=p/'root.pem',KEY=s3/'CP/control-key.pem',PRODUCT=p/'product.pem',JWKS=p/'jwks.json')
     def record():
         with c['connect']['new']() as db:
-            rows=guard.checked(db,p/'space.json',c['space_pin'])
-            run=db.execute('select r.state,r.attempt,r.version from inv.runs r join inv.workspace_starts w using(tenant_id,project_id,run_id)').fetchall()
-            assert len(run)==1 and run[0][1]==0
-            return rows,run
+            from psycopg import sql
+            from collections import Counter
+            db.execute('set transaction isolation level repeatable read read only')
+            rows=guard.inspect(db)
+            snaps={}
+            for ns,t in db.execute("select schemaname,tablename from pg_tables where schemaname not in ('pg_catalog','information_schema') order by 1,2").fetchall():
+                q=sql.SQL("select sha256(convert_to(row_to_json(x)::text,'UTF8')) from only {} x").format(sql.Identifier(ns,t))
+                snaps[ns+'.'+t]=Counter(h for h, in db.execute(q))
+            events=db.execute("select run_id,event_type,payload->>'reason' from inv.outbox").fetchall()
+            run=db.execute('select r.run_id,r.state,r.attempt,r.version from inv.runs r join inv.workspace_starts w using(tenant_id,project_id,run_id)').fetchall()
+            assert len(run)==1
+            return rows,run[0],snaps,events
     before=record()
     start(c);time.sleep(15)
-    assert record()==before and job.check_live(c)==c['move_live']
+    after=record()
+    live=job.check_live(c)
+    for tab,old in before[2].items():
+        new=after[2][tab]
+        if old!=new:log("TABLE_DIFF",tab,"removed",sum((old-new).values()),"added",sum((new-old).values()))
+    log("WORKSPACE_ROWS_EQUAL",before[0]==after[0])
+    log("START_RUN_EQUAL",before[1]==after[1],"state",before[1][1],after[1][1],"attempt_equal",before[1][2]==after[1][2],"version_delta",after[1][3]-before[1][3])
+    log("DB_IDENTITY_EQUAL",live==c['move_live'])
+    log("KILL_EVENT",sum(e==(before[1][0],"inv.containment.run_cancelled","kill_switch") and e not in before[3] for e in after[3]))
+    assert before[0]==after[0]==json.loads((p/'space.json').read_bytes())
+    assert live==c['move_live']
+    assert before[1]==after[1] and after[1][2]==0
     for service in ('control-plane','worker','observer'):
         assert docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-'+service)=='true 0'
     log('PRESERVED_3_1')
