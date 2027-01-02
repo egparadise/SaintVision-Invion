@@ -18,72 +18,11 @@ files "$PREVIOUS" "$EVIDENCE/confirmed.json"
 [[ $(id -u) = 0 && ${APPROVED_SHA:?} = 825de23c349467ee959921bf426ded0194bdb7a8 && $PREVIOUS_SHA =~ ^[0-9a-f]{64}$ ]] || { echo '중단: root, 제품 번호와 앞 원문 해시를 확인하세요' >&2; exit 2; }
 cd -P -- "${REPO:?}"
 [[ $PWD = "$REPO" && $(git rev-parse HEAD) = "$APPROVED_SHA" && $(git rev-parse --show-toplevel) = "$REPO" ]] || { echo '중단: 제품 폴더나 번호가 다릅니다' >&2; exit 2; }
-dirty=$(git status --porcelain --untracked-files=all)
+dirty=$(git status --porcelain --untracked-files=all --ignored -- . ':(top,exclude)fieldtrial')
 flags=$(git ls-files -v)
-if [[ -n $dirty || -z $flags || $flags =~ (^|
-```
-
-앞 창설 switched와 종료 코드 0을 본다. 새 계획이 없으면 42번 NB-206의 APPROVAL_FROM이 지났음을 보고 NB-207·208 names까지 다섯 자리 모두 마친다. 한 번이라도 켜졌다면 42번의 정지와 보관부터 모두 따른다. carry가 CARRIED 0이어야 한다. NB-252b 등 45번의 점검을 지키고 NB-220a에는 위 PREVIOUS, EVIDENCE, S9에서 사용한 founding-public-full, 같은 요청자와 상태 폴더의 admin.dsn을 쓴다. 계획 검토 후 NB-220b. 이 두 블록이 끊기면 45번의 중단 규칙을 따른다.
-
-다시 읽을 때 같은 창에서 `sv_succession look`을 쓴다. leaf-issuance는 발급, founding-succeed는 승계다. 미등록이면 등록 여부부터 확인한다. 승인 None은 대기, approve는 승인, 사용 True는 이미 사용이다. 정지 미확인이면 해당 단계의 가동 블록으로 상태를 대조한다. 승인 전에는 승인 화면을, 승인 뒤에는 다음 줄을 따른다. SUCCESSOR_SWITCHED이면 더 실행하지 않고 마지막 문단으로 간다. 오류나 종료 코드가 0이 아니면 다음 단계로 가지 않는다.
-
-## NB-341 발급 대상과 사본 준비 후 제한 서버 켜기
-
-NB-220a의 PLAN_SHA256을 아래와 이후 계획 칸에 쓴다. NB-220b 등록 번호와 조회 번호가 같아야 한다. S3의 founding-public 전체에 NB-283 본 계획의 체인·루트·이력만 더해 새 작업 번호별 사본을 만든다. 앞 founding-public-full에는 쓰지 않는다. 제품의 대상 검사가 먼저 읽는 신뢰 폴더에도 새 세 파일을 놓는다.
-
-```bash
-sv_succession issue '<계획 SHA256>'
-```
-
-APPROVAL_ONLY_READY leaf-issuance, PUBLIC과 종료 코드 0을 적는다. 조회 창을 닫는다. 10분과 notBefore를 모두 지키고 PC5 S08 운영 문서 승인에서 documentId, contentDigest, 여섯 만료를 S9와 같이 대조해 승인한다. 암호는 사용자가 로그인 화면에만 입력한다.
-
-## NB-342 발급 사용 확정
-
-```bash
-sv_succession export '<계획 SHA256>'
-```
-
-ISSUANCE_USED와 종료 코드 0 뒤 조회 창을 닫는다. PC5에서 같은 문서를 열어 proof.json을 저장한다. 저장 전에는 서버를 끄지 않는다. 사용 True이면 재사용하지 않는다. 저장 실패 시 알린다.
-
-## NB-343 제한 서버 끄기 (두 번)
-
-발급 증명 저장 뒤에는 leaf-issuance, NB-345 승인 뒤에는 founding-succeed 하나만 넣는다. 중단 시에도 그때 켠 대상만 정지한다.
-
-```bash
-sv_succession stop '<leaf-issuance 또는 founding-succeed>'
-```
-
-APPROVAL_ONLY_STOPPED와 방금 넣은 대상, 종료 코드 0. 다른 대상·시작 기록 불일치면 직접 끄거나 지우지 말고 총괄에게 알린다.
-
-발급 정지 뒤 S9의 carry → PC5 전달 서명 → carry → PC2 신뢰 폴더 배치와 NB-167 hold → 여섯 장 발급 → release → carry를 따른다. PC3에서는 **NB-310의 PUBLIC에 NB-341이 출력한 사본**을 넣는다. 첫 계획용 full 배치를 반복하지 않는다. PC5 서명과 PC2의 각 발급 화면에서 적은 해시를 전달 결과와 한 장씩 대조한다. 다르면 멈춘다. proof.json은 나르지 않는다.
-
-## NB-344 승계 원문 만들기
-
-```bash
-sv_succession assemble '<계획 SHA256>'
-```
-
-SUCCESSOR_ASSEMBLED의 원문 경로와 해시, 종료 코드 0을 적는다. 원문의 predecessor와 앞 작업, 다섯 자리의 신원·주소·배치, 새 계획 해시를 대조한다. 남은 시간이 10분 이하이면 멈춘다.
-
-## NB-345 승계 등록과 둘째 제한 서버
-
-```bash
-sv_succession register '<계획 SHA256>' '<NB-344 원문 SHA256>'
-```
-
-새 documentId와 notBefore, APPROVAL_ONLY_READY founding-succeed, 종료 코드 0. 조회 창을 닫는다. 10분과 notBefore 뒤 PC5에서 이번 documentId와 NB-344 해시로 원문을 대조해 승인한다. 끊기면 조회 창에서 NB-340으로 등록·승인을 확인한다. 등록됐으면 같은 번호만 쓴다. 승인 approve를 보고 닫고 NB-343을 founding-succeed로 한다.
-
-## NB-346 새 정지 증거 뒤 승계와 조회
-
-제한 서버 정지 뒤 S11의 새 폴더에서 NB-263a capture → GO → NB-136b → NB-258a·b·c → NB-136d. 앞 정지 증거를 쓰지 않는다. 승인한 새 원문과 새 계획의 기한, 증거의 한 시간 안에 즉시 붙인다. begin과 enroll은 다시 하지 않는다.
-
-```bash
-sv_succession succeed '<계획 SHA256>' '<NB-344 원문 SHA256>'
-```
-
-SUCCESSOR_SWITCHED와 새 작업 번호·원문 해시, 종료 코드 0을 모두 확인한다. 끊기면 NB-340부터 다시 읽는다. 새 원문 조회가 성공하면 succeed를 반복하지 않는다. 앞 원문만 switched이면 잠금과 증거를 총괄과 확인하고 같은 작업만 이어간다. 양쪽 모두 실패하면 그대로 멈춘다. 새 원문으로 42번 5번 다음 순서와 S12의 등록 뒤 절차로 돌아간다. 서버 정지와 차단은 그대로 둔다.\n')[^H] ]]; then echo '중단: 제품 폴더의 파일이나 추적 상태가 다릅니다' >&2; exit 2; fi
+if [[ -n $dirty || -z $flags || $flags =~ (^|$'\n')[^H] ]]; then echo '중단: 제품 폴더의 파일이나 추적 상태가 다릅니다' >&2; exit 2; fi
 env -i PATH=/usr/bin:/bin PYTHONPATH="$REPO:$REPO/tools:$REPO/services/control-plane/src:$REPO/src:$REPO/deploy/lan" PYTHONDONTWRITEBYTECODE=1 "${PYTHON_BIN:?}" -B - "$PREVIOUS" "$PREVIOUS_SHA" "$EVIDENCE" "$@" <<'PY'
-import sys, os, stat, json, subprocess, hashlib, fcntl, tempfile
+import ctypes, sys, os, stat, json, subprocess, hashlib, fcntl, tempfile
 from pathlib import Path
 from uuid import UUID
 sys.path.insert(0,str(Path.cwd()/"tools"))
@@ -123,7 +62,8 @@ def install(p,b):
             t=Path(tmp)/"part"
             with t.open("xb") as f:
                 f.write(b); f.flush(); os.fsync(f.fileno())
-            os.link(t,p)
+            rename=ctypes.CDLL(None,use_errno=True).renameat2
+            need(rename(-100,os.fsencode(t),-100,os.fsencode(p),1)==0,"같은 이름이 생겼거나 파일 설치 실패 "+p.name)
         sync(p.parent)
     need(read(p)==b,"이미 다른 내용이 있습니다 "+p.name)
 def call(tool,*argv,probe=False):
@@ -224,7 +164,7 @@ def main():
     new=work/"successor/founding.json"
     print("OPERATION",op,"PUBLIC",public,"새 원문",new)
     if not current:
-        need(exists(new) and data(new)["predecessor"]["digest"]==oldpin and switched(new),
+        need(exists(new) and data(new)["predecessor"]["digest"]==oldpin and data(new)["operation"]==op and data(new)["planDigest"]==pin(plan) and switched(new),
              "앞·새 원문 모두 switched 확인 실패. 다른 단계이거나 조회 실패입니다")
         print("SUCCESSOR_SWITCHED",op,pin(new))
         return
@@ -258,6 +198,7 @@ def main():
         vote,spent=approval(new,second)
         need(not spent,"승계 사용 기록과 앞 창설 상태가 다릅니다")
     if step=="look":
+        print("PC3 서명 배치", "있음" if exists(public/"plan-signatures.json") else "없음")
         print("다음 확인", "NB-345 등록·승계 승인 또는 NB-343 정지와 새 증거" if exists(new) else
               "NB-343 발급 정지·NB-310 배치·NB-344 조립" if used else
               "NB-341 발급 승인 또는 NB-342 사용" if decision else "NB-220b 등록 여부")
@@ -281,11 +222,22 @@ def main():
         print("ISSUANCE_USED",op)
         return
     need(used,"발급 사용 미확인")
+    if step=="transfer":
+        stopped(first)
+        from node_issuance_authority import verify_issuance
+        sig=plan.parent/"plan-signatures.json"
+        need(args[1:]==[pin(sig)],"PC5 서명 해시 불일치")
+        verify_issuance(data(plan),read(plan),read(sig),TRUST)
+        for k in names:
+            need(read(home/k)==read(public/k)==read(plan.parent/k),"발급 전 계획 불일치 "+k)
+        for p in (home,public): install(p/sig.name,read(sig))
+        print("PLAN_READY full",op,pin(plan),pin(sig))
+        return
     if step=="assemble":
         stopped(first)
         check(evidence,True)
         for k in names|{"plan-signatures.json"}:
-            need(read(public/k)==read(plan.parent/k),"사본 불일치 "+k)
+            need(read(home/k)==read(public/k)==read(plan.parent/k),"사본 불일치 "+k)
         for slot in ["CP"]+["node"+str(i) for i in range(1,6)]:
             need(read(public/(op+"-"+slot+".pem"))==read(plan.parent/(slot+".pem")),"인증서 불일치 "+slot)
         with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -345,7 +297,13 @@ sv_succession stop '<leaf-issuance 또는 founding-succeed>'
 
 APPROVAL_ONLY_STOPPED와 방금 넣은 대상, 종료 코드 0. 다른 대상·시작 기록 불일치면 직접 끄거나 지우지 말고 총괄에게 알린다.
 
-발급 정지 뒤 S9의 carry → PC5 전달 서명 → carry → PC2 신뢰 폴더 배치와 NB-167 hold → 여섯 장 발급 → release → carry를 따른다. PC3에서는 **NB-310의 PUBLIC에 NB-341이 출력한 사본**을 넣는다. 첫 계획용 full 배치를 반복하지 않는다. PC5 서명과 PC2의 각 발급 화면에서 적은 해시를 전달 결과와 한 장씩 대조한다. 다르면 멈춘다. proof.json은 나르지 않는다.
+발급 정지 뒤 S9의 NB-285 full과 carry → PC5 전달 서명 → carry를 한다. proof.json은 나르지 않는다. NB-282 full은 PC2·PC5에서만 한다. PC3에서는 조회 창을 열고 아래 **NB-342의 전달 확인**을 한다. 둘째 칸은 PC5에서 만든 plan-signatures.json의 SHA256이다.
+
+```bash
+sv_succession transfer '<계획 SHA256>' '<PC5 서명 SHA256>'
+```
+
+세 PC의 PLAN_READY full, 작업 번호와 계획 해시, 종료 코드 0을 대조하고 조회 창을 닫는다. PC2에서 NB-167 hold → 여섯 장 발급 → release → carry를 따른다. PC3에서 **NB-310b**를 한다. NB-341이 출력한 founding-public-successor-작업번호가 있어야 한다. 첫 계획용 full 배치를 반복하지 않는다. PC2의 각 발급 화면에서 적은 해시를 전달 결과와 한 장씩 대조한다. 다르면 멈춘다.
 
 ## NB-344 승계 원문 만들기
 
@@ -365,7 +323,7 @@ sv_succession register '<계획 SHA256>' '<NB-344 원문 SHA256>'
 
 ## NB-346 새 정지 증거 뒤 승계와 조회
 
-제한 서버 정지 뒤 S11의 새 폴더에서 NB-263a capture → GO → NB-136b → NB-258a·b·c → NB-136d. 앞 정지 증거를 쓰지 않는다. 승인한 새 원문과 새 계획의 기한, 증거의 한 시간 안에 즉시 붙인다. begin과 enroll은 다시 하지 않는다.
+제한 서버 정지 뒤 S11과 같은 방식으로 새 빈 보호 폴더를 OUT에 정해 NB-136b → NB-258a·b·c → NB-136d → NB-263a after를 한다. FOUNDING은 NB-344의 새 원문이다. 이미 begin 뒤라 capture와 begin은 쓰지 않는다. CONTINUE와 종료 코드 0일 때만 이어 간다. REDO_EVIDENCE면 새 OUT으로 증거부터 다시, EXPIRED면 서버를 켜지 않고 총괄에게 알린다. 앞 정지 증거를 쓰지 않는다. 승인한 새 원문과 새 계획의 기한, 증거의 한 시간 안에 즉시 붙인다. begin과 enroll은 다시 하지 않는다.
 
 ```bash
 sv_succession succeed '<계획 SHA256>' '<NB-344 원문 SHA256>'

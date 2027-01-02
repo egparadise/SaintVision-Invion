@@ -83,8 +83,10 @@ if len(sys.argv)>1:
     sha=digest(plan/"plan.json")
     public=root/("founding-public-successor-"+op)
     new=root/"founding-plans"/op/"successor/founding.json"
+    sys.modules["node_issuance_authority"]=SimpleNamespace(verify_issuance=lambda *a:True)
     sys.modules["psycopg"]=SimpleNamespace(connect=lambda **kw:DB())
-    sys.argv=sys.argv[1:]
+    assert sys.argv[1:3]==["-B","-"]
+    sys.argv=sys.argv[2:]
     with patch.object(server,"stopped",return_value=[2]),patch.object(server,"inspect_stopped",return_value=[1]),patch.object(server,"docker",return_value=json.dumps(dict(approvalOnly=True,status="ok"))),patch.object(subprocess,"run",fake):
         exec(compile(sys.stdin.read(),"block","exec"),{})
     sys.exit()
@@ -112,7 +114,8 @@ shim=here/"launcher"
 shim.write_text("#!/bin/bash\nexec /usr/bin/python3 -B "+str(Path(__file__).resolve())+' "$@"\n')
 shim.chmod(0o700)
 blocks=re.findall(r"```bash\n(.*?)```",(here/"blocks.md").read_text(),re.S)
-assert len(blocks)==7
+assert len(blocks)==8
+blocks.append(blocks.pop(4))
 head=(here/"t0").read_text()+"\n"+blocks[0].split("\nsv_succession look")[0]+"\n"
 for v in (str(old),digest(old),str(evidence)): head=re.sub(r"'<[^']+>'","'"+v+"'",head,count=1)
 def test(n,marker="",fail=False,interrupt="",purpose=A,wrong=False):
@@ -120,7 +123,7 @@ def test(n,marker="",fail=False,interrupt="",purpose=A,wrong=False):
     L["interrupt"]=interrupt
     save()
     command="sv_succession look" if n==0 else blocks[n]
-    for v in ([purpose] if n==3 else ["x" if wrong else sha,digest(new) if new.exists() else "x"]):
+    for v in ([purpose] if n==3 else ["x" if wrong else sha,digest(plan/"plan-signatures.json") if n==7 else digest(new) if new.exists() else "x"]):
         command=re.sub(r"'<[^']+>'","'"+v+"'",command,count=1)
     r=subprocess.run(["bash","-c",head+command],capture_output=True,text=True,env=dict(PATH="/usr/bin:/bin",REPO=str(Path.cwd()),APPROVED_SHA=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),PYTHON_BIN=str(shim)))
     L=data(ledger)
@@ -147,7 +150,8 @@ test(3,fail=True,interrupt="stop")
 test(3,"APPROVAL_ONLY_STOPPED")
 print("PASS copy conflict symlink wrong-pin wrong-stop approval and start/export/stop reentry")
 put(plan/"plan-signatures.json",{})
-put(public/"plan-signatures.json",{})
+test(7,"PLAN_READY full")
+test(7,"PLAN_READY full")
 for k in ["CP"]+["node"+str(i) for i in range(1,6)]:
     put(plan/(k+".pem"),k.encode())
     put(public/(op+"-"+k+".pem"),k.encode())
