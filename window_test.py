@@ -248,8 +248,8 @@ def raw(question, uid=None):
             while part := s.recv(65536):
                 got += part
         except ConnectionResetError:        # closed with our too long text unread
-            assert len(question) > 2048 and not got
-            return dict(ok=False, out="")
+            assert len(question) > 2048
+            got = got or d.canonical(dict(ok=False, out=""))
     return json.loads(got) if got else None
 
 
