@@ -20,6 +20,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          sudo swapoff -a
           sudo apt-get update -qq
           sudo apt-get install -y age
           python -m pip install -q -r requirements-backend.txt

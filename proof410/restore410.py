@@ -92,5 +92,5 @@ if __name__=='__main__':
     try:main(*sys.argv[1:])
     except Exception as e:
         import traceback
-        print('STOP_410',type(e).__name__,traceback.extract_tb(e.__traceback__)[-1].lineno)
+        print('STOP_410',type(e).__name__,[x.lineno for x in traceback.extract_tb(e.__traceback__)])
         sys.exit(2)
