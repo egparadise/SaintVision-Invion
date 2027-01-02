@@ -85,11 +85,14 @@ def test_refused_stop_is_pressed_again(studio_business, tmp_path, when):  # noqa
         if when == 'from-the-start':
             held.take()
         else:
-            page.route('**/kill-switch', lambda route: (held.take(), route.continue_()))
+            # The same address is also read with GET; only the stop itself meets the lock.
+            page.route('**/kill-switch', lambda route: (held.take() if route.request.method == 'POST' else None, route.continue_()))
         page.get_by_test_id('containment-propose').click()
         for turn in (1, 2):
             text, button = failed(page, expect)
             print(f'SCREEN {when} refused {turn}: {text!r} | {answers[-1]}')
+            at = answers[-1][0].split('?')[0]
+            assert at == ('operations/kill-switch' if when == 'at-the-stop' else at), answers
             assert 'RES-0007' in text and answers[-1][1] == 503 and stopped(a) is False
             expect(page.get_by_test_id('kill-switch-active-banner')).to_have_count(0)
             page.screenshot(path=str(ROOT / f'.work/stop-screen-{when}-refused-{turn}.png'), full_page=True)
@@ -114,6 +117,8 @@ def test_lost_answer_is_looked_up_by_the_same_button(studio_business, tmp_path):
     a = studio_business
     with screen(a, tmp_path) as (page, _held, _answers, expect):
         def lose(route):
+            if route.request.method != 'POST':
+                return route.continue_()
             assert route.fetch().ok         # 200 with no work to cancel, 202 with some
             route.abort()
         page.route('**/kill-switch', lose)
