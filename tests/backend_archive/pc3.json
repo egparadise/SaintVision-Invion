@@ -1,0 +1,21 @@
+{
+  "backend": {
+    "archive": "d3c16e3b8c39985db6163deeb8afa0f1931b67c9b6dc9ef0931abb6989758db6",
+    "imageId": "sha256:daee9a9a5dc6046fd3f630c45bd099f9d5789a96c599917f36558c1ed5ee9379",
+    "manifest": "sha256:dfe759215f9305333e08b7ddc9a7529ef685d09833fab59c5df1d24f50d0fdb4",
+    "platform": "linux/amd64",
+    "revision": "825de23c349467ee959921bf426ded0194bdb7a8",
+    "tag": "localhost/saintvision-backend:825de23c349467ee959921bf426ded0194bdb7a8"
+  },
+  "node": {
+    "archive": "519abae540669fec059a707c9c8777c157b38ee14f60ea33806451bc0f43c0f9",
+    "imageId": "sha256:942ac125d978ecdc059846770f4aa938a822bacc00988b19478d6f729e57da24",
+    "manifest": "sha256:d5c8091c68557c102431a649c1ec8565f37bad741f4e832ab4f61c1829fbec74",
+    "platform": "linux/amd64",
+    "revision": "825de23c349467ee959921bf426ded0194bdb7a8",
+    "tag": "localhost/sv-node-candidate:825de23c349467ee959921bf426ded0194bdb7a8"
+  },
+  "project": "trial",
+  "revision": "825de23c349467ee959921bf426ded0194bdb7a8",
+  "tree": "74f674f16e04755f0efb6d9ed4965bee320fd149"
+}

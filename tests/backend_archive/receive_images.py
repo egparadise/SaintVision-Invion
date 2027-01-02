@@ -48,6 +48,19 @@ def tags():
             need(result.setdefault(name,ident)==ident,"duplicate tag")
     return result
 
+# The reviewed manager has no revision label. Bind its exact saved bytes to the full source.
+MANAGER={'revision': '825de23c349467ee959921bf426ded0194bdb7a8', 'tag': 'sv-pc5-manager:825de23c', 'platform': 'linux/amd64', 'archive': '113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6', 'imageId': 'sha256:ddc634dda84b19d7f945b16643894a08925f548b627a71bda9c5e45d083fca54', 'manifest': 'sha256:31d0bd7b872b72db26a8da14a1e02dffd0f1ac8dff2faf6fbbafa50941c925a3'}
+def manager_id():
+    status=parse(docker("info","--format","{{json .DriverStatus}}"))
+    kinds=[v for k,v in status if k=="driver-type"]
+    if kinds==["io.containerd.snapshotter.v1"]:return MANAGER["manifest"]
+    need(not kinds and docker("info","--format","{{.Driver}}") in ("overlay2","vfs"),"unknown image store")
+    return MANAGER["imageId"]
+def manager_tags(current,expected):
+    for name in current:
+        if name.removeprefix("docker.io/").removeprefix("library/").startswith("sv-pc5-manager:"):
+            need(current[name]==expected and inspect(name)["Id"]==expected,"manager tag conflict")
+
 def archive(path,tag,revision):
     regular(path)
     with tarfile.open(path,"r:") as t:
@@ -76,16 +89,22 @@ def archive(path,tag,revision):
         need(item["RepoTags"]==[tag],"archive tag")
         top,=parse(raw("index.json"))["manifests"]
         ann=top.get("annotations",{})
-        need(ann.get("io.containerd.image.name")==tag and ann.get("org.opencontainers.image.ref.name") in (tag,revision),"OCI tag")
+        manager=tag==MANAGER["tag"]
+        if manager:
+            need(ann.get("io.containerd.image.name")=="docker.io/library/"+tag and
+                 ann.get("org.opencontainers.image.ref.name")==revision[:8],"manager OCI tag")
+        else:need(ann.get("io.containerd.image.name")==tag and ann.get("org.opencontainers.image.ref.name") in (tag,revision),"OCI tag")
         manifest=parse(raw(blob(top)))
         config=blob(manifest["config"])
         layers=[blob(layer) for layer in manifest["layers"]]
         need(config==item["Config"] and layers==item["Layers"] and layers,"archive mismatch")
         cfg=parse(raw(config))
         need((cfg["os"],cfg["architecture"])==("linux","amd64") and
-             cfg["config"]["Labels"]["org.opencontainers.image.revision"]==revision,"image revision")
-        return dict(revision=revision,tag=tag,platform="linux/amd64",archive=filehash(path),
+             (manager or cfg["config"]["Labels"]["org.opencontainers.image.revision"]==revision),"image revision")
+        record=dict(revision=revision,tag=tag,platform="linux/amd64",archive=filehash(path),
                     imageId=manifest["config"]["digest"],manifest=top["digest"])
+        if manager:need(record==MANAGER,"manager release")
+        return record
 
 def check(row,entry):
     need(row["Id"] in (entry["imageId"],entry["manifest"]) and
@@ -126,22 +145,34 @@ def receive(pc,root,pin,revision,tree):
     local_engine()
     data=parse(raw)
     server=pc=="PC3"
-    need(set(data)==({"revision","tree","node","backend","project"} if server else {"revision","tree","node"}) and
+    desktop=pc=="PC5"
+    required={"revision","tree","node"}
+    if server:required.update(("backend","project"))
+    if desktop:required.add("manager")
+    need(set(data)==required and
          data["revision"]==revision and data["tree"]==tree,"source approval")
     entries=[("node",root/"node-image.tar","localhost/sv-node-candidate:"+revision)]
     aliases=[]
+    if desktop:
+        need(data["manager"]==MANAGER and revision==MANAGER["revision"],"manager approval")
+        entries.append(("manager",root/"pc5-manager.tar",MANAGER["tag"]))
     if server:
         project=data["project"]
         need(re.fullmatch("[a-z0-9][a-z0-9_-]{2,60}",project),"project")
         unused(project)
         aliases=[project+"-"+r+":latest" for r in ROLES]
         entries.append(("backend",root/"backend.tar","localhost/saintvision-backend:"+revision))
+    for _,f,_ in entries:regular(f)
     size=sum(f.stat().st_size for _,f,_ in entries)
     need(available()>size*4+(10 if server else 2)*1024**3,"disk space")
     current=tags()
     for k,f,tag in entries:
         entry=data[k]
         need(archive(f,tag,revision)==entry,"archive approval")
+        if k=="manager":
+            expected=manager_id()
+            manager_tags(current,expected)
+            continue
         for target in [tag]+(aliases if k=="backend" else []):
             if target in current:check(inspect(target),entry)
     if server:
@@ -157,8 +188,15 @@ def receive(pc,root,pin,revision,tree):
         entry=data[k]
         regular(f)
         need(filehash(f)==entry["archive"],"file changed before load")
-        if tag not in tags():docker("image","load","-i",str(f))
-        ident=check(inspect(tag),entry)
+        before=tags()
+        if k=="manager":manager_tags(before,expected)
+        if tag not in before:docker("image","load","-i",str(f))
+        if k=="manager":
+            ident=inspect(tag)["Id"]
+            need(ident==expected==manager_id() and ident!=node_id,"manager engine ID")
+            manager_tags(tags(),expected)
+        else:ident=check(inspect(tag),entry)
+        if k=="node":node_id=ident
         need(filehash(f)==entry["archive"],"file changed after load")
         if k=="backend":
             unused(project)
