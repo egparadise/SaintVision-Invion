@@ -9,8 +9,8 @@ def need(ok, reason):
 def run(*args):
     return subprocess.check_output(args, text=True, stdin=subprocess.DEVNULL)
 
-role, approval = sys.argv[1:]
-need(os.getuid()==0 and role in ("pc2","pc3","pc4"), "wrong role or user")
+role, approval = sys.argv[1:3]
+need(os.getuid()==0 and role in ("pc2","pc3","pc4","pc3pg"), "wrong role or user")
 os.umask(0o077)
 os.environ.clear()
 os.environ.update(PATH="/usr/sbin:/usr/bin:/sbin:/bin", LC_ALL="C",
@@ -33,7 +33,7 @@ for section in re.split(r"\n\s*\n",source.read_text()):
          "not an approved Ubuntu source")
 need(not run("dpkg","--audit").strip(),"unconfigured packages")
 pkgs={"pc2":["age","python3-venv"],"pc3":["age","python3-venv","sshfs","tmux"],
-      "pc4":["age","postgresql-client-16","python3-pip-whl"]}[role]
+      "pc3pg":["postgresql-client-16"],"pc4":["age","postgresql-client-16","python3-pip-whl"]}[role]
 def installed(name):
     return subprocess.run(["dpkg-query","-W","-f="+chr(36)+"{db:Status-Status}",name],
                           capture_output=True,text=True).stdout=="installed"
@@ -43,7 +43,31 @@ def version(path,flag,pattern):
     need(result.returncode==0 and match,"executable version "+path)
     print("TOOL_OK",path,match.group(0),flush=True)
 
+def pg_versions():
+    for path in ["/usr/lib/postgresql/16/bin/pg_dump"]+["/usr/bin/"+x for x in ("psql","pg_dump","pg_dumpall","pg_restore","pg_isready")]:
+        version(path,"--version",r"\(PostgreSQL\) 16\.\d+")
+
+local=None
+if role=="pc3pg":
+    need(not any(p.parent.parent.name!="16" for p in Path("/usr/lib/postgresql").glob("*/bin/pg_dump")),"other PG client")
+    if installed("postgresql-client-16"):
+        pg_versions()
+        need(False,"existing PG16 requires separate provenance review")
+    need(not any(os.path.lexists("/usr/bin/"+n) for n in ("psql","pg_dump","pg_dumpall","pg_restore","pg_isready"))
+         and not os.path.lexists("/usr/lib/postgresql/16/bin/pg_dump"),"existing PG executable")
+    local=Path(sys.argv[3])
+    need(local.is_absolute() and local.resolve()==local and local.is_file()
+         and all(x.stat().st_uid==0 and not x.stat().st_mode & 0o022 for x in [local,*local.parents])
+         and local.stat().st_nlink==1 and local.suffix==".deb","unsafe client file")
+    need(hashlib.sha256(local.read_bytes()).hexdigest()==sys.argv[4],"unsigned or changed client")
+    need(run("dpkg-deb","-f",str(local),"Package").strip()=="postgresql-client-16"
+         and run("dpkg-deb","-f",str(local),"Architecture").strip()=="amd64"
+         and re.fullmatch(r"16\.\d+-\S*ubuntu\S*24\.04\.\d+",run("dpkg-deb","-f",str(local),"Version").strip()),"client metadata")
+
 def check_tools():
+    if role=="pc3pg":
+        if installed("postgresql-client-16"): pg_versions()
+        return
     version("/usr/bin/python3","--version",r"^Python "+(r"3\.12\.3\b" if role=="pc4" else r"3\.14\.4\b"))
     if installed("age"):
         for name in ("age","age-keygen"):
@@ -78,7 +102,7 @@ apt=["apt-get","-o","Dir::Etc::sourcelist="+str(source),"-o","Dir::Etc::sourcepa
      "-o","Dir::Cache::pkgcache=","-o","Dir::Cache::srcpkgcache=",
      "--no-remove","--no-upgrade","--no-install-recommends"]
 def plan():
-    sim=run(*apt,"-s","install",*pkgs)
+    sim=run(*apt,"-s","install",*([str(local)] if local else pkgs))
     lines=sim.splitlines()
     changes=[s for s in lines if s.startswith("Inst ")]
     for s in changes: print(s,flush=True)
@@ -91,16 +115,17 @@ def plan():
         additions[name]=ver
     need(set(pkgs)<=set(additions) and all(s.split()[1] in additions for s in lines if s.startswith("Conf ")),
          "unexpected configure action")
+    if local: need(set(additions)=={"libpq5","postgresql-client-common","postgresql-client-16"},"unexpected PG dependencies")
     return additions
 with tempfile.TemporaryDirectory(prefix="sv-apt-",dir="/var/tmp") as tmp:
     work=Path(tmp)
     apt.extend(["-o","Dir::Cache::archives="+tmp])
     (work/"partial").mkdir()
     additions=plan()
-    exact=[name+"="+v for name,v in sorted(additions.items())]
+    exact=[str(local) if local and name=="postgresql-client-16" else name+"="+v for name,v in sorted(additions.items())]
     run(*apt,"--download-only","-y","install",*exact)
     records={}
-    for deb in work.glob("*.deb"):
+    for deb in list(work.glob("*.deb"))+([local] if local else []):
         name=run("dpkg-deb","-f",str(deb),"Package").strip()
         ver=run("dpkg-deb","-f",str(deb),"Version").strip()
         need(name not in records and additions.get(name)==ver,"download changed")
