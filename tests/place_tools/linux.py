@@ -1,5 +1,5 @@
 """NB-311, 312, 313 and then NB-252a, pasted unchanged into a real interactive bash. The one change is the pinned hash of the synthetic list."""
-import os, pwd, shutil, subprocess as sp, sys
+import os, pwd, re, shutil, subprocess as sp, sys
 from pathlib import Path
 import terminal
 from terminal import Terminal, block, expect, note, BLOCKS
