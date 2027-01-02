@@ -1,6 +1,7 @@
 """Throwaway signatures, so that the real step program can check what the stand-ins answer."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import time
 
@@ -50,5 +51,5 @@ def floor(bundle, nonce, signer):
 
 def attest(bundle, signer):
     raw = (bundle / "rotation.json").read_bytes()
-    body = dict(nodeId=json.loads(raw)["nodeId"], proposal=digest(raw), finalized=True)
+    body = dict(nodeId=json.loads(raw)["nodeId"], proposal=digest(raw), finalized=True, observedNonce=os.urandom(16).hex())   # the real one signs a new observation each time too
     return canonical(dict(body, nodeSignature=signer.sign(canonical(body)).hex()))

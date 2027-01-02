@@ -64,11 +64,11 @@ def regular(name, count):
         out = step(action, b, "node2")
         check(f"{count}대 {action}: 앞 자리보다 먼저는 못 함", "STOP" in out and "node2 verified" not in out, out)
         for s in slots:
-            if count == 5 and s == "node2":      # the window is closed while it waits, then the same line again
+            if count == 5 and s in ("node2", "node5"):      # the window is closed while it waits, then the same line again
                 v = Window()
                 v.at = len(v.text()); v.send(f"& '{PY}' -B '{COPY}\\fieldtrial\\renewal_step.py' {action} {b} {s}")
-                seen = v.wait(r"node2 published", 120); shown = v.text()[v.at:]; v.close()
-                check(f"{action}: 기다리는 중에 창을 닫음", seen, shown)
+                seen = v.wait(s + " published", 120); shown = v.text()[v.at:]; v.close()
+                check(f"{action}: {s} 기다리는 중에 창을 닫음", seen, shown)
             if count == 5 and s == "node4":      # the node stops answering on the way
                 # install: every connection to it, for as long as the command runs. finalize: only after the permit has gone out
                 over, cuts = threading.Event(), []

@@ -6,7 +6,7 @@ files() { local f; filled "$@" || return; for f; do [[ $f = /* && -f $f && ! -L 
 ROLE='<endpoint, observe, backup, gate, close, s14-check, s14-install, release 중 하나>'
 TOOLS='<root 소유의 후보 tools 폴더>'
 PY='<승인된 Python의 절대 경로>'
-SSH_USER='<장비가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none>'
+SSH_USER='<PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none>'
 STATE='<gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none>'
 T=/etc/saintvision/node-transition-approval; HOME_DIR=/opt/saintvision
 TREE="${TOOLS%/*}"; AT="env -i HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C.UTF-8"; ARGS='""'
@@ -31,7 +31,7 @@ ENTRY="$HOME_DIR/$NAME"; RULE="/etc/sudoers.d/saintvision-$NAME"; MORE=()
 if [ "$ROLE" = s14-install ]; then
   [ "$TOOLS $PY" = '/opt/saintvision/repo/tools /opt/saintvision/venv/bin/python' ] || { echo '중단: 접속 관문이 쓰는 TOOLS나 PY와 다릅니다' >&2; exit 2; }
   STEP="$TREE/fieldtrial/renewal_step.py"; files "$STEP" "$TOOLS/renewal_endpoint.py"; owned "$STEP"; owned "$TOOLS/renewal_endpoint.py"
-  [ "$(sha256sum <"$STEP")" = '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  -' ] || { echo '중단: renewal_step.py가 승인된 파일과 다릅니다' >&2; exit 2; }
+  [ "$(sha256sum <"$STEP")" = 'eb58f986082584d02e682a8bde429f87f765aea22a6ba947eb53e94969306c26  -' ] || { echo '중단: renewal_step.py가 승인된 파일과 다릅니다' >&2; exit 2; }
   MORE=("$HOME_DIR/renewal-endpoint" "$HOME_DIR/renewal-step"); ALL="${LIB/PYTHONPATH=/PYTHONPATH=$TREE:}"
 fi
 for f in "$ENTRY" "$RULE" "${MORE[@]}"; do [ ! -e "$f" ] && [ ! -L "$f" ] || { echo "중단: 이미 있습니다: $f" >&2; exit 2; }; done
