@@ -9,8 +9,10 @@ root = lambda *a, **k: sh("sudo", *a, **k)
 for d in (BASE, "/opt/saintvision", "/opt/saintvision/venv/bin"): root("install", "-d", "-o", ME, d)
 Path(VENV).symlink_to(sys.executable)
 sh("git", "clone", "-q", "--no-local", ROOT, "/opt/saintvision/current")
-seen, seenbase, private, work = (BASE / n for n in ("seen", "seenbase", "private", "work"))
-for d in (seen, seenbase, private, work): d.mkdir(mode=0o700)
+private, work = BASE / "private", BASE / "work"; seen, seenbase, wrong = Path("/mnt/sv-seen-wal"), Path("/mnt/sv-seen-base"), BASE / "seen"
+for d in (seen, seenbase): root("install", "-d", "-o", ME, "-m", "700", d)
+print(sh("bash", "-c", "sudo sshd -T | grep -i subsystem | cat -A; grep -hE 'mount|@\\{' /etc/apparmor.d/fusermount3 || echo 'no fusermount3 profile'", ok=False).stdout)
+for d in (wrong, private, work): d.mkdir(mode=0o700)
 place = lab.Place(BASE / "lab"); key = place.base / "restore-pc/key"
 # what the account must not reach
 for d, o, m in (("/etc/saintvision/founding-node", "0:0", "700"), ("/srv/saintvision-node/node4/config", "0:1000", "750")):
@@ -52,8 +54,12 @@ for what, spoil, mend in (("a docker group", ("usermod", "-aG", "docker", "sv-ar
                           ("another folder owner", ("chown", ME, TOP + "/wal/wal"), ("chown", "sv-archive", TOP + "/wal/wal")),
                           ("a second key", ("bash", "-c", f"echo '{pub} x' >>/var/lib/sv-archive-login/.ssh/authorized_keys"), ("sed", "-i", "2d", "/var/lib/sv-archive-login/.ssh/authorized_keys"))):
     root(*spoil); block(pc3, "90b refuses with " + what, connect, 2, "예상과 다릅니다"); root(*mend)
+block(pc3, "90b refuses a folder outside /mnt", fill("90b", CONFIG=settings, FAR_HOST=f"sv-archive@{HOST}", FAR_WAL=TOP + "/wal", SEEN=wrong), 2, "offsite가 SEEN")
+tried = sh("sshfs", "-o", "BatchMode=yes", f"sv-archive@{HOST}:{TOP}/wal", wrong, ok=False); print("sshfs under /srv:", tried.returncode, tried.stderr.strip()[-200:]); sh("fusermount3", "-u", wrong, ok=False)
+print(root("bash", "-c", "dmesg | grep -i 'apparmor.*fusermount3' | tail -2", ok=False).stdout[-500:])
 check("nothing was installed on PC3", not Path("/etc/saintvision/pitr.json").exists())
 block(pc3, "90b", connect, 0, "OFFSITE_READY")
+if bad: print(root("journalctl", "-u", "sv-pitr-offsite.service", "-n", "8", "--no-pager", ok=False).stdout[-1200:])
 def off(): root("systemctl", "disable", "--now", "sv-pitr-offsite.service"); lab.wait("disconnect", lambda: not seen.is_mount(), 20)
 off(); block(pc3, "90b again", connect, 0, "OFFSITE_READY")
 block(pc3, "92", fill("92", CONTAINER=lab.CONTAINER, RESTART="no"), 0, "ENABLE_DONE", answers=[lab.CONTAINER + " %N"])

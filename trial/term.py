@@ -47,7 +47,7 @@ class Shell:
                 except OSError: return None, "SHELL CLOSED"
             if during and not data and during(): during = None
             if not data and not r and not sent:
-                over = re.search("\n종료 코드 \\d+\r?\n(?!.*번호 \\d{4}: $)".encode(), got[pos:]) or "종료 코드" not in text and "start ||" not in text
+                over = re.search("종료 코드 \\d+[\r\n](?!.*번호 \\d{4}: $)".encode(), got[pos:]) or "종료 코드" not in text and "start ||" not in text
                 q = re.search("(?:번호 (\\d{4})|않음\\)|적으세요): $".encode(), got[pos:])
                 if q and left:
                     data, pos = (left.pop(0).replace("%N", (q[1] or b"").decode()) + "\r").encode(), len(got)

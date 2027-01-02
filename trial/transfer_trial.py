@@ -23,7 +23,7 @@ root("mount", "-t", "tmpfs", "-o", f"size=900m,mode=755,uid={pwd.getpwnam('owner
 root("ln", f"{src}/snapshot.dump", "/root/b/second"); block(r3, "257a refuses an original with a second name", a("make"), 1); root("rm", "/root/b/second")
 def stop():
     got = root("bash", "-c", f"stat -c %s {copy}/snapshot.dump", ok=False)
-    if got.returncode == 0 and 0 < int(got.stdout) : root("pkill", "-KILL", "-f", "python3 -I -B -c", ok=False); return True
+    if got.returncode == 0 and 0 < int(got.stdout) : root("pkill", "-KILL", "-f", "^/usr/bin/python3 -I -B -c", ok=False); return True
 big, bigpin, _ = backup("big", "S4", 900_000_000); save = (src, pin, copy); copy = f"{top}/S4-{bigpin[:16]}"
 block(r3, "257a killed while copying", a("make", SRC=big, PIN=bigpin), 137, during=stop); src, pin, copy = save
 b = lambda step: a(step, SRC=big, PIN=bigpin)
