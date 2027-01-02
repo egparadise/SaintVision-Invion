@@ -9,6 +9,7 @@ s=s[:s.index('python -m alembic upgrade')] + '''export TRIAL_NODE=$node
 python "$DRIVER/driver.py"
 if [[ $CASE = rollback ]]; then exit 0; fi
 ready
+python "$DRIVER/real_s3.py"
 ''' +s[s.index("printf '%s\\n%s\\n'"):]
 s=s[:s.index('# Check the previous installation')] +s[s.index('cd "$GITHUB_WORKSPACE"'):]
 s=s.replace('python -u tests/release_journey.py "$@"','python -u /root/tail.py')
@@ -22,8 +23,22 @@ fi
 export SAINTVISION_DEV_CERT_DIR=''')
 Path('/root/launch').write_text(s)
 t=Path('tests/release_journey.py').read_text().split('launch(first=True)')[0]
+t=t.split("command('python','tools/prepare_server_config.py'")[0]
 t+="""
-launch()
+s3=tmp_path/'s3'
+api=json.loads(api_config_path.read_bytes())
+api['identity'].update(audience='sv-api',client_ids=['sv-portal'])
+api['approvalLogin']=dict(portalOrigin=origin,receiptKeyFile=a+'product.pem')
+api_config_path.write_text(json.dumps(api))
+(bundle/'product.pem').write_bytes(Ed25519PrivateKey.generate().private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
+jwks=json.loads((bundle/'jwks.json').read_bytes())
+jwks['expiresAt']=int(time.time())+14400
+(bundle/'jwks.json').write_text(json.dumps(jwks))
+for dest,src in [('ca.pem','public/chain.pem'),('client.pem','CP.pem'),('client.key','CP/control-key.pem')]:
+ shutil.copyfile(s3/src,bundle/dest)
+command('python','tools/prepare_server_config.py','--image',os.environ['BACKEND'],'--directory',str(bundle),'--worker-volume',os.environ['INV_WORKER_CONFIG_VOLUME'],'--volume',os.environ['INV_CONFIG_VOLUME'],'--observer-dsn-file',str(dsn))
+exec((Path(os.environ['DRIVER'])/'s4.py').read_text())
+
 assert httpx.get("http://127.0.0.1:8080/healthz").status_code==200
 assert httpx.get("http://127.0.0.1:8080/readyz").status_code==200
 for name in ['worker','observer','control-plane']:
