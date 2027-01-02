@@ -1,0 +1,127 @@
+"""Stand-ins S0 reads: an old 0068 database, a real login server on 443, the record probe and its node image. Synthetic only."""
+from hashlib import sha256
+from pathlib import Path
+import json, os, re, secrets, ssl, subprocess as sp, time
+from prepare_fixture import HERE, PRODUCT, cmd, docker, need
+
+OLD_DB="postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
+HOST="login.test"
+ISSUER="https://"+HOST+"/realms/saintvision"
+ROOT=Path("/root/s0-input")
+pin=lambda p:sha256(Path(p).read_bytes()).hexdigest()
+
+def old_database(legacy,python):
+    """An empty 0068 database built by the old release's own migrations."""
+    password=secrets.token_hex(24)
+    docker("pull","-q",OLD_DB)
+    docker("volume","create","trial-old-data")
+    docker("run","-d","--name","trial-old-db","--restart","unless-stopped","-p","127.0.0.1:25434:5432","-v","trial-old-data:/var/lib/postgresql/data","-e","POSTGRES_DB=sample","-e","POSTGRES_PASSWORD",OLD_DB,env=dict(os.environ,POSTGRES_PASSWORD=password))
+    for _ in range(60):
+        if sp.run(["docker","exec","trial-old-db","pg_isready","-h","127.0.0.1","-U","postgres","-d","sample"],capture_output=True).returncode==0: break
+        time.sleep(1)
+    need(cmd("git","-C",legacy,"rev-parse","HEAD")=="96afd799d49717fd40e4ddabd538d82accbe1958","old release")
+    cmd(python,"-B","-m","alembic","upgrade","0068",cwd=legacy,env=dict(os.environ,INV_MIGRATION_DSN="postgresql+psycopg://postgres:"+password+"@127.0.0.1:25434/sample"))
+    return dict(PG="trial-old-db",DB="sample",read="/root/s0/old-base.json",checked="/root/s0/old-checked.json")
+
+def login(repo,address,start_idp=None):
+    """The product's own start and realm scripts behind verified TLS on the one approved address."""
+    home=Path("/srv/trial-idp"); home.mkdir(mode=0o700); cert=home/"cert"; cert.mkdir()
+    at=ROOT/"ca"; at.mkdir()
+    def ssl_(*a): cmd("openssl",*a,cwd=at)
+    ssl_("req","-x509","-newkey","rsa:3072","-nodes","-days","3","-subj","/CN=Trial login root","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout","root.key","-out","ca.pem")
+    ssl_("req","-new","-newkey","rsa:3072","-nodes","-subj","/CN="+HOST,"-keyout",cert/"server-key.pem","-out","req")
+    (at/"ext").write_text("subjectAltName=DNS:"+HOST+"\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
+    ssl_("x509","-req","-in","req","-CA","ca.pem","-CAkey","root.key","-CAcreateserial","-days","2","-extfile","ext","-out",cert/"server-chain.pem")
+    ssl_("verify","-x509_strict","-purpose","sslserver","-verify_hostname",HOST,"-CAfile","ca.pem",cert/"server-chain.pem")   # Python 3.13 and later check this strictly
+    (at/"root.key").unlink()
+    with open("/etc/hosts","a") as f: f.write("\n"+address+" "+HOST+"\n")
+    (home/"env-users").write_text("SV_USER1=trial.owner\nSV_USER1_PASSWORD="+secrets.token_hex(24)+"\nSV_USER2=trial.other\nSV_USER2_PASSWORD="+secrets.token_hex(24)+"\n")
+    cmd("chown","-R","1000:1000",home)
+    for f in (home/"env-users",cert/"server-key.pem"): f.chmod(0o600)
+    if start_idp is None:
+        import grp
+        start=home/"start"; start.write_bytes((repo/"deploy/intranet/idp-up.sh").read_bytes()); os.chown(start,1000,1000); start.chmod(0o500)
+        cmd("setpriv","--reuid=1000","--regid="+str(grp.getgrnam("docker").gr_gid),"--clear-groups","env","HOME="+str(home),"SV_IDP_HOME="+str(home),"SV_IDP_CERT_DIR="+str(cert),
+            "SV_IDP_HOSTNAME_URL=https://"+HOST,"SV_IDP_HTTPS_PORT="+address+":443","bash",start,cwd="/")
+    else: start_idp(repo,address,home,cert)   # leaves sv-idp running and home/env, as the product's script does
+    cmd("bash","deploy/intranet/idp-realm.sh",cwd=repo,env=dict(os.environ,SV_IDP_USERS_ENV=str(home/"env-users"),SV_IDP_PORTAL_ORIGINS="https://portal.sv.lan",SV_REALM_CHECKER=str(repo/"tools/check_idp_realm_config.py")))
+    kc=lambda *a,**k:docker("exec","-i","sv-idp","/opt/keycloak/bin/kcadm.sh",*a,**k)
+    users={u["username"]:u["id"] for u in json.loads(kc("get","users","-r","saintvision","--fields","id,username"))}
+    need(len(users)==2,"people")
+    kc("update","users/"+users["trial.owner"],"-r","saintvision","-f","-",data='{"requiredActions":["CONFIGURE_TOTP"]}')
+    kc("update","users/"+users["trial.other"],"-r","saintvision","-f","-",data='{"requiredActions":[]}')
+    rid=json.loads(kc("get","realms/saintvision","--fields","id"))["id"]
+    docker("exec","sv-idp","rm","-f","/opt/keycloak/.keycloak/kcadm.config")
+    cid=docker("inspect","-f","{{.Id}}","sv-idp")
+    kit=ROOT/"kit"; kit.mkdir(mode=0o700)
+    for name in ("s0_portal.py","s2_loopback.py","s0_login.py"):
+        (kit/name).write_bytes((HERE/name).read_bytes()); (kit/name).chmod(0o600)
+    ca=ROOT/"login-ca.pem"; ca.write_bytes((at/"ca.pem").read_bytes()); ca.chmod(0o600)
+    env=dict(l.split("=",1) for l in (home/"env").read_text().splitlines())
+    values=dict(S0_LOGIN_HOST=HOST,S0_LOGIN_IPV4=address,S0_LOGIN_ID=cid,S0_LOGIN_PORT="8443",S0_DNS_SHA256=sha256(b"synthetic review of names").hexdigest(),IDP_ID=cid,
+                S2_KIT=kit,S0_CA=ca,S0_CA_SHA256=pin(ca),S0_LEAF_SHA256=sha256(ssl.PEM_cert_to_DER_cert((cert/"server-chain.pem").read_text())).hexdigest())
+    admin=dict(IDP_ID=cid,REALM="saintvision",REALM_ID=rid,OWNER_ID=users["trial.owner"],ADMIN=env["SV_IDP_ADMIN_USER"])
+    def other_waiting(on):
+        """Another person starts waiting for a phone, or stops. For the refusal only."""
+        docker("exec","sv-idp","sh","-c",". /run/secrets/keycloak.env; export KC_CLI_PASSWORD=$KC_BOOTSTRAP_ADMIN_PASSWORD; K=/opt/keycloak/bin/kcadm.sh; C=/tmp/trial.config; $K config credentials --config $C --server http://localhost:8080 --realm master --user $KC_BOOTSTRAP_ADMIN_USERNAME >/dev/null 2>&1; $K update users/$1 --config $C -r saintvision -s \"requiredActions=$2\"; rm -f $C","sh",users["trial.other"],'["CONFIGURE_TOTP"]' if on else "[]")
+    return values,admin,env["SV_IDP_ADMIN_PASSWORD"],other_waiting
+
+def node_image(m,repo):
+    """The product's node image, loaded into each machine's own engine. An ID belongs to the engine that reports it."""
+    work=ROOT/"node"; work.mkdir()
+    cmd("go","build","-trimpath","-o",work/"inv-node","./cmd/inv-node",cwd=repo/"services/node-agent",env=dict(os.environ,CGO_ENABLED="0",HOME="/root",GOFLAGS="-buildvcs=false",GOTOOLCHAIN="auto"))
+    (work/"Dockerfile").write_bytes((repo/"deploy/lan/Dockerfile.node").read_bytes())
+    docker("build","-q","-t","trial-node",work)
+    docker("save","-o",work/"node.tar","trial-node")
+    found={"pc3":docker("image","inspect","-f","{{.Id}}","trial-node")}
+    for pc in ("pc1","pc2","pc4"):
+        with open(work/"node.tar","rb") as f: need(sp.run(["docker","exec","-i",m.ids[pc],"docker","load","-q"],stdin=f,capture_output=True,timeout=200).returncode==0,"image "+pc)
+        found[pc]=m.on(pc,"docker","image","inspect","-f","{{.Id}}","trial-node")
+    return found
+
+def inputs(m,repo,legacy,python,address,old_db=None,login_result=None):
+    """Everything s0.run reads, and the answers a person gives. An assembled run passes its own old DB and the one login() result."""
+    if login_result is None: ROOT.mkdir(mode=0o700)
+    else: need(ROOT.is_dir() and not ROOT.is_symlink() and ROOT.stat().st_uid==0 and ROOT.stat().st_mode&0o777==0o700,"input folder")   # the caller made it before login()
+    Path("/root/s0/private").mkdir(mode=0o700,parents=True)
+    probe=HERE/"node_record_trial.py"; at="/root/field/node_record_trial.py"
+    for pc in ("pc1","pc2","pc4"): m.give(pc,probe,at)
+    Path(at).parent.mkdir(mode=0o700,exist_ok=True); Path(at).write_bytes(probe.read_bytes()); os.chmod(at,0o600)
+    images=node_image(m,repo)
+    values,admin,password,other=login_result or login(repo,address)
+    originals={}
+    for name in ("search","ca.pem","devices.pem","signer.pub"):
+        p=ROOT/("old-"+name); p.write_bytes(b"synthetic "+name.encode() if name!="signer.pub" else secrets.token_bytes(32)); p.chmod(0o600); originals[name]=(p,pin(p))
+    originals["login-ca"]=(values["S0_CA"],values["S0_CA_SHA256"])
+    m.sh("pc4","install -d -m 0700 /srv/keep")
+    tool=ROOT/"login_keys.py"; tool.write_bytes((HERE/"login_keys.py").read_bytes()); tool.chmod(0o600)
+    cfg=dict(private="/root/s0/private",old_db=old_db or old_database(legacy,python),originals=originals,backup_folder="/srv/keep/founding",
+             record={pc:dict(python="/usr/bin/python3",probe=at,image=images[pc]) for pc in ("pc1","pc2","pc3","pc4")},
+             login_keys=dict(TOOL=tool,ISSUER=ISSUER,CA=values["S0_CA"]),login=values,admin=admin)
+    return cfg,password,other
+
+def review(ctx,name,*facts):
+    """Stand-in for the second person: each value is read again by another way."""
+    if name=="NB-222":
+        path,seen=facts; doc=json.loads(Path(path).read_bytes())
+        box,=json.loads(docker("inspect","trial-old-db"))
+        return pin(path)==seen and doc["imageId"]==box["Image"] and OLD_DB.endswith(doc["digest"]) and doc["mount"][1]=="trial-old-data" and doc["revision"]=="0068_first_workspace_intent"
+    if name=="NB-198a":
+        raw=cmd("curl","-fsS","--cacert",ctx["s0_inputs"]["login_keys"]["CA"],ISSUER+"/protocol/openid-connect/certs")
+        rows=sorted([k["kid"],k["n"],k["e"]] for k in json.loads(raw)["keys"] if k["use"]=="sig")
+        return sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()==facts[0]
+    return name=="NB-200s" and bool(re.fullmatch("[0-9a-f]{64}",facts[0]))
+
+def pc5_resource(m):
+    """NB-190b is Windows PowerShell. This gives the same three numbers from Linux and is not a run of the block."""
+    def read(ctx,body):
+        cpu,memory=docker("info","-f","{{.NCPU}} {{.MemTotal}}").split()
+        return f"RESOURCE node5 {cpu}:{memory}:{memory}"
+    return read
+
+def pc5_names(m,address):
+    """The same two facts NB-200s asks on Windows: one approved address for the login name, and no answer for the old portal."""
+    def read(ctx,body):
+        m.sh("pc5","grep -q ' "+HOST+"$' /etc/hosts || echo '"+address+" "+HOST+"' >>/etc/hosts")
+        return m.on("pc5","getent","ahostsv4",HOST).split()[0]==address and sp.run(["docker","exec",m.ids["pc5"],"getent","hosts","portal.sv.lan"],capture_output=True).returncode==2
+    return read
