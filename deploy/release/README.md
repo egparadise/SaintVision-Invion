@@ -79,7 +79,12 @@ bash deploy/release/pc3-services.sh up
 
 **되돌린 뒤에는 보관 DB 제거 절차가 승인될 때까지 재진행하지 않는다.** 이번 후보의 재진행 예행은 일회용 합성 환경에서만 수행한다.
 
-먼저 `public.alembic_version`을 읽어 지금 DB의 판을 확인한다. 시작할 수 있는 판은 `0074_device_withdrawal`, 또는 제품 밖의 승인된 전용 도구로 `0072_slo_reader`까지 올린 `0068_first_workspace_intent`다. 다른 판이면 중단하고 담당자에게 알린다. 판 번호만 바꿔 적지 않는다.
+먼저 `public.alembic_version`을 읽어 지금 DB의 판을 확인한다. 아래 두 경우만 진행하고, 다른 판이면 중단하고 담당자에게 알린다.
+
+- 처음부터 `0074_device_withdrawal`이면 그대로 진행한다.
+- `0068_first_workspace_intent`이면 제품 밖의 승인된 전용 도구로 0068 원본과 대조한 뒤 변환한다. 변환 결과가 `0072_slo_reader` 한 행인지 확인하고, 후보의 `0073_failure_evidence`와 `0074_device_withdrawal`을 순서대로 적용한다.
+
+처음 읽은 값이 `0072_slo_reader`이면 이 도구로 방금 변환했다는 기록이 없는 한 받지 않는다. 창설 원본을 추출하기 전에는 `0074_device_withdrawal` 한 행인지 다시 확인한다. 판 번호만 바꿔 적지 않는다.
 
 **DB 이전 전에** 후보 체크아웃에서 변경 이유, 백업과 중단 승인을 확인하고 책임자가 승인한 재생성 목록을 같은 셸에 기록한다. 첫 갱신은 `APPROVED_RECREATE=postgres`, 이전 네 서비스로 되돌린 뒤의 재진행 예행은 `APPROVED_RECREATE='postgres minio'`다. 아래 블록을 별도로 실행한다. 종료 코드가 0이고 마지막 줄이 `PRE_MIGRATION_LIST_CONFIRMED`일 때만 DB 이전을 시작한다. 다른 값이 나오면 중단한다.
 
