@@ -61,12 +61,14 @@ func crashBinary(t *testing.T) string {
  }
  _, writeErr := file.Write(bytes)`)
 	if strings.Contains(s, "publishInitial(file, path)") {
+		replace("return directory.Sync()", `if os.Getenv("INITIAL_FAIL_SYNC")=="1"{return errors.New("injected sync failure")}
+ return directory.Sync()`)
 		replace("err = publishInitial(file, path)", `crashBarrier(path, "ready")
  err = publishInitial(file, path)
  if err==nil {
     crashBarrier(path, "published")
     if filepath.Base(path)==os.Getenv("INITIAL_TARGET") && os.Getenv("INITIAL_STAGE")=="sync-error" {
-      j.root=filepath.Join(path,"missing") // Actual directory open must fail.
+      os.Setenv("INITIAL_FAIL_SYNC","1")
     }
  }`)
 	}
@@ -130,8 +132,31 @@ func TestJournalInitialCrashes(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer j.Close()
-		v, err := New(in.Config, j, &crashEngine{dir: base}).Execute(context.Background(), in.Data)
-		if os.Getenv("INITIAL_STAGE") == "sync-error" && err != nil && v.Receipt == nil {
+		engine := &crashEngine{dir: base}
+		r := New(in.Config, j, engine)
+		v, err := r.Execute(context.Background(), in.Data)
+		if os.Getenv("INITIAL_STAGE") == "sync-error" {
+			if err == nil || v.Receipt != nil || os.Getenv("INITIAL_FAIL_SYNC") != "1" {
+				t.Fatal("sync failure not propagated")
+			}
+			target := os.Getenv("INITIAL_TARGET")
+			for _, op := range []func(context.Context, []byte) (Result, error){r.Execute, r.Observe} {
+				if got, err := op(context.Background(), in.Data); err == nil || got.Receipt != nil {
+					t.Fatal("unsynced record used")
+				}
+			}
+			if !strings.HasSuffix(target, ".receipt") && engine.removes != 0 {
+				t.Fatal("removed before sync")
+			}
+			os.Unsetenv("INITIAL_FAIL_SYNC")
+			got, err := r.Observe(context.Background(), in.Data)
+			if strings.HasSuffix(target, ".intent") {
+				if err == nil || got.Receipt != nil || engine.creates != 0 {
+					t.Fatal("ambiguous command changed")
+				}
+			} else if err != nil || got.Receipt == nil || engine.starts != 1 || engine.removes != 1 {
+				t.Fatal("sync retry failed", err)
+			}
 			fmt.Println("refused")
 			return
 		}
@@ -139,6 +164,7 @@ func TestJournalInitialCrashes(t *testing.T) {
 	}
 	bin := crashBinary(t)
 	t.Run("intent/sync-error", func(t *testing.T) { crashRecord(t, bin, "intent", "sync-error") })
+	t.Run("stopped/sync-error", func(t *testing.T) { crashRecord(t, bin, "stopped", "sync-error") })
 	t.Run("receipt/sync-error", func(t *testing.T) { crashRecord(t, bin, "receipt", "sync-error") })
 	for _, kind := range []string{"identity", "peer", "storage", "fence", "intent", "stopped", "receipt"} {
 		for _, stage := range []string{"before", "during", "ready", "published"} {
@@ -215,6 +241,9 @@ func crashRecord(t *testing.T, bin, kind, stage string) {
 		if child.Wait() == nil || child.ProcessState.Sys().(syscall.WaitStatus).Signal() != syscall.SIGKILL {
 			t.Fatal("child not killed")
 		}
+	}
+	if stage == "sync-error" {
+		return
 	}
 	for marker, want := range map[string]bool{"created": kind == "stopped" || kind == "receipt", "removed": kind == "receipt"} {
 		if _, err := os.Stat(filepath.Join(base, marker)); (err == nil) != want || err != nil && !os.IsNotExist(err) {
