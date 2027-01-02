@@ -1,0 +1,47 @@
+name: Owner disk trial
+on:
+  push:
+    branches: [ci/claude/owner-disk]
+permissions:
+  contents: read
+concurrency:
+  group: owner-disk-${{ github.sha }}
+  cancel-in-progress: true
+jobs:
+  recover:
+    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        lost: [pc2, pc5]
+    timeout-minutes: 100
+    env:
+      WSL_UTF8: '1'
+      PYTHONUTF8: '1'
+    steps:
+      - run: git config --global core.autocrlf false; git config --global core.eol lf
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The disposable machines
+        shell: powershell
+        run: |
+          git fetch -q --depth=1 origin 1efea494f026e932360c35ae811b6423d874a2e7; if ($LASTEXITCODE) { exit 1 }
+          curl.exe -sSLo C:\u.tar.gz https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+          wsl --import far C:\far C:\u.tar.gz --version 2; if ($LASTEXITCODE) { exit 1 }
+          [IO.File]::WriteAllText("$pwd\wsl.conf", "[boot]`nsystemd=true`n[interop]`nappendWindowsPath=false`n")
+          wsl -d far -u root -- cp wsl.conf /etc/wsl.conf; wsl --terminate far; Remove-Item wsl.conf
+          Start-Process -WindowStyle Hidden wsl -ArgumentList '-d far -u root -- sleep infinity'
+          $here = (wsl -d far -u root -- pwd).Trim()
+          $far = Start-Job { param($at, $p) Set-Location $at; wsl -d far -u root -- bash tests/owner_disk/far.sh $p 2>&1; "FAR EXIT $LASTEXITCODE" } -ArgumentList "$pwd", $here
+          & .\tests\owner_disk\setup.ps1
+          $text = (Receive-Job -Wait $far) -join "`n"; $text; if ($text -notmatch 'HOSTS READY' -or $text -notmatch 'FAR EXIT 0') { exit 1 }
+          $ip = (wsl -d far -u root -- hostname -I).Split(' ')[0]; route add 172.30.0.0 mask 255.255.255.0 $ip
+      - name: Lose the disk of ${{ matrix.lost }} and sign again
+        shell: powershell
+        run: |
+          $me = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceAlias -like '*WSL*').IPAddress
+          python -u tests\owner_disk\driver.py ${{ matrix.lost }} $me; if ($LASTEXITCODE) { exit 1 }
