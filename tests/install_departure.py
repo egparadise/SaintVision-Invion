@@ -44,6 +44,7 @@ KILL = {"recorded": "write-before", "placed": "write-after", "stopped": "stopped
 CASES = {**{name: (1, "install", name) for name in (*KILL, "staged")},
          "prepared": (1, "install", "prepared"),
          "switched": (1, "finalize", "stopped"),
+         "held": (1, "finalize", "stopped"),  # a survivor already holds an unused permit
          "regular-install": (2, "install", "stopped"),
          "regular-switched": (2, "finalize", "stopped")}
 STUCK = os.environ.get("INV_STUCK_SLOT", "node5")
@@ -307,6 +308,10 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
         root, bundle = cycle.workers[node], cycle.bundle / "nodes" / node
         more = ["--commit-receipt", commits / (node + ".json"), *(first_permit(node) if number == 1 else [])]
         if node == stuck and action == "finalize":
+            if os.environ["INV_STUCK"] == "held":
+                first_permit(order[-1])
+                (r.tmp / ("permit-" + order[-1])).rename(r.tmp / ("held-" + order[-1]))
+                say("PERMIT_HELD")
             attempt = crash(cycle, req, node, "finalize", point, *more)
             say("KILLED finalize", point)
             receipt = depart(linux, cycle, node, "switched", attempt)
