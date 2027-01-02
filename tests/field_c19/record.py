@@ -131,6 +131,31 @@ def main():
         put(DATA / "server.env", env + line)
         t.no("another list than approved", NB, placed("record", who=WHO, **{FILES[2]: "0" * 64}), "승인한 것이 아닙니다")
         assert not HOME.exists()
+        # The power can go right after the folder is made and before its last mode is set.
+        HOME.mkdir(mode=0o700)
+        (HOME / "other").touch()
+        t.no("a folder of that mode with a file in it", NB, placed("record", who=WHO), "주인만 여는 것이 아닙니다")
+        t.no("a folder of that mode with a file in it, and closing", NB, placed("record-close", who=WHO), "주인만 여는 것이 아닙니다")
+        (HOME / "other").unlink()
+        os.chown(HOME, pwd.getpwnam(WHO).pw_uid, -1)
+        t.no("an empty folder of another account", NB, placed("record", who=WHO), "정한 계정이 소유한")
+        t.no("an empty folder of another account, and closing", NB, placed("record-close", who=WHO), "정한 계정이 소유한")
+        os.chown(HOME, 0, -1)
+        t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
+        assert not HOME.exists()
+        HOME.mkdir(mode=0o700)
+        t.ok(NB, placed("record", who=WHO), "RECORD_DB_OPEN " + WHO)
+        t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
+        assert not HOME.exists()
+        for label, give, back in (("can do more through another role", "GRANT inv_kernel TO sv_business", "REVOKE inv_kernel FROM sv_business"),
+                                  ("can hand its role on", "GRANT inv_app TO sv_business WITH ADMIN OPTION", "REVOKE ADMIN OPTION FOR inv_app FROM sv_business"),
+                                  ("has no role", "REVOKE inv_app FROM sv_business", "GRANT inv_app TO sv_business"),
+                                  ("can make accounts", "ALTER ROLE sv_business CREATEROLE", "ALTER ROLE sv_business NOCREATEROLE")):
+            with psycopg.connect(dsn, autocommit=True) as c:
+                c.execute(give)
+                t.no("the business login " + label, NB, placed("record", who=WHO), "권한이 다릅니다")
+                c.execute(back)
+            assert not HOME.exists()
         t.cut(NB, placed("record", who=WHO), path="/usr/bin:/bin")
         assert [p.name for p in HOME.iterdir()] == [".pass.part"]
         t.no("a file half written", NB, placed("record-close", who=WHO), "쓰다 만 파일이 남았습니다")
@@ -151,6 +176,9 @@ def main():
             c.execute("GRANT inv_kernel TO sv_business")
             no(o, "record", "the login can do more", "정한 계정의 쓰기 접속이 아닙니다")
             c.execute("REVOKE inv_kernel FROM sv_business")
+            c.execute("GRANT inv_app TO sv_business WITH ADMIN OPTION")
+            no(o, "record", "the login can hand its role on", "정한 계정의 쓰기 접속이 아닙니다")
+            c.execute("REVOKE ADMIN OPTION FOR inv_app FROM sv_business")
         kept = file.read_bytes()
         file.write_bytes(kept.replace(b"sv_business", b"postgres").replace(business.encode(), secret.encode()))
         no(o, "record", "the installer inside the file", "접속 파일의 모양이 다릅니다")

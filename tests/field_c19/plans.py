@@ -321,10 +321,11 @@ def key(folder):
     for name in ("ssh", "ssh-keygen"):
         (windows / "System32/OpenSSH" / (name + ".exe")).symlink_to(shutil.which(name))
     before = tree_of(home)
+    CHECK = "first 또는 again. 준비일은 first, 준비일 도구를 놓은 뒤의 재점검은 again"
 
     def read(label, good, words, **change):
         row = {"PC1의 내부망 IPv4 주소": "127.0.0.1", "NB-225a 화면의 계정": os.environ["USER"], "PC5 접속 열쇠(개인키) 파일의 절대 경로": folder / "mine", "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known,
-               "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": "18443,18447"}
+               "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": "18443,18447", CHECK: "first"}
         row.update(change)
         script = folder / "b.ps1"
         script.write_text(block("NB-225b", row), encoding="utf-8")
@@ -342,6 +343,14 @@ def key(folder):
     assert "16번 맞음" in out and "12번 읽지 못함" in out and "18번 읽지 못함" in out and "22번 다름 또는 읽지 못함" in out, out
     out = read("a port in use", True, "PC1_FIRST_READ_DONE", **{"PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": "18443,22"})
     assert "16번 다름" in out, out
+    read("neither the first nor the second reading", False, "빈칸을 확인하세요", **{CHECK: "later"})
+    # This machine already has the product's folder, as PC1 has it on the second reading.
+    seen = {p: call("stat", "-c", "%U %G %a", p).stdout.strip() for p in ("/opt", "/srv", "/etc", "/opt/saintvision")}
+    clean = all(seen[p].split()[::2] in (["root", "755"], ["root", "711"], ["root", "750"]) for p in ("/opt", "/srv", "/etc")) and not any(Path(p).exists() for p in ("/srv/saintvision-node", "/etc/saintvision"))
+    note("FACT the parents are root's alone and only the product's folder is there:", clean, seen["/opt/saintvision"])
+    assert seen["/opt/saintvision"] and "19번 다름" in out, out
+    out = read("the second reading", True, "PC1_FIRST_READ_DONE", **{CHECK: "again"})
+    assert ("19번 PC1 앞에서 NB-254로 대조" if clean and seen["/opt/saintvision"] == "root root 755" else "19번 다름") in out, out
     assert tree_of(home) == before
     note("key PASS")
 

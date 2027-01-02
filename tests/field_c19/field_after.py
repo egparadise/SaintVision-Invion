@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import time
 
 import psycopg
+from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization as ser
@@ -21,6 +23,7 @@ from common import REPO, SHA, Site, note, run
 from founding_linux import docker, TRUST, canonical, digest, private_pem
 
 API, WORK, BASE = "/run/saintvision", "/run/saintvision-worker", "/var/lib/saintvision/"
+PLACE = Path("/etc/saintvision/founding-server")
 STATE, IMAGES, PIN = "창설에 쓴 상태 폴더의 절대 경로", "정식 이미지 기록 폴더의 절대 경로", "따로 적어 둔 images.json의 SHA-256 64자"
 PROJECT = "prj_" + "0" * 24 + "01"
 
@@ -58,7 +61,7 @@ def images(self):
         self.r.put(work / label / "evidence.json", raw)
         index[label] = dict(row, evidenceSHA256=digest(raw))
     self.r.put(work / "images.json", canonical(index))
-    self.images = {STATE: self.state, IMAGES: work, PIN: digest((work / "images.json").read_bytes())}
+    self.images = {IMAGES: work, PIN: digest((work / "images.json").read_bytes())}
     from node_workspace_profile_digest import fingerprint
     profile = dict(json.loads((REPO / "deploy/release/training-profile.example.json").read_bytes()), images=[self.job_image])
     self.scope = TRUST / "workspace-profiles" / self.r.tenant / self.r.epoch
@@ -80,6 +83,11 @@ def bindings(self, profile):
             part = {k: v for k, v in conninfo_to_dict(dsn).items() if k in ("user", "password")}
             file.write_text(make_conninfo("", **{**dict(host="127.0.0.1", port="5432", dbname="saintvision"), **part, **more}) + "\n")
         # The fixture's folder is open to read. The site's is root's alone (NB-256 checks it), so it has that shape while the block runs.
+        t.no("no folder at the fixed place", "NB-159", named, str(PLACE), 2)
+        for folder in reversed(PLACE.parents):
+            folder.mkdir(mode=0o755, exist_ok=True)
+        PLACE.mkdir(mode=0o700)
+        run("mount", "--bind", str(self.state), str(PLACE))
         t.no("a folder others can read", "NB-159", named, "root만 여는 접속 파일이 아닙니다")
         was = self.state.stat()
         os.chown(self.state, 0, 0)
@@ -87,7 +95,8 @@ def bindings(self, profile):
         t.no("another database in the file", "NB-159", named, "대상이나 계정이 다릅니다")
         road(self.site)
         t.no("the DBA instead", "NB-159", named, "대상이나 계정이 다릅니다")
-        t.no("the DBA by name", "NB-159", {**named, "NB-138의 창설 표 계정 이름": "postgres"}, "큰 권한")
+        t.no("the DBA by name", "NB-159", {**named, "NB-138의 창설 표 계정 이름": "postgres"}, "적은 계정이 아니거나")
+        t.no("not a name", "NB-159", {**named, "NB-138의 창설 표 계정 이름": "a b"}, "계정 이름입니다", 2)
         road(self.ledger, options="-c role=none")
         t.no("more than the five parts", "NB-159", named, "대상이나 계정이 다릅니다")
         road(self.ledger, password="0" * 64)
@@ -96,9 +105,48 @@ def bindings(self, profile):
         file.chmod(0o640)
         t.no("a file others can read", "NB-159", named, "root만 여는 접속 파일이 아닙니다")
         file.chmod(0o600)
+        file.rename(self.state / "kept.dsn")
+        file.symlink_to(self.state / "kept.dsn")
+        t.no("a link instead of the file", "NB-159", named, "root만 여는 접속 파일이 아닙니다")
+        file.unlink()
+        (self.state / "kept.dsn").rename(file)
+        above = PLACE.parent.stat().st_mode & 0o7777
+        PLACE.parent.chmod(0o777)
+        t.no("a folder above that others can change", "NB-159", named, "다른 계정이 바꿀 수 있습니다")
+        PLACE.parent.chmod(above)
+        name = sql.Identifier(who)
+        with psycopg.connect(self.site, autocommit=True) as c:
+            given, = c.execute("SELECT coalesce(string_agg(roleid::regrole::text, ' '), '') FROM pg_auth_members WHERE member=(SELECT oid FROM pg_roles WHERE rolname=%s)", (who,)).fetchone()
+            kept_by = c.execute("SELECT ledger_operator::text FROM sv_transition.installation_authority").fetchall()
+            note("FACT the founding account", "named by the installation", kept_by == [(who,)], "roles", given)
+            c.execute("UPDATE sv_transition.installation_authority SET ledger_operator='postgres'")
+            t.no("not the account of the installation", "NB-159", named, "NB-138이 창설 기록에 적은 계정이 아니거나")
+            c.execute("UPDATE sv_transition.installation_authority SET ledger_operator=%s", (who,))
+            for label, give, back in (("one role too many", "GRANT inv_kernel TO {}", "REVOKE inv_kernel FROM {}"),
+                                      ("it can hand its role on", "GRANT pg_read_all_stats TO {} WITH ADMIN OPTION", "REVOKE ADMIN OPTION FOR pg_read_all_stats FROM {}")):
+                c.execute(sql.SQL(give).format(name))
+                t.no(label, "NB-159", named, "속한 역할이 다릅니다")
+                c.execute(sql.SQL(back).format(name))
+            c.execute(sql.SQL("ALTER ROLE {} CREATEDB").format(name))
+            t.no("it can make databases", "NB-159", named, "큰 권한")
+            c.execute(sql.SQL("ALTER ROLE {} NOCREATEDB").format(name))
+        # Another server under the approved name: the port still answers with the first one.
+        image = json.loads(docker("inspect", "saintvision-postgres"))[0]["Image"]
+        docker("rename", "saintvision-postgres", "kept-postgres")
+        t.no("no container of that name", "NB-159", named, "읽거나 접속하지 못했습니다")
+        docker("run", "-d", "--pull", "never", "--network", "none", "--name", "saintvision-postgres", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "-e", "POSTGRES_DB=saintvision", image)
+        for _ in range(60):  # the first start of the image stops once; only the last one listens on TCP
+            if subprocess.run(["docker", "exec", "saintvision-postgres", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], capture_output=True, stdin=subprocess.DEVNULL).returncode == 0:
+                break
+            time.sleep(1)
+        t.no("the container of another database", "NB-159", named, "컨테이너의 DB가 아닙니다")
+        docker("rm", "-f", "-v", "saintvision-postgres")
+        docker("rename", "kept-postgres", "saintvision-postgres")
         t.no("another image record", "NB-159", {**named, PIN: "0" * 64}, "RELEASE_PIN_DIFFERS")
         out = t.ok("NB-159", named, "BINDINGS_READY")
         file.write_bytes(kept)
+        run("umount", str(PLACE))
+        PLACE.rmdir()
         os.chown(self.state, was.st_uid, was.st_gid)
         self.state.chmod(was.st_mode & 0o7777)
     path = Path(re.search(r"저장: (\S+)", out)[1])

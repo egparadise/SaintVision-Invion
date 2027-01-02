@@ -308,8 +308,8 @@ def main():
         days(t.ok("NB-214", at("open", since), "CAPACITY_STILL_OK open"), wal, away)
         t.no("about to open, without S1", "NB-214", at("open"), "STAGE와 SINCE", 2)
         t.no("about to open, more than the days", "NB-214", at("open", "2026-01-01T00:00:00Z"), "7일이 지났습니다", 3)
-        early = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        t.no("about to open, the statistics began after S1", "NB-214", at("open", early), "통계가 처음부터 다시 쌓였습니다", 3)
+        past = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t.no("about to open, the statistics began after S1", "NB-214", at("open", past), "통계가 처음부터 다시 쌓였습니다", 3)
         filler = fill(wal, 300 << 20)
         out = t.no("about to open, the archive disk filled since", "NB-214", at("open", since), "보관 디스크가", 3)
         assert days(out, wal, away) == 0, out[-800:]  # what is free now is less than the base backups still to come
