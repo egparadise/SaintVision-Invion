@@ -44,14 +44,17 @@ def browser_flow(c):
                 log('LOGIN_BEGIN',client)
                 page=browser.new_page()
                 redirect=ORIGIN+route
-                page.route(redirect+'*',lambda route:route.fulfill(status=200,body='received'))
+
                 verifier=secrets.token_urlsafe(48)
                 challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
                 state=secrets.token_urlsafe(25)
                 oidc=s.ISSUER+'/protocol/openid-connect/'
-                page.goto(oidc+'auth?'+urlencode(dict(client_id=client,redirect_uri=redirect,response_type='code',scope='openid inv.api',nonce=secrets.token_urlsafe(24),state=state,code_challenge=challenge,code_challenge_method='S256',prompt='login')))
+                page.goto(oidc+'auth?'+urlencode(dict(client_id=client,redirect_uri=redirect,response_type='code',response_mode='query',scope='openid inv.api',nonce=secrets.token_urlsafe(24),state=state,code_challenge=challenge,code_challenge_method='S256',prompt='login')))
                 c['actor'].sign_in(page,'requester')
-                page.wait_for_url(lambda u:u.split('?')[0]==redirect)
+                try:page.wait_for_url(lambda u:u.split('?')[0]==redirect)
+                except Exception:
+                    log('FLOW_DIAG',urlsplit(page.url).hostname==s.HOST,[page.locator(x).count() for x in ('#otp','#password','#input-error','#kc-error-message','#kc-info-message')])
+                    raise
                 q=parse_qs(urlsplit(page.url).query)
                 assert q['state']==[state] and len(q['code'])==1
                 result=fetch(oidc+'token',dict(grant_type='authorization_code',client_id=client,redirect_uri=redirect,code=q['code'][0],code_verifier=verifier))
@@ -87,6 +90,9 @@ def register(c,a):
                 try:assert c['actor'].enroll(browser)
                 finally:browser.close()
     loop.apply('check',read,update,dest)
+    config=(tls/'enroll.conf').read_text().replace('127.0.0.1:443 ssl','127.0.0.1:18443 ssl').replace('server_name portal.sv.lan','server_name 127.0.0.1').replace('location / { return 404; }','location = /approval-callback { default_type text/html; return 200 "ok"; } location / { return 404; }').replace('enroll.pid','receiver.pid')
+    (tls/'receiver.conf').write_text(config)
+    run('nginx','-c',tls/'receiver.conf')
     close()
 def inventory():
     admin()
