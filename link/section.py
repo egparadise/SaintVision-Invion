@@ -67,7 +67,7 @@ def match(w, at):
 
 
 good, o = paste("start/nb201.ps1", [copy, sha(book), parts], match, 400); ok("NB-201이 그 파일들을 그대로 받음", good and "OBSERVER PREPARED" in o, o); ok("NB-201이 비밀값을 묻지 않음", "비밀값을 붙여" not in o and SECRET not in o, o); ok("NB-201의 화면에 자기 관측 NODE-5", "자기 관측 별칭: NODE-5" in o, o)
-python = re.search(r"(?m)^Python: (.+?)\s*$", o); python = python[1] if python else ""
+python = re.search(r"Python: ([A-Z]:\\[^\n\"]*?python\.exe)", o); python = python[1] if python else ""; ok("NB-201이 낸 Python", python, o[-600:])
 good, o = paste("blocks/nb337.ps1", ["Start", copy]); ok("NB-337 Start", good and "LINK READY" in o, o)
 blank = dict(window="-", keys="-"); gate = lambda do, **m: [do, python, copy, sha(book), m.get("window", "-"), m.get("keys", "-")]
 good, o = paste("start/nb189.ps1", gate("check")); ok("NB-189 check", good and f"SAME {commit}" in o, o)
@@ -82,10 +82,9 @@ if m:
     # read it while it runs, by the product's own rules
     sys.path.insert(0, str(copy / "tools")); text = next(folder.glob("*.samples.jsonl")).read_text("utf-8").splitlines(); seen = []
     for one in text[1:]:
-        r = json.loads(one); beats = next((v for v in r.values() if isinstance(v, dict) and len(v) == 5 and all(isinstance(x, dict) and "authenticated" in x for x in v.values())), None)
-        when = next((v for k, v in r.items() if "utc" in k.lower() and isinstance(v, str)), None)
-        if beats: seen.append((when, sum(x["authenticated"] for x in beats.values()), sorted({str(x["error"]) for x in beats.values()})))
-    print("KEYS", sorted(json.loads(text[1])), *(f"\n  {w} {a} {e}" for w, a, e in seen)); import datetime as dt; at = lambda w: dt.datetime.fromisoformat(w.replace("Z", "+00:00")).timestamp()
+        r = json.loads(one).get("sample")
+        if r: beats = r["heartbeats"]; seen.append((r["utc"], sum(x["authenticated"] for x in beats.values()), sorted({str(x["error"]) for x in beats.values()})))
+    print("SAMPLES", *(f"\n  {w} {a} {e}" for w, a, e in seen)); import datetime as dt; at = lambda w: dt.datetime.fromisoformat(w.replace("Z", "+00:00")).timestamp()
     before, during, after = ([a for w, a, e in seen if lo < at(w) < hi] for lo, hi in ((0, cut - 1), (cut + 12, back), (back + 45, 9e9)))
     ok("끊기기 전에는 다섯 대 모두 인증된 하트비트", len(before) >= 3 and set(before) == {5}, before); ok("끊긴 동안은 확인하지 못한 것으로 남음", len(during) >= 2 and set(during) == {0}, during); ok("다시 이은 뒤에는 다시 다섯 대", len(after) >= 2 and set(after) == {5}, after)
     raw = "\n".join(text); ok("기록에 토큰과 비밀값이 없음", TOKEN not in raw and SECRET not in raw)
