@@ -34,11 +34,11 @@ parts = []
 if step != "check":
     for line in sql("""SELECT json_build_array(n.nspname, c.relname, bool_or(a.attname='run_id'), bool_or(a.attname='approval_id'))::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
  JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped WHERE c.relkind IN ('r','p') AND NOT c.relispartition AND n.nspname IN ('inv','public')
- GROUP BY 1,2 HAVING bool_or(a.attname='tenant_id') AND bool_or(a.attname IN ('run_id','approval_id')) ORDER BY 1,2""").splitlines():
+ GROUP BY n.nspname, c.relname HAVING bool_or(a.attname='tenant_id') AND bool_or(a.attname IN ('run_id','approval_id')) ORDER BY n.nspname, c.relname""").splitlines():
         s, t, run, _ = json.loads(line)
         if not re.fullmatch(r"[a-z0-9_]+", t): stop("읽을 수 없는 표 이름이 있습니다")
         parts.append(f"SELECT jsonb_build_object('table','{s}.{t}','row',to_jsonb(t))::text FROM {s}.{t} t WHERE (t.tenant_id::text, t.{'run_id' if run else 'approval_id'}::text) IN {OPEN if run else ASKED};")
-    parts.append("SELECT jsonb_build_object('table','names','row',to_jsonb(p))::text FROM public.projects p WHERE to_jsonb(p)->>'project_id' IN (SELECT project_id FROM inv.runs WHERE (tenant_id::text, run_id::text) IN " + OPEN + ");")
+    parts.append("SELECT jsonb_build_object('table','names','row',to_jsonb(p))::text FROM public.projects p WHERE to_jsonb(p)->>'project_id' IN (SELECT project_id::text FROM inv.runs WHERE (tenant_id::text, run_id::text) IN " + OPEN + ");")
 first, *lines = sql("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" + SAME + ";" + "".join(parts) + "COMMIT;").splitlines()
 seen = json.loads(first); closed = seen.pop("closed")
 states = collections.Counter(r[3] for r in seen["runs"] or [])
@@ -62,6 +62,15 @@ def put(kind, ending, data):
     path = os.path.join(HOME, f"{kind}-{n:04d}{ending}"); fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as h: h.write(data); h.flush(); os.fsync(h.fileno())
     d = os.open(HOME, os.O_RDONLY); os.fsync(d); os.close(d); return path
+def mark(name): # 보관본과 DB에 묶은 표식. 다르면 거절하고 지우지 않음
+    path, raw = os.path.join(HOME, name), line(archive=good[1]["sha256"], **place)
+    if not os.path.lexists(path):
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as h: h.write(raw); h.flush(); os.fsync(h.fileno())
+    s = os.lstat(path)
+    if not stat.S_ISREG(s.st_mode) or s.st_uid or s.st_mode & 0o077: stop(name + "가 root만 읽는 보통 파일이 아닙니다")
+    with open(path, "rb") as h:
+        if h.read() != raw: stop(name + "가 이 보관본이나 이 DB의 것이 아닙니다. 지우지 말고 알립니다", 3)
+    d = os.open(HOME, os.O_RDONLY); os.fsync(d); os.close(d)
 said = kept("decision")
 if when == "after" and said: identity = said[0][1]["identity"]
 def line(**row): return (json.dumps(row, ensure_ascii=False, sort_keys=True) + "\n").encode()
@@ -106,16 +115,51 @@ good = sound() or stop("이 네 건의 보관본이 없거나 내용이 바뀌�
 running = {"saintvision-worker", "saintvision-observer"} & set(docker("ps", "--format", "{{.Names}}").split())
 print("배정 차단:", "켜짐" if closed else "꺼짐")
 if when in ("worker", "after") and not closed: stop("비상 정지가 DB에서 켜져 있지 않습니다. worker를 켜지 않습니다", 3)
-if when != "after":
-    if running and when != "old": stop("worker나 observer가 이미 돌고 있습니다: " + " ".join(sorted(running)) + ". 네 건이 취소되었을 수 있으니 그대로 두고 알립니다", 3)
-    print("OLD_RUNS_SAME", when, identity[:12], good[1]["sha256"]); raise SystemExit
+if running and when in ("stop", "worker"): stop("worker나 observer가 이미 돌고 있습니다: " + " ".join(sorted(running)) + ". 네 건이 취소되었을 수 있으니 그대로 두고 알립니다", 3)
+if when == "after" and "saintvision-observer" in running: stop("observer가 먼저 켜져 있습니다. 그대로 두고 알립니다", 3)
 with open(good[0], encoding="utf-8") as h: old = [r for r in map(json.loads, h) if r["table"] in ("inv.runs", "inv.approval_requests")]
 key = lambda r: (r["table"], r["row"]["tenant_id"], r["row"]["run_id"], r["row"].get("approval_id"))
-now = {key(r): r["row"] for t in ("runs", "approval_requests") for r in map(json.loads, sql(f"SELECT jsonb_build_object('table','inv.{t}','row',to_jsonb(t))::text FROM inv.{t} t;").splitlines())}
-MAY = {"inv.runs": {"state", "version", "updated_at", "event_sequence"}, "inv.approval_requests": set()} # 취소할 때 제품이 바꾸는 열
+lit = lambda v: "'" + v.replace("'", "''") + "'"
+FOUR = "(" + ",".join(f"({lit(r['row']['tenant_id'])},{lit(r['row']['run_id'])})" for r in old if r["table"] == "inv.runs") + ")"
+MINE, MORE = "(t.tenant_id::text, t.run_id::text) IN " + FOUR, ("inv.evidence", "inv.outbox")
+ask = [f"SELECT jsonb_build_object('now','inv.{t}','row',to_jsonb(t))::text FROM inv.{t} t WHERE {MINE};" for t in ("runs", "approval_requests")]
+ask.append("SELECT jsonb_build_object('place',jsonb_build_object('system',(SELECT system_identifier::text FROM pg_control_system()),'oid',(SELECT oid::text FROM pg_database WHERE datname=current_database()),'epoch',(SELECT epoch::text FROM inv.control_epoch)))::text;")
+if when in ("worker", "after"): # 모든 표의 행 수와 해시. 네 건의 실행, 증거, 전달 행은 따로 본다
+    for line_ in sql("SELECT json_build_array(n.nspname, c.relname)::text FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE c.relkind IN ('r','p') AND NOT c.relispartition AND NOT n.nspname ~ '^pg_' AND n.nspname <> 'information_schema' ORDER BY 1").splitlines():
+        s, t = json.loads(line_)
+        if not re.fullmatch(r"[a-z0-9_]+", s + t): stop("읽을 수 없는 표 이름이 있습니다")
+        but = f" WHERE ({MINE}) IS NOT TRUE" if f"{s}.{t}" in ("inv.runs", *MORE) else ""
+        ask.append(f"SELECT jsonb_build_object('table','{s}.{t}','n',count(*),'sum',md5(coalesce(string_agg(h,'' ORDER BY h),'')))::text FROM (SELECT md5(to_jsonb(t)::text) h FROM {s}.{t} t{but}) x;")
+    ask += [f"SELECT jsonb_build_object('part','{t}','sum',md5(to_jsonb(t)::text),'run',t.run_id,'seq',to_jsonb(t)->'sequence','type',to_jsonb(t)->'event_type')::text FROM {t} t WHERE {MINE};" for t in MORE]
+got = [json.loads(x) for x in sql("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;" + "".join(ask) + "COMMIT;").splitlines()]
+now = {key({"table": r["now"], "row": r["row"]}): r["row"] for r in got if "now" in r}
+tables = {r["table"]: [r["n"], r["sum"]] for r in got if "table" in r}
+part = [r for r in got if "part" in r]
+place = next(r["place"] for r in got if "place" in r)
+if when in ("worker", "after") and not all(place.values()): stop("DB의 번호나 복구 세대를 읽지 못했습니다")
+MAY = {"inv.runs": {"state", "version", "updated_at", "event_sequence"} if when == "after" else set(), "inv.approval_requests": set()} # 취소할 때 제품이 바꾸는 열
+if when == "after" and (states or any(now.get(key(r), {}).get("state") != "cancelled" for r in old if r["table"] == "inv.runs")): stop("네 건이 모두 취소되고 끝나지 않은 실행이 0건인 상태가 아닙니다. 다시 누르거나 행을 고치지 않고 알립니다", 3)
 moved = sorted({f"{r['table']}.{k}" for r in old for k, v in r["row"].items() if k not in MAY[r["table"]] and (key(r) not in now or now[key(r)].get(k) != v)})
 if moved: stop("취소 말고 다른 값이 바뀌었습니다: " + ", ".join(moved) + ". 행을 고치지 않고 알립니다", 3)
-if states or any(now[key(r)]["state"] != "cancelled" for r in old if r["table"] == "inv.runs"): stop("네 건이 모두 취소되고 끝나지 않은 실행이 0건인 상태가 아닙니다. 다시 누르거나 행을 고치지 않고 알립니다", 3)
-print("OLD_RUNS_CANCELLED 4", identity[:12])
+if when == "worker":
+    put("before", ".json", line(identity=identity, tables=tables, old=[[r["part"], r["sum"]] for r in part]))
+    mark("s7-started") # 이 뒤로는 S4로 돌아가지 않음. 지우지 않음
+if when != "after": print("OLD_RUNS_SAME", when, identity[:12], good[1]["sha256"]); raise SystemExit
+was = next((b for f, b in kept("before") if b["identity"] == identity), None) or stop("worker를 켜기 전에 남긴 기록이 없습니다. 그대로 두고 알립니다", 3)
+other = sorted(t for t in {*was["tables"], *tables} if was["tables"].get(t) != tables.get(t))
+if other: stop("네 건 말고 다른 자료가 바뀌었습니다: " + ", ".join(other) + ". 행을 고치지 않고 알립니다", 3)
+left = collections.Counter(map(tuple, was["old"])); new = []
+for r in part:
+    if left[r["part"], r["sum"]]: left[r["part"], r["sum"]] -= 1
+    else: new.append(r)
+if +left: stop("네 건의 옛 증거나 전달 행이 바뀌거나 없어졌습니다. 행을 고치지 않고 알립니다", 3)
+for r in old:
+    if r["table"] != "inv.runs": continue
+    a, b = r["row"], now[key(r)]; n = a["event_sequence"]
+    told = sorted((x["seq"], x["type"]) for x in new if x["run"] == a["run_id"] and x["part"] == "inv.outbox")
+    if b["version"] != a["version"] + 1 or b["event_sequence"] != n + 2 or told != [(n + 1, "inv.run.state_changed"), (n + 2, "inv.containment.run_cancelled")] or sum(x["run"] == a["run_id"] and x["part"] == "inv.evidence" for x in new) != 1:
+        stop("취소의 기록이 정한 순서나 개수와 다릅니다. 행을 고치지 않고 알립니다", 3)
+mark("s7-checked") # observer는 이 표식이 있어야 켠다
+print("OLD_RUNS_CANCELLED 4", identity[:12], "증거", sum(x["part"] == "inv.evidence" for x in new), "전달", sum(x["part"] == "inv.outbox" for x in new))
 PY
 )

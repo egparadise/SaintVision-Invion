@@ -73,11 +73,11 @@ def fields(raw, wanted):
     return result
 
 
-def old_runs(closed, pin):
+def old_runs(pin):
     here = Path(__file__).resolve().parent
     t0 = protected(here/"NB-T0.bash", "4a4ddeb737e6fe3e617aba7573f936932b5dcad3e5838b330410f941992fd4d6")
-    block = protected(here/"NB-158.bash", "f31e5756d042a8a73561b1fb8c8cd34db2a14f3a9f782416fd7d9c66b45e6068")
-    when = "worker" if closed else "stop"
+    block = protected(here/"NB-158.bash", "eabe2b1cd69fec0f63ef397ae7e9f32f0794e847fae05efc834c5a810cef397d")
+    when = "stop"
     answers = dict(STEP="check", WHEN=when, PG="saintvision-postgres", DB="saintvision")
     text, count = re.subn(r"(?m)^(STEP|WHEN|PG|DB)='<[^'\n]+>'$",
                           lambda m: m[1]+"="+answers[m[1]], block.decode())
@@ -123,19 +123,28 @@ def api_evidence(names):
     source = json.loads(run("/usr/bin/psql","-XAtw","-v","ON_ERROR_STOP=1","service=sv_backup","-c",statement))
     require(source == direct and type(direct[5]) is bool and direct == ["saintvision",card["MOVE_OID"],
             card["MOVE_SYSTEM"],cfg["INV_RECOVERY_EPOCH"],tenant,direct[5],"0091_single_operator_approval"], "database identity")
-    identity = old_runs(direct[5], card["OLD_RUNS_PIN"])
+    identity = old_runs(card["OLD_RUNS_PIN"])
     return dict(card=env["API_CARD_SHA"], environment=env["API_ENV_SHA"], api=api["Id"],
                 oldRuns=card["OLD_RUNS_PIN"], identity=identity, closed=direct[5])
 
 
+def api_files(d, meta):
+    expected = {"control.dump", "minio.tar", *(t+".tar" for t in TREES)}
+    require(set(meta["hashes"]) == expected, "incomplete API inventory")
+    for name in expected | {"release.tar.age","set.json"}:
+        st = (d/name).lstat()
+        require(st.st_mode == (stat.S_IFREG | 0o600) and st.st_uid == 0 and st.st_size > 0
+                and st.st_nlink == 1, "unsafe API archive")
+    require(all(sha(d/f) == h for f,h in meta["hashes"].items()), "backup changed")
+
+
 def verify_api(d, pin):
-    require(sha(d/"receipt.json") == pin, "receipt pin")
-    r = json.loads((d/"receipt.json").read_bytes())
-    require(r["stage"] == "S4" and r.get("mode") == "S4-api" and sha(d/"set.json") == r["setSha256"]
-            and sha(d/"release.tar.age") == r["encryptedSha256"], "S4-api only")
-    meta = json.loads((d/"set.json").read_bytes())
+    r = json.loads(protected(d/"receipt.json", pin))
+    require(r["stage"] == "S4" and r.get("mode") == "S4-api", "S4-api only")
+    meta = json.loads(protected(d/"set.json", r["setSha256"]))
+    api_files(d, meta)
     require(meta["stage"] == "S4-api" and meta["sourceSha"] == os.environ["APPROVED_SHA"]
-            and all(sha(d/f)==h for f,h in meta["hashes"].items()), "backup changed")
+            and sha(d/"release.tar.age") == r["encryptedSha256"], "backup changed")
     require(snapshot("S4-api") == meta["state"], "stale API receipt")
     approve(d)
     print("S4_API_RECEIPT_ACCEPTED")
@@ -340,6 +349,8 @@ def finish(d,stage,expected,remote):
     require(sha(d/"set.json")==expected and sha(d/"release.tar.age")==remote,"custody mismatch")
     meta=json.loads((d/"set.json").read_bytes())
     require(meta["sourceSha"]==os.environ["APPROVED_SHA"] and meta["stage"]==stage and stage in ("S4-new","S4-api","S4","S12"),"stage")
+    if stage == "S4-api":
+        api_files(d, meta)
     for f,h in meta["hashes"].items():
         require(sha(d/f)==h,"backup changed")
     require(snapshot(stage)==meta["state"],"freeze changed")

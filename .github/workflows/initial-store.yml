@@ -2,7 +2,7 @@ name: Disposable pre-worker receipt
 on:
   push:
     branches: [ci/codex/api-receipt]
-    paths: [tests/initial_store_trial.py, tests/site_release_receipt.py, tests/founding_blocks/NB-193.bash, .github/workflows/initial-store.yml]
+    paths: [tests/initial_store_trial.py, tests/site_release_receipt.py, tests/founding_blocks/NB-193.bash, tests/founding_blocks/NB-158.bash, .github/workflows/initial-store.yml]
 permissions:
   contents: read
 jobs:

@@ -11,7 +11,10 @@ import sys
 import shutil
 
 def output(*args):
-    return sp.check_output(args,stderr=sp.DEVNULL,text=True).strip()
+    result=sp.run(args, capture_output=True, text=True)
+    if result.returncode:
+        raise RuntimeError("command failed",args[0],result.returncode)
+    return result.stdout.strip()
 
 def state():
     x=json.loads(output("docker","inspect","saintvision-minio"))[0]
@@ -27,7 +30,7 @@ def test_store():
               SERVICE="sv_backup",RECIPIENT=output("age-keygen","-y",base/"identity"),SET="none",REMOTE="none")
     def command(step,d,**extra):
         vals={**args, "STEP": step, "D": d, **extra}
-        body=re.sub(r"(API_CARD|API_CARD_SHA|API_ENV_SHA|API_CONTAINER)=''",lambda m:m[1]+"="+shlex.quote(str(vals.get(m[1],""))),raw)
+        body=re.sub(r"(API_CARD|API_CARD_SHA|API_ENV_SHA|API_CONTAINER|RECEIPT_SHA)=''",lambda m:m[1]+"="+shlex.quote(str(vals.get(m[1],""))),raw)
         return ["bash","-c",re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",
                 lambda m:m[1]+"="+shlex.quote(str(vals[m[1]])),body)]
     cid,start,paused=state()
@@ -118,7 +121,10 @@ def test_store():
     def apply(name,body,vals):
         return re.sub(r"(?m)^([A-Z0-9_]+)='<[^'\n]+>'$",
                       lambda x:x[1]+"="+shlex.quote(vals[x[1]]) if x[1] in vals else x[0],body)
-    saved=output("bash","-c",apply("save",nb158,dict(STEP="save",WHEN="none",PG="saintvision-postgres",DB="saintvision")))
+    result=sp.run(["bash","-c",apply("save",nb158,dict(STEP="save",WHEN="none",PG="saintvision-postgres",DB="saintvision"))],capture_output=True)
+    if result.returncode:
+        raise RuntimeError("NB158 save failed",result.returncode)
+    saved=result.stdout.decode()
     assert "OLD_RUNS_SAVED" in saved
     archive=records/"archive-0001.jsonl"
     grant=Path("/etc/saintvision/node-transition-approval/issuance/bootstrap")/tenant/"installation.json"
@@ -148,11 +154,7 @@ def test_store():
     sql("UPDATE inv.runs SET version=1 WHERE run_id='1'")
     print("ACTIVE_OTHER_DATABASE_OTHER_FOUR_REFUSED",flush=True)
     def verify(folder):
-        return [sys.executable,"-I",str(args["NB193"]),"verify",str(folder),sha(folder/"receipt.json")]
-    env=dict(os.environ,**{k:str(v) for k,v in args.items() if k in ("API_ENV_SHA","API_CARD","API_CARD_SHA",
-             "API_CONTAINER","APPROVED_SHA","REPO")},API_ENV=str(envfile),INV_RECOVERY_EPOCH=epoch,
-             PGSERVICEFILE="/root/sv-backup-db/service.conf",PGPASSFILE="/root/sv-backup-db/pass")
-    env.update(dict(x.split("=",1) for x in envfile.read_text().splitlines()))
+        return command("verify",folder,RECEIPT_SHA=sha(folder/"receipt.json"))
     refuse(b"S4-api only",*verify(d))
     copied=output(*command("copy","none"))
     fresh=Path(next(line[2:] for line in copied.splitlines() if line.startswith("D ")))
@@ -163,13 +165,20 @@ def test_store():
     sql("UPDATE inv.runs SET version=1 WHERE run_id='3'")
     assert "RELEASE_RECEIPT_OK S4" in output(*finish)
     assert json.loads((fresh/"receipt.json").read_text())["mode"]=="S4-api"
-    assert b"S4_API_RECEIPT_ACCEPTED" in sp.check_output(verify(fresh),env=env,stderr=sp.DEVNULL)
+    assert "S4_API_RECEIPT_ACCEPTED" in output(*verify(fresh))
+    (fresh/"control.dump").chmod(0o644)
+    refuse(b"unsafe API archive", *verify(fresh))
+    (fresh/"control.dump").chmod(0o600)
     output("docker","restart","saintvision-minio")
-    result=sp.run(verify(fresh),env=env,capture_output=True)
+    result=sp.run(verify(fresh),capture_output=True)
     assert result.returncode and b"stale API receipt" in result.stderr
     sql("UPDATE inv.tenant_controls SET kill_switch=true")
     copied=output(*command("copy","none"))
     assert "MINIO_RESTORE_OK 0 " in copied
+    closed=Path(next(line[2:] for line in copied.splitlines() if line.startswith("D ")))
+    assert "RELEASE_RECEIPT_OK S4" in output(*command("finish",closed,SET=sha(closed/"set.json"),REMOTE=sha(closed/"release.tar.age")))
+    assert "S4_API_RECEIPT_ACCEPTED" in output(*verify(closed))
+    assert not (records/"s7-started").exists() and not list(records.glob("before-*.json"))
     (records/"s7-started").touch(mode=0o600)
     refuse(b"worker phase entered",*command("copy","none"))
     (records/"s7-started").unlink()
