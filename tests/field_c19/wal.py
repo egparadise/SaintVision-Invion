@@ -94,6 +94,28 @@ exit $s
         run("docker", "exec", "-u", "root", CONTAINER, "sh", "-c", f"mv {at}.real {at}; rm -f /tmp/du-calls")
 
 
+@contextlib.contextmanager
+def other_name():
+    global CONTAINER
+    kept, CONTAINER = CONTAINER, "trial-old-db"
+    run("docker", "rename", kept, CONTAINER)
+    try:
+        yield
+    finally:
+        run("docker", "rename", CONTAINER, kept)
+        CONTAINER = kept
+
+
+def written(t):
+    """NB-213 on less than a day, and with that bound taken away for its answer."""
+    t.no("a new server", "NB-213", {NAME: CONTAINER}, "WAL_STATS_SHORT 2", 3)
+    text = block("NB-213", {NAME: CONTAINER})
+    assert text.count("if hours < 24:") == 1
+    code, out, _ = t.paste(text.replace("if hours < 24:", "if hours < 0:"))
+    assert code == 0 and re.search(r"^WAL_STATS_OK 하루 평균 [0-9.]+GiB", out, re.M), (code, out[-600:])
+    note("STAND-IN NB-213 takes what the statistics hold so far for one day", CONTAINER, code)
+
+
 def early(t, db, wal, away):
     """NB-267a and NB-267b before anything is prepared. Returns what the archive disk needs, to compare with NB-214."""
     def a(**kw):
@@ -297,9 +319,12 @@ def main():
 
     with Site(pc3=True) as t:
         before = seen()
-        t.no("a new server", "NB-213", {NAME: CONTAINER}, "WAL_STATS_SHORT 2", 3)
-        t.no("no such container", "NB-213", {NAME: "absent"}, "읽지 못했습니다", 2)
-        early_need, held[0] = early(t, db, wal, away)
+        t.no("no such container", "NB-213", {NAME: "absent"}, "No such container", 2)
+        with other_name():  # the old server: its own name, so the block reads the port and the socket from its record
+            written(t)
+            early_need, held[0] = early(t, db, wal, away)
+        written(t)
+        note("OK the same blocks under the name of the old server and, for NB-213, of the new one")
         out = t.no("statistics of less than a day", "NB-214", at("S1"), "시간 더 기다려야 합니다", 3)
         assert len(re.findall(r"실제 여유 \S+GiB 필요 \S+GiB 이상", out)) == 3, out[-800:]
         assert re.search(r"통계가 0\.\d시간째입니다\. 2[34]\.\d시간 더", out), out[-400:]
