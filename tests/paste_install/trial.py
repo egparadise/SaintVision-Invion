@@ -55,8 +55,9 @@ def one(which):
     elif which=="existing-kept":
         out,got=case(which,exists); check(which,got=={NAMES[4]:hashlib.sha256(b"kept\n").hexdigest()} and "STOP exists "+NAMES[4] in out,(got,out))
     elif which=="bad-copy-stops":
-        # A copy that reads back differently is made with a stand-in for the third installed file only.
-        fake="function Get-FileHash { param($Algorithm,$LiteralPath) if ($LiteralPath -like '*SaintVisionIssuance*"+NAMES[2]+"') { [pscustomobject]@{Hash='0'*64} } else { Microsoft.PowerShell.Utility\\Get-FileHash -Algorithm SHA256 -LiteralPath $LiteralPath } }"
+        # A copy that reads back differently is made with a stand-in for one installed file only. The real command is loaded
+        # first, because loading it later would replace the stand-in.
+        fake="$real = Get-Command Get-FileHash; function Get-FileHash { param($Algorithm,$LiteralPath) if ($LiteralPath -like '*SaintVisionIssuance*"+NAMES[2]+"') { [pscustomobject]@{Hash='0'*64} } else { & $real -Algorithm SHA256 -LiteralPath $LiteralPath } }"
         order=[l.split("  ")[1] for l in (KIT/"SHA256SUMS").read_text().splitlines()]; k=order.index(NAMES[2])
         out,got=case(which,before=fake); check(which,set(got)==set(order[:k+1]) and "STOP destination "+NAMES[2] in out and [bool(said(out,n)) for n in order]==[i<k for i in range(6)],(got,out))
     elif which=="good-installs":
