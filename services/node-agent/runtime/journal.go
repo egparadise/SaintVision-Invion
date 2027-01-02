@@ -59,6 +59,10 @@ func OpenJournal(root string, config Config) (*Journal, error) {
 			err = errors.New("NODE-0012: journal identity or epoch requires reconciliation")
 		}
 	}
+	if err == nil {
+		// A previous process may have exited between linkat and directory sync.
+		err = journal.syncDir()
+	}
 	if err != nil {
 		_ = journal.Close()
 		return nil, err
@@ -75,22 +79,32 @@ func (j *Journal) syncDir() error {
 	defer directory.Close()
 	return directory.Sync()
 }
+
+// First publication must be exclusive. No staging name may enter a signed
+// journal snapshot. An interrupted anonymous write disappears on last close.
 func (j *Journal) create(path string, value any) error {
 	bytes, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	file, err := openInitial(j.root)
+	if err != nil {
+		return fmt.Errorf("NODE-0013: anonymous journal file unavailable: %w", err)
+	}
+	_, writeErr := file.Write(bytes)
+	if writeErr != nil || file.Sync() != nil {
+		_ = file.Close()
+		return errors.New("NODE-0013: durable journal write failed")
+	}
+	err = publishInitial(file, path)
+	closeErr := file.Close()
 	if err != nil {
 		return err
 	}
-	_, writeErr := file.Write(bytes)
-	syncErr := file.Sync()
-	closeErr := file.Close()
-	if writeErr != nil || syncErr != nil || closeErr != nil {
-		return errors.New("NODE-0013: durable journal write failed")
+	if err = j.syncDir(); err != nil {
+		return err
 	}
-	return j.syncDir()
+	return closeErr
 }
 
 func (j *Journal) createAtomic(path string, value any) error {
