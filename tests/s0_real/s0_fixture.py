@@ -79,7 +79,9 @@ def node_image(m,repo):
 
 def inputs(m,repo,legacy,python,address,old_db=None,login_result=None):
     """Everything s0.run reads, and the answers a person gives. An assembled run passes its own old DB and the one login() result."""
-    ROOT.mkdir(mode=0o700); Path("/root/s0/private").mkdir(mode=0o700,parents=True)
+    if login_result is None: ROOT.mkdir(mode=0o700)
+    else: need(ROOT.is_dir() and not ROOT.is_symlink() and ROOT.stat().st_uid==0 and ROOT.stat().st_mode&0o777==0o700,"input folder")   # the caller made it before login()
+    Path("/root/s0/private").mkdir(mode=0o700,parents=True)
     probe=HERE/"node_record_trial.py"; at="/root/field/node_record_trial.py"
     for pc in ("pc1","pc2","pc4"): m.give(pc,probe,at)
     Path(at).parent.mkdir(mode=0o700,exist_ok=True); Path(at).write_bytes(probe.read_bytes()); os.chmod(at,0o600)

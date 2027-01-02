@@ -3,7 +3,7 @@ from hashlib import sha256
 import re, shlex
 from preparation import BASE, HOME, LINUX, need, render
 
-ORDER = "222:old P 199a 195:search 215c 215a 190a 190b 213:reference 198a 200s 200t 166".split()
+ORDER = "222:old P 199a 195:search 215c 215a 190a 190b 213:reference 245 198a 200s 200t 166".split()
 HEX = "[0-9a-f]{64}"
 POWERSHELL = {("199a",1),("199a",2),("190b",1),("200s",1)}
 RESOURCE5 = r"RESOURCE node5 [1-9]\d*:[1-9]\d*:[1-9]\d*"
@@ -108,6 +108,11 @@ def run(ctx):
     done["wal_reference"]="ok" if good else "short"
 
     k=cfg["login_keys"]
+    # Strict reading first. Python 3.13 and later refuses a login root without its key usage, and NB-198a would stop.
+    text=paste("pc3",render(src["245",1],ISSUER=k["ISSUER"],CA=k["CA"]),[])
+    host=re.match(r"https://([A-Za-z0-9.-]+)(?::([0-9]{1,5}))?(?:/|$)",k["ISSUER"])
+    need(host and one(r"LOGIN_TLS_STRICT_OK (\S+)",text)==host[1]+":"+(host[2] or "443"),"S0 strict login TLS")
+    done["login_tls_strict"]=True
     def keys(pin):
         return paste("pc3",render(src["198a",1],TOOL=k["TOOL"],ISSUER=k["ISSUER"],CA=k["CA"],KEYS_SHA=pin),[],t1=True)
     text=keys("none")

@@ -26,7 +26,7 @@ def cmd(*a,data=None,limit=600,**kw):
 def docker(*a,**kw): return cmd("docker",*a,**kw)
 def dockerfile(pc):
     text="FROM ubuntu:"+RELEASE[pc]+"\nENV container=docker DEBIAN_FRONTEND=noninteractive\n"
-    if pc=="ubuntu24": return text+"RUN apt-get update -qq && apt-get install -yqq --no-install-recommends ca-certificates\n"
+    if pc=="ubuntu24": return text+"RUN apt-get update -qq && apt-get install -yqq --no-install-recommends ca-certificates python3\n"
     if pc=="pc5": return text+"RUN apt-get update -qq && apt-get install -yqq --no-install-recommends openssh-client openssl git ca-certificates python3 python3-venv procps\n"
     return text+("RUN apt-get update -qq && apt-get install -yqq --no-install-recommends "+BASE+" "+EXTRA[pc]+" && apt-get -yqq upgrade && mkdir -p /run/sshd /etc/docker"
         " && (command -v docker || apt-get install -yqq --no-install-recommends docker-cli)"
