@@ -26,7 +26,10 @@ FAST = ("/usr/local/bin", "/usr/local/sbin", "/usr/local/etc", "/usr/local/lib/s
 SAFE = r"[A-Za-z0-9_./:@%+,=-]+"
 FORMAT = r"%y\t%m\t%U\t%G\t%s\t%T@\t%C@\t%n\t%i\t%l\t%p\0"
 # The engine makes and drops these around every command sent into a machine.
-ENGINE = re.compile(r"/tmp/runc-process\d+")
+# The service manager does the same with an empty folder for a service. What is put inside is still read.
+ENGINE = re.compile(r"/tmp/runc-process\d+|/(?:var/)?tmp/systemd-private-[0-9a-f]{32}-[A-Za-z0-9@_.-]+\.service-[A-Za-z0-9]{6}(?:/tmp)?")
+# Small system services which are started on a question and leave by themselves when idle. None belongs to the product.
+IDLE = {"systemd-timedated.service", "systemd-hostnamed.service", "systemd-localed.service", "netavark-dhcp-proxy.service", "packagekit.service", "fwupd.service"}
 # The hosted runner's own programs, and the sudo this runs under.
 RUNNER = re.compile(r"provjobd\d*|Runner\.[A-Za-z]+|sudo")
 # Set anew by the hosted runner or by sudo for every step.
@@ -197,7 +200,7 @@ def check_allow(doc):
         else:
             need(row["what"].strip("*?[]./: "), "service entry is too broad")
     for row in doc["standins"]:
-        need(set(row) == {"block", "template", "category", "reason"} and row["category"] == "virtual-pc" and
+        need(set(row) == {"block", "template", "category", "reason"} and row["category"] in CATEGORIES and
              re.fullmatch("[0-9a-f]{64}", row["template"]) and len(row["reason"]) >= 10, "stand-in entry")
     seen = set()
     for row in doc["allow"]:
@@ -280,7 +283,7 @@ class Machine:
             self.timed = {line.split()[0].rsplit(".", 1)[0] + ".service" for line in self.run("sh", "-c", listing + "--all --type=timer || :").decode().splitlines()}
         for line in self.run("sh", "-c", listing + "--type=service,socket,timer --state=active,failed || :").decode().splitlines():
             fields = line.split()
-            if fields[0] not in self.timed:
+            if fields[0] not in self.timed | IDLE:
                 out["unit", fields[0]] = fields[2]
         if self.run("sh", "-c", "command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo yes || :").strip():
             self.engine(out)

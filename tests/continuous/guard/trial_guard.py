@@ -111,7 +111,7 @@ if mode == "late":
     expect.bad += not got
     sh("docker", "exec", "trial-postgres", "sh", "-c", "mv /usr/local/bin/psql.away /usr/local/bin/psql")
     # Large system folders are read only at the end.
-    tool = Path("/usr/bin/tac")
+    tool = Path("/usr/bin/tac").resolve()
     st = tool.stat()
     raw = tool.read_bytes()
     tool.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
@@ -120,7 +120,7 @@ if mode == "late":
     before = len(guard.found)
     good = guard.finish()
     late = {(k, m, w) for k, m, w, _ in guard.found[before:]}
-    for want in (("file", "pc3", "/usr/bin/tac"), ("file", "pc3", "/usr/share/trial-note"), ("file", "pc2", "unused entry key")):
+    for want in (("file", "pc3", str(tool)), ("file", "pc3", "/usr/share/trial-note"), ("file", "pc2", "unused entry key")):
         print("TRIAL_CAUGHT" if want in late else "TRIAL_MISS", want, flush=True)
         expect.bad += want not in late
     raise SystemExit(bool(expect.bad or good))
