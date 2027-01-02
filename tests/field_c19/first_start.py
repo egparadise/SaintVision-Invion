@@ -10,9 +10,11 @@ import time
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg import connect, sql
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 from common import PY, REPO, Site, note
 from field_lines import LOGIN
-from founding_linux import docker, TRUST, digest, canonical
+from founding_linux import docker, digest, canonical
 from terminal import block
 
 WORK, FLAG, ENDINGS = Path("/root/field-nodes"), Path("/root/empty-once"), Path("/root/endings")
@@ -63,7 +65,7 @@ fleet.sys = SimpleNamespace(stdin=console, stdout=console)
 fleet.secure = lambda path, **_: Path(path).resolve(strict=True)
 relay.protected = lambda path: Path("/root/field-nodes/pc5-relay.json")
 relay.routes = lambda cfg: given["routes"]
-fleet.unlock = lambda: load_pem_private_key(Path("/root/field-nodes/operator.pem").read_bytes(), None)
+fleet.unlock = lambda: load_pem_private_key(Path("/root/field-nodes/" + ("wrong.pem" if Path("/root/field-nodes/use-wrong").exists() else "operator.pem")).read_bytes(), None)
 builtins.input = lambda text: (print(text, "START FIVE"), "START FIVE")[1]
 try:
     fleet.main()
@@ -127,6 +129,7 @@ def prepare(self, doc):
     self.r.put(WORK / "pc5.json", json.dumps(dict(routes=routes)).encode())
     self.r.put(WORK / "pc5-relay.json", canonical(dict(nodes=self.ids)))
     self.r.put(WORK / "operator.pem", self.r.operator.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
+    self.r.put(WORK / "wrong.pem", Ed25519PrivateKey.generate().private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))
     self.r.put(WORK / "founding.json", canonical(doc))
     python = WORK / "pc5-python"
     python.write_text(PC5.format(py=PY, repo=REPO))
@@ -156,6 +159,7 @@ def five(self, doc):
     with Site() as t:
         look(self, t, "node4", good=False)
         look(self, t, "node5", good=False)
+        none_started(self, values, rows)
         FLAG.write_text(self.field["cid"]["node4"])
         while True:
             before, files, told = states(self), hosts(self), len(ENDINGS.read_text()) if ENDINGS.exists() else 0
@@ -190,6 +194,27 @@ def five(self, doc):
         left_empty(self, t, values, rows)
     for cid in self.field["cid"].values():
         assert docker("inspect", "--format", "{{.State.Status}} {{.RestartCount}}", cid) == "running 0"
+
+
+def none_started(self, values, rows):
+    """Fewer than five verified lines: no node was started. A wrong number, a wrong key, and a stop after two places."""
+    from node_layout_endpoint import paths
+    before, wrong, odd = states(self), WORK / "use-wrong", paths("node3")[1] / "fixed-host.sig"
+    assert all(s.startswith("created ") for s in before.values())
+
+    def stop(label, verified, **change):
+        code, out = pwsh("NB-152", {**values, **change})
+        assert code and re.findall(r"(?m)^(node\d) verified ", out) == verified and " running " not in out and "FIVE_NODES_STARTED" not in out, (label, code, out[-600:])
+        assert states(self) == before and rows == ledger(self)
+        note("REFUSED NB-152", label, "verified", len(verified), "; every node still created, no table changed")
+    stop("another founding hash", [], **{"따로 적어 둔 창설 원문의 SHA-256 64자": "0" * 64})
+    wrong.touch()
+    stop("another operator key", [])
+    wrong.unlink()
+    self.r.put(odd, b"x" * 64)
+    odd.chmod(0o400)
+    stop("another file in the third place", ["node1", "node2"])
+    odd.unlink()
 
 
 def left_empty(self, t, values, rows):
