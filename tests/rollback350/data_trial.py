@@ -74,7 +74,7 @@ expect("355 names everything that is left", fresh(one), 3, "이 프로젝트 이
 for n, x in text.items(): (S / n).write_text(x)
 (S / "odd").write_text("x"); expect("354 refuses an unknown file", park("look"), 1, "^중단: 옮길 줄 모르는 것이"); (S / "odd").unlink()
 (S / "leaf-rotation.lock").write_text("x"); expect("354 refuses a founding lock", park("look"), 1, "^중단: 창설 잠금이"); (S / "leaf-rotation.lock").unlink()
-dsn = (S / "admin.dsn").read_text(); (S / "admin.dsn").write_text(dsn.replace("password=", "password=0")); expect("354 refuses another DB's file", park("look"), 1, "^중단: admin.dsn이 이 OUT의"); (S / "admin.dsn").write_text(dsn)
+dsn = (S / "admin.dsn").read_text(); (S / "admin.dsn").write_text(dsn.replace("password=", "password=0")); expect("354 refuses another DB's file", park("look"), 1, "^중단: admin.dsn이 NB-256이"); (S / "admin.dsn").write_text(dsn)
 expect("354 refuses requester files without their hash", park("look", REQUESTER="none"), 1, "^중단: 요청자 파일이 적은"); (S / "operator.id").write_text("usr_other\n"); expect("354 refuses requester files that disagree", park("look"), 1, "^중단: 요청자 파일 세 개가"); (S / "operator.id").unlink(); expect("354 refuses a missing one", park("look"), 1, "^중단: 함께 있어야 할"); (S / "operator.id").write_text(text["operator.id"])
 key = json.loads(account["object-store.json"]); (U / "object-store.json").write_text(json.dumps({**key, "secretAccessKey": "0" * 40})); expect("354 refuses another storage secret", park("look"), 1, "^중단: 앞 새 저장소의 볼륨에")
 (U / "object-store.json").write_text(json.dumps({**key, "accessKeyId": "0" * 20})); expect("354 refuses another storage account", park("look"), 1, "^중단: 저장소 계정 파일 두 개가"); (U / "object-store.json").write_bytes(account["object-store.json"])
