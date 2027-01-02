@@ -158,6 +158,7 @@ def main():
         kept = json.loads(RECORD.read_bytes())
         begun = kept.pop("made")
         need(kept == plan, "앞에서 다른 계정, 폴더, PC4 값으로 만들었습니다. 바꾸지 말고 알립니다: " + str(RECORD))
+    ended = os.path.lexists(DONE) or any(os.path.lexists(f) for f in files)
     todo = {}
     for path, (uid, mode, empty) in want.items():
         if path in SEEN.values() and connected(path, uid):
@@ -166,7 +167,7 @@ def main():
         elif path.parent == TOP and todo.get(TOP) == "make":
             todo[path] = "make"
         else:
-            todo[path] = look(path, uid, mode, begun, empty)
+            todo[path] = look(path, uid, mode, [] if ended else begun, empty)
     if todo[TOP] is None:
         need({p.name for p in TOP.iterdir()} <= {*OWN, *(p.name for p in files)}, "TOP에 모르는 것이 있습니다. 지우지 말고 알립니다: " + str(TOP))
         agree(files, 0o100644)
@@ -174,7 +175,6 @@ def main():
     finished = (json.dumps(dict(plan, files={p.name: sha(d) for p, d in files.items()}), sort_keys=True) + "\n").encode()
     agree({DONE: finished})
     need(os.path.lexists(RECORD) or not os.path.lexists(DONE), "만든 기록이 없어졌습니다. 알립니다: " + str(RECORD))
-    ended = os.path.lexists(DONE) or any(os.path.lexists(f) for f in files)
     lost = [str(p) for p, what in todo.items() if what and ended] + [str(f) for f in files if os.path.lexists(DONE) and not os.path.lexists(f)]
     need(not lost, "다 만든 뒤에 없어졌습니다. 새로 만들지 않았습니다. 알립니다: " + " ".join(lost))
     if not os.path.lexists(RECORD):

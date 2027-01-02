@@ -17,7 +17,7 @@ sys.path[:0] = [str(repo / 'tools'), str(repo / 'contracts/proposed/fleet5-node-
 import issuance_gate as gate
 from node_bootstrap_issuance import read
 from node_bootstrap_windows import TRUST, secure
-from node_issuance_authority import PLAN, _product, parse, public_key
+from node_issuance_authority import PLAN, _product, parse, public_key, verify_issuance
 from node_transition_approval import digest
 HOME = TRUST / 'handover' / 'plan-full'
 def need(ok, why):
@@ -57,6 +57,11 @@ def main():
     need(datetime.now(timezone.utc) < gate.utc(plan['expires']), 'the plan has expired')
     for left in HOME.parent.glob('.proof.json.*.part'): print('LEFT_BY_A_CUT', left.name, 'not deleted')
     public_key(TRUST / 'issuance', 'product.pub', 'product.spki-sha256')
+    signed = HOME / 'plan-signatures.json'
+    done = os.path.lexists(signed)
+    if done:
+        try: verify_issuance(plan, paper, read(signed), TRUST)
+        except Exception: raise SystemExit('STOP plan-signatures.json is already there but does not fit this plan. do not delete it and do not sign') from None
     final, good = HOME / 'proof.json', {}
     there = None
     if os.path.lexists(final):
@@ -78,9 +83,8 @@ def main():
     (data, left), = good.items()
     if there is None: place(final, data)
     need(read(final) == data, 'proof.json differs from the download')
-    signed = HOME / 'plan-signatures.json'
     print('PLAN=' + str(HOME / 'plan.json')); print('PROOF=' + str(final)); print('OUTPUT=' + str(signed))
-    if os.path.lexists(signed): print('ALREADY_SIGNED do not sign again')
+    if done: print('ALREADY_SIGNED do not sign again')
     print('PROOF_READY node5', digest(data), 'minutes', left)
 try: main()
 except Exception as error: raise SystemExit('STOP ' + type(error).__name__ + ' ' + str(error)[:120])

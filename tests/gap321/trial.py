@@ -159,7 +159,7 @@ def t323():
     ok("new again", n, "MOVE_DB_OPEN new saintvision")
     kept = (top / "new/pass").read_bytes(); put(top / "new/pass", kept.replace(secret.encode(), b"0" * 64)); no("different password there", n, "이 블록이 놓은 내용이 아닙니다", top)
     no("same shape but not this block's", dict(none, STEP="close-new"), "이 블록이 놓은 내용이 아닙니다", top); put(top / "new/pass", kept)
-    (top / "new.json").rename("/root/new.json"); no("no record, open", n, "만든 기록이 없는", top); no("no record, close", dict(none, STEP="close-new"), "만든 기록이 없는", top); Path("/root/new.json").rename(top / "new.json")
+    record = (top / "new.json").read_bytes(); (top / "new.json").unlink(); no("no record, open", n, "만든 기록이 없는", top); no("no record, close", dict(none, STEP="close-new"), "만든 기록이 없는", top); put(top / "new.json", record)
     put(top / "new/.pass.part", kept[:20]); no("unfinished file is kept", dict(none, STEP="close-new"), "모르는 것이 있습니다", top); (top / "new/.pass.part").unlink()
     put(top / "new/other", "x"); no("unknown there", dict(none, STEP="close-new"), "모르는 것이 있습니다", top); (top / "new/other").unlink()
     put(top / "new/service", "x"); no("foreign content is not removed", dict(none, STEP="close-new"), "이 블록이 놓은 내용이 아닙니다", top); (top / "new/service").unlink()

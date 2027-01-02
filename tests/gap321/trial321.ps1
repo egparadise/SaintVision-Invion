@@ -28,8 +28,9 @@ function Invoke-Case($name, $want, [scriptblock]$prepare, [scriptblock]$after, $
       $failed = $LASTEXITCODE -ne 0; $text = [IO.File]::ReadAllText("$top\out.txt", [Text.Encoding]::Default)
       $flat = $text -replace '\s+', ' '
       if ($flat -notlike "*$want*") { throw "$name : $text" }
-      if ($failed -ne ($want -cnotlike 'PROOF_READY*')) { throw "$name status: $text" }
+      if ($failed -ne ($want -cnotlike '*PROOF_READY*')) { throw "$name status: $text" }
     }
+    if (-not $failed) { foreach ($line in "PLAN=$home5\plan.json", "PROOF=$home5\proof.json", "OUTPUT=$home5\plan-signatures.json") { if (($text -split "`r?`n") -cnotcontains $line) { throw "$name lacks $line : $text" } } }
     if ($failed) { $now = @(Get-ChildItem $home5 -Force | Get-FileHash | ForEach-Object { $_.Path + $_.Hash }); if (Compare-Object $before $now) { throw "$name changed files" } }
     if (Compare-Object $loads @(Get-ChildItem $down -Force -File | Get-FileHash | ForEach-Object { $_.Path + $_.Hash })) { throw "$name changed downloads" }
     if ($after) { . $after }
@@ -56,6 +57,11 @@ Invoke-Case 'big' 'skipped: larger than the product reads' { Copy-Made big "$dow
 Invoke-Case 'none' 'STOP no download fits' { }
 Invoke-Case 'wrong-plan-hash' 'STOP plan.json differs' { Copy-Made good "$down\proof.json" } $null ('ab' * 32)
 Invoke-Case 'open-folder' 'STOP ValueError' { Copy-Made good "$down\proof.json"; & icacls.exe $home5 /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null }
+Invoke-Case 'already-signed' 'ALREADY_SIGNED do not sign again PROOF_READY node5' { Copy-Made good "$home5\proof.json"; Copy-Made signed "$home5\plan-signatures.json" }
+# Succession: the folder of the first plan was kept elsewhere, NB-285 brought the new plan, the old download is still there.
+Invoke-Case 'succession' 'PROOF_READY node5' { New-Item -ItemType Directory "$top\kept" | Out-Null; Copy-Made beforeplan "$top\kept\plan.json"; Copy-Made before "$top\kept\proof.json"; Copy-Made before "$down\proof.json"; Copy-Made good "$down\proof (1).json" } $sign
+Invoke-Case 'succession-old-proof-left' 'STOP proof.json is already there but belongs to another plan' { Copy-Made before "$home5\proof.json"; Copy-Made good "$down\proof (1).json" }
+Invoke-Case 'succession-old-signatures-left' 'STOP plan-signatures.json is already there but does not fit' { Copy-Made beforesigned "$home5\plan-signatures.json"; Copy-Made good "$down\proof.json" }
 $known = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
 if (-not (Test-Path -LiteralPath $known -PathType Container)) { throw 'known folder' }
 if (Get-ChildItem $Repo -Recurse -Directory -Filter __pycache__ -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match 'tools|founding' } | Select-Object -First 1) { throw 'pycache' }
