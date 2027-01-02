@@ -1,12 +1,16 @@
-name: Field checks ze c19
+name: Field checks zf c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [.github/workflows/bundle-ze-c19.yml]
+    paths: [.github/workflows/bundle-zf-c19.yml]
 permissions:
   contents: read
 jobs:
   rehearsal:
+    strategy:
+      fail-fast: false
+      matrix:
+        try: [1, 2, 3]  # the same trial three times side by side: the refusal came once in two runs
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:

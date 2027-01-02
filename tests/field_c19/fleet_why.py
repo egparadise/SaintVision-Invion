@@ -3,6 +3,7 @@ the check runs and ends as before; only an uncaught error of this one tool is al
 import os
 import re
 import sys
+import time
 
 WHERE = os.environ.get("FLEET_WHY", "/var/tmp/fleet-why")
 
@@ -16,6 +17,10 @@ def hook(kind, error, trace, old=sys.excepthook):
             offsets = frame.f_locals.get("offsets")
             if isinstance(offsets, list) and frame.f_code.co_name == "verify_all":
                 words.append("offsets " + " ".join(f"{float(value):.3f}" for value in offsets))
+                words.append("at node " + str(frame.f_locals.get("node", "none yet"))[-1:])
+                proof = frame.f_locals.get("proof")
+                if isinstance(proof, dict) and type(proof.get("observedAt")) is int:
+                    words.append(f"seen {time.time() - proof['observedAt']:.1f} s ago")
             trace = trace.tb_next
         with open(WHERE, "a") as out:
             out.write("FLEET_CHECK_REFUSED " + " | ".join(words) + "\n")
