@@ -1,4 +1,4 @@
-name: Recovery identity synthetic
+name: Offline clone rehearsal
 on:
   push:
     branches: [ci/codex/recovery-315]
@@ -7,15 +7,18 @@ permissions:
 jobs:
   proof:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
       - run: |
-          sudo apt-get update -qq > /dev/null
-          sudo apt-get install -y age python3-psycopg python3-cryptography python3-pexpect postgresql-16 > /dev/null
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          sudo -u postgres /usr/lib/postgresql/16/bin/initdb -D /var/lib/postgresql/recovery315 --auth-local=peer --auth-host=scram-sha-256 >/dev/null
-          sudo -u postgres /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/recovery315 -l /var/lib/postgresql/recovery315/server.log -w start
-          sudo env GITHUB_ACTIONS=true /usr/bin/python3 -IB synthetic315/test.py
+          sudo swapoff -a
+          cd synthetic330
+          CGO_ENABLED=0 go build -trimpath -o clone clone.go
+          for ver in 26.4.7 26.8.4; do
+            mkdir "$ver"
+            cp clone "$ver/"
+            (cd "$ver" && python3 -IB ../test.py "$ver")
+          done

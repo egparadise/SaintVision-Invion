@@ -1,0 +1,56 @@
+import subprocess as s, os, time, secrets, json,sys,hashlib,urllib.request,urllib.parse
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).parent))
+import offline as m
+m.DOCKER=['docker']
+d=m.docker
+version=sys.argv[1]
+ref=m.image(version)
+print('PULL',version,flush=True)
+d('pull',ref,limit=300)
+iid=d('image','inspect','-f','{{.Id}}',ref)
+folder=Path.cwd()
+tool=folder/'clone'
+os.umask(0o077)
+fixture=folder/'sample.json'
+fixture.write_text(json.dumps(dict(realm='sample',enabled=True)))
+fixture.chmod(0o644)
+os.environ['KC_BOOTSTRAP_ADMIN_PASSWORD']=secrets.token_hex(24)
+pw=os.environ['KC_BOOTSTRAP_ADMIN_PASSWORD']
+cid=d('run','-d','--log-driver=none','--name','test-idp','-p','127.0.0.1:18080:8080','-v',str(fixture)+':/opt/keycloak/data/import/sample-realm.json:ro','-e','KC_BOOTSTRAP_ADMIN_USERNAME=synthetic','-e','KC_BOOTSTRAP_ADMIN_PASSWORD',ref,'start-dev','--import-realm')
+base='http://127.0.0.1:18080'
+try:
+    for i in range(150):
+        try:
+            with urllib.request.urlopen(base+'/realms/sample/.well-known/openid-configuration',timeout=2): break
+        except Exception:time.sleep(1)
+    else: raise RuntimeError('setup')
+    with urllib.request.urlopen(base+'/realms/master/protocol/openid-connect/token',data=urllib.parse.urlencode(dict(client_id='admin-cli',grant_type='password',username='synthetic',password=pw)).encode()) as r: tok=json.load(r)['access_token']
+    def get(name,path):
+        with urllib.request.urlopen(urllib.request.Request(base+'/admin/realms/'+name+path,headers={'Authorization':'Bearer '+tok})) as r: return json.load(r)
+    expected={label:dict(Users=get(name,'/users/count'),Clients=len(get(name,'/clients')),Flows=len(get(name,'/authentication/flows'))) for label,name in [('master','master'),('site','sample')]}
+    d('stop','-t','45',cid)
+    d('cp',cid+':/opt/keycloak/data/h2',str(folder/'h2'))
+finally:d('rm','-fv',cid)
+s.run(['tar','-cf','archive.tar','h2'],check=True)
+pin=m.sha(folder/'archive.tar')
+os.environ['GNUPGHOME']=str(folder/'gpg')
+Path('gpg').mkdir(mode=0o700)
+g=['gpg','--batch','--quiet']
+def quiet(*cmd):
+    s.run(cmd,check=True,stdout=s.DEVNULL,stderr=s.DEVNULL)
+quiet(*g,'--pinentry-mode','loopback','--passphrase','','--quick-generate-key','Synthetic','rsa2048','encrypt','1d')
+quiet(*g,'-r','Synthetic','-o','cipher','-e','archive.tar')
+cmd=[*g,'--decrypt','cipher']
+cut=int(time.time()*1000)-1
+print('FIXTURE_OK',flush=True)
+for bad,stream in [('0'*64,cmd),(pin,['bash','-c','cat archive.tar; exit 1'])]:
+    try: m.clone(version,iid,tool,stream,bad,'sample',cut,expected)
+    except (ValueError,s.CalledProcessError):m.empty()
+    else:raise RuntimeError('bad stream')
+print('STREAM_REFUSED',flush=True)
+try: m.clone(version,iid,tool,cmd,pin,'sample',cut,expected)
+except s.CalledProcessError as e:
+    print('phase',e.stdout in (b'',None),b'PLAIN_OK' in (e.stdout or b''),b'BOOTSTRAP_OK' in (e.stdout or b''),e.returncode)
+    raise SystemExit(2)
+print('OFFLINE_RESTORE_OK')
