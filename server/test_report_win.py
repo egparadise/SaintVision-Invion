@@ -15,7 +15,7 @@ def check(name, passed, seen=""):
 def ps(text): r = sp.run(["powershell.exe", "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; " + text], capture_output=True, text=True, errors="replace"); assert r.returncode == 0, text + r.stdout + r.stderr; return r.stdout.strip()
 IPS = {f"node{i}": f"10.99.0.{i}" for i in range(1, 5)}; NODES = {f"node{i}": "nod_" + str(i) * 26 for i in range(1, 6)}
 for d in ("C:/keys", "C:/trial", os.environ["ProgramData"] + "/ssh"): Path(d).mkdir(exist_ok=True)
-ps("New-LocalUser sv-read -Password (ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force) | Out-Null; if (-not (Test-Path $env:SystemRoot\\System32\\OpenSSH\\sshd.exe)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }; " + "; ".join(f"$null = New-NetIPAddress -InterfaceAlias 'Loopback Pseudo-Interface 1' -IPAddress {ip} -PrefixLength 32" for ip in IPS.values()))
+ps("New-LocalUser sv-read -Password (ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force) | Out-Null; if (-not (Test-Path $env:SystemRoot\\System32\\OpenSSH\\sshd.exe)) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }; " + f"& '{HERE}\\win_address.ps1' {','.join(IPS.values())}")
 for k in ("read", "other"): sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "C:/keys/" + k], check=True)
 shutil.copy("C:/keys/read.pub", "C:/keys/sv-read")
 row = lambda slot: dict(node=NODES[slot], tenant="11111111-1111-4111-8111-111111111111", epoch="22222222-2222-4222-8222-222222222222", boot=str(uuid.UUID(int=int(slot[-1]))), container="a" * 64, started="2020-01-01T10:00:00+00:00", certificate="c" * 64, policy="d" * 64)
