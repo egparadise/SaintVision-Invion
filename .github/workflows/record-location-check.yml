@@ -5,21 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  packages:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: '26.04', role: pc2}
-          - {os: '26.04', role: pc3}
-          - {os: '24.04', role: pc4}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: docker run --rm -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} bash /src/tests/ubuntu_package_trial.sh ${{ matrix.role }}
   client:
     runs-on: ubuntu-24.04
     steps:

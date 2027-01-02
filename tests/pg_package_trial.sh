@@ -1,7 +1,7 @@
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3 perl libreadline8t64 libssl3t64 liblz4-1 libzstd1 zlib1g >/dev/null
+apt-get install -y -qq --no-install-recommends python3 perl libldap2 libgssapi-krb5-2 libreadline8t64 libssl3t64 liblz4-1 libzstd1 zlib1g >/dev/null
 cd /in
 sha256sum -c SHA256SUMS
 cp ./*.deb /root/client.deb
