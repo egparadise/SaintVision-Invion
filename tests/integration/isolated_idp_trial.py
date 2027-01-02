@@ -17,9 +17,12 @@ class Trial(RealLogin):
             self.admin_check=self.secret(secrets.token_hex(32))
             raw=f"SV_IDP_ADMIN_USER=sv-idp-admin\nSV_IDP_ADMIN_PASSWORD={self.admin_check}\nSV_IDP_DB_PASSWORD={secrets.token_hex(32)}\n"
             self._command("sudo","install","-o","1000","-m600","/dev/stdin",home+"/env",data=raw.encode())
-            for invalid in ("S0_LOGIN_HOST=wrong.test","S0_CA="+home+"/absent"):
-                attempt=subprocess.run([*args[:-2],invalid,*args[-2:]],capture_output=True,timeout=30)
+            for invalid in (("S0_LOGIN_HOST=wrong.test",),("S0_CA="+home+"/absent",),
+                            ("S0_LOGIN_HOST=wrong.test","SV_IDP_HOSTNAME_URL=https://wrong.test:8443")):
+                attempt=subprocess.run([*args[:-2],*invalid,*args[-2:]],capture_output=True,timeout=30)
                 assert attempt.returncode and self.admin_check.encode() not in attempt.stdout+attempt.stderr
+                if len(invalid)==2:
+                    assert b"hostname mismatch" in attempt.stderr.lower()
                 assert not self._command("docker","ps","-aq","--filter","name=sv-idp").strip()
             self.step("MISSING_CA_WRONG_HOST_REFUSED")
             if os.environ["USE_OLD_DB"]=="no":
@@ -74,7 +77,14 @@ class Trial(RealLogin):
             accounts.unlink()
         if os.environ["USE_OLD_DB"]=="yes":
             self.upgrade_db()
-        self._command("docker","exec","sv-idp","bash","-c","! (exec 3<>/dev/tcp/127.0.0.1/8080)")
+        import subprocess
+        def connect(port):
+            return subprocess.run(["docker","exec","sv-idp","bash","-c",
+                                   f"export LC_ALL=C; exec 3<>/dev/tcp/127.0.0.1/{port}"],
+                                  capture_output=True,timeout=8)
+        assert connect(8443).returncode==0
+        plain=connect(8080)
+        assert plain.returncode!=0 and b"Connection refused" in plain.stderr
         self.step("HTTP_CLOSED")
         self.step("check-versions")
         db=self._command("docker","exec","sv-idp-db","psql","-U","keycloak","-Atc","show server_version_num")
