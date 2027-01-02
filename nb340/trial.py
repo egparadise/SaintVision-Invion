@@ -96,7 +96,7 @@ A,B="leaf-issuance","founding-succeed"
 if len(sys.argv)>1:
     L=data(ledger)
     op=L["op"]
-    sha=digest(plan/"plan.json")
+    sha=digest(plan/"plan.json") if plan.exists() else None
     public=root/("founding-public-successor-"+op)
     new=root/"founding-plans"/op/"successor/founding.json"
     sys.modules["node_issuance_authority"]=SimpleNamespace(verify_issuance=lambda *a:True)

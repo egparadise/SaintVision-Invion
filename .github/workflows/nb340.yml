@@ -25,4 +25,17 @@ jobs:
         run: |
           trap 'sudo chown -R "$(id -u):$(id -g)" .' EXIT
           sudo chown -R root:root .
-          sudo env PYTHONPATH="$PWD/tools" /usr/bin/python3 -B ../trial/nb340/trial.py
+          python3 -m venv "$RUNNER_TEMP/py"
+          "$RUNNER_TEMP/py/bin/python" -B -m pip install -q 'psycopg[binary]' cryptography
+          pg_virtualenv -v 16 sudo --preserve-env=PGHOST,PGPORT,PGUSER,PGDATABASE,PGPASSWORD "$RUNNER_TEMP/py/bin/python" -B ../trial/nb340/archive_trial.py
+  archive-windows:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            nb340
+      - shell: powershell
+        run: python -B nb340/archive_trial.py
