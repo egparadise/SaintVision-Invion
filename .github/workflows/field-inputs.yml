@@ -1,0 +1,99 @@
+name: Field inputs made on disposable machines
+# Test branch only. Product code is unchanged. Nothing here is a site value.
+on:
+  push:
+    branches: [ci/claude/field-inputs]
+permissions:
+  contents: read
+concurrency:
+  group: field-inputs
+jobs:
+  wheels:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['24.04', '26.04']
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Collect, then install with no network
+        run: |
+          set -euo pipefail
+          mkdir out
+          docker run --name get -v "$PWD:/src:ro" -v "$PWD/out:/out" ubuntu:${{ matrix.release }} bash /src/tests/field_kit/wheels.sh
+          docker commit get got >/dev/null
+          docker run --rm --network none -v "$PWD:/src:ro" -v "$PWD/out/wheels:/w:ro" got bash /src/tests/field_kit/offline.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheels-${{ matrix.release }}
+          path: out/wheels
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
+  database-client:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: NB-238a as written
+        run: |
+          set -euo pipefail
+          mkdir out; chmod 777 out
+          docker run --rm -v "$PWD/tests/field_kit:/f:ro" -v "$PWD/out:/out" -w /out ubuntu:24.04 bash /f/nb-238a.sh
+          ls -l out; cd out; sha256sum *.deb
+      - uses: actions/upload-artifact@v4
+        with: {name: database-client, path: out, retention-days: 30, compression-level: 0, if-no-files-found: error}
+  renewal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 1efea494f026e932360c35ae811b6423d874a2e7, path: baseline}
+      - name: The product's own packager, twice
+        run: |
+          set -euo pipefail
+          git diff --quiet 825de23c349467ee959921bf426ded0194bdb7a8 -- tools deploy 2>/dev/null || { git fetch -q --depth=1 origin 825de23c349467ee959921bf426ded0194bdb7a8; git diff --quiet FETCH_HEAD -- tools deploy; }
+          mkdir out; for n in normal again; do python3 -B tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$PWD/$n.tar"; done
+          cmp normal.tar again.tar; mv normal.tar out/; sha256sum out/normal.tar
+          test "$(sha256sum <out/normal.tar)" = '344347910215994fcd9432fc00066e5cc4a31bd76ff4d04f098b1ea72124d115  -'; echo RENEWAL_SAME_AS_LOCAL
+      - uses: actions/upload-artifact@v4
+        with: {name: renewal, path: out, retention-days: 30, if-no-files-found: error}
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.14.7', architecture: x64}
+      - name: The reviewed wheels
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ../out/wheels
+          python -IB -m pip -q download --only-binary=:all: -d ../out/wheels -c tests/field_kit/constraints.txt -r requirements-backend.txt 'setuptools>=77' wheel
+          (cd ../out/wheels; LC_ALL=C sha256sum -- *.whl | sed 's/ \*/  /' >SHA256SUMS; sha256sum SHA256SUMS; cmp SHA256SUMS "$GITHUB_WORKSPACE/tests/field_kit/windows-314-wheel-list.txt"; echo "WINDOWS_WHEELS_AS_REVIEWED $(ls *.whl | wc -l)")
+          python -IB -m venv ../v; py=../v/Scripts/python.exe; cp -r services/control-plane ../build-control
+          "$py" -I -m pip --isolated -q install --no-index --find-links ../out/wheels --only-binary=:all: -r requirements-backend.txt
+          "$py" -I -m pip --isolated -q install --no-index --find-links ../out/wheels --no-deps ../build-control
+          "$py" -I -m pip check; "$py" -IB -c 'import inv,cryptography,psycopg;print("OFFLINE_OK")'
+      - name: The observer's Python parts, signed by their maker
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'; $o=New-Item -ItemType Directory ..\out\observer-python
+          foreach ($n in 'core','exe','lib') {
+            $f=Join-Path $o.FullName "$n.msi"; curl.exe -fsS --proto '=https' -o $f "https://www.python.org/ftp/python/3.14.7/amd64/$n.msi"; if ($LASTEXITCODE) {throw $n}
+            $s=Get-AuthenticodeSignature -LiteralPath $f
+            if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Subject -notmatch 'Python Software Foundation') {throw "signature $n $($s.Status)"}
+            'MSI_SIGNED {0} {1} {2}' -f $n,(Get-FileHash $f).Hash.ToLower(),(Get-Item $f).Length
+          }
+      - run: mv ../out out
+        shell: bash
+      - uses: actions/upload-artifact@v4
+        with: {name: windows, path: out, retention-days: 30, compression-level: 0, if-no-files-found: error}
