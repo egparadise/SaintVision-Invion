@@ -27,8 +27,9 @@ elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/(s14-install)\ ("$slot"\ [0-9a-f]{64}\
 elif [[ $c =~ ^sv-round\ (facts|seal|public-send|scope\ (install|finalize)\ [0-9a-f]{64}|(place|observe\ source)\ [0-9a-f]{64}|observe\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ||
   $c =~ ^sv-round\ (handover-list|handover-(send|store)\ [a-z-]{1,20}\ [A-Za-z0-9-]{1,20}\.(json|sha256|sig|pem|tar))$ ||
   $c =~ ^sv-round\ (first-send\ (receipt|proof)\ "$slot"\ [0-9a-f]{64}|first-store\ (commit|permit)\ "$slot"\ [0-9a-f]{64})$ ||
-  $c =~ ^sv-round\ (boot-send\ request\ "$slot"|boot-store\ (grant|signature)\ "$slot")$ ||
-  ( $slot = node3 && $c =~ ^sv-round\ (boot-send\ grant\ node[1-4]|boot-store\ request\ node[1-4])$ ) ||
+  $c =~ ^sv-round\ (boot-send\ request\ "$slot"|boot-store\ signature\ "$slot")$ ||
+  ( $slot != node3 && $c =~ ^sv-round\ (boot-store\ grant\ "$slot")$ ) ||
+  ( $slot = node3 && $c =~ ^sv-round\ (boot-send\ grant\ node[1-4]|boot-store\ request\ node[124])$ ) ||
   ( $slot = node4 && $c =~ ^sv-round\ (first-send\ permit\ node[1-5]\ [0-9a-f]{64})$ ) ||
   ( $slot = node3 && $c =~ ^sv-round\ (first-have\ [0-9a-f]{64}|first-send\ commit\ node[1-5]\ [0-9a-f]{64}|first-store\ (receipt|proof)\ node[1-5]\ [0-9a-f]{64})$ ) ||
   ( $slot = node3 && $c =~ ^sv-round\ (public-receive|scopes\ (install|finalize)\ [0-9a-f]{64}|export\ [0-9a-f]{64}|proofs\ source\ [0-9a-f]{64}|proofs\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ) ]]; then

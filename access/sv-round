@@ -595,7 +595,8 @@ def first_store(kind, slot, batch):
 
 BOOT, BOOT_PURPOSE = ETC / "boot-relay", "saintvision/node-host-boot/v1"
 BOOT_TARGET = {"tenant", "epoch", "node", "container", "previous", "layout", "host", "policy", "certificate"}
-BOOT_FRESH = 900        # seconds in which a request may still be sent. The product itself has no time in it
+BOOT_FRESH = 900        # seconds after the owner kept a request on its own node. The product itself has no time in it
+BOOT_MOST = 32          # files of one kind that the relay may leave here for one slot. Nothing is deleted to make room
 
 
 def boot_check(kind, slot, raw):
@@ -625,8 +626,11 @@ def boot_put(kind, slot, raw):
     top = folder(folder(BOOT) / slot)
     path = top / f"{kind}-{digest(raw)}.json"
     put(path, raw)
-    os.utime(path)                  # a node that asks for the same once more is new again
     return path
+
+
+def boot_age(path):
+    return time.time() - path.lstat().st_mtime
 
 
 def boot_keep(kind, slot):
@@ -634,8 +638,15 @@ def boot_keep(kind, slot):
     raw = sys.stdin.buffer.read(32769)
     target = boot_check(kind, slot, raw)
     if kind == "grant":
-        require(os.path.lexists(BOOT / slot / f"request-{digest(canonical(target).rstrip(bytes([10])) + bytes([10]))}.json"), "no such request here")
-    print("BOOT_KEPT", kind, slot, digest(read(boot_put(kind, slot, raw))))
+        # node3 made its own request here; the others came through the relay, and NB-10b compares what the owner read on the node.
+        require(os.path.lexists(BOOT / slot / f"{'request' if slot == 'node3' else 'received'}-{boot_name(target)}.json"), "no such request here")
+    path = boot_put(kind, slot, raw)
+    os.utime(path)                  # only the owner's own hand makes the same text new again
+    print("BOOT_KEPT", kind, slot, digest(read(path)))
+
+
+def boot_name(target):
+    return digest(canonical(target).rstrip(b"\n") + b"\n")
 
 
 def boot_send(kind, slot):
@@ -644,8 +655,8 @@ def boot_send(kind, slot):
     top, found = BOOT / slot, []
     for path in secure(top).iterdir() if os.path.lexists(top) else ():
         if re.fullmatch(kind + "-[0-9a-f]{64}[.]json", path.name):
-            age = time.time() - path.lstat().st_mtime
-            if age <= (BOOT_FRESH if kind == "request" else 315):
+            age = boot_age(path)
+            if -5 <= age <= (BOOT_FRESH if kind == "request" else 315):
                 found.append((age, path))
     for _, path in sorted(found):
         raw = read(path)
@@ -662,11 +673,17 @@ def boot_send(kind, slot):
 
 
 def boot_store(kind, slot):
-    require(here() == ("node3" if kind == "request" else slot), "not for this host")
+    require(here() == ("node3" if kind == "request" else slot) and (slot != "node3" or kind == "signature"), "not for this host")
     if kind != "signature":
         raw = b64decode(take("file")["file"], validate=True)
-        boot_check(kind, slot, raw)
-        give(dict(sha256=digest(read(boot_put(kind, slot, raw)))))
+        target, name = boot_check(kind, slot, raw), "received" if kind == "request" else kind
+        if kind == "grant":
+            asked = BOOT / slot / f"request-{boot_name(target)}.json"
+            require(os.path.lexists(asked) and digest(read(asked)) == boot_name(target) and -5 <= boot_age(asked) <= BOOT_FRESH,
+                    "this node did not ask for it in the last 15 minutes")
+        kept = [path.name for path in secure(BOOT / slot).glob(name + "-*.json")] if os.path.lexists(BOOT / slot) else []
+        require(f"{name}-{digest(raw)}.json" in kept or len(kept) < BOOT_MOST, "too many boot files here. Nothing was deleted; tell the owner")
+        give(dict(sha256=digest(read(boot_put(name, slot, raw)))))
         return
     doc = take("grant", "signature")
     sealed()
@@ -683,6 +700,7 @@ def boot_store(kind, slot):
     except InvalidSignature:
         raise ValueError("wrong signature") from None
     put(path.with_suffix(".sig"), signature)
+    boot_check("grant", slot, raw)
     give(dict(sha256=digest(read(path.with_suffix(".sig")))))
 
 

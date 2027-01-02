@@ -20,6 +20,7 @@ import secrets
 import subprocess
 import sys
 import time
+from uuid import UUID
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / "tools"), str(BASE / "deploy/lan")]
@@ -430,6 +431,14 @@ def boot_request(cfg, slot, raw):
     require(all(type(doc[k]) is str and HEX.fullmatch(doc[k]) for k in ("container", "layout", "host", "policy", "certificate"))
             and (doc["previous"] is None or type(doc["previous"]) is str and HEX.fullmatch(doc["previous"])), "부팅 등록 요청이 아닙니다")
     require(doc["node"] == cfg["nodes"][slot], "다른 노드의 요청입니다")
+    # 조직과 세대는 노드의 말이 아니라, 이 PC의 키로 seal 때 서명해 둔 범위와 대조한다.
+    require(type(doc["tenant"]) is str and str(UUID(doc["tenant"])) == doc["tenant"] and type(doc["epoch"]) is str, "부팅 등록 요청이 아닙니다")
+    home = TRUST / "issuance/regular" / doc["tenant"]
+    require(os.path.lexists(home / "ca.pem"), "이 PC가 닫은 조직의 요청이 아닙니다")
+    body = dict(scope=dict(tenant=doc["tenant"], epoch=doc["epoch"], nodes=cfg["nodes"]), ca=digest(public(read(home / "ca.pem"))))
+    saved = home / ("scope-" + digest(canonical(body)) + ".sig")
+    require(os.path.lexists(saved), "이 PC가 닫은 조직과 세대의 요청이 아닙니다")
+    verify(TRUST, "bootstrap", read(saved).decode("ascii"), SEAL + canonical(body))
     return doc
 
 
@@ -507,6 +516,7 @@ def boot(slot):
     signature = wait(signed)
     began = time.monotonic()
     hand(slot, "signature", signature, grant=name, signature=b64encode(signature).decode("ascii"))
+    boot_grant(target, raw)         # 놓는 동안 기한이 지났으면 끝났다고 하지 않는다
     left = int((until - datetime.now(timezone.utc)).total_seconds())
     print(f"[{slot}] 서명을 놓음. {time.monotonic() - began:.1f}초. 남은 시간 {left}초. 그 PC에서 바로 NB-10c를 하세요")
     print("BOOT FILES DONE", slot, name)

@@ -291,9 +291,77 @@ keep("node2", "request", "node2", line(wanted("node2")))
 code, out, made = registered("node2", wanted("node2"), sign_with=other)
 check("잘못 서명하면 놓이지 않음", code and "wrong signature" in out and "BOOT FILES DONE node2" not in out and not re.search("[.]sig", at("node2", "ls /etc/saintvision/boot-relay/node2")), out)
 check("이 요청에 대한 것이 아닌 확인은 간직하지 않음", "no such request here" in keep("node3", "grant", "node2", line(admitted(wanted("node2", container="8" * 64)))))
+never = line(admitted(wanted("node1", container="7" * 64)))
+check("묻지 않은 확인은 노드가 받지 않음", "did not ask" in bad("node1", "grant", never))
+asked_ = f"/etc/saintvision/boot-relay/node1/request-{client.digest(line(good))}.json"
+later = line(admitted(good, age=1))
+at("node1", f"touch -d '16 minutes ago' {asked_}")
+check("15분이 지난 요청의 확인은 받지 않음", "did not ask" in bad("node1", "grant", later))
+check("사람이 그 PC에서 다시 간직하면 받음", "BOOT_KEPT" in keep("node1", "request", "node1", line(good)) and "sha256" in bad("node1", "grant", later))
+came = f"/etc/saintvision/boot-relay/node1/received-{client.digest(line(good))}.json"
+at("node3", f"touch -d '2 hours ago' {came}")
+aged = at("node3", f"stat -c %Y {came}")
+check("같은 요청이 다시 와도 새것이 되지 않음", "sha256" in bad("node3", "request", line(good)) and aged == at("node3", f"stat -c %Y {came}") and "No such" not in aged, aged)
+four = lambda n: raw("node3", "boot-store", "request", "node4", data=dict(file=b64(line(wanted("node4", container=f"{n:064x}")))))
+room = [four(n) for n in range(33)]
+count = at("node3", "ls /etc/saintvision/boot-relay/node4 | grep -c received-").strip()
+check("받은 요청은 자리마다 32개까지", "sha256" in room[30] and "too many boot files" in room[31] + room[32] and count == "32" and "sha256" in four(0), (room[29:], count))
+fill = [bad("node1", "grant", line(admitted(good, age=2 + n))) for n in range(33)]
+count = at("node1", "ls /etc/saintvision/boot-relay/node1 | grep -c 'grant-.*json'").strip()
+check("받은 확인도 32개까지", "too many boot files" in fill[-1] and count == "32", (fill[-1], count))
+
+
+def asks(text):
+    try:
+        return client.boot_request(cfg, "node1", text)["node"]
+    except ValueError as error:
+        return str(error)
+
+
+check("PC5가 조직과 세대를 따로 대조", asks(line(good)) == ids["nodes"]["node1"] and "세대" in asks(line(wanted("node1", epoch="00000000-0000-4000-8000-000000000001")))
+      and "조직" in asks(line(wanted("node1", tenant="00000000-0000-4000-8000-000000000001"))))
+
+
+def late():
+    """The grant runs out while the signature is being placed."""
+    import contextlib
+    import io
+    import threading
+    grant, real, said = line(admitted(good, age=295)), client.call, io.StringIO()
+    home = TRUST / "handover" / ("boot-" + client.digest(grant))
+
+    def sign_it():
+        while not (home / "grant.json").exists():
+            time.sleep(.05)
+        part = home / "grant.part"
+        part.write_bytes(operator.sign(PURPOSE.encode() + b"\0" + grant))
+        part.chmod(0o600)
+        part.replace(home / "grant.sig")
+
+    def answer(_cfg, _slot, word, kind, _about, data=None):
+        if word == "boot-send":
+            return dict(files=dict(file=b64(line(good) if kind == "request" else grant)))
+        if kind == "signature":
+            time.sleep(6)
+            return dict(sha256=client.digest(operator.sign(PURPOSE.encode() + b"\0" + grant)))
+        return dict(sha256=client.digest(line(good) if kind == "request" else grant))
+    threading.Thread(target=sign_it, daemon=True).start()
+    client.call = answer
+    try:
+        with contextlib.redirect_stdout(said):
+            client.boot("node1")
+        return "끝남 " + said.getvalue()
+    except ValueError as error:
+        return f"{error} | {said.getvalue()}"
+    finally:
+        client.call = real
+
+
+text = late()
+check("놓는 동안 기한이 지나면 끝났다고 하지 않음", "5분이 지났습니다" in text and "BOOT FILES DONE node1" not in text and "서명할 폴더" in text, text)
 gate = lambda slot, words: run(*client.relay.ssh(hosts[slot])[:-3], words, stdin=subprocess.DEVNULL).returncode
 for s, words in (("node1", "boot-keep request node1"), ("node1", "boot-store request node1"), ("node1", "boot-send grant node1"), ("node1", "boot-send request node2"), ("node1", "boot-store grant node2"), ("node3", "boot-send request node1"),
-                 ("node3", "boot-store grant node1"), ("node3", "boot-store request node5"), ("node1", "boot-store key node1"), ("node1", "boot-send request ../node1")):
+                 ("node3", "boot-store grant node1"), ("node3", "boot-store grant node3"), ("node3", "boot-store request node3"), ("node3", "boot-store request node5"), ("node1", "boot-store key node1"), ("node1", "boot-send request ../node1")):
     check("관문 거절: " + s + " " + words, gate(s, "sv-round " + words) == 64)
 check("닫은 뒤 다른 창설 파일은 여전히 나르지 않음", pc5("carry")[0] and all("refused" in raw(*w, data=dict(files={"plan.json": "eA=="})) for w in (("node1", "handover-store", "plan-full", "plan.json"), ("node2", "handover-store", "plan-full", "plan.json"), ("node3", "handover-send", "plan-full", "plan.json"))))
 
