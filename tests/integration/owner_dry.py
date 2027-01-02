@@ -46,9 +46,9 @@ def test_owner(monkeypatch,tmp_path):
         assert all(d.get(key) for key in """
             creator_both audit mode no_sim topology badge_online beat_value cert_date classic
             main_no_start main_waiting main_review main_approved main_accepted main_workspace_match
-            success verified artifact download evidence same terminal wait_no_start wait_waiting
-            wait_review wait_approved wait_accepted wait_workspace_match wait_terminal_requested
-            terminal_shown prompt echo cancel stop warning expired logout
+            success verified artifact download evidence same main_no_terminal wait_no_start wait_waiting
+            wait_review wait_approved wait_accepted wait_workspace_match wait_no_terminal
+            cancel stop warning expired logout
         """.split())
         mark("end")
     except Exception as exc:
@@ -176,13 +176,11 @@ def walk(j,ids):
         p.locator("textarea").first.fill(program)
         if n:
             cb=t("studio-start-terminal")
-            mark("terminal",cb.is_enabled())
-            if cb.is_enabled():cb.check()
-            else:p.locator("textarea").first.fill("import time\ntime.sleep(600)")
+            assert not cb.is_checked()
             limit=t("long-run-timeout-input")
             limit.fill(str(min(300,int(limit.get_attribute("max") or "300"))))
         obj=t("studio-run-objective-input")
-        if not obj.input_value():obj.fill("터미널 확인" if n else "소유자 확인")
+        if not obj.input_value():obj.fill("취소 확인" if n else "소유자 확인")
         mark(k+"_edited")
         mark(k+"_held",b("실행 준비 보류").is_visible())
         mark(k+"_unavailable",b("실행 준비 불가").is_visible())
@@ -234,7 +232,7 @@ def walk(j,ids):
             b("승인 상태 다시 확인").click()
         workload=refreshed.value.json()["workload"]
         mark(k+"_workspace_match",workload.get("workspaceId")==j.workspace_id)
-        mark(k+"_terminal_requested",bool(workload.get("terminal")))
+        mark(k+"_no_terminal",not workload.get("terminal"))
         mark(k+"_chip",t("studio-workspace-chip").is_visible())
         with p.expect_response(lambda r:r.url.endswith("/start/enqueue")) as accepted:
             b("승인된 작업 시작 접수").click()
@@ -262,17 +260,6 @@ def walk(j,ids):
             p.wait_for_timeout(1000)
             capture()
         else:
-            box=t("web-terminal-container")
-            try:expect(box).to_contain_text("Type a name",timeout=45000)
-            except AssertionError:mark("prompt",False)
-            else:mark("prompt")
-            mark("terminal_shown",box.is_visible())
-            if d["terminal"] and d["prompt"]:
-                field=t("terminal-command-input")
-                field.fill("Sample")
-                field.press("Enter")
-                expect(box).to_contain_text("Received: Sample",timeout=20000)
-                mark("echo")
             runs(rid)
             b("Run 취소 (S04)").click()
             b("즉시 취소 실행").click()
@@ -293,4 +280,4 @@ def walk(j,ids):
     mark("logout",not b("Runs 실행").is_visible() and not b("로그아웃").is_visible())
     p.close()
 
-PROGRAMS=['from pathlib import Path\nPath("outputs").mkdir(exist_ok=True)\nPath("outputs/result.txt").write_text("OK")\nprint("OK")\n', 'import time\nprint("Type a name", flush=True)\nname = input()\nprint("Received:", name, flush=True)\ntime.sleep(600)\n']
+PROGRAMS=['from pathlib import Path\nPath("outputs").mkdir(exist_ok=True)\nPath("outputs/result.txt").write_text("OK")\nprint("OK")\n', 'import time\ntime.sleep(600)\n']
