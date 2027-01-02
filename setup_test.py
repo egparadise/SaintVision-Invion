@@ -394,6 +394,34 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
         check("열쇠를 놓은 뒤 강제로 죽어도 닫는 일은 돌고 있음: " + key, code and number and number in jobs(), (code, out))
         check("그 창도 시간이 되면 닫힘: " + key, root(f"timeout 60 {tool} expire {number} 1").returncode == 0 and p.poll() is not None and empty() and shut_now())
         end(p); root("systemctl stop 'sv-screen-close-*'")
+    # a deletion or a look-up that fails is never taken for closed, and the same job comes back until it is done
+    def job(number):   # the closing job as on() starts it, for a window whose time has come
+        root(f"systemd-run --quiet --collect --unit=sv-screen-close-{number} --property=Restart=on-failure --property=RestartSec=5 --property=StartLimitIntervalSec=0 {tool} expire {number} 1")
+    sick = "printf '#!/bin/sh\\n[ \"$*\" != sv-screen ] || exit 1\\nexec /usr/bin/id \"$@\"\\n' > /usr/sbin/id; chmod 755 /usr/sbin/id"
+    for opened, key in ((SC + "on", "screen"), (WATCH, "watch")):
+        cases = [("열쇠를 지우지 못함", f"mount --bind {live_key} {live_key}", f"umount {live_key}"), ("기록을 지우지 못함", f"mount --bind {window} {window}", f"umount {window}"), ("계정을 조회하지 못함", sick, "rm /usr/sbin/id")]
+        if key == "watch": cases.append(("관측용 열쇠를 지우지 못함", f"mount --bind {LINE} {LINE}", f"umount {LINE}"))
+        for name, spoil, mend in cases:
+            code, out = owner(opened); number = (root(f"cat {window}").stdout.split() or [""])[0]; p = way(*good, key=key); up = code == 0 and p.poll() is None
+            done = root(spoil).returncode == 0
+            code, out = owner(SC + "off"); second, out2 = owner(SC + "check")
+            check(f"닫았다고 하지 않음: {key}, {name}", up and done and code and second and not re.search("CLOSED|ABSENT|REMOVED", out + out2) and number in jobs(), (up, done, code, second, out, out2, jobs()))
+            if "계정" not in name: check(f"그래도 연결은 끊음: {key}, {name}", p.wait(20) is not None)
+            root(f"systemctl stop sv-screen-close-{number}"); job(number); time.sleep(13)
+            check(f"닫는 일이 끝나지 않고 다시 함: {key}, {name}", number in jobs() and not empty(), jobs())
+            fixed = root(mend).returncode == 0
+            for _ in range(20):
+                if number not in jobs(): break
+                time.sleep(1)
+            check(f"풀리면 스스로 닫고 끝남: {key}, {name}", fixed and number not in jobs() and empty() and p.wait(5) is not None and shut_now() and "Permission denied" in end(way(*good, key=key)), jobs())
+            end(p); root("systemctl stop 'sv-screen-close-*'")
+        # the same while opening: what cannot be taken back is said to be open
+        root("rm -f /root/asked; cat > /usr/sbin/systemctl <<E\n#!/bin/bash\nif [ \"\\$1\" = is-active ] && [[ \"\\$*\" = *sv-screen-close* ]]; then echo x >> /root/asked; [ \"\\$(wc -l < /root/asked)\" -lt 2 ] || { mount --bind " + f"{live_key} {live_key}" + "; exit 1; }; fi\nexec /usr/bin/systemctl \"\\$@\"\nE\nchmod 755 /usr/sbin/systemctl")
+        code, out = owner(opened); root("rm /usr/sbin/systemctl"); number = (root(f"cat {window}").stdout.split() or [""])[0]
+        check("되돌리지 못하면 닫았다고 하지 않고 닫는 일을 둠: " + key, code and "닫힌 것도 확인하지 못했습니다" in out and "다시 닫았습니다" not in out and number and number in jobs(), (code, out))
+        root(f"umount {live_key}"); check("그 뒤 off로 닫힘: " + key, owner(SC + "off")[0] == 0 and empty() and shut_now() and not jobs())
+    root(sick); code, out = owner(SC + "remove"); root("rm /usr/sbin/id")
+    check("계정을 조회하지 못하면 지우지 않음", code and "REMOVED" not in out and not sh("id sv-screen").returncode and "SCREEN CLOSED" in owner(SC + "check")[1], out)
     root(f"install -m 0644 {REG} {LINE}")
     check("여는 도중에 끊겨 남은 것은 닫혔다고 하지 않고 off로 정리", owner(SC + "check")[0] and owner(SC + "off")[0] == 0 and shut_now())
     code, out = owner(SC + "on")
