@@ -41,7 +41,7 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --
         phase("pc1-image")
         docker("build","-q","-t","trial-system","-",data="""FROM trial-prepare
 ENV container=docker
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 nftables && (command -v docker || DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker-cli) && usermod -aG docker trialuser && systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target ssh.socket ssh.service && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"bridge":"none","ip-forward":false,"ip-masq":false}' >/etc/docker/daemon.json && systemctl enable docker.service && echo 'trialuser ALL=(root) NOPASSWD: /usr/sbin/nft -s list ruleset, /usr/sbin/iptables-save, /usr/sbin/iptables-legacy-save' >/etc/sudoers.d/trialread && chmod 440 /etc/sudoers.d/trialread && visudo -cf /etc/sudoers
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 nftables && (command -v docker || DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker-cli) && usermod -aG docker trialuser && systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target ssh.socket ssh.service && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"ip6tables":false,"bridge":"none","ip-forward":false,"ip-masq":false}' >/etc/docker/daemon.json && systemctl enable docker.service && echo 'trialuser ALL=(root) NOPASSWD: /usr/sbin/nft -s list ruleset, /usr/sbin/iptables-save, /usr/sbin/iptables-legacy-save' >/etc/sudoers.d/trialread && chmod 440 /etc/sudoers.d/trialread && visudo -cf /etc/sudoers
 """)
         phase("network")
         docker("network","create","--internal","trial-private")
@@ -119,6 +119,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
             if step=="NB-242":
                 flags=["== nft","== iptables-save","== iptables-legacy-save","RULES_SHA256 ","PC1_FIREWALL_OK ","sudo:","중단:","종료 코드 3","종료 코드 0","Warning","DROP","ACCEPT","exit"]
                 groups=("sudo:","Warning:","table ","chain ","type ",":","*","-A ","#","== ","COMMIT","{","}","policy ","FROM ","RULES_SHA256 ","exit")
+                print("EXPLORE_CLASSES",*[txt.count(tag) for tag in ("ip6 ","table ip ","table inet ","DOCKER","policy accept","policy drop","jump ","counter ","dnat ","redirect ","masquerade","WARNING")],flush=True)
                 print("EXPLORE_SHAPE",*[sum(line.strip().startswith(tag) for line in txt.splitlines()) for tag in groups],flush=True)
                 print("EXPLORE_WALL",rc,len(txt.splitlines()),"".join(str(int(k in txt)) for k in flags),flush=True)
             return rc,txt

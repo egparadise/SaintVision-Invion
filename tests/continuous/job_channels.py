@@ -17,7 +17,7 @@ def allowed(c,a,x,b,y):
             x.name==y.name,"transfer paths")
     n=x.name
     if (a,b)==("ubuntu24","pc3"):
-        return x==y==P("/var/tmp/pg-client-proof/postgresql-client-16.deb")
+        return x==y==P("/root/pg-client-proof/postgresql-client-16.deb")
     if (a,b)==("pc3","pc4"):
         if n=="release.tar.age":
             return (x.parent,y.parent) in c.get("release_transfers",set()) and x.parent.parent==P(c["middle"]["dirs"]["pc3"]) and bool(re.fullmatch(r"release\.[A-Za-z0-9]{8}",x.parent.name))
