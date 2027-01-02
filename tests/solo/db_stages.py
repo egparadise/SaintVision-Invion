@@ -90,10 +90,14 @@ def prepare68(c):
         project,w,user=db.execute('select project_id,workspace_id,created_by_user_id from public.workspaces').fetchone()
         for i in (2,3):
             db.execute("insert into public.workspaces(tenant_id,project_id,workspace_id,name,status,created_by_user_id) values(%s,%s,%s,%s,'ready',%s)",(tid,project,'wsp_'+str(i)*26,'sample'+str(i),user))
-        rid='run_'+'2'*26;sid=str(uuid4());payload=b'inline disposable input'
-        db.execute('insert into inv.runs(tenant_id,project_id,run_id) values(%s,%s,%s)',(tid,project,rid))
-        wl=dict(workspaceId=w,workspaceStart=dict(startId=sid,nodeId=node,inputSha256=guard.sha(payload),inputSizeBytes=len(payload)))
-        db.execute("insert into inv.workspace_starts(tenant_id,project_id,run_id,start_id,workspace_id,step_id,requester_id,recovery_epoch,workload,snapshot) values(%s,%s,%s,%s,%s,'python',%s,%s,%s::jsonb,%s)",(tid,project,rid,sid,w,user,epoch,json.dumps(wl),payload))
+        from inv.workspace_files import canonical
+        from inv.workspace_resume import bounded_snapshot
+        rid,wl,subject=db.execute('select r.run_id,w.spec,u.external_subject from public.runs r join public.workloads w using(tenant_id,workload_id) join public.users u on u.tenant_id=r.tenant_id and u.user_id=r.requested_by_user_id').fetchone()
+        sid=str(uuid4())
+        payload=canonical(dict(format='workspace-snapshot:1',workspaceId=w,directories=[],files=[]))
+        bounded_snapshot(payload,w)
+        wl['workspaceStart']=dict(startId=sid,stepId='python',nodeId=node,inputSha256=guard.sha(payload),inputSizeBytes=len(payload),profileVersion='old-1',policyVersion='old-1',cpuResourceId='cpu-1',memoryResourceId='memory-1')
+        db.execute("insert into inv.workspace_starts(tenant_id,project_id,run_id,start_id,workspace_id,step_id,requester_id,recovery_epoch,workload,snapshot) values(%s,%s,%s,%s,%s,'python',%s,%s,%s::jsonb,%s)",(tid,project,rid,sid,w,subject,epoch,json.dumps(wl),payload))
         c['workspace_ids']=[x[0] for x in db.execute('select workspace_id from public.workspaces order by 1')]
         c['old_node_ids']=[node]
     record=p/'space.json'
@@ -216,9 +220,12 @@ def rollback(c):
         require(docker('inspect','-f','{{.State.Running}}',cid)=='false','stop data')
     block(c,'230',dict(c['old_args'],STEP='back',PIN='none'),'OLD_STACK_RESTORED',True)
     import move68 as m
-    with c['connect']['old']() as db:
+    from unittest.mock import patch
+    old=c['targets']['old']
+    with patch.dict(os.environ,PGSERVICE='move',PGSERVICEFILE=str(old['service']),PGPASSFILE=str(old['pass'])), c['connect']['old']() as db:
+        db.execute('set transaction isolation level repeatable read read only')
         m.settings(db)
-        m.match(m.baseline(db,json.loads(Path(c['ref']).read_bytes()),True),json.loads((c['targets']['old']['bundle']/'manifest.json').read_bytes())['data'],'original')
+        m.match(m.baseline(db,json.loads(Path(c['ref']).read_bytes()),True),json.loads((old['bundle']/'manifest.json').read_bytes())['data'],'original')
     log(c,'ORIGINAL_68_RESTARTED',round(time.monotonic()-c['db_started'],2))
 def start(c):
     safe(c)

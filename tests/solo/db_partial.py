@@ -19,7 +19,7 @@ def shell(body,answer='',sure=False):
     assert n==int(sure or bool(answer))
     if rc:
         hints=re.findall(r'(?:MOVE_STOP [\w ]+|STOP [a-zA-Z0-9_ ]+|event not found|line [0-9]+|[A-Za-z]+Error|not found|중단: [가-힣 ]+|Permission denied|No such file|Traceback|refused|FATAL)',out)
-        log('REFUSAL',rc,[h[:55] for h in hints[-5:]],re.findall(r'(?m)^(?:중단: [가-힣 A-Za-z]{1,48}|종료 코드 [0-9]+|[A-Za-z0-9_]+_OK|[a-zA-Z]+Error)',out)[-6:])
+        log('REFUSAL',rc,re.findall(r'column reference|does not exist|ambiguous|operator is not unique|database system is starting up|could not connect|syntax error|no such table|could not translate|connection failed|fatal:|invalid reference|invalid input|authentication failed|not permitted|not running',out,re.I)[-5:],[h[:55] for h in hints[-5:]],re.findall(r'(?m)^(?:중단: [가-힣 A-Za-z]{1,48}|종료 코드 [0-9]+|[A-Za-z0-9_]+_OK|[a-zA-Z]+Error)',out)[-6:])
     return rc,out
 def copy(src,f,dst,g,sha):
     assert src=='pc3' and dst=='pc4' and not g.exists() and pin(f)==sha
