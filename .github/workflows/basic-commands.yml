@@ -1,0 +1,22 @@
+name: Basic commands of Ubuntu 26.04 as the blocks use them
+# Test branch only. Product code is unchanged. Nothing here is a site value.
+on:
+  push:
+    branches: [ci/claude/basic-commands]
+permissions:
+  contents: read
+jobs:
+  basics:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: The same call to both kinds of command, in Korean and in C
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo apt-get update -qq; sudo apt-get install -yqq locales language-pack-ko >/dev/null; sudo locale-gen ko_KR.UTF-8 >/dev/null; locale -a | grep -i ko_KR
+          dpkg-query -W -f '${Package} ${Version}\n' sudo sudo-rs coreutils rust-coreutils gnu-coreutils || true
+          for L in C.UTF-8 ko_KR.UTF-8; do echo "== $L"; sudo env TRIAL=disposable LANG=$L bash tests/field_kit/basics.sh; done 2>&1 | tee result
+          [ "$(grep -c '^BASICS_PASSED' result)" = 2 ]
