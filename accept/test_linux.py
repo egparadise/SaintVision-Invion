@@ -51,7 +51,7 @@ for r in refs: git("update-ref", "-d", r.split()[0])
 bad("402 not in the remote's history", 402, "REPO가 승인 커밋이 아니거나")
 for r in refs: git("update-ref", *r.split())
 git("update-index", "--assume-unchanged", "README.md"); bad("402 hidden change", 402, "REPO가 승인 커밋이 아니거나"); git("update-index", "--no-assume-unchanged", "README.md"); assert not SRC.exists() and not list(SRC.parent.glob("s12-source*"))
-bad("404 no copy", 404, "NB-402의 사본이 없습니다", TENANT=TENANT, WEB="none")
+bad("404 no copy", 404, "NB-402의 사본이 없습니다", TENANT=TENANT, WEB="none", ONSITE="none", MANIFEST="none")
 tree40 = git("rev-parse", "HEAD^{tree}"); good("402", 402, "S12_SOURCE_READY " + tree40); good("402 again", 402, "S12_SOURCE_READY " + tree40); assert before == (git("rev-parse", "HEAD"), git("for-each-ref"), git("status", "--porcelain", "--ignored"))
 (SRC / "tools/provenance.py").open("a").write("#\n"); bad("402 changed copy", 402, "이미 있는 사본이 맞지"); sh("git", "-C", SRC, "checkout", "-q", "--", "tools/provenance.py"); good("402 as it was", 402, "S12_SOURCE_READY")
 
