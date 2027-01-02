@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [prep, s0]
+        mode: [prep, s0, trip]
     steps:
       - uses: actions/checkout@v4
         with:

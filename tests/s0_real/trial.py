@@ -11,6 +11,15 @@ def at(name):
     global start
     say("DONE",name,round(time.monotonic()-start,1)); start=time.monotonic()
 ran=[]
+hide=lambda s:re.sub(r"(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{32,}|SHA256:\S+|AAAA\S+|[\w-]+\.ts\.net","#",s)[:200]
+def why_trip(real,pc,script):
+    """After NB-191a's round trip has failed: the same text again with each line shown, then ssh's own reasons. Never counted as a run."""
+    head="( start || exit\nP4="
+    assert script.count(head)==1
+    rc,text=real(pc,script.replace(head,"( start || exit\nset -x\nP4="))
+    for line in text.replace("\r","").splitlines()[-30:]: say("  TRACE",hide(line))
+    rc,text=real(pc,"ssh -v -n -T -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/copy -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$HOME/known trial-pc4 'id -u; ls -ld saintvision-share'")
+    for line in text.replace("\r","").splitlines()[-30:]: say("  CLIENT",hide(line))
 def watched(ctx):
     """Name each block as it ends. Values stay out of the log; a stop shows only the block's own refusal line."""
     names={re.sub(r"\s+","",v)[-120:]:k for k,v in {**ctx.get("preparation",{}),**ctx.get("s0",{})}.items() if k[0] not in ("T0","T1")}
@@ -24,6 +33,7 @@ def watched(ctx):
         if rc:
             for line in text.splitlines()[-25:]:
                 if re.search("중단|STOP|rror|refused|denied|not found|No such|Unable|E: |종료 코드",line): say("  SAID",re.sub(r"(?:\d{1,3}\.){3}\d{1,3}|[0-9a-f]{32,}|[\w-]+\.ts\.net","#",line)[:180])
+        if rc and "echo BACKUP_ROUNDTRIP_OK" in script: why_trip(real,pc,script)
         return rc,text
     ctx["prompt"]=ctx["paste"]=prompt
     ctx["user_prompt"]=lambda pc,script,steps=():prompt(pc+"-user",script,steps)
@@ -39,6 +49,12 @@ def main(mode):
     for pc,user in f.USERS.items():
         if pc!="pc3": m.sh(pc,"id "+user+" 2>/dev/null || useradd -m -s /bin/bash -G docker "+user)
     job_channels.attach(ctx,ids)
+    if mode=="trip":
+        # Only NB-191a's round trip between the two ordinary accounts, for a quick answer. The preparation job runs it in its place.
+        values=f.transfer(m); ctx["preparation"]={("191a",2):blocks["191a",2]}; watched(ctx)
+        rc,text=ctx["user_prompt"]("pc3",blocks["T0",1]+"\n"+preparation.render(blocks["191a",2],**values),())
+        assert rc==0 and "BACKUP_ROUNDTRIP_OK" in text.replace("\r","").splitlines(),"round trip"
+        say("TRIP_PASS"); return
     if mode!="s0":
         cfg=f.preparation_inputs(m,repo,f.cmd("git","-C",repo,"rev-parse","HEAD^{tree}"),REF.removeprefix("refs/heads/")); at("inputs")
         host=m.ssh_server("pc1"); addr=m.address("pc1")
