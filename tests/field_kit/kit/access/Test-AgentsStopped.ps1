@@ -54,7 +54,7 @@ function Get-Facts {
     while ($next -and $own -notcontains $next) { $own += $next; $next = $parents[$next] }
     # 지금 창을 그리는 콘솔 프로그램은 하나일 때만 같은 창으로 본다
     foreach ($n in 'OpenConsole','WindowsTerminal') { $c = @($all | Where-Object Name -eq $n); if ($c.Count -eq 1) { $own += $c[0].Id } }
-    $ssh = @(Get-NetTCPConnection -State Established | Where-Object { $_.RemotePort -in 22,3389 -or $_.LocalPort -in 22,3389,5900 } | ForEach-Object { "번호 $($_.OwningProcess)" })
+    $ssh = @(@(Get-NetTCPConnection -ErrorAction Stop) | Where-Object { $_.State -eq 'Established' -and ($_.RemotePort -in 22,3389 -or $_.LocalPort -in 22,3389,5900) } | ForEach-Object { "번호 $($_.OwningProcess)" })
     $limit = (Get-Date).AddHours(4)
     $tasks = @(Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' -and $_.State -ne 'Disabled' } | ForEach-Object {
         $at = (Get-ScheduledTaskInfo -InputObject $_ -ErrorAction SilentlyContinue).NextRunTime

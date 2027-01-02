@@ -83,6 +83,6 @@ go("NB-252a", 0, f"FIELD_TOOLS_HIDDEN {PC}", values={"PC1, PC2, PC3, PC4 중 이
 if N == "1":
     a = ("make 또는 준비일 기록에 적힌 TOOLS_SHA256 64자", "make: NB-194에 쓴 wheel 폴더의 절대 경로. 재점검: none", "make: NB-194에 쓴 LIST_SHA. 재점검: none", "make: NB-250에 쓴 묶음 tar의 절대 경로. 재점검: none")
     go("NB-254", 0, "TOOLS_SHA256", values=dict(zip(a, ("make", "/root/sv-wheels", LIST["wheels/SHA256SUMS"], FROM / "renewal/normal.tar"))), put={"SHA='{{C19_COMMIT}}'; PIN='{{C19_RENEWAL_BUNDLE_SHA256}}'": f"SHA='{SHA}'; PIN='{tar}'"})
-count = {"1": 22, "2": 32, "3": 79, "4": 27}[N]; cut(0, f"TOOLS_ALL_HERE {PC} cut {count}")
+count = {"1": 22, "2": 32, "3": 83, "4": 29}[N]; cut(0, f"TOOLS_ALL_HERE {PC} cut {count}")
 gone = Path("/root/sv-tools/ac12/SHA256SUMS"); keep = gone.rename("/root/kept"); cut(1, "없음: " + str(gone)); keep.rename(gone); cut(0, f"TOOLS_ALL_HERE {PC} cut {count}")
 say("FIELD_FOLDER_PASSED", PC, "list", pin)
