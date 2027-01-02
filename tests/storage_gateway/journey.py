@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 import datetime
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
+import psycopg
 import pytest
 from sqlalchemy import text as sql
 from sqlalchemy.engine import make_url
@@ -311,6 +312,11 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.ok("NB-188a", {step: "apply", **only}, "STORAGE_ACCOUNT_READY same")
         t.ok("NB-188c", gone, "GATEWAY_USABLE 관문은 아직 돌지 않음")
         store = OUT / "server.env"
+        # The old tenant comes with the moved database (NB-229); without it the API refuses to start.
+        with psycopg.connect(make_conninfo(host="127.0.0.1", port=5432, dbname="saintvision", user="postgres", password=base["POSTGRES_PASSWORD"])) as c:
+            c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'moved','Moved')", (tenant,))
+            c.execute("INSERT INTO inv.tenants VALUES(%s,'moved') ON CONFLICT DO NOTHING", (tenant,))
+            assert c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone() == (False,)
         given = PRIVATE / "given"
         given.mkdir(mode=0o700)
         put(given / "api.json", dict(identity=dict(tenant_id=tenant, issuer=jwt.issuer, audience="sv-api", client_ids=["sv-portal"], jwks_file="/old/jwks.json"), allowedOrigins=["https://web.invalid"], business=True,
