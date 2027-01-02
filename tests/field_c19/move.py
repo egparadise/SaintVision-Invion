@@ -287,7 +287,7 @@ def config(t, old, out, env, hidden):
               "S3의 루트 공개 인증서 파일": put(box / "root.pem", text(root[1])), "S3의 임시 서버 인증서 파일. 발급 CA 인증서가 이어져 있음": chain,
               "발급할 때 PC2 화면에서 적은 CP.pem의 SHA-256 64자. NB-229d와 같은 값": hashlib.sha256(chain.read_bytes()).hexdigest(),
               "S3에서 만든 서버 개인키 파일": put(box / "key.pem", pem(leaf[0])),
-              "NB-145의 product.pem 절대 경로": put(box / "product.pem", signer.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo)),
+              "NB-145의 product.pem 절대 경로": put(box / "product.pem", pem(signer)),
               "새로 받아 대조한 로그인 공개키 묶음 jwks.json": put(box / "jwks.json", jwks(3)), "새로 만들 S4 설정 폴더의 절대 경로. 부모는 root 소유 0700": box / "config"}
     made = box / "config"
     wrong = put(box / "wrong-key.pem", pem(Ed25519PrivateKey.generate()))
