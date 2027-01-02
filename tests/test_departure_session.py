@@ -185,3 +185,84 @@ def test_approved_open_departure_is_exact(session,monkeypatch,case):
     else:
         with pytest.raises(ValueError):
             check()
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"stopped_node": "nod_" + "1"*26}, {"departure_id": "bad"},
+    {"installation_fd": 0}, {"installation_fd": 1}, {"installation_fd": 2},
+])
+def test_publication_options(session, fields):
+    if not fields:
+        assert session.publication_input(SimpleNamespace()) is None
+    else:
+        with pytest.raises(ValueError):
+            session.publication_input(SimpleNamespace(**fields))
+
+
+@pytest.mark.parametrize("case", ["valid", "wrong-id", "closed", "batch", "different-stop", "phase", "three"])
+def test_publication_session(session, monkeypatch, case):
+    from contextlib import contextmanager
+    import node_renewal_survivors as survivors
+
+    members = ["nod_" + str(i)*26 for i in range(1, 6)]
+    pilot = SimpleNamespace(active_configured_nodes=lambda _: [
+        {"nodeId": n} for n in members[1 + (case == "three"):]])
+    state = dict(tenantId="tenant", epoch="epoch", origin="fleet-founding")
+    journal = dict(phase="switched", batchDigest="a"*64)
+    ended = []
+    rows = [] if case == "closed" else [("old" if case == "wrong-id" else "id",
+                                         members[0], "b"*64 if case == "batch" else "a"*64)]
+
+    @contextmanager
+    def checked(*args, **kwargs):
+        try:
+            yield SimpleNamespace(execute=lambda *_: SimpleNamespace(fetchall=lambda: rows))
+        finally:
+            ended.append(True)
+
+    monkeypatch.setattr(session, "_verified_session", checked)
+    monkeypatch.setattr(survivors, "fence", lambda *_: None)
+    local = (members[int(case == "different-stop")], "id", [])
+    cm = session.publication_session(local, state, journal, members, pilot,
+                                     ("staging",) if case == "phase" else ("switched",))
+    if case == "valid":
+        with pytest.raises(EOFError), cm:
+            raise EOFError
+    else:
+        with pytest.raises(ValueError), cm:
+            pytest.fail("invalid publication admitted")
+    assert ended == ([] if case in ("different-stop", "phase", "three") else [True])
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_close_frame_deadline_releases_both_sessions(session, monkeypatch, partial):
+    import io
+    import select
+    import time
+    import node_first_release_cli as cli
+    closed = []
+    class Connection:
+        def __init__(self, name):
+            self.name = name
+        def __enter__(self):
+            return self
+        def __exit__(self, *exc):
+            closed.append(self.name)
+        def execute(self, *args):
+            return SimpleNamespace(fetchone=lambda: (True,))
+
+    monkeypatch.setattr(session.psycopg, "connect", lambda *a, **k: Connection("local" if "user" in k else "witness"))
+    monkeypatch.setattr(session, "source", lambda *_: ("db", 1, "", 0, "local", 3, "witness"))
+    monkeypatch.setattr(session, "admission", lambda *_: None)
+    stream = io.BytesIO(b'"cl' if partial else b'"close"\n')
+    times = iter(i / 10 for i in range(32))
+    monkeypatch.setattr(time, "monotonic", lambda: next(times))
+    def ready(read, write, errors, left):
+        assert 0 < left < 2
+        return ([stream] if stream.tell() < len(stream.getvalue()) else [], [], [])
+    monkeypatch.setattr(select, "select", ready)
+    from contextlib import nullcontext
+    with pytest.raises(ValueError, match="deadline") if partial else nullcontext():
+        with session._verified_session({"adminDSN": "fixture"}, "removed", lambda: ("local", "fixture")):
+            assert cli.timed_command(stream, 2) == "close"
+    assert closed == ["local", "witness"]

@@ -183,13 +183,30 @@ def measure(pilot, conn, args, scope):
                 commit=commit.hex(), expected=expected)
 
 
+def timed_command(incoming, timeout):
+    import select
+    import time
+    deadline = time.monotonic() + timeout
+    raw = bytearray()
+    while len(raw) < LIMIT:
+        left = deadline - time.monotonic()
+        require(left > 0 and select.select([incoming], [], [], left)[0], "measurement request deadline exceeded")
+        byte = incoming.read(1)
+        require(byte and time.monotonic() < deadline, "incomplete measurement request")
+        if byte == b"\n":
+            return json.loads(raw, object_pairs_hook=unique)
+        raw.extend(byte)
+    raise ValueError("oversized measurement request")
+
+
 def serve(args):
     packaged_tools=Path(__file__).resolve().parents[2]/"tools"
     if Path(__file__).resolve().parent.name=="lan":
         sys.path.insert(0,str(secure(packaged_tools)))
     import lan_pilot as pilot
     import psycopg
-    import select
+    from node_departure_session import publication_input, publication_session
+    local = publication_input(args)
     incoming = sys.stdin.buffer.raw
     scope = read_frame(incoming)
     release.validate_scope(scope)
@@ -197,29 +214,42 @@ def serve(args):
     pilot_path=secure(Path(pilot.__file__).resolve())
     require(digest(pilot_path.read_bytes())==REVIEWED_PILOT,
             "unreviewed CP pilot")
-    def next_command(timeout):
-        require(select.select([incoming],[],[],timeout)[0],"measurement request deadline exceeded")
-        return read_frame(incoming)
     while True:
-        command=next_command(3600)
+        command=timed_command(incoming, 3600)
         if command=="close":
             return
         require(command in ("measure","final"),"unexpected measurement request")
         # No filesystem writer lock is created. An already active publisher,
         # or a journal change across the observed interval, invalidates the read.
-        with psycopg.connect(pilot.load(state)["adminDSN"]) as conn:
+        current = pilot.load(state)
+        if local is None:
+            connection = psycopg.connect(current["adminDSN"])
+        else:
+            before = pilot._load_batch_journal(state)
+            raw, manifest, members = pilot._batch_material(args.batch)
+            pilot._assert_batch_journal(before, manifest_raw=raw, manifest=manifest, bundle=args.batch)
+            require(digest(raw) == scope["batch"] and scope["node"] in set(members) - {local[0]},
+                    "unexpected departure measurement")
+            connection = publication_session(local, current, before, members, pilot, ("switched",))
+        with connection as conn:
             conn.execute("SET LOCAL lock_timeout='750ms'")
             conn.execute("SET LOCAL statement_timeout='3s'")
             conn.execute("SET LOCAL idle_in_transaction_session_timeout='4s'")
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(scope["tenant"],))
             require(not (state/"leaf-rotation.lock").exists(),"active CP writer")
             journal=secure(pilot._batch_journal_path(state)).read_bytes()
+            if local is not None:
+                require(pilot.load(state) == current and pilot._load_batch_journal(state) == before,
+                        "publication changed before measurement")
             result=measure(pilot,conn,args,scope)
+            if local is not None:
+                require(result.get("departure") and pilot.load(state) == current,
+                        "departure changed during measurement")
             require(not (state/"leaf-rotation.lock").exists() and journal==secure(pilot._batch_journal_path(state)).read_bytes(),
                     "CP journal changed during measurement")
             if command=="final":
                 send_frame(sys.stdout.buffer,result)
-                require(next_command(2)=="close","final publication deadline exceeded")
+                require(timed_command(incoming, 2)=="close","final publication deadline exceeded")
                 return
         send_frame(sys.stdout.buffer,result)
 
@@ -395,7 +425,10 @@ def issue(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command",required=True)
-    cp = sub.add_parser("serve")
+    cp = sub.add_parser("serve", allow_abbrev=False)
+    cp.add_argument("--installation-fd", type=int)
+    cp.add_argument("--stopped-node")
+    cp.add_argument("--departure-id")
     for name in ("state","batch","commits"):
         cp.add_argument("--"+name,type=Path,required=True)
     custodian = sub.add_parser("issue")
