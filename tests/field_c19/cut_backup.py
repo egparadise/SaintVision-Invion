@@ -257,7 +257,7 @@ from node_founding_backup import scope
 from node_transition_approval import TRUST
 home, folder = Path(sys.argv[3]), Path(sys.argv[4])
 print(check_cutover(confirmation=CONFIRM, raw=(folder / "backup.json").read_bytes(), signature=(folder / "backup.sig").read_bytes(), directory=folder,
-                    trust=TRUST, authenticate=age_authenticator(home / "age/identity"), **scope(json.loads((home / "in/founding.json").read_bytes()))))"""
+                    trust=TRUST, authenticate=age_authenticator(home / "age/identity"), **scope(json.loads(Path("/etc/saintvision/founding-approved/founding.json").read_bytes()))))"""
     got = subprocess.run([PY, "-I", "-B", "-c", check, str(REPO / "tools"), str(REPO / "deploy/lan"), str(HOME), str(third)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert got.returncode == 0 and got.stdout.strip() == digest(made), got.stderr[-800:]
     note("OK the backup cut in thirteen places is complete, signed, pinned and accepted by the first renewal's check")
