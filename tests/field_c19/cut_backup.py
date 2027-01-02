@@ -290,13 +290,81 @@ def refusals(t, pc4, folder, pinned, op, doc):
     assert state() == before
 
 
+def received(self, doc, raw, sha, out):
+    """NB-258: the founding file leaves PC3 inside the bundle that carry already takes. Here the bundles are copied by hand."""
+    import io
+    import tarfile
+    made, waiting = self.field["work"] / "bundles", Path("/etc/saintvision/handover/bundles")
+    waiting.mkdir(mode=0o700, parents=True)
+    given = lambda slot, pin=sha, tar=None: {"node1, node2, node4 가운데 이 PC의 자리": slot, "NB-149 화면에서 적은 이 자리 묶음의 SHA-256 64자": tar or digest((waiting / (slot + ".tar")).read_bytes()),
+                                             "PC3 승인 화면에서 적은 창설 원문의 SHA-256 64자": pin}
+    with Site() as t:
+        t.no("nothing has come", "NB-258", given("node1", tar="1" * 64), "carry로 온 묶음이 없습니다", 1)
+        for slot in ("node1", "node2", "node4"):
+            data = (made / (slot + ".tar")).read_bytes()
+            assert len(data) <= 65536 and b"PRIVATE KEY" not in data.upper(), "carry would refuse it"
+            self.r.put(waiting / (slot + ".tar"), data)
+        t.no("PC3", "NB-258", given("node3", tar="1" * 64), "세 칸을 확인하세요", 2)
+        t.no("another bundle hash", "NB-258", given("node1", tar="1" * 64), "적은 해시와 다릅니다", 1)
+        t.no("another founding hash", "NB-258", given("node1", "1" * 64), "승인 해시와 다릅니다", 1)
+        first = waiting / "node1.tar"
+        whole = first.read_bytes()
+
+        def changed(change):
+            """The same bundle with another founding file, or without it. Its hash is typed as it is."""
+            new = io.BytesIO()
+            with tarfile.open(fileobj=io.BytesIO(whole)) as old, tarfile.open(fileobj=new, mode="w") as tar:
+                for m in old.getmembers():
+                    body = old.extractfile(m).read() if m.isreg() else None
+                    if m.name.endswith("/founding.json"):
+                        m, body = change(m, body)
+                        if m is None:
+                            continue
+                        m.size = len(body or b"")
+                    tar.addfile(m, None if body is None else io.BytesIO(body))
+            first.write_bytes(new.getvalue())
+
+        def link(m, body):
+            m.type, m.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            return m, None
+        for label, change, said in (("a bundle of the old NB-149", lambda m, b: (None, None), "묶음에 창설 원문이 없습니다"), ("a link instead of the file", link, "묶음에 창설 원문이 없습니다"),
+                                    ("another founding file", lambda m, b: (m, b + b" "), "승인 해시와 다릅니다")):
+            changed(change)
+            t.no(label, "NB-258", given("node1"), said, 1)
+        first.write_bytes(whole)
+        first.chmod(0o644)
+        t.no("a bundle others can read", "NB-258", given("node1"), "root만 여는 것이 아닙니다", 1)
+        first.chmod(0o600)
+        assert not out.parent.exists()
+        t.cut("NB-258", given("node1"))
+        assert not out.exists() and len(list(out.parent.iterdir())) == 1
+        t.ok("NB-258", given("node1"), "FOUNDING_APPROVED node1 " + str(out) + " " + sha)
+        info = out.stat()
+        assert out.read_bytes() == raw and (info.st_uid, info.st_mode & 0o7777, info.st_nlink) == (0, 0o600, 1)
+        for slot in ("node1", "node2", "node4"):  # one machine stands in for three, so the later ones find the same file
+            t.ok("NB-258", given(slot), "FOUNDING_APPROVED " + slot)
+        assert out.stat().st_ino == info.st_ino
+        for label, other in (("another file is there", raw + b" "), ("a cut file is there", raw[:40])):
+            out.write_bytes(other)
+            t.no(label, "NB-258", given("node1"), "내용이 다른 파일이 이미 있습니다", 1)
+            assert out.read_bytes() == other
+        out.write_bytes(raw)
+        target = out.with_name("elsewhere")
+        out.rename(target)
+        out.symlink_to(target)
+        t.no("a link is there", "NB-258", given("node1"), "바른 경로가 아닙니다", 1)
+        out.unlink()
+        target.rename(out)
+    note("FACT bundle bytes", *((made / f"node{n}.tar").stat().st_size for n in range(1, 6)))
+
+
 def setup(self, doc):
     import pc5_manager
     for folder in (HOME, HOME / "age", HOME / "custody", HOME / "user", ISSUE, ISSUE / "node5", HOME / "in"):
         folder.mkdir(mode=0o700)
     raw = canonical(doc)
-    sha, identity, approval = digest(raw), HOME / "age/identity", HOME / "in/founding.json"
-    self.r.put(approval, raw)
+    sha, identity, approval = digest(raw), HOME / "age/identity", Path("/etc/saintvision/founding-approved/founding.json")
+    received(self, doc, raw, sha, approval)
     self.r.put(ISSUE / "node5/founding.json", raw)
     self.r.put(ISSUE / "relay.json", canonical(dict(nodes=self.ids)))
     self.r.put(ISSUE / "operator-node5/operator.spki-sha256", (TRUST / "operator.spki-sha256").read_bytes())
@@ -321,7 +389,7 @@ def setup(self, doc):
     with Site() as t:
         for slot in ("node1", "node2", "node3", "node4"):  # NB-192 itself; the first three settings then move aside, one machine having one place
             more = ("none", identity, HOME / "custody/first", end) if slot == "node4" else ("cut-backup" if slot == "node3" else "none", "none", "none", "none")
-            given = dict(zip(names, (slot, approval, sha, public, *more)))
+            given = dict(zip(names, (slot, TRUST / "founding" / doc["operation"] / "founding.json" if slot == "node3" else approval, sha, public, *more)))
             if slot in ("node1", "node4"):  # the power goes while the setting is written
                 old = set(TRUST.glob("founding-backup.json.part-*"))
                 t.cut("NB-192", given)

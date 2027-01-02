@@ -57,7 +57,7 @@ def engine():
 File.AppendAllText(Path.Combine(h,"log"), string.Join(" ", a) + "\\n");
 if (File.Exists(Path.Combine(h,"down"))) return 1;
 if (w == "ps") Console.Write(File.ReadAllText(Path.Combine(h,"on")));
-else if (w == "inspect") Console.Write(File.ReadAllText(Path.Combine(h,"inspect")));
+else if (w == "inspect") { string f = Path.Combine(h,"inspect-"+a[a.Length-1]); Console.Write(File.ReadAllText(File.Exists(f) ? f : Path.Combine(h,"inspect"))); }
 else if (w == "stop") File.WriteAllText(Path.Combine(h,"on"), ""); else return 2; return 0; } }""".replace("HERE", str(here))
     code = TEMP / "engine.cs"
     code.write_text(source, encoding="utf-8")
