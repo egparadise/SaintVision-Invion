@@ -12,11 +12,24 @@ def clean(text):
     return ESCAPES.sub("", text)
 
 
+class NotOpened(Exception):
+    """The window never showed its first prompt. Nothing has been pasted yet."""
+
+
 def typed(text, answers=(), setup="", limit=300):
+    """A window that does not open is replaced once, and that is printed. Whatever happens after the first pasted letter stands."""
+    try:
+        return paste_into(text, answers, setup, limit)
+    except NotOpened as e:
+        print("WINDOW did not open, nothing was pasted, one more is opened:", ascii(str(e))[:200], flush=True)
+        return paste_into(text, answers, setup, limit)
+
+
+def paste_into(text, answers, setup, limit):
     """answers: (question, what is typed). Returns 0 or 1 as the window's own $? says, and only what came after the last Enter."""
     import winpty
     child = winpty.PtyProcess.spawn(["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"], dimensions=(50, 2000))
-    got, chunks, end = "", queue.Queue(), time.monotonic() + limit
+    got, chunks, end = "", queue.Queue(), time.monotonic() + 60
 
     def read():
         while True:
@@ -52,7 +65,11 @@ def typed(text, answers=(), setup="", limit=300):
         return clean(got[begin:])
 
     try:
-        prompt(0)
+        try:
+            prompt(0)
+        except AssertionError as e:
+            raise NotOpened(e) from None
+        end = time.monotonic() + limit
         for line in setup.splitlines():
             enter(line)
         body, left = text.strip("\n"), list(answers)
