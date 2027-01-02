@@ -67,13 +67,18 @@ def place(files, mode=0o100600):
     agree(files, mode)
     for path, data in files.items():
         if not os.path.lexists(path):
-            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fchmod(fd, stat.S_IMODE(mode))
-                os.fsync(fd)
-                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=parent)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fchmod(fd, stat.S_IMODE(mode))
+                    os.fsync(fd)
+                    # With dst_dir_fd Python calls linkat and follows the link to the open file.
+                    os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=parent, follow_symlinks=True)
+            finally:
+                os.close(parent)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -166,12 +171,27 @@ def empty():
 
 def kept():
     """Everything of this name that is on this PC now. Nothing of it is removed by this block."""
-    for what, there in (("CONTAINER", listed("container", "-a")), ("VOLUME", listed("volume"))):
-        for n in there:
-            print("KEPT", what, n, flush=True)
+    for what, *ask in (("CONTAINER", "container", "-a"), ("VOLUME", "volume")):
+        try:
+            for n in listed(*ask):
+                print("KEPT", what, n, flush=True)
+        except (SystemExit, OSError, subprocess.SubprocessError):
+            print("KEPT", what, name, "Docker가 대답하지 않아 확인하지 못했습니다", flush=True)
     for path in (RECORD, *(HOME / n for n in ("pass", "service", "made", "socket"))):
         if os.path.lexists(path):
             print("KEPT FILE", path, flush=True)
+
+
+def note(image):
+    return (json.dumps(dict(container=name, volume=name, folder=str(HOME), image=image, package=package), indent=1) + "\n").encode()
+
+
+def recorded(image):
+    """What was written down before anything was made, and the volume that belongs to it."""
+    for path, data in ((RECORD, note(image)), (HOME / "made", f"{name}\n{image}\n".encode())):
+        need(os.path.lexists(path), "만든 기록이 없습니다. 건드리지 않았습니다: " + str(path))
+        agree({path: data})
+    need(listed("volume") == [name] and json.loads(docker("volume", "inspect", name))[0]["Labels"] == {LABEL: name}, "기록한 볼륨이 아닙니다. 건드리지 않았습니다: " + name)
 
 
 def socket_folder(fresh):
@@ -185,15 +205,20 @@ def socket_folder(fresh):
 
 
 def main():
+    global begun
     os.umask(0o077)
     image = the_image()
     safe(KIT / "move68.py")
     boxes, volumes = listed("container", "-a"), listed("volume")
     if step == "stop":
         need(boxes == [name], "이 이름의 컨테이너가 없습니다")
-        if ours(image)["State"]["Running"]:
-            docker("stop", "--time", "50", name)
-        need(ours(image)["State"]["Running"] is False, "멈추지 않았습니다")
+        begun = True
+        recorded(image)
+        box = ours(image)
+        if box["State"]["Running"]:
+            docker("stop", "--time", "50", box["Id"])
+        after = ours(image)
+        need(after["Id"] == box["Id"] and after["State"]["Running"] is False, "멈추지 않았거나 그사이 바뀌었습니다")
         kept()
         print("PC4_MOVE_DB_STOPPED", name)
         return
@@ -204,8 +229,7 @@ def main():
     if not boxes:
         root = docker("info", "--format", "{{.DockerRootDir}}")
         need(shutil.disk_usage(root).free > int(size) * 2 + (1 << 30), f"Docker 디스크가 모자랍니다. {(int(size) * 2 >> 30) + 2} GiB가 필요합니다")
-    place({RECORD: (json.dumps(dict(container=name, volume=name, folder=str(HOME), image=image, package=package), indent=1) + "\n").encode()})
-    global begun
+    place({RECORD: note(image)})
     begun = True
     make(HOME, ("service", "pass", "made", "socket"))
     if not os.path.lexists(HOME / "pass"):

@@ -4,9 +4,11 @@ WHO='<PC3에서 NB-82a와 NB-90b를 붙일 평소 Linux 계정>'
 TOP='<DB와 다른 여유가 있는 디스크의 새 폴더. 예: /srv/sv-backup>'
 RECIPIENT='<PC4 화면에서 적은 복구용 공개 키 age1>'
 MIN_FREE='<DB 디스크에 꼭 남길 GiB. 정수. 모자라면 블록이 필요한 값을 알려 줌>'
-filled "$WHO" "$TOP" "$RECIPIENT" "$MIN_FREE"
-[[ $WHO =~ ^[a-z_][a-z0-9_-]*$ && $WHO != root && $TOP =~ ^(/[A-Za-z0-9][A-Za-z0-9._-]*){2,}$ && $RECIPIENT =~ ^age1[0-9a-z]{50,}$ && $MIN_FREE =~ ^[1-9][0-9]{0,3}$ ]] || { echo '중단: 계정, 폴더, 공개 키, 숫자의 형식을 고치세요' >&2; exit 2; }
-env -i PATH=/usr/bin:/bin "${PYTHON_BIN:?}" -IB - "$WHO" "$TOP" "$RECIPIENT" "$MIN_FREE" <<'PY'
+FAR_HOST='sv-archive@<PC4의 주소>'
+FAR_TOP='<PC4에서 NB-259b에 적은 TOP>'
+filled "$WHO" "$TOP" "$RECIPIENT" "$MIN_FREE" "$FAR_HOST" "$FAR_TOP"
+[[ $WHO =~ ^[a-z_][a-z0-9_-]*$ && $WHO != root && $TOP =~ ^(/[A-Za-z0-9][A-Za-z0-9._-]*){2,}$ && $RECIPIENT =~ ^age1[0-9a-z]{50,}$ && $MIN_FREE =~ ^[1-9][0-9]{0,3}$ && $FAR_HOST =~ ^sv-archive@([0-9]{1,3}\.){3}[0-9]{1,3}$ && $FAR_TOP =~ ^(/[A-Za-z0-9][A-Za-z0-9._-]*)+$ ]] || { echo '중단: 계정, 폴더, 공개 키, 숫자, PC4 주소의 형식을 고치세요' >&2; exit 2; }
+env -i PATH=/usr/bin:/bin "${PYTHON_BIN:?}" -IB - "$WHO" "$TOP" "$RECIPIENT" "$MIN_FREE" "$FAR_HOST" "$FAR_TOP" <<'PY'
 import hashlib, json, os, re, stat, subprocess, sys
 from pathlib import Path
 
@@ -67,13 +69,18 @@ def place(files, mode=0o100600):
     agree(files, mode)
     for path, data in files.items():
         if not os.path.lexists(path):
-            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fchmod(fd, stat.S_IMODE(mode))
-                os.fsync(fd)
-                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=parent)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fchmod(fd, stat.S_IMODE(mode))
+                    os.fsync(fd)
+                    # With dst_dir_fd Python calls linkat and follows the link to the open file.
+                    os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=parent, follow_symlinks=True)
+            finally:
+                os.close(parent)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -101,19 +108,20 @@ def say(**values):
 
 import pwd
 
-who, top, recipient, floor = sys.argv[1:]
+who, top, recipient, floor, far_host, far_top = sys.argv[1:]
 TOP, MNT, RECORD = Path(top), Path("/mnt"), Path("/root/sv-backup-folders.json")
+DONE = Path("/root/sv-backup-folders.done")
 SEEN = {"SEEN_WAL": MNT / "sv-wal", "SEEN_BASE": MNT / "sv-base"}
 OWN = {n: TOP / n for n in ("wal", "base", "work")}
 
 
 def connected(path, uid):
-    """Only the archive account's folder of PC4, connected by this very account. Any other mount is refused."""
+    """Only the approved folder of the approved PC4, connected by this very account. Any other mount is refused."""
     rows = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines() if line.split()[4] == str(path)]
     if not rows:
         return False
     kind, source, options = rows[-1][rows[-1].index("-") + 1:][:3]
-    need(len(rows) == 1 and kind == "fuse.sshfs" and re.fullmatch(r"sv-archive@[0-9.]+:/[A-Za-z0-9._/-]+/" + path.name[3:] + "/?", source)
+    need(len(rows) == 1 and kind == "fuse.sshfs" and source == f"{far_host}:{far_top}/{path.name[3:]}"
          and f"user_id={uid}" in options.split(","), "모르는 것이 연결돼 있습니다. 풀지 말고 알립니다: " + str(path))
     return True
 
@@ -144,12 +152,12 @@ def main():
     domains = dict(schemaVersion="inv-off-site-failure-domains:2", domains=[dict(id=i, mounts=[dict(locationPrefix=i + "/base/", readRoot=str(p))]) for i, p in where])
     files = {TOP / n: (json.dumps(d, indent=1) + "\n").encode() for n, d in (("pitr.json", pitr), ("failure-domains.json", domains))}
     want = {TOP: (0, 0o40755, False), **{p: (user.pw_uid, 0o40700, False) for p in OWN.values()}, **{p: (user.pw_uid, 0o40700, True) for p in SEEN.values()}}
-    plan, begun = dict(who=who, top=str(TOP)), []
+    plan, begun = dict(who=who, top=str(TOP), farHost=far_host, farTop=far_top), []
     if os.path.lexists(RECORD):
         safe(RECORD)
         kept = json.loads(RECORD.read_bytes())
         begun = kept.pop("made")
-        need(kept == plan, "앞에서 다른 계정이나 폴더로 만들었습니다. 바꾸지 말고 알립니다: " + str(RECORD))
+        need(kept == plan, "앞에서 다른 계정, 폴더, PC4 값으로 만들었습니다. 바꾸지 말고 알립니다: " + str(RECORD))
     todo = {}
     for path, (uid, mode, empty) in want.items():
         if path in SEEN.values() and connected(path, uid):
@@ -162,9 +170,13 @@ def main():
     if todo[TOP] is None:
         need({p.name for p in TOP.iterdir()} <= {*OWN, *(p.name for p in files)}, "TOP에 모르는 것이 있습니다. 지우지 말고 알립니다: " + str(TOP))
         agree(files, 0o100644)
-    # The two files come last. With one of them there, a folder that is missing was lost and is not replaced by an empty one.
-    lost = [str(p) for p, what in todo.items() if what and any(os.path.lexists(f) for f in files)]
-    need(not lost, "다 만든 뒤에 폴더가 없어졌습니다. 새로 만들지 않았습니다. 알립니다: " + " ".join(lost))
+    # Written outside TOP when all was done. After that, what is missing was lost and is not replaced by an empty one.
+    finished = (json.dumps(dict(plan, files={p.name: sha(d) for p, d in files.items()}), sort_keys=True) + "\n").encode()
+    agree({DONE: finished})
+    need(os.path.lexists(RECORD) or not os.path.lexists(DONE), "만든 기록이 없어졌습니다. 알립니다: " + str(RECORD))
+    ended = os.path.lexists(DONE) or any(os.path.lexists(f) for f in files)
+    lost = [str(p) for p, what in todo.items() if what and ended] + [str(f) for f in files if os.path.lexists(DONE) and not os.path.lexists(f)]
+    need(not lost, "다 만든 뒤에 없어졌습니다. 새로 만들지 않았습니다. 알립니다: " + " ".join(lost))
     if not os.path.lexists(RECORD):
         place({RECORD: (json.dumps(dict(plan, made=[str(p) for p, what in todo.items() if what == "make"]), indent=1) + "\n").encode()})
     for path, what in todo.items():
@@ -178,6 +190,7 @@ def main():
             sync(path.parent)
             safe(path, True, mode=mode, uid=uid)
     place(files, 0o100644)
+    place({DONE: finished})
     for path, data in files.items():
         print(f"--- {path} {sha(data)}")
         print(data.decode(), end="")

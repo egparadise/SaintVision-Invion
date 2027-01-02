@@ -68,13 +68,18 @@ def place(files, mode=0o100600):
     agree(files, mode)
     for path, data in files.items():
         if not os.path.lexists(path):
-            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fchmod(fd, stat.S_IMODE(mode))
-                os.fsync(fd)
-                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=parent)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fchmod(fd, stat.S_IMODE(mode))
+                    os.fsync(fd)
+                    # With dst_dir_fd Python calls linkat and follows the link to the open file.
+                    os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=parent, follow_symlinks=True)
+            finally:
+                os.close(parent)
         agree({path: data}, mode)
         sync(path.parent)
 

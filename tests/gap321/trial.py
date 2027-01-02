@@ -171,7 +171,7 @@ def t323():
 def t324():
     user = pwd.getpwnam("runner"); top = Path("/srv/sv-backup"); wal, base = Path("/mnt/sv-wal"), Path("/mnt/sv-base")
     os.chmod("/mnt", 0o755); sh("docker", "pull", "-q", PG); pg("saintvision-postgres", "x")
-    f = lambda **k: dict(dict(WHO="runner", TOP=top, RECIPIENT="age1" + "q" * 58, MIN_FREE="2"), **k); marker = "BACKUP_FOLDERS_READY runner"; all_ = (top, wal, base); rec = Path("/root/sv-backup-folders.json")
+    f = lambda **k: dict(dict(WHO="runner", TOP=top, RECIPIENT="age1" + "q" * 58, MIN_FREE="2", FAR_HOST="sv-archive@127.0.0.1", FAR_TOP="/srv/sv-archive"), **k); marker = "BACKUP_FOLDERS_READY runner"; all_ = (top, wal, base); rec = Path("/root/sv-backup-folders.json"); done = rec.with_suffix(".done")
     no("too little", f(MIN_FREE="1"), "MIN_FREE는 2 이상", *all_)
     no("home", f(TOP="/home/runner/b"), "읽지 못합니다", *all_)
     no("secret key", f(RECIPIENT="AGE-SECRET-KEY-1" + "Q" * 58), "형식", *all_)
@@ -180,7 +180,10 @@ def t324():
     top.mkdir(0o700); no("empty folder of somebody", f(), "고치지 말고 알립니다", *all_, rec); top.rmdir()
     base.mkdir(0o700); no("root's empty folder without a record", f(), "고치지 말고 알립니다", *all_, rec); base.rmdir()
     out = ok("first", f(), marker); shot = tree(*all_); ok("again", f(), marker); assert tree(*all_) == shot
-    (top / "work").rmdir(); no("lost folder", f(), "다 만든 뒤에 폴더가 없어졌습니다", *all_)
+    (top / "work").rmdir(); no("lost folder", f(), "다 만든 뒤에 없어졌습니다", *all_)
+    top.rename("/srv/away"); no("whole TOP lost", f(), "다 만든 뒤에 없어졌습니다", *all_, rec); Path("/srv/away").rename(top)
+    done.rename("/root/d"); top.rename("/srv/away"); done.write_bytes(Path("/root/d").read_bytes()); done.chmod(0o600); rec.rename("/root/r"); no("record lost", f(), "만든 기록이 없어졌습니다", *all_, done); Path("/root/r").rename(rec); Path("/srv/away").rename(top); done.unlink()
+    no("other PC4", f(FAR_HOST="sv-archive@192.0.2.4"), "다른 계정, 폴더, PC4 값", *all_, rec)
     (top / "pitr.json").unlink(); (top / "failure-domains.json").unlink(); base.rmdir(); base.mkdir(0o700); ok("cut off", f(), marker); assert tree(*all_) == shot
     (top / "wal").rename("/srv/w"); (top / "wal").symlink_to("/srv/w"); no("linked folder", f(), "고치지 말고 알립니다", *all_); (top / "wal").unlink(); Path("/srv/w").rename(top / "wal")
     os.chown(top / "base", 0, 0); no("owner", f(), "고치지 말고 알립니다", *all_); os.chown(top / "base", user.pw_uid, user.pw_gid)
@@ -188,12 +191,13 @@ def t324():
     (top / "wal").chmod(0o750); no("mode", f(), "고치지 말고 알립니다", *all_); (top / "wal").chmod(0o700)
     (top / "other").mkdir(); no("unknown there", f(), "TOP에 모르는 것이 있습니다", *all_); (top / "other").rmdir()
     sh("mount", "-t", "tmpfs", "none", wal); no("unknown mount", f(), "모르는 것이 연결돼", *all_); sh("umount", wal)
-    sh("useradd", "-m", "sv-archive"); far = Path("/srv/sv-archive"); ssh = Path(pwd.getpwnam("sv-archive").pw_dir) / ".ssh"; key = Path("/home/runner/k")
-    for n in ("wal", "base"): (far / n).mkdir(parents=True); shutil.chown(far / n, "sv-archive")
+    sh("useradd", "-m", "sv-archive"); far = Path("/srv/sv-archive"); wrong = Path("/srv/other"); ssh = Path(pwd.getpwnam("sv-archive").pw_dir) / ".ssh"; key = Path("/home/runner/k")
+    for n in ("wal", "base"): [(d / n).mkdir(parents=True) or shutil.chown(d / n, "sv-archive") for d in (far, wrong)]
     link = lambda *a: sh("sudo", "-u", "runner", *a); link("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key)
     ssh.mkdir(0o700); put(ssh / "authorized_keys", Path(str(key) + ".pub").read_bytes()); sh("chown", "-R", "sv-archive", ssh); sh("systemctl", "start", "ssh")
     mount = lambda src, to: link("sshfs", "-o", f"BatchMode=yes,StrictHostKeyChecking=no,IdentityFile={key}", f"sv-archive@127.0.0.1:{src}", to)
     mount(far / "base", wal); no("other folder connected", f(), "모르는 것이 연결돼", top, rec); sh("umount", wal)
+    mount(wrong / "wal", wal); no("same name under another TOP", f(), "모르는 것이 연결돼", top, rec); sh("umount", wal)
     mount(far / "wal", wal); assert "ALREADY_CONNECTED /mnt/sv-wal" in ok("connected by sshfs", f(), marker)
     (top / "base").chmod(0o755); no("local folder is still checked", f(), "고치지 말고 알립니다", top, rec); (top / "base").chmod(0o700); sh("umount", wal)
     config, where = value(out, "CONFIG"), value(out, "MAP")
@@ -289,6 +293,9 @@ def t328():
     ok("up after stop", f(), marker); assert move("empty") == passed_target
     sh("psql", "-XAtwq", "-d", "service=move", "-c", "create table t()", env={**os.environ, "PGSERVICEFILE": value(out, "service"), "PGPASSFILE": value(out, "pass")}); refused("already restored", f(), "빈 DB가 아닙니다")
     ok("stop used", f(STEP="stop"), "PC4_MOVE_DB_STOPPED")
+    ok("up again for the stop checks", f(NAME="sv-move-check-3"), "PC4_MOVE_DB_READY sv-move-check-3"); third = Path("/root/sv-move-check-3.json"); kept = third.read_bytes(); g = lambda: f(STEP="stop", NAME="sv-move-check-3")
+    third.unlink(); refused("stop without the record", g(), "만든 기록이 없습니다", third); put(third, kept.replace(b"volume", b"volum2")); refused("stop with another record", g(), "내용이 다른 파일", third); refused("a refused stop lists what is left", g(), "KEPT VOLUME sv-move-check-3", third); put(third, kept)
+    assert sh("docker", "inspect", "-f", "{{.State.Running}}", "sv-move-check-3") == "true"; ok("stop third", g(), "PC4_MOVE_DB_STOPPED")
     two = "sv-move-check-2"; h2 = Path("/root") / two; ok("second name", f(NAME=two), "PC4_MOVE_DB_READY " + two); ok("stop second", f(STEP="stop", NAME=two), "PC4_MOVE_DB_STOPPED")
     sh("docker", "rm", two); refused("container lost", f(NAME=two), "빈 폴더가 아닙니다", h2)
     (h2 / "socket").rename("/root/s"); (h2 / "socket").symlink_to("/root/s"); refused("socket is a link", f(NAME=two), "빈 폴더가 아닙니다", h2)
