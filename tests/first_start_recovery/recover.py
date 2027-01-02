@@ -230,6 +230,7 @@ def fifth(self, pin):
     no("자료를 넣지 못했습니다")
     cert.unlink()
     (VOLUME / "aside").rename(cert)
+    stage.rmdir()  # a whole node folder of this founding without its preparation folder
     lost("      $done = $imported")
     lost("    & $python -B tools/pc5_manager.py create-founding")
     assert docker("ps", "-aq", "--no-trunc") == containers and (stage / "imported").read_text() == sha
@@ -241,6 +242,17 @@ def fifth(self, pin):
     no("이번 창설의 것이 아니거나")
     docker("rm", "foreign")
     name = "saintvision-" + self.ids["node5"].lower()
+    plan, sock = json.loads((VOLUME / "etc/node-transition-approval/create-founding.json").read_bytes()), "/var/run/docker.sock"
+    for extra, network, memory in (((), "bridge", "128m"), (("--cap-add", "NET_ADMIN"), "bridge", "128m"), ((), "none", "128m"), ((), "bridge", "256m")):
+        docker("create", "--name", name, "--network", network, "--user", "1000:1000", "--read-only", "--cap-drop", "ALL", *extra, "--security-opt", "no-new-privileges", "--restart=no",
+               "--log-driver=json-file", "--log-opt=max-size=5m", "--log-opt=max-file=3", "--memory", memory, "--cpus", "0.5", "--pids-limit", "64", "--group-add", str(os.stat(sock).st_gid),
+               "--mount", "type=volume,src=sv-pc5-fixed,dst=/config,volume-nocopy,volume-subpath=config,readonly", "--mount", "type=volume,src=sv-pc5-fixed,dst=/state,volume-nocopy,volume-subpath=config/state",
+               "--mount", f"type=bind,src={sock},dst={sock},bind-propagation=rprivate", "-p", f"{plan['address']}:{plan['port']}:8443", self.node_image, *plan["command"])
+        if (extra, network, memory) == ((), "bridge", "128m"):  # the very options of the product: what is refused below is refused for its one difference
+            pwsh("NB-151c", given, "NODE_CREATED node5")
+        else:
+            no("STOP port or limits differ")
+        docker("rm", name)
     docker("create", "--name", name, "--network", "none", self.job_image)  # the product stops after it marked the folders
     no("컨테이너를 만들지 못했습니다")
     docker("rm", name)
