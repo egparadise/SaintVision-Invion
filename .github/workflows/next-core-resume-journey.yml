@@ -28,7 +28,6 @@ jobs:
     env:
       INV_TEST_ADMIN_DSN: postgresql://postgres:fafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafa@127.0.0.1:5432/postgres
       R7_SYNTHETIC_ONLY: "1"
-      RUNNER_ENVIRONMENT: ${{ runner.environment }}
       LOOP_ONLY: ${{ matrix.local }}
       INV_BROWSER_TEST: '1'
       INV_JOURNEY_REQUIRE_NO_SKIPS: '1'
