@@ -52,7 +52,7 @@ def trial(t, *, base, config, disk, seen, tool, container, image):
     def held(path):
         return sum(p.stat().st_size for p in path.iterdir() if p.is_file())
     # The product's own numbers, read apart from the block.
-    room = json.loads(run("runuser", "-u", WHO, "--", *tool, "capacity", "--backup-days", "7"))
+    room = json.loads(run("runuser", "-u", WHO, "--", *tool, "capacity", "--backup-every-days", "7"))
     want = next(n for n in room["needs"] if n["keepDays"] == config["keepDays"])
     size = int(run("docker", "exec", "-u", "postgres", container, "psql", "-XqAt", "-U", "postgres", "-c", "SELECT sum(pg_database_size(oid)) FROM pg_database"))
     note("FACT needs", want["walBytes"] >> 20, want["backupBytes"] >> 20, "MiB, database", size >> 20)
