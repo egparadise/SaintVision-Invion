@@ -441,6 +441,8 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     hosted()
     assert os.environ["INV_INITIAL_WINDOW"] == "1" and os.environ["INV_FOUNDING_CONTAINERS"] == "1"
     assert os.environ["INV_FOUNDING_REAL_WAIT"] == "1"
+    from first_founding_real import install_normal
+    install_normal(tmp_path)
     dsn = os.environ["INV_TEST_ADMIN_DSN"]
     d = conninfo_to_dict(dsn)
     assert d["host"] == "127.0.0.1" and d["dbname"] == "postgres"

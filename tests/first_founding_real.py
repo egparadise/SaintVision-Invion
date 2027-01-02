@@ -370,22 +370,31 @@ def split(linux, cycle, csrs, number, secret):
     r.mark(cycle.bundle.name + " split import and retry")
 
 
+def install_normal(home):
+    # Install the unsigned lab input before the field steps. Directory modes
+    # must be explicit even on hosts where a default ACL supersedes umask.
+    from node_transition_approval import secure
+    package(Path("baseline").resolve(), home / "regular.tar")
+    normal = Path("/opt/saintvision/normal")
+    secure(normal.parent)
+    normal.mkdir(mode=0o700)
+    with tarfile.open(home / "regular.tar") as tar:
+        for member in tar:
+            assert member.isfile() and not Path(member.name).is_absolute() and ".." not in Path(member.name).parts
+            parent = normal
+            for part in Path(member.name).parts[:-1]:
+                parent = parent / part
+                parent.mkdir(mode=0o700, exist_ok=True)
+                secure(parent)
+            tar.extract(member, normal, filter="data")
+            secure(normal/member.name)
+    print("FIELD_PACKAGE_SECURE", flush=True)
+
+
 def run(linux, doc):
     r, home = linux.r, linux.r.tmp
     assert linux.initial and len(linux.ids) == 5
-    package(Path("baseline").resolve(), home / "regular.tar")
     normal = Path("/opt/saintvision/normal")
-    # Create the installed package under the same restrictive umask as the field shell.
-    old = os.umask(0o077)
-    try:
-        with tarfile.open(home / "regular.tar") as tar:
-            tar.extractall(normal, filter="data")
-    finally:
-        os.umask(old)
-    from node_transition_approval import secure
-    for target in (normal/"tools/lan_pilot.py", normal/"deploy/lan/worker_leaf_rotation.py"):
-        secure(target)
-    print("FIELD_PACKAGE_SECURE", oct(old), flush=True)
     handover = getattr(r, "handover", None)
     if handover:
         stop_dsn = handover.stop_login("create")
