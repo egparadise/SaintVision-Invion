@@ -173,6 +173,29 @@ def field_environment():
     return dict(clean(),PYTHONPATH=os.pathsep.join(map(str,roots)))
 
 
+def failure_telemetry():
+    # Disposable runner only. Emit no exception text, arguments, paths or identifiers.
+    assert os.getuid()==0 and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
+    path=BASE/"repo/sitecustomize.py"
+    with path.open("x") as out:
+        out.write("""import os,sys
+def trace(code,offset,exc):
+    name=os.path.basename(code.co_filename)
+    if name in {
+        "renewal_step.py","renewal_relay.py","renewal_endpoint.py","node_renewal_control.py",
+        "node_renewal.py","observation.py","renewal_roster.py","node_transport.py"}:
+        line=next((n for a,b,n in code.co_lines() if a<=offset<b),None)
+        with open("/root/four/trace-lines","a") as log:
+            print(name,line,type(exc).__name__,file=log)
+if os.getuid()==0:
+    m=sys.monitoring
+    m.use_tool_id(3,"hosted-test")
+    for event in (m.events.RAISE,m.events.PY_UNWIND):
+        m.register_callback(3,event,trace)
+    m.set_events(3,m.events.RAISE|m.events.PY_UNWIND)
+""")
+
+
 def journey(linux, cycle, doc):
     r = linux.r
     batch = sha(cycle.bundle/"batch.json")
@@ -183,6 +206,7 @@ def journey(linux, cycle, doc):
         assert sha(exchange/"batch.json")==batch
         r.mark("SECOND_ROUND_READY")
         svc=linux.svc
+        failure_telemetry()
         svc.drain("out")
         receipts = []
         for action in ("install","finalize"):
@@ -193,9 +217,17 @@ def journey(linux, cycle, doc):
             for slot in SLOTS:
                 renewal = authority(r.handover,batch,action,slot)
                 command=[sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot]
+                trail=LAB/"trace-lines"
+                trail.write_bytes(b"")
                 proc=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
                 phase=renewal.status()["phase"]
                 if proc.returncode:
+                    svc.mark("relay-stop")
+                    for line in trail.read_text().splitlines()[-18:]:
+                        if re.fullmatch(r"[a-z_]+[.]py [0-9]+ [a-zA-Z0-9_]+",line):
+                            print("RELAY_FRAME",line,flush=True)
+                    with psycopg.connect(r.owner) as db:
+                        print("RELAY_HEALTH",[(s,v,ok,round(age,1)) for _,s,_,v,ok,age in svc.sample(db)],flush=True)
                     reason=re.findall(rb"STOP ([A-Za-z]+)\.",proc.stderr)
                     print("RELAY_STOP",action,slot,phase,reason,b"published" in proc.stdout,flush=True)
                     raise RuntimeError("relay refused",action,slot,phase)
