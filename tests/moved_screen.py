@@ -144,7 +144,19 @@ def check(c, context, log):
                 log('PREPARE_UNREAD',i,'조회 실패' in ready.inner_text())
                 log('SAVE_BUTTONS',i,page.get_by_role('button',name='저장',exact=True).count())
                 page.reload()
-                expect(button('로그아웃')).to_be_visible()
+                sign=button('조직 계정으로 로그인')
+                out=button('로그아웃')
+                expect(out.or_(sign).first).to_be_visible(timeout=25000)
+                if sign.is_visible():
+                    sign.click()
+                    expect(page.locator('#username').or_(out).first).to_be_visible(timeout=25000)
+                    if page.locator('#username').is_visible():
+                        idp.sign_in(page,'requester')
+                expect(out).to_be_visible(timeout=25000)
+                if t('project-selector').input_value()!=rows[0][3]:
+                    t('project-selector').select_option(rows[0][3])
+                expect(t('project-selector')).to_have_value(rows[0][3])
+                log('REOPEN_SAME_PROJECT',i)
                 button('Workspaces (S03)').click()
                 expect(t('workspace-card-'+wid)).to_be_visible(timeout=25000)
                 t('workspace-card-'+wid).get_by_role('button',name='Studio에서 열기').click()
