@@ -256,7 +256,7 @@ def renewed(self, home, path):
         t.ok("NB-154", values, "SERVER_CONFIG_READY", limit=240)
         # A missing device without a signed, closed departure: a smaller count alone is never accepted.
         text = __import__("terminal").BLOCKS["NB-155"]["text"]
-        part = text[text.index("q() { docker"):text.index("docker run --rm --pull=never --network none")]
+        part = text[text.index("q() { docker"):text.index("docker run --rm --log-driver=none --pull=never --network none")]
 
         def gate(kind, *more):
             return "\n".join((f'( start || exit\ncd "${{REPO:?}}"; TENANT={r.tenant} GATE={kind}\n{part}', *more, "echo FLEET $EXPECT\n)"))

@@ -1,4 +1,5 @@
 """The founding tables and the change of the founding database login, in a disposable database."""
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -7,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 import psycopg
@@ -213,6 +215,50 @@ def remaining(dsn, secret, home, state, bundle, nodes, tenant, epoch, relay, mod
     note("OK scopes for four, three and two nodes only after a closed departure; the roster answer here is a stand-in")
 
 
+@contextmanager
+def busy(admin):
+    """A real, slow autovacuum worker in another database of the cluster. Nothing here is cancelled by the block."""
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("CREATE DATABASE busy")
+        c.execute("ALTER SYSTEM SET autovacuum_naptime='1s'")
+        c.execute("SELECT pg_reload_conf()")
+        other = make_conninfo(admin, dbname="busy")
+        with psycopg.connect(other, autocommit=True) as b:
+            b.execute("CREATE TABLE slow(n int, pad text) WITH (autovacuum_vacuum_threshold=0, autovacuum_vacuum_scale_factor=0,"
+                      " autovacuum_vacuum_insert_threshold=0, autovacuum_vacuum_insert_scale_factor=0, autovacuum_vacuum_cost_delay=100, autovacuum_vacuum_cost_limit=1)")
+            b.execute("INSERT INTO slow SELECT g, repeat('x', 500) FROM generate_series(1, 60000) g")
+            b.execute("DELETE FROM slow WHERE n % 2 = 0")
+        seen = "SELECT pid FROM pg_stat_activity WHERE backend_type='autovacuum worker' AND datname='busy'"
+        for _ in range(60):
+            first = c.execute(seen).fetchone()
+            if first:
+                break
+            time.sleep(1)
+        assert first
+        yield
+        assert c.execute("SHOW autovacuum").fetchone() == ("on",) and c.execute(seen).fetchone() == first
+        c.execute("DROP DATABASE busy WITH (FORCE)")
+        c.execute("ALTER SYSTEM RESET autovacuum_naptime")
+        c.execute("SELECT pg_reload_conf()")
+
+
+def first_record(admin, dsn, service, passwords, secret):
+    """NB-131 to NB-133 as pasted: preparation, login, withdrawal, a second round and the normal access again."""
+    values = {"원본 DB의 PGSERVICE": "fixture", "서비스 파일": service, "암호 파일": passwords}
+    tools = Path("/opt/saintvision/restore-tools")
+    run("git", "-c", "safe.directory=*", "clone", "-q", "--no-hardlinks", str(REPO), str(tools))
+    with Site(pc3=True, hide=[secret]) as t:
+        full = {**values, "승인 SHA 복원 도구 체크아웃 폴더": tools}
+        with psycopg.connect(dsn):
+            t.no("another session", "NB-131", full, "다른 접속이 있습니다", 2)
+        for turn in ("first", "second"):
+            out = t.ok("NB-131", full, "FIRST_RECORD_LOGIN_ISSUED", target="saintvision", limit=240)
+            assert out.index("DB_SETTLED") < out.index("FIRST_RECORD_LOGIN_ISSUED")
+            t.ok("NB-132", values, "FIRST_RECORD_LOGIN_WITHDRAWN")
+            note("OK a", turn, "round starts from the preparation")
+        t.ok("NB-133", values, "DATABASE_ACCESS_RESTORED", target="saintvision")
+
+
 def main():
     assert os.environ["GITHUB_ACTIONS"] == "true" and os.geteuid() == 0
     sys.path[:0] = [str(REPO / "tests"), str(REPO / "tools")]
@@ -263,7 +309,26 @@ def main():
         t.no("no founding login yet", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
         t.no("before the tables", "NB-180", values("swap"), "창설 표 계정이 없습니다", target=OWNER)
         unchanged()
+        with psycopg.connect(dsn, autocommit=True) as c:  # the installer itself refuses: another event trigger is there
+            c.execute("CREATE FUNCTION public.fixture_event() RETURNS event_trigger LANGUAGE plpgsql AS 'BEGIN END'")
+            c.execute("CREATE EVENT TRIGGER fixture_event ON ddl_command_end EXECUTE FUNCTION public.fixture_event()")
         code, out, _ = install()
+        assert code == 3 and "다시 붙이지 않습니다" in out and "rollback-01b.md" in out and "FOUNDING_TABLES_INSTALLED" not in out, out[-500:]
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("DROP EVENT TRIGGER fixture_event")
+            c.execute("DROP FUNCTION public.fixture_event()")
+            assert c.execute("SELECT to_regnamespace('sv_transition')").fetchone() == (None,)
+            c.execute(sql.SQL("REVOKE CREATE, CONNECT ON DATABASE saintvision FROM {}").format(sql.Identifier(OWNER)))
+            c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(OWNER)))
+        note("REFUSED NB-138 by the installer, with the one next step")
+        with busy(admin):
+            code, out, _ = install()
+            assert code == 2 and "자동 정리가 아직 돌고" in out and "DB_SETTLED" not in out, out[-500:]
+            with psycopg.connect(dsn) as c:
+                assert c.execute("SELECT to_regnamespace('sv_transition'), (SELECT count(*) FROM pg_roles WHERE rolname=%s)", (OWNER,)).fetchone() == (None, 0)
+        note("REFUSED NB-138 while automatic maintenance is running")
+        code, out, _ = install()
+        assert re.search(r"DB_SETTLED 걸린 초=\d+ DB 크기=\S", out), out[-500:]
         note("NB-138", code, re.sub(r"[0-9a-f]{32,}", "<hex>", out)[-500:])
         assert code == 0 and "FOUNDING_TABLES_INSTALLED" in out
         code, out, _ = install()
@@ -330,6 +395,7 @@ def main():
     text = (logs.stdout + logs.stderr).decode()
     assert "CREATE ROLE" in text and made["password"] not in text and "SCRAM-SHA-256$" not in text
     note("OK the password is on neither the screen nor the database log")
+    first_record(admin, dsn, service, passwords, secret)
     from overlap import overlap
     overlap(dsn, tenant, epoch, service, passwords, [secret])
     stop_login(dsn, secret, epoch, tenant)
