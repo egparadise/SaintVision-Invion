@@ -1,4 +1,5 @@
 """A founded node, renewed once and twice, through the product's own boot commands. Disposable hosted runner only."""
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -7,6 +8,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from unittest.mock import patch
 
@@ -139,8 +141,98 @@ def allowed(linux, pc3):
     return {slot: lines[linux.ids[slot]] for slot in FOUR}
 
 
+def force(linux, *statements):
+    """A row the product would only write with a signed approval, put there by the superuser of this disposable database."""
+    from psycopg.conninfo import conninfo_to_dict
+    docker("exec", "saintvision-postgres", "psql", "-U", "postgres", "-d", conninfo_to_dict(linux.r.owner)["dbname"], "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-c", "SET session_replication_role=replica", *(w for x in statements for w in ("-c", x)))
+
+
+@contextmanager
+def observing(linux, before=lambda: None):
+    """The server's own observer, which goes on looking while the block waits."""
+    stop = threading.Event()
+
+    def loop():
+        before()
+        while not stop.is_set():
+            try:
+                observed(linux)
+            except Exception as error:
+                print("observer", type(error).__name__, flush=True)
+            stop.wait(2)
+    thread = threading.Thread(target=loop)
+    thread.start()
+    try:
+        yield
+    finally:
+        stop.set()
+        thread.join(200)
+        assert not thread.is_alive()
+
+
+def refused_when_gone(linux, pc3):
+    """NB-239a: a node that left, a node switched off, and the same node named twice."""
+    from psycopg.conninfo import conninfo_to_dict
+    name, tenant, node = "꺼진 노드의 번호. 여러 대면 한 칸 띄움", linux.r.tenant, linux.ids["node2"]
+    for step in ("before", "after"):
+        pc3.no("the same node twice " + step, "NB-239a", check_line(linux, step, **{name: " ".join([node] * 5)}), "두 번 적었습니다", 2)
+    switch = lambda on: f"UPDATE inv.node_channels SET enabled={on} WHERE tenant_id='{tenant}' AND node_id='{node}'"
+    force(linux, switch("false"))
+    try:
+        for step in ("before", "after"):
+            pc3.no("switched off " + step, "NB-239a", check_line(linux, step), "등록이 꺼졌거나", 3)
+    finally:
+        force(linux, switch("true"))
+    there = docker("exec", "saintvision-postgres", "psql", "-U", "postgres", "-d", conninfo_to_dict(linux.r.owner)["dbname"], "-XAtc", "SELECT to_regclass('inv.renewal_departures') IS NOT NULL").strip() == "t"
+    if there:
+        put = ("INSERT INTO inv.renewal_departures(authorization_id,tenant,epoch,batch_sha,original_commit,removed_node,revoked_version,generation,approval,signatures,approval_sha,applied_at) "
+               f"VALUES (gen_random_uuid(),'{tenant}','{linux.r.epoch}',repeat('a',64),repeat('b',64),'{node}',2,1,'x','{{}}',encode(sha256('x'),'hex'),clock_timestamp())")
+        take = f"DELETE FROM inv.renewal_departures WHERE tenant='{tenant}' AND removed_node='{node}'"
+    else:  # the site has this table only after the step that brings departures
+        put, take = f"CREATE TABLE inv.renewal_departures AS SELECT '{tenant}'::uuid AS tenant, '{node}'::text AS removed_node", "DROP TABLE inv.renewal_departures"
+    force(linux, put)
+    try:
+        for step in ("before", "after"):
+            pc3.no("departed " + step, "NB-239a", check_line(linux, step), "이탈한 노드입니다", 3)
+    finally:
+        force(linux, take)
+    say("DEPARTED_AND_SWITCHED_OFF_REFUSED", "REAL_TABLE" if there else "STAND_IN_TABLE")
+
+
 def returned(linux, pc3):
-    assert pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK").count("NODE_BACK nod_") == 5
+    tenant = linux.r.tenant
+    assert observed(linux) == 5
+    # Five good signals, a second old, and nobody looks again: they may be older than the last start.
+    pc3.no("only older signals", "NB-239a", check_line(linux, "after"), "새 신호가 오지 않습니다", 3)
+    switch = lambda on: force(linux, f"UPDATE inv.tenant_controls SET kill_switch={on} WHERE tenant_id='{tenant}'")
+    try:
+        with observing(linux, lambda: (time.sleep(6), switch("false"))):
+            out = pc3.no("assignments were opened meanwhile", "NB-239a", check_line(linux, "after"), "배정이 막혀 있지 않습니다", 3)
+            assert "NODE_BACK" not in out
+    finally:
+        switch("true")
+    with observing(linux):
+        out = pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK")
+    assert sorted(x.split()[1] for x in out.splitlines() if x.startswith("NODE_BACK nod_")) == sorted(linux.ids.values())
+
+
+def looked(linux, slot):
+    """NB-239c look: what cannot be read is never called none."""
+    root, tool = linux.workers[slot], Path(__file__).with_name("node_return.py").resolve()
+    given = lambda cid: {"look 또는 start": "look", "PC3 화면의 RETURN_ALLOWED 줄 전체. look이면 none": "none", "승인된 node_return.py의 절대 경로": tool, "창설 때 적은 이 노드의 컨테이너 ID 64자": cid}
+    cid, record = linux.live[slot][0], root / "leaf-rotation.json"
+    with Site() as node:
+        helper(linux, node, slot)
+        node.no("no such container", "NB-239c", given("0" * 64), "이 PC에 없습니다", 3)
+        for label, raw in (("half a record", b'{"phase": "insta'), ("no phase", b"{}"), ("an empty record", b"")):
+            linux.r.put(record, raw)
+            try:
+                out = node.no(label, "NB-239c", given(cid), "읽지 못했습니다", 3)
+                assert "LAST none" not in out
+            finally:
+                record.unlink()
+        node.paste("export DOCKER_HOST=unix:///run/nobody-answers.sock")
+        node.no("docker does not answer", "NB-239c", given(cid), "Docker를 읽지 못했습니다", 3)
 
 
 def before_first_renewal(linux):
@@ -252,6 +344,8 @@ def before_first_renewal(linux):
                 out = node.ok("NB-239c", {"look 또는 start": "look", "PC3 화면의 RETURN_ALLOWED 줄 전체. look이면 none": "none",
                                           "승인된 node_return.py의 절대 경로": Path(__file__).with_name("node_return.py").resolve(), "창설 때 적은 이 노드의 컨테이너 ID 64자": linux.live[slot][0]}, "CONTAINER exited")
                 assert "FIRST_START done" in out and "LAST none" in out, out
+        looked(linux, "node1")
+        refused_when_gone(linux, pc3)
         lines = allowed(linux, pc3)
         pc5_start(linux, refuse=True)
         for slot in FOUR:
@@ -545,6 +639,7 @@ def blocks(linux, root, tools, cid, seen):
             assert seen() == 5
             # The power goes before the node is registered again: the mark is gone, nothing supervises it.
             all_off(linux, database=True)
+            refused_when_gone(linux, pc3)
             lines = allowed(linux, pc3)
             pc5_start(linux)
             bundle = LAST[0]
