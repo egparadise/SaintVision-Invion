@@ -21,4 +21,5 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tty"
           "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0
           cd tests/continuous
+          "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF "$RUNNER_TEMP/tty/bin/python" -B explore.py

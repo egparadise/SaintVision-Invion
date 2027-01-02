@@ -1,7 +1,7 @@
 """Hosted, synthetic, run from the beginning. Never print terminal buffers."""
 from pathlib import Path
 import subprocess as sp, time, re, base64, hashlib, json
-import preparation, job_channels
+import preparation, job_channels, trial_firewall
 from continuity import require
 
 def docker(*args,data=None):
@@ -35,7 +35,7 @@ RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --
         phase("pc1-image")
         docker("build","-q","-t","trial-system","-",data="""FROM trial-prepare
 ENV container=docker
-RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 nftables && (command -v docker || DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker-cli) && usermod -aG docker trialuser && systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target ssh.socket ssh.service && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"bridge":"none","ip-forward":false,"ip-masq":false}' >/etc/docker/daemon.json && systemctl enable docker.service
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 nftables && (command -v docker || DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker-cli) && usermod -aG docker trialuser && systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target ssh.socket ssh.service && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"bridge":"none","ip-forward":false,"ip-masq":false}' >/etc/docker/daemon.json && systemctl enable docker.service && echo 'trialuser ALL=(root) NOPASSWD: /usr/sbin/nft -s list ruleset, /usr/sbin/iptables-save, /usr/sbin/iptables-legacy-save' >/etc/sudoers.d/trialread && chmod 440 /etc/sudoers.d/trialread && visudo -cf /etc/sudoers
 """)
         phase("network")
         docker("network","create","--internal","trial-private")
@@ -67,7 +67,8 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
         key=pub("pc5","/run/trial-login","pc1","/run/register.pub")
         cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/field-linkage",
                  registration=dict(KEY_FILE="/run/register.pub",KEY_FP=key,HOST_FP=host,FROM=addr("pc5")))
-        ctx=dict(users={"pc1":"trialuser"},preparation=blocks,prepare_inputs=cfg)
+        cfg["firewall"]=dict(pc3=docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private"),ports="34501,34502")
+        ctx=dict(pc1_firewall_review=trial_firewall.check,users={"pc1":"trialuser"},preparation=blocks,prepare_inputs=cfg)
         phase("channels")
         job_channels.attach(ctx,ids)
         def surrogate(c,n,raw):
@@ -86,8 +87,24 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
             for _,number,state,_ in rows:
                 require(state in ("OK","DIFF","UNREAD") or (number=="15" and state=="INSTALL") or (number in ("18","21") and state=="VALUE"),"unknown state")
                 print("ITEM",int(number),state,flush=True)
-            return not any(x[2] in ("UNREAD","DIFF") for x in rows)
+            if any(x[2] in ("UNREAD","DIFF") for x in rows):return False
+            details={x[1]:x[3] for x in rows}
+            require(details["18"]=="no containers","inventory")
+            disks=details["21"].split()
+            require(len(disks)==4,"disk count")
+            for d,part in zip(("/srv","/var/lib/docker","/var","/"),disks):
+                mount,space=part.split(":")
+                require(mount==d and space.isdecimal() and int(space)>0,"disk read")
+            phase("NB-242")
+            return True
         ctx["pc5_surrogate"]=surrogate
+        class Inputs(dict):
+            def __missing__(self,k):
+                if k=="setup" and step=="NB-242":
+                    print("EXPLORE_ADMIN_SURROGATE_ONLY",flush=True)
+                    phase("setup-input")
+                raise KeyError(k)
+        ctx["prepare_inputs"]=Inputs(cfg)
         phase("NB-225a")
         preparation.run(ctx)
         raise RuntimeError("unexpected end")
