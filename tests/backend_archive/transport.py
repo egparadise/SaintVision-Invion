@@ -18,7 +18,7 @@ def import_public(binary,d,data,fpr):
     sp.run(base+["--import"],input=data,check=True,capture_output=True)
 def encrypt(binary,d,fpr):
     need(re.fullmatch("[0-9A-F]{40}",fpr))
-    return args(binary,d)+["--no-encrypt-to","--trust-model","always","--cipher-algo","AES256","--force-mdc","--compress-algo","none","--recipient",fpr+"!","--output","-","--encrypt"]
+    return args(binary,d)+["--no-encrypt-to","--trust-model","always","--cipher-algo","AES256","--force-aead","--aead-algo","OCB","--compress-algo","none","--recipient",fpr+"!","--output","-","--encrypt"]
 def packets(path,fpr):
     with path.open("rb") as f:
         size=os.fstat(f.fileno()).st_size
@@ -39,10 +39,10 @@ def packets(path,fpr):
         kid=num(8)
         need(kid!=0 and kid==int(fpr[-16:],16) and num(1)==1)
         f.seek(n-10,1)
-        need(num(1)==0xd2)
+        need(num(1)==0xd4)
         n,part=length()
-        need(n>0 and num(1)==1)
-        f.seek(n-1,1)
+        need(n>3 and num(3)==0x010902)
+        f.seek(n-3,1)
         while part:
             n,part=length()
             f.seek(n,1)
@@ -58,4 +58,4 @@ def decrypt(binary,d,fpr,path,out):
         need(len(vals)==1)
         return vals[0]
     need(one("DECRYPTION_KEY")[:2]==[fpr,fpr] and one("ENC_TO")[0]==fpr[-16:])
-    need(one("DECRYPTION_INFO")[:2]==["2","9"] and one("GOODMDC")==[] and one("DECRYPTION_OKAY")==[])
+    need(one("DECRYPTION_INFO")==["0","9","2"] and one("GOODMDC")==[] and one("DECRYPTION_OKAY")==[])

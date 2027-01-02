@@ -53,7 +53,10 @@ def test(root):
             for n in names:t.add(src/n if n in NAMES else src/NAMES[0],arcname=n)
         changed.write_bytes(sp.check_output(encrypt(gpg,key,recipient),input=buf.getvalue(),stderr=sp.DEVNULL))
         reject(lambda:get(changed))
-    for val in (data[:396]+data,data[:3]+b"\x03"+bytes(8)+data[12:],data.replace(b"\xd2",b"\xc9"),data+b"extra"):
+    need(data[0]==0x85)
+    split=3+int.from_bytes(data[1:3],"big")
+    need(data[split]==0xd4)
+    for val in (data[:split]+data,data[:4]+bytes(8)+data[12:],data[:split]+b"\xc9"+data[split+1:],data+b"extra",b"\xc3"+data):
         changed.write_bytes(val)
         reject(lambda:get(changed))
     get()
