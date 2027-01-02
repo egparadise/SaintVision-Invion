@@ -56,7 +56,7 @@ def negatives(c):
         db.rollback()
     log('REFUSED','additional-row-rolled-back')
 def main():
-    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/codex/late-stage-12'
+    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/claude/place-leaves'
     os.umask(0o077);p.mkdir()
     env=os.environ
     def image(tag):return docker('image','inspect','-f','{{.Id}}',tag)

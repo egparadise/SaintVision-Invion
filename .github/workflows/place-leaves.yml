@@ -181,5 +181,5 @@ jobs:
             trap "grep -E \"^(PARTIAL_|DIAG|CHECK_|REALM_READY|S2 |S2_|S3_|REAL_S3_OK|BLOCK |CLOSED_REAL|PORTAL_LOGIN|S6_|S7_|S8_|FAIL |API_ONLY_91|WORKER_CONFIRMED|OBSERVER_CONFIRMED|CANDIDATE_VERIFIED|ARCHIVED_|SCREEN_CLOSED|FROZEN_RESTORED)\" /root/marks || true" EXIT
             python -B "$DRIVER/db_partial.py" 3>/root/marks >/dev/null 2>&1
             for m in CHECK_310A_PRODUCT_GATE CHECK_310B_SUCCESSOR CHECK_310B_SIX_LEAVES CHECK_S10_TWO_APPROVALS_SIX_RESERVATIONS CHECK_S10_ASSEMBLED_FROM_NB310; do grep -qx "$m" /root/marks; done
-            test "$(grep -c ^CHECK_310_REFUSED /root/marks)" = 11
+            test "$(grep -c ^CHECK_310_REFUSED /root/marks)" = 12
           '

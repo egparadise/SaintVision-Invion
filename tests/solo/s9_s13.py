@@ -284,6 +284,10 @@ class Later(Middle):
         after=Path("/etc/saintvision/founding-public-successor-"+self.op)
         shutil.copytree(public,after)
         (after/"plan-signatures.json").unlink()
+        signed=json.loads((out/"plan-signatures.json").read_bytes())
+        value=signed["transferSignature"]
+        signed["transferSignature"]=("A" if value[0]!="A" else "B")+value[1:]
+        change(out/"plan-signatures.json",json.dumps(signed,sort_keys=True,separators=(",",":")).encode(),"중단: 인증서를 확인하거나 놓지 못했습니다")
         kept={p.name:pin(p) for p in public.iterdir()}
         text=self.nb("310b",marker="LEAVES_READY "+self.op+" 6")
         need("PUBLIC "+str(after) in text.splitlines() and {p.name:pin(p) for p in public.iterdir()}==kept and
