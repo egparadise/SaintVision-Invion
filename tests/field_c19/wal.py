@@ -16,6 +16,7 @@ CONTAINER, IMAGE = "saintvision-postgres", os.environ.get("PG_IMAGE", "")
 BASE, CONFIG = Path("/srv/wal"), Path("/etc/saintvision/pitr.json")
 NAME, STAGE = "운영 PostgreSQL 컨테이너 이름", "S1, S2, S3, S4, 01b, confirm 중 하나"
 EVERY, SINCE = "기준 백업을 며칠마다 만드는지. NB-91과 같은 값", "S1이 낸 SINCE. S1이면 none"
+OLD, MOVED = "S0의 NB-267a가 낸 OLD_DAILY의 = 뒤", "NB-229c 바로 뒤 NB-213이 낸 쌓인 WAL의 GiB 숫자. 예: 0.42"
 
 
 def disk(name, mib):
@@ -103,7 +104,7 @@ def early(t, db, wal, away):
     note("STAND-IN NB-267a takes what the statistics hold so far for one day")
     code, out = day()
     assert code == 0 and "PREP_CAPACITY_OK PC3" in out, (code, out[-600:])
-    full, wanted = re.search(r"FAR_NEED=(full:\d+)", out)[1], rows(out, both, disks)
+    full, wanted, old = re.search(r"FAR_NEED=(full:\d+)", out)[1], rows(out, both, disks), re.search(r"OLD_DAILY=(\d+)", out)[1]
     assert int(full[5:]) > int(least[6:])
     t.ok("NB-267b", b(full), "PREP_CAPACITY_OK PC4")
     code, out = day(base=away)
@@ -126,7 +127,37 @@ def early(t, db, wal, away):
         rows(out, "PC4 WAL 보관 디스크")
     filler.unlink()
     assert real == block("NB-267a", a())
-    return wanted[both][1]
+    return wanted[both][1], old
+
+
+def rates(t, at, usual):
+    """NB-214 asks for the larger of the two days and for what the move really wrote; neither number can ask for less than before."""
+    gib, places = 1 << 30, ("보관 디스크", "복원 PC의 보관 폴더", "DB 디스크")
+    need = lambda out: {m[0]: float(m[2]) for m in ROOM.findall(out)}
+    day = lambda out: [float(x) for x in re.search(r"새 DB (\S+)GiB \(.*?옛 DB (\S+)GiB\. 큰 쪽 (\S+)GiB", out).groups()]
+    base, (new, _, top) = need(usual), day(usual)
+    for label, bad in (("no old day", dict(old="none")), ("an old day of nothing", dict(old="0")), ("an old day in GiB", dict(old="4.55")), ("what moved, cut short", dict(moved="0.4")), ("what moved, as a word", dict(moved="none"))):
+        t.no(label, "NB-214", at("S1", **bad), "OLD_DAILY는 바이트 숫자", 2)
+    out = t.ok("NB-214", at("S1", old="1"), "CAPACITY_PROVISIONAL_OK")
+    assert day(out)[0] == day(out)[2] >= new and need(out)["보관 디스크"] >= base["보관 디스크"] - 0.1, out[-800:]
+    note("OK an idle old server never asks for less than the new one's own statistics")
+    least = 288 * 16 / 1024
+    out = t.ok("NB-214", at("S1", old=str(1 * gib)), "CAPACITY_PROVISIONAL_OK")
+    now = need(out)
+    assert abs(day(out)[2] - (1 + least)) < 0.011, out[-800:]
+    for place in places[:2]:
+        assert abs(now[place] - base[place] - 1.2 * 21 * (1 + least - top)) < 0.3, (place, now, base, top)
+    note("OK the busier old server sets the day", base["보관 디스크"], now["보관 디스크"])
+    size = float(re.search(r"한꺼번에 생기는 양 (\S+)GiB", usual)[1])
+    out = t.ok("NB-214", at("S1", moved="1.00"), "CAPACITY_PROVISIONAL_OK")
+    now = need(out)
+    assert "한꺼번에 생기는 양 1.01GiB" in out and size < 1, out[-800:]
+    for place in places:
+        assert abs(now[place] - base[place] - 1.2 * (1.01 - size)) < 0.1, (place, now, base, size)
+    note("OK what the move wrote is added once", size, "1.01")
+    out = t.no("too little room for the old server's day", "NB-214", at("S1", old=str(5 * gib)), "보관 디스크가", 3)
+    assert "enough가 false" not in out and day(out)[2] > 9
+    t.no("too little room for what moved", "NB-214", at("S1", moved="9.00"), "DB 디스크가", 3)
 
 
 def main():
@@ -151,8 +182,9 @@ def main():
     def state():  # its exit code is 1 when it only has an alarm to show
         return json.loads(subprocess.run([*tool, "status"], capture_output=True, stdin=subprocess.DEVNULL).stdout)["state"]
 
-    def at(stage, since="none"):
-        return {STAGE: stage, EVERY: "7", SINCE: since}
+    def at(stage, since="none", old=None, moved="0.00"):
+        return {STAGE: stage, EVERY: "7", SINCE: since, OLD: old or held[0], MOVED: moved}
+    held = ["1"]  # what the old server wrote in a day, as NB-267a prints it
     source = REPO / "tools/pitr_archive.py"
     original = source.read_text(encoding="utf-8")
     shorter = original.replace('round(stats["bytes"] / stats["since"] * 86400) if (stats["since"] or 0) >= 86400 else None', 'stats["bytes"]')
@@ -162,7 +194,7 @@ def main():
         before = seen()
         t.no("a new server", "NB-213", {NAME: CONTAINER}, "WAL_STATS_SHORT 2", 3)
         t.no("no such container", "NB-213", {NAME: "absent"}, "읽지 못했습니다", 2)
-        early_need = early(t, db, wal, away)
+        early_need, held[0] = early(t, db, wal, away)
         out = t.no("statistics of less than a day", "NB-214", at("S1"), "시간 더 기다려야 합니다", 3)
         assert len(re.findall(r"실제 여유 \S+GiB 필요 \S+GiB 이상", out)) == 3, out[-800:]
         assert re.search(r"통계가 0\.\d시간째입니다\. 2[34]\.\d시간 더", out), out[-400:]
@@ -178,6 +210,8 @@ def main():
         assert set(need) == {"보관 디스크", "복원 PC의 보관 폴더", "DB 디스크"} and abs(need["보관 디스크"] - early_need) < 0.02 * early_need, (need, early_need)
         note("FACT the early look and NB-214 ask for the same room", early_need, need["보관 디스크"])
         since = re.search(r"SINCE=(\S+)", out)[1]
+        assert seen() == before
+        rates(t, at, out)
         assert seen() == before
         # Another reason for the same null.
         orphan = wal / "bases/found.tar.age"

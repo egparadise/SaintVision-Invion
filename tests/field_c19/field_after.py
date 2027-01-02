@@ -79,6 +79,11 @@ def bindings(self, profile):
         def road(dsn, **more):
             part = {k: v for k, v in conninfo_to_dict(dsn).items() if k in ("user", "password")}
             file.write_text(make_conninfo("", **{**dict(host="127.0.0.1", port="5432", dbname="saintvision"), **part, **more}) + "\n")
+        # The fixture's folder is open to read. The site's is root's alone (NB-256 checks it), so it has that shape while the block runs.
+        t.no("a folder others can read", "NB-159", named, "root만 여는 접속 파일이 아닙니다")
+        was = self.state.stat()
+        os.chown(self.state, 0, 0)
+        self.state.chmod(0o700)
         t.no("another database in the file", "NB-159", named, "대상이나 계정이 다릅니다")
         road(self.site)
         t.no("the DBA instead", "NB-159", named, "대상이나 계정이 다릅니다")
@@ -94,6 +99,8 @@ def bindings(self, profile):
         t.no("another image record", "NB-159", {**named, PIN: "0" * 64}, "RELEASE_PIN_DIFFERS")
         out = t.ok("NB-159", named, "BINDINGS_READY")
         file.write_bytes(kept)
+        os.chown(self.state, was.st_uid, was.st_gid)
+        self.state.chmod(was.st_mode & 0o7777)
     path = Path(re.search(r"저장: (\S+)", out)[1])
     self.given = json.loads(path.read_bytes())
     assert {s: b["nodeId"] for s, b in self.given["bindings"].items()} == self.ids
@@ -197,7 +204,7 @@ def assign(self, home):
     same = str
     with Site(pc3=True, hide=self.hidden) as t:
         t.no("nothing registered", "NB-161", match("closed"), "자원 등록이 없음")
-        t.no("no installer files", "NB-160", table, "NB-256을 open으로 먼저", 2)
+        t.no("no installer files", "NB-160", table, "먼저 NB-256을 붙입니다. STEP=open", 2)
         part, road = conninfo_to_dict(self.site), Path("/run/sv-install-db")  # NB-256 itself is tested in login.py; here only its two files
         road.mkdir(mode=0o700)
         self.r.put(road / "pass", f"127.0.0.1:5432:saintvision:postgres:{part['password']}\n".encode())
