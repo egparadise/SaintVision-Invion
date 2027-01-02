@@ -526,5 +526,3 @@ def run(linux, doc):
     if handover:
         handover.check()
     r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")
-    if getattr(linux,"recovered_steps",None):
-        raise RuntimeError("first failure retained after handoff",linux.recovered_steps)

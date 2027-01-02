@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          ref: ce1e360536cc91e8869fff3965a3a9cad93b007b
+          ref: 200b8c06a01789a9eb140b13398c5e27af06c57c
           path: access-trial
       - uses: actions/checkout@v4
         with:
@@ -39,8 +39,9 @@ jobs:
           path: round-trial
       - name: Prepare isolated relay
         run: |
-          echo '6c3a0e4b638e0a65359ab3d9c5cf3204d6135abbea935d713dc51a7d8cc67bb3  tests/site_renewal_step.py' | sha256sum -c
-          echo '728ef5b4b77887e7c4a24674173eece367759105af221075f4cfeaa26b934245  tests/site_departure_note.py' | sha256sum -c
+          echo 'e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe  tests/site_renewal_step.py' | sha256sum -c
+          echo '5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68  tests/site_departure_note.py' | sha256sum -c
+          echo 'e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf  access-trial/step/s14.py' | sha256sum -c
           echo '5bba43a9a470565542c63af140ce61062d32a98c6a223bdd986de0c0516fccae  round-trial/pc5/sv_round.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
       - name: Build deployment recipes and prepare isolated services
