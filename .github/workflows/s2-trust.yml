@@ -1,0 +1,32 @@
+name: S2 browser trust comparison
+on:
+  push:
+    branches: [ci/codex/s2-trust-compare]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install same headless browser and trust tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl mask --runtime nginx.service
+          sudo apt-get update -qq
+          sudo apt-get install -yqq nginx libnss3-tools
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0 playwright
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/tty/bin/python" -m playwright install --with-deps chromium
+      - name: Compare only the browser home against one local HTTPS endpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd tests/continuous
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B s2_trust_probe.py
