@@ -178,6 +178,9 @@ if __name__=="__main__":
         {"build":build,"verify":verify}[op](Path(out),rev)
     except Exception as err:
         import traceback
+        if isinstance(err,sp.CalledProcessError):
+            details=(err.stderr or b"").decode(errors="replace")
+            print("CAUSES",[x for x in ("no space left","permission denied","not found","failed to resolve","timeout","unavailable","temporary failure","could not resolve","failed to fetch","network is unreachable","too many requests","failed to solve","not permitted","Temporary failure resolving","Could not find a version","No matching distribution","failed to authorize","429","403","502","503") if x in details])
         print("BUILD_STOP",type(err).__name__,"blocked",
               [x.lineno for x in traceback.extract_tb(err.__traceback__) if Path(x.filename).name in ("export_backend.py","receive_images.py")])
         sys.exit(1)
