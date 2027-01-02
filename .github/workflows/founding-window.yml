@@ -8,7 +8,7 @@ jobs:
   rehearsal:
     if: github.ref == 'refs/heads/ci/codex/departure-window'
     runs-on: ubuntu-24.04
-    timeout-minutes: 65
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
@@ -133,7 +133,8 @@ jobs:
           for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "FIVE_LIVE_LIMITS_MATCH" "OVER_LIMIT_REFUSED" "AT_LIMIT_V2_OK" "SIGNED_PROBE_OK" "FIELD_174 first" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done
-          for mark in NB199_LINUX_GATEWAY_OK DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
+          test "$(grep -Fc NB199_LINUX_GATEWAY_OK "$RUNNER_TEMP/founding.log")" = 3
+          for mark in NB197_FOUR_RECHECK_OK API_WINDOW_TIMEOUT_CLOSED EARLY_APPROVAL_CLOSED DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done
       - name: Close disposable screen

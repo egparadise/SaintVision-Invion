@@ -137,8 +137,24 @@ class Servers:
         out=self.block(154,USE="first" if n==0 else "renewed")
         assert "SERVER_CONFIG_READY" in out
         pointer=TRUST/"workspace-profiles"/self.r.tenant/self.r.epoch/"source.path"
-        self.block(197,STEP="source",API_SHA=sha(home/"api.json"),WORKER_SHA=sha(home/"worker.json"),
-                   OLD=sha(pointer) if n else "absent")
+        source=dict(STEP="source",API_SHA=sha(home/"api.json"),WORKER_SHA=sha(home/"worker.json"))
+        if n==2:
+            assert "DEPARTURE_PROVED active 4 closed 1" in out
+            before=sha(pointer),sha(pointer.parent/"baseline.sha256")
+            active=TRUST/"remaining-four"/pointer.relative_to(TRUST)
+            assert not active.exists()
+            initial=self.base/"new-1"
+            self.block(197,STEP="source",DIR=initial,API_SHA=sha(initial/"api.json"),
+                       WORKER_SHA=sha(initial/"worker.json"),OLD=sha(pointer),bad="STOP ValueError")
+            assert not active.exists()
+            result=self.block(197,**source,OLD="absent")
+            assert "FOUR_SOURCE_OK" in result
+            assert before==(sha(pointer),sha(pointer.parent/"baseline.sha256"))
+            assert "FOUR_SOURCE_OK" in self.block(197,**source,OLD=sha(active))
+            pointer=active
+            print("NB197_FOUR_RECHECK_OK",flush=True)
+        else:
+            self.block(197,**source,OLD=sha(pointer) if n else "absent")
         assert pointer.read_text().strip()==str(home/"api.json")
         run("docker","stop",*WRITERS)
         self.mark("stopped")

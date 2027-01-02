@@ -24,7 +24,7 @@ for name in ("portal-gateway.conf.template", "nginx.conf"):
     shutil.copy(Path("deploy/release/nginx")/name, home/name)
 root = Path("apps/web/dist")
 files = {p.relative_to(root).as_posix(): sha(p.read_bytes()) for p in root.rglob("*") if p.is_file()}
-with zipfile.ZipFile(home/"1.zip", "x") as archive:
+with zipfile.ZipFile(home/"1.zip", "w") as archive:
     for name in files:
         archive.write(root/name, name)
 data = (home/"1.zip").read_bytes()

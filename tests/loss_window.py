@@ -36,6 +36,20 @@ def stopped(r, api, count):
         assert row == (True, count, 0, 0, 0, 0), row
 
 
+def ready(stream, timeout=120):
+    deadline = time.monotonic() + timeout
+    expected = b"PC5 public files, TLS and API ready\nGATEWAY_READY\n"
+    with selectors.DefaultSelector() as poll:
+        poll.register(stream, selectors.EVENT_READ)
+        while expected:
+            if not poll.select(max(0, deadline-time.monotonic())):
+                raise RuntimeError("screen readiness timeout")
+            chunk = os.read(stream.fileno(), len(expected))
+            if not chunk or not expected.startswith(chunk):
+                raise RuntimeError("screen readiness failed")
+            expected = expected[len(chunk):]
+
+
 @contextmanager
 def gateway(linux):
     gate = "/usr/local/sbin/sv-screen"
@@ -45,11 +59,7 @@ def gateway(linux):
                        "/usr/bin/python3", "-u", "tests/loss_portal/open_trial.py", linux.svc.rev,
                        linux.r.jwt.issuer], stdin=sp.PIPE, stdout=sp.PIPE, text=True) as child:
             try:
-                with selectors.DefaultSelector() as poll:
-                    poll.register(child.stdout, selectors.EVENT_READ)
-                    assert poll.select(120)
-                    assert child.stdout.readline().strip() == "PC5 public files, TLS and API ready"
-                    assert child.stdout.readline().strip() == "GATEWAY_READY"
+                ready(child.stdout)
                 origin = "https://127.0.0.1:18443"
                 context = ssl.create_default_context(cafile="/tmp/trial-screen/ca.pem")
                 with httpx.Client(base_url=origin, verify=context, trust_env=False,
@@ -125,7 +135,6 @@ def prepare(linux, cycle, removed, login):
 def approve(api, r, reg, raw):
     route = "operations/single-documents/" + reg["documentId"]
     assert request(api, r, "GET", route, 200)["document"].encode() == raw
-    request(api, r, "POST", route+"/challenge", 409, {})
     delay = (datetime.fromisoformat(reg["notBefore"]) - datetime.now(timezone.utc)).total_seconds()
     assert 0 < delay <= 601
     print("DEPARTURE_WAIT_REAL", flush=True)
@@ -142,8 +151,8 @@ def approve(api, r, reg, raw):
 
 
 @contextmanager
-def approval_api(svc):
-    child = svc.block("219a", MINUTES=25)
+def approval_api(svc, *, expire=False):
+    child = svc.block("219a", MINUTES=20 if expire else 25)
     try:
         try:
             child.expect(r"번호 (\d{4}): ")
@@ -154,14 +163,23 @@ def approval_api(svc):
         try:
             yield
         finally:
-            child.sendline("STOP")
+            if not expire:
+                child.sendline("STOP")
             try:
-                child.expect_exact("API_ONLY_STOPPED", timeout=90)
-                child.expect(pexpect.EOF, timeout=30)
+                if expire:
+                    child.expect_exact("정한 시간이 지났습니다", timeout=1300)
+                    child.expect(pexpect.EOF, timeout=90)
+                else:
+                    child.expect_exact("API_ONLY_STOPPED", timeout=90)
+                    child.expect(pexpect.EOF, timeout=30)
             except (pexpect.EOF, pexpect.TIMEOUT):
                 raise RuntimeError("approval API stop failed") from None
             child.close()
-            assert child.exitstatus == 0
+            assert not info(WRITERS[0])["State"]["Running"]
+            if expire:
+                assert child.exitstatus == 4
+            else:
+                assert child.exitstatus == 0
     finally:
         if not child.closed:
             child.close(force=True)
@@ -179,6 +197,12 @@ def after_close(linux, cycle):
     run("docker", "stop", victim)
     assert not info(victim)["State"]["Running"]
     stopped(r, False, 5)
+    start = time.monotonic()
+    with approval_api(svc, expire=True):
+        stopped(r, True, 5)
+    assert 1198 < time.monotonic() - start < 1450
+    stopped(r, False, 5)
+    print("API_WINDOW_TIMEOUT_CLOSED", flush=True)
     pointer = TRUST/"renewal-package"
     if not pointer.exists():
         r.put(pointer, str(cycle.pilot.parents[1]).encode())
@@ -193,6 +217,14 @@ def after_close(linux, cycle):
                 isolate(api, r, removed)
                 args, raw, reg = prepare(linux, cycle, removed, login)
                 stopped(r, True, 4)
+                route = "operations/single-documents/" + reg["documentId"]
+                assert request(api, r, "GET", route, 200)["document"].encode() == raw
+                request(api, r, "POST", route+"/challenge", 409, {})
+        stopped(r, False, 4)
+        print("EARLY_APPROVAL_CLOSED", flush=True)
+        with approval_api(svc):
+            stopped(r, True, 4)
+            with gateway(linux) as api:
                 approve(api, r, reg, raw)
         stopped(r, False, 4)
         plan = cycle.cp(*args, "--check")
@@ -210,4 +242,9 @@ def after_close(linux, cycle):
     svc.boot(2)
     assert not info(victim)["State"]["Running"]
     assert len(json.loads((svc.home/"api.json").read_bytes())["workspace"]["destinations"]) == 3
+    with gateway(linux) as api:
+        for slot in ("node1","node2","node3","node4"):
+            item = request(api, r, "GET", "nodes/"+linux.ids[slot]+"/control", 200)
+            assert item["nodeStatus"] == "online"
+        assert request(api, r, "GET", "operations/kill-switch", 200)["killSwitchActive"]
     print("FOUR_AFTER_API_STOP_OK", flush=True)

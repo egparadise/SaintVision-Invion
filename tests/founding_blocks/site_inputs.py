@@ -1,4 +1,4 @@
-"""Private PC3 preparation. No credentials or DB access. Run via the reviewed instructions."""
+"""Private PC3 preparation. Four-place publication reads the pinned installation ledger. Run via the reviewed instructions."""
 import hashlib
 import json
 import os
@@ -75,11 +75,87 @@ def pair(folder, pin, revision):
         put(root/(name+".json"), data)
 
 
+def four_projection(api, worker, tenant, wanted, target, live):
+    """Reduce only the ordered, approved five-place projection."""
+    need(api["identity"]["tenant_id"] == worker["tenantId"] == tenant)
+    need(set(wanted) == set(fe.SLOTS))
+    order = [wanted[k] for k in fe.SLOTS if wanted[k]["nodeId"] in live]
+    need(len(live) == len(order) == 4 and {r["nodeId"] for r in order} == live)
+    space = api["workspace"]
+    rows = [space, *space["destinations"]]
+    need(len(rows) == 4)
+    for row, expected in zip(rows, order):
+        need(all(row[k] == v for k, v in expected.items()) and row["profile"] == target)
+        fe.same_setting("profileVersion", row["profile"]["version"], worker["renewal"]["profileVersions"])
+        fe.same_setting("policyVersion", row["policyVersion"], worker["renewal"]["policyVersions"])
+    return fe.fingerprint(dict(default=order[0]["profile"], destinations=[r["profile"] for r in order[1:]]))
+
+
+def publish_four(folder, state, given, target, api, worker, old, digest, executable, raw):
+    from build_normal_renewal_pilot import RESULT
+    from node_renewal_survivors import history, validate_inventory
+    root = fe.secure(Path(fe.load(fe.TRUST/"renewal-package").decode().strip()))
+    script = root/"tools/lan_pilot.py"
+    need(sha(fe.load(script)) == RESULT)
+    sys.path.insert(0, str(script.parent))
+    import lan_pilot as pilot
+    need(Path(pilot.__file__) == script)
+    need(state == Path(fe.load(fe.TRUST/"layout-state").decode().strip()))
+    tenant, epoch = given["tenant"], given["epoch"]
+    wanted = given["bindings"]
+    # Preserve the original five-place source. Verify it with the product as well.
+    need(check_installed(fe.TRUST, tenant, epoch, protect=fe.secure) == digest)
+    original = Path(fe.load(folder/"source.path", True).decode().strip())
+    prior = fe.verify_settings(fe.parse(fe.load(original, True)),
+                               fe.parse(fe.load(original.parent/"worker.json", True)), tenant, wanted)
+    need(all(row["profile"] == target for row in prior))
+    with pilot.leaf_writer(state/"leaf-rotation.lock"):
+        info = pilot.load(state)
+        need((info["tenantId"], info["epoch"], info["origin"]) == (tenant, epoch, "fleet-founding"))
+        with pilot.psycopg.connect(info["adminDSN"], connect_timeout=5) as conn:
+            conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            records = history(conn, info)
+            need(len(records) == 1 and all(v[2] is not None for v in records.values()))
+            live = set(validate_inventory(conn, pilot, state, info, records))
+            need(len(live) == 4 and not live.intersection(records))
+            scope = tenant + "/" + epoch
+            rows = conn.execute("""SELECT m.slot, m.node_id, m.executable_digest, c.enabled,
+                        m.endpoint=c.endpoint AND c.certificate_not_after>clock_timestamp()
+                    FROM sv_transition.operations o JOIN sv_transition.fleet_foundings f USING(operation,scope)
+                    JOIN sv_transition.founding_members m USING(operation,scope)
+                    JOIN inv.node_channels c ON c.node_id=m.node_id AND c.tenant_id=%s AND c.recovery_epoch=%s
+                    WHERE o.scope=%s AND o.operation=%s AND o.digest=%s AND o.phase='complete'
+                    AND NOT EXISTS(SELECT FROM sv_transition.operations WHERE predecessor=o.operation)
+                    ORDER BY m.slot FOR SHARE OF c NOWAIT""",
+                    (tenant, epoch, scope, info["operation"], info["approvalDigest"])).fetchall()
+            need(tuple(r[0] for r in rows) == fe.SLOTS and {r[1] for r in rows} == live | set(records))
+            need({r[0]: dict(nodeId=r[1], resources={k: fe.resource_id(scope, r[1], k)
+                  for k in ("cpu", "memory")}, profile=target) for r in rows} == wanted)
+            need(all(binary == executable and enabled == (node in live) and (not enabled or valid)
+                     for slot, node, binary, enabled, valid in rows))
+            reduced = four_projection(fe.parse(raw), worker, tenant, wanted, target, live)
+            trust = fe.TRUST/"remaining-four"
+            dest = fe.TRUST
+            for name in ("remaining-four", "workspace-profiles", tenant, epoch):
+                dest = dest/name
+                dest.mkdir(mode=0o700, exist_ok=True)
+                private(dest)
+            base = dest/"baseline.sha256"
+            if not base.exists():
+                need(old == "absent" and not (dest/"source.path").exists())
+                put(base, (reduced+"\n").encode())
+            need(fe.load(base, True) == (reduced+"\n").encode())
+            need(fe.load(api, True) == raw and fe.parse(fe.load(api.parent/"worker.json", True)) == worker)
+            publish_source(dest, api, old, trust, tenant, epoch)
+            conn.rollback()
+    print("FOUR_SOURCE_OK", reduced)
+
+
 def profile(step, state, images, revision, image_pin, selected, *extra):
     info = fe.parse(fe.load(Path(state)/"private-state.json", True))
     tenant, epoch = info["tenantId"], info["epoch"]
     need(all(str(UUID(x)) == x for x in (tenant, epoch)))
-    _, workload = fe.release(Path(images), revision, fixed(image_pin))
+    node_image, workload = fe.release(Path(images), revision, fixed(image_pin))
     template = fe.candidate(revision)
     need(selected in (workload["imageId"], workload["manifest"]))
     target = dict(template, images=[selected])
@@ -114,8 +190,17 @@ def profile(step, state, images, revision, image_pin, selected, *extra):
     need([sha(raw), sha(worker), sha(data)] == list(map(fixed, (api_pin, worker_pin, bindings_pin))))
     given = fe.parse(data)
     need((given["tenant"], given["epoch"]) == (tenant, epoch))
-    targets = fe.verify_settings(fe.parse(raw), fe.parse(worker), tenant, given["bindings"])
+    config = fe.parse(raw)
+    if len(config["workspace"]["destinations"]) == 3:
+        return publish_four(folder, Path(state), given, target, api, fe.parse(worker), old, digest,
+                            node_image["executable"], raw)
+    need(not any(row.get("credentialRevoked") for row in info["nodes"]))
+    targets = fe.verify_settings(config, fe.parse(worker), tenant, given["bindings"])
     need(all(t["profile"] == target for t in targets))
+    publish_source(folder, api, old, fe.TRUST, tenant, epoch)
+
+
+def publish_source(folder, api, old, trust, tenant, epoch):
     pointer = folder/"source.path"
     value = (str(api)+"\n").encode()
     need("\n" not in str(api) and "\r" not in str(api) and str(api).strip() == str(api))
@@ -129,7 +214,7 @@ def profile(step, state, images, revision, image_pin, selected, *extra):
             need(sha(fe.load(pointer, True)) == old)
             os.replace(pending, pointer)
     need(fe.load(pointer, True) == value)
-    check_installed(fe.TRUST, tenant, epoch, protect=fe.secure)
+    check_installed(trust, tenant, epoch, protect=fe.secure)
     print("SOURCE_OK", sha(value))
 
 
