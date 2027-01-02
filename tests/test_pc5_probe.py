@@ -46,6 +46,8 @@ class Fixture:
     def __call__(self,*cmd):
         fault=self.fault
         if cmd[0]=="ps":
+            if fault=="last-query" and NAME in self.removed:
+                raise ValueError("final query failed")
             if "--filter" in cmd and fault=="helper-timeout" and self.volume and not self.cid:
                 return "f"*64
             return ""
@@ -134,7 +136,7 @@ class Fixture:
 
 
 @pytest.mark.parametrize("fault",["","collision","label","container-label","public","interrupted","old-leaf","cleanup","helper-timeout",
-        "volume-loss","network-loss","container-loss","volume-foreign","network-foreign","container-foreign","lookup-error"])
+        "volume-loss","network-loss","container-loss","volume-foreign","network-foreign","container-foreign","lookup-error","last-query"])
 def test_isolated_probe(monkeypatch,fault,capsys):
     f=Fixture(fault)
     monkeypatch.setattr(probe,"protect",lambda root:None)
@@ -159,6 +161,8 @@ def test_isolated_probe(monkeypatch,fault,capsys):
         probe.prove(f,MANAGER,IMAGE,18443,{})
     if fault.endswith("-loss"):
         assert f.removed=={"volume-loss":[NAME],"network-loss":[NET,NAME],"container-loss":[CID,NET,NAME]}[fault]
+    if fault=="last-query":
+        assert f.removed==[CID,NET,NAME] and "PC5_NODE_CLEANUP_UNCONFIRMED "+NAME in capsys.readouterr().err
     if fault.endswith("-foreign") or fault=="lookup-error":
         assert not f.removed and "PC5_NODE_CLEANUP_UNCONFIRMED "+NAME in capsys.readouterr().err
     if fault in ("collision","label"):

@@ -385,13 +385,13 @@ def exercise(docker, manager, image, port, existing, root):
             if volume:
                 check_volume()
                 require(docker("volume","rm",name)==name,"volume cleanup")
+            require(not docker("ps","-aq","--no-trunc","--filter","label="+label)
+                    and inventory(docker,port)==existing and name not in docker("volume","ls","-q").splitlines()
+                    and VOLUME not in docker("volume","ls","-q").splitlines()
+                    and name not in docker("network","ls","--format","{{.Name}}").splitlines(),"cleanup differs")
         except (Exception,KeyboardInterrupt):
             print("PC5_NODE_CLEANUP_UNCONFIRMED",name,file=sys.stderr)
             raise
-    require(not docker("ps","-aq","--no-trunc","--filter","label="+label)
-            and inventory(docker,port)==existing and name not in docker("volume","ls","-q").splitlines()
-            and VOLUME not in docker("volume","ls","-q").splitlines()
-            and name not in docker("network","ls","--format","{{.Name}}").splitlines(),"cleanup differs")
     return round(time.monotonic()-started,2)
 
 def protect(root):
