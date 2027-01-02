@@ -41,7 +41,8 @@ class Trial(RealLogin):
         import subprocess
         duplicate=subprocess.run(["docker","exec","-i","sv-idp","/opt/keycloak/bin/kcadm.sh","create","users","-r","saintvision","-f","-"],
             input=b'{"username":"ci.requester","enabled":true}',capture_output=True,timeout=60)
-        assert duplicate.returncode!=0 and b"already exists" in duplicate.stderr.lower()
+        assert duplicate.returncode!=0
+        assert b"user exists with same username" in duplicate.stderr.lower() or b"username already exists" in duplicate.stderr.lower()
         assert account()==owner
         self.step("PG_1616_SAME_DATABASE_ACCOUNT_DUPLICATE_REFUSED")
 
@@ -149,67 +150,69 @@ def main():
         directory=trial.tls["portal.test"]
         tls.load_cert_chain(directory/"server-chain.pem",directory/"server-key.pem")
         receiver.socket=tls.wrap_socket(receiver.socket,server_side=True)
+        from contextlib import ExitStack
         Thread(target=receiver.serve_forever,daemon=True).start()
-        def page():
-            return browser.new_page()
-        for name in ("inspect","open","assign"):trial.stage(name)
-        p=page()
-        trial.authorize(p)
-        p.close()
-        trial.step("TOTP_ENROLLED")
-        for name in ("close","flow","password","otp","client","enable"):trial.stage(name)
-        trial.renew()
-        def verifier(issuer=ISSUER,audience="sv-api",path=trial.path):
-            return AccessTokens(tenant_id="00000000-0000-4000-8000-000000000001",issuer=issuer,audience=audience,
-                                client_ids=["sv-portal"],jwks_file=path)
-        v=verifier()
-        p=page()
-        result,_=trial.authorize(p)
-        ordinary=result["access_token"]
-        u=v.verify(ordinary)
-        assert u.auth_time and set(u.amr)=={"pwd","otp"}
-        refuse(v.verify_approval,ordinary)
-        refuse(verifier(audience="wrong-api").verify,ordinary)
-        other=ISSUER+"-other"
-        wrong=trial.folder/"other.json"
-        wrong.write_text(json.dumps(dict(json.loads(trial.path.read_bytes()),issuer=other)))
-        refuse(verifier(issuer=other,path=wrong).verify,ordinary)
-        trial.step("NORMAL_LOGIN_WRONG_AUDIENCE_ISSUER_REFUSED")
-        logout=httpx.post(OIDC+"logout",data={"client_id":"sv-portal","refresh_token":result["refresh_token"]})
-        assert logout.status_code==204
-        trial.authorize(p,silent=True)
-        p.close()
-        trial.step("LOGOUT_OK")
-        p=page()
-        answer,nonce=trial.authorize(p,approve=True)
-        token=answer["access_token"]
-        identity=v.verify_approval(token)
-        assert identity.approval_nonce==nonce and identity.auth_time and set(identity.amr)=={"pwd","otp"}
-        refuse(v.verify,token)
-        trial.step("APPROVAL_PWD_OTP_NONCE_OK")
-        p.close()
-        trial._kc("create","components","-r","saintvision","-f","-",record=dict(
-            name="trial-rotation",providerId="rsa-generated",providerType="org.keycloak.keys.KeyProvider",
-            parentId=trial.rid,config={"priority":["200"],"enabled":["true"],"active":["true"],
-                                      "algorithm":["RS256"],"keySize":["2048"]}))
-        trial.step("NEW_SIGNING_KEY")
-        trial._kc("update","realms/saintvision","-n","-f","-",record=dict(
-                  ssoSessionMaxLifespan=75,ssoSessionIdleTimeout=60,accessTokenLifespan=35))
-        p=page()
-        answer,_=trial.authorize(p)
-        fresh=answer["access_token"]
-        assert jwt.get_unverified_header(fresh)["kid"]!=jwt.get_unverified_header(ordinary)["kid"]
-        refuse(v.verify,fresh)
-        trial.renew()
-        assert v.verify(fresh).principal==u.principal and v.verify(ordinary).principal==u.principal
-        trial.step("ROTATION_AND_JWKS_REFRESH_OK")
-        time.sleep(80)
-        refuse(v.verify,fresh)
-        trial.authorize(p,silent=True)
-        trial.step("TOKEN_AND_SESSION_EXPIRED_OK")
-        browser.close()
-        receiver.shutdown()
-        receiver.server_close()
+        with ExitStack() as closing:
+            closing.callback(receiver.server_close)
+            closing.callback(receiver.shutdown)
+            closing.callback(browser.close)
+            def page():
+                return browser.new_page()
+            for name in ("inspect","open","assign"):trial.stage(name)
+            p=page()
+            trial.authorize(p)
+            p.close()
+            trial.step("TOTP_ENROLLED")
+            for name in ("close","flow","password","otp","client","enable"):trial.stage(name)
+            trial.renew()
+            def verifier(issuer=ISSUER,audience="sv-api",path=trial.path):
+                return AccessTokens(tenant_id="00000000-0000-4000-8000-000000000001",issuer=issuer,audience=audience,
+                                    client_ids=["sv-portal"],jwks_file=path)
+            v=verifier()
+            p=page()
+            result,_=trial.authorize(p)
+            ordinary=result["access_token"]
+            u=v.verify(ordinary)
+            assert u.auth_time and set(u.amr)=={"pwd","otp"}
+            refuse(v.verify_approval,ordinary)
+            refuse(verifier(audience="wrong-api").verify,ordinary)
+            other=ISSUER+"-other"
+            wrong=trial.folder/"other.json"
+            wrong.write_text(json.dumps(dict(json.loads(trial.path.read_bytes()),issuer=other)))
+            refuse(verifier(issuer=other,path=wrong).verify,ordinary)
+            trial.step("NORMAL_LOGIN_WRONG_AUDIENCE_ISSUER_REFUSED")
+            logout=httpx.post(OIDC+"logout",data={"client_id":"sv-portal","refresh_token":result["refresh_token"]})
+            assert logout.status_code==204
+            trial.authorize(p,silent=True)
+            p.close()
+            trial.step("LOGOUT_OK")
+            p=page()
+            answer,nonce=trial.authorize(p,approve=True)
+            token=answer["access_token"]
+            identity=v.verify_approval(token)
+            assert identity.approval_nonce==nonce and identity.auth_time and set(identity.amr)=={"pwd","otp"}
+            refuse(v.verify,token)
+            trial.step("APPROVAL_PWD_OTP_NONCE_OK")
+            p.close()
+            trial._kc("create","components","-r","saintvision","-f","-",record=dict(
+                name="trial-rotation",providerId="rsa-generated",providerType="org.keycloak.keys.KeyProvider",
+                parentId=trial.rid,config={"priority":["200"],"enabled":["true"],"active":["true"],
+                                          "algorithm":["RS256"],"keySize":["2048"]}))
+            trial.step("NEW_SIGNING_KEY")
+            trial._kc("update","realms/saintvision","-n","-f","-",record=dict(
+                      ssoSessionMaxLifespan=75,ssoSessionIdleTimeout=60,accessTokenLifespan=35))
+            p=page()
+            answer,_=trial.authorize(p)
+            fresh=answer["access_token"]
+            assert jwt.get_unverified_header(fresh)["kid"]!=jwt.get_unverified_header(ordinary)["kid"]
+            refuse(v.verify,fresh)
+            trial.renew()
+            assert v.verify(fresh).principal==u.principal and v.verify(ordinary).principal==u.principal
+            trial.step("ROTATION_AND_JWKS_REFRESH_OK")
+            time.sleep(80)
+            refuse(v.verify,fresh)
+            trial.authorize(p,silent=True)
+            trial.step("TOKEN_AND_SESSION_EXPIRED_OK")
 
 if __name__=="__main__":
     try:main()
