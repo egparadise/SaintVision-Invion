@@ -20,10 +20,13 @@ jobs:
           set -euo pipefail
           gh run download 53295275097 -R "$GITHUB_REPOSITORY" -n desktop-browser-safe-evidence -D "$RUNNER_TEMP/web"
           SHA=825de23c349467ee959921bf426ded0194bdb7a8
-          sudo mkdir -p -m755 /opt/saintvision /etc/saintvision; sudo mkdir -m700 /root/private; sudo chmod 755 /opt
+          echo "umask $(umask) root $(sudo sh -c umask)"; stat -c '%A %U %n' /opt; getfacl -p /opt || true
+          umask 022; sudo setfacl -b -k /opt; sudo chmod 755 /opt
+          sudo mkdir -p -m755 /opt/saintvision /etc/saintvision; sudo mkdir -m700 /root/private
           sudo git init -q /opt/saintvision/repo; sudo git -C /opt/saintvision/repo remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
           sudo git -C /opt/saintvision/repo fetch -q origin "$SHA" +refs/heads/trial/next-final-19:refs/remotes/origin/trial/next-final-19
           sudo git -C /opt/saintvision/repo -c advice.detachedHead=false checkout -q --detach "$SHA"
+          stat -c '%A %U %n' /opt /opt/saintvision /opt/saintvision/repo; test -z "$(sudo find /opt /opt/saintvision /opt/saintvision/repo -maxdepth 0 -perm /022)"
           sudo cp -r /opt/saintvision/repo /opt/trial-product
           cd /opt/trial-product; sudo python3 tools/ci_images.py postgres:16
           sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/python -m pip install -q -r requirements-backend.txt
