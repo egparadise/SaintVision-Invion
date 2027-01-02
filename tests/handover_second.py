@@ -214,7 +214,7 @@ def journey(linux, cycle, doc):
                 if proc.returncode:
                     print("RELAY_STOP",action,slot,proc.returncode,flush=True)
                     for line in proc.stderr.splitlines():
-                        if re.fullmatch(rb"STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]",line):
+                        if re.fullmatch(rb"NODE-0050: (?:Out-of-order heartbeat rejected|Authenticated observation required[.] If offline, use node recovery instead of regular renewal[.])|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]",line):
                             print("RELAY_STOP",line.decode("ascii"),flush=True)
                 phase=renewal.status()["phase"]
                 if proc.returncode:

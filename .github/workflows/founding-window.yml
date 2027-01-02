@@ -39,7 +39,8 @@ jobs:
           path: round-trial
       - name: Prepare isolated relay
         run: |
-          echo 'eb58f986082584d02e682a8bde429f87f765aea22a6ba947eb53e94969306c26  tests/site_renewal_step.py' | sha256sum -c
+          echo '6c3a0e4b638e0a65359ab3d9c5cf3204d6135abbea935d713dc51a7d8cc67bb3  tests/site_renewal_step.py' | sha256sum -c
+          echo 'f765294f5f0626dd35cff493d61c1ac4b962e3234894899a6b98db86f6eb134b  tests/site_departure_note.py' | sha256sum -c
           echo '5bba43a9a470565542c63af140ce61062d32a98c6a223bdd986de0c0516fccae  round-trial/pc5/sv_round.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
       - name: Build deployment recipes and prepare isolated services
