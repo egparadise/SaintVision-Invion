@@ -20,9 +20,10 @@ ph=[]
 c=dict(parts=parts,phase=ph.append,db_blocks={'T0':read('T0.1'),'T1':read('T1.1')},surrogates=[],users={'pc3':'trialcopy','pc4':'trialrestore'})
 responses=iter([(4,'PREP_CAPACITY_UNMEASURED\nFAR_NEED=least:1000000000\n종료 코드 4'),(0,'OLD_DAILY=111\nFAR_NEED=full:2000000000\nPREP_CAPACITY_OK PC3\n종료 코드 0'),(0,'PREP_CAPACITY_OK PC4\n종료 코드 0'),(3,'통계 시작 2027-01-01 쌓인 WAL 0.12GiB\nWAL_STATS_SHORT 23.9시간 더 기다려야 합니다\n종료 코드 3')])
 def prompt(pc,body,steps):
+ if pc=='pc3' and 'PREP_CAPACITY_UNMEASURED' in body:assert 'CONTAINER=fixture-source-id' in body
  if pc=='pc4':assert 'FAR_NEED=full:2000000000' in body
  return next(responses)
-c.update(prompt=prompt,repo='/repo',private='/root/continuous',product=s.BASE,db_container='db')
+c.update(old_args={'DB':'fixture-source-id'},prompt=prompt,repo='/repo',private='/root/continuous',product=s.BASE,db_container='db')
 bridge.capacity(c);bridge.moved(c)
 assert c['wal_inputs']==('111','0.12')
 for bad in (('0','0.12'),('111','0.1'),('111','1.2GiB')):refused(lambda:link.fields214(bad,'open',7,'none'))

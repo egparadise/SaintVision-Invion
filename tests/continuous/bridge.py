@@ -12,7 +12,7 @@ def value(text,key,pattern):
 
 def capacity(c):
     c["phase"]("S0-267a-original")
-    fields=dict(CONTAINER="trial-old-db",EVERY=7,FLOOR=2,WAL_AT="/srv/trial-wal-local",BASE_AT="/srv/trial-wal-local")
+    fields=dict(CONTAINER=c["old_args"]["DB"],EVERY=7,FLOOR=2,WAL_AT="/srv/trial-wal-local",BASE_AT="/srv/trial-wal-local")
     def measure(body):
         return c["prompt"]("pc3",c["db_blocks"]["T0"]+"\n"+render(body,**fields),())
     rc,text=measure(c["parts"]["267a",1])
