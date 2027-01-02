@@ -44,6 +44,7 @@ def main(repo,base,sha,wal,key,goal,image,db,out,ram):
     need(re.fullmatch('sha256:[a-f0-9]{64}',image) and re.fullmatch('[a-z][a-z0-9_]{0,62}',db))
     wanted=dt.datetime.fromisoformat(goal);need(wanted.tzinfo and wanted<dt.datetime.now(dt.timezone.utc))
     need(run('stat','-f','-c','%T',ram)==b'tmpfs' and not Path('/proc/swaps').read_text().splitlines()[1:])
+    need(out.parent.stat().st_uid==0 and not out.parent.stat().st_mode&0o077)
     need(not ram.stat().st_mode&0o077 and ram.stat().st_uid==0 and not list(ram.iterdir()))
     need(digest(base)==sha)
     sys.path.insert(0,str(repo/'tools'))
@@ -51,15 +52,19 @@ def main(repo,base,sha,wal,key,goal,image,db,out,ram):
     docker=['docker','-H','unix:///var/run/docker.sock']
     need(run(*docker,'image','inspect','--format','{{.Id}}',image).decode()==image)
     start=time.monotonic()
-    with tempfile.TemporaryDirectory(dir=ram) as temp:
-        d=Path(temp);data=d/'db';data.mkdir();sock=d/'socket';sock.mkdir()
+    d=Path(tempfile.mkdtemp(dir=ram));mounted=False
+    try:
+        data=d/'db';data.mkdir();sock=d/'socket';sock.mkdir()
         extract(base,key,data);need(digest(base)==sha)
         report=archive.unpack(wal,key,d/'wal');need(report['missingBetween']==0)
         for root,dirs,files in os.walk(d):
             for n in dirs+files:os.chown(Path(root)/n,70,70)
         bind=['--mount',f'type=bind,src={data},dst=/var/lib/postgresql/data']
         common=['--pull=never','--network=none','--read-only','--user=70:70','--cap-drop=ALL','--security-opt=no-new-privileges','--log-driver=none','--ulimit','core=0']
-        run(*docker,'run','--rm',*common,*bind,'--entrypoint','pg_verifybackup',image,'-q','/var/lib/postgresql/data',timeout=1800)
+        mounted=True
+        verifier='sv410-verify-'+uuid.uuid4().hex
+        run(*docker,'run','--rm','--name',verifier,*common,*bind,'--entrypoint','pg_verifybackup',image,'-q','/var/lib/postgresql/data',timeout=1800)
+        need(not run(*docker,'ps','-aq','--filter','name=^/'+verifier+'$'))
         (data/'recovery.signal').touch();os.chown(data/'recovery.signal',70,70)
         name='sv410-'+uuid.uuid4().hex
         cid=run(*docker,'create','--name',name,*common,*bind,'--mount',f'type=bind,src={sock},dst=/sock','--mount',f'type=bind,src={d}/wal,dst=/wal,readonly','--entrypoint','postgres',image,'-D','/var/lib/postgresql/data','-k','/sock','-c','listen_addresses=','-c','ssl=off','-c','archive_mode=off','-c','logging_collector=off','-c','primary_conninfo=','-c','restore_command=cp /wal/%f %p','-c','recovery_target_action=promote','-c','recovery_target_time='+wanted.isoformat(sep=' ')).decode()
@@ -82,13 +87,17 @@ def main(repo,base,sha,wal,key,goal,image,db,out,ram):
         finally:
             run(*docker,'rm','-f','-v',cid)
             need(not run(*docker,'ps','-aq','--filter','id='+cid))
+            mounted=False
+    finally:
+        if mounted:print('CHECK_REMAINING_MOUNT',str(d),flush=True)
+        else:shutil.rmtree(d)
     need(not list(ram.iterdir()))
     with out.open('x') as f:json.dump(shot,f,sort_keys=True)
     print('TARGET_ONLY_OK',digest(out))
 
 if __name__=='__main__':
     def stop(*_):raise InterruptedError()
-    signal.signal(signal.SIGTERM,stop)
+    signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGHUP,stop);signal.signal(signal.SIGALRM,stop);signal.alarm(3900)
     try:main(*sys.argv[1:])
     except Exception as e:
         import traceback

@@ -67,7 +67,9 @@ def test_pitr(postgres,tmp_path):
         if len(n)==24:(wal/(n+'.gz.age')).write_bytes(encrypt(gzip.compress(source('cat','/tmp/w/'+n))))
     ram=Path('/dev/shm')/uuid.uuid4().hex;ram.mkdir(mode=0o700)
     image=run('docker','inspect','-f','{{.Image}}','sv410src').decode().strip()
-    target=tmp_path/'target'
+    root=tmp_path/'private';root.mkdir(mode=0o700)
+    run('sudo','chown','root:root',root)
+    target=root/'target.json'
     run('sudo','chown','root:root',ram,key)
     cmd=['sudo',sys.executable,'-B','proof410/restore410.py',Path.cwd(),base,sha,wal,key,goal.isoformat(),image,db,target,ram]
     print('ARCHIVE_OK',flush=True)
@@ -93,9 +95,7 @@ def test_pitr(postgres,tmp_path):
     bad=cmd.copy();bad[6]='0'*64
     assert sp.run(bad,capture_output=True).returncode==2
     print('PITR_SNAPSHOTS_OK REFUSALS_OK',flush=True)
-    root=tmp_path/'private';root.mkdir(mode=0o700)
-    run('sudo','chown','root:root',root)
-    local=root/'target.json';run('sudo','cp',target,local)
+    local=target
     folder=tmp_path/'release';folder.mkdir()
     run('sudo','useradd','--system','--no-create-home','sv-archive')
     run('sudo','chown','sv-archive',folder)
@@ -107,6 +107,14 @@ def test_pitr(postgres,tmp_path):
     assert sp.run(send[:-2]+['0'*64,'none'],capture_output=True).returncode==2
     run(*send)
     assert not list(folder.iterdir()) and run('sudo','cat',local)==run('sudo','cat',target)
+    drop=Path(run('mktemp','-d','/tmp/sv410-XXXXXXXX').decode().strip())/'target.json'
+    drop.write_bytes(run('sudo','cat',local));drop.chmod(0o600)
+    accept=root/'received';run('sudo','mkdir','-m','700',accept)
+    take=['sudo',sys.executable,'proof410/return410.py','take',tmp_path,accept/'target.json',pin,drop]
+    run(*take)
+    assert sp.run(take,capture_output=True).returncode==2
+    run(sys.executable,'proof410/return410.py','drop',tmp_path,drop,pin,'none')
+    assert not drop.exists() and run('sudo','cat',accept/'target.json')==run('sudo','cat',local)
     print('RETURN_COPY_OK',flush=True)
     assert after['counts']['public.projects']==before['counts']['public.projects']+1
     admin=make_conninfo(os.environ['INV_TEST_ADMIN_DSN'],port=55482)

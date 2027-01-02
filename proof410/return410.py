@@ -20,7 +20,18 @@ def main(mode,top,file,pin,host):
     folder=Path(top)/'release'; remote=folder/('pitr-'+pin+'.json')
     local=Path(file)
     need(local.name=='target.json' and local.resolve()==local and local.parent.stat().st_uid==os.getuid() and not local.parent.stat().st_mode&0o077)
-    if mode=='get':
+    if mode=='take':
+        need(os.getuid()==0 and re.fullmatch('/tmp/sv410-[A-Za-z0-9]{8}/target.json',host))
+        staged=Path(host);need(staged.resolve()==staged and staged.parent.stat().st_uid!=0 and not staged.parent.stat().st_mode&0o077)
+        data,info=read(staged,pin)
+        need(info.st_uid==staged.parent.stat().st_uid and not info.st_mode&0o077)
+        with local.open('xb') as f:f.write(data);f.flush();os.fsync(f.fileno())
+        sync(local.parent);read(local,pin)
+    elif mode=='drop':
+        need(os.getuid()!=0 and host=='none' and re.fullmatch('/tmp/sv410-[A-Za-z0-9]{8}/target.json',str(local)))
+        _,info=read(local,pin);need(info.st_uid==os.getuid() and os.path.samestat(local.lstat(),info))
+        local.unlink();sync(local.parent);local.parent.rmdir()
+    elif mode=='get':
         need(os.getuid()!=0 and re.fullmatch(r'([0-9]{1,3}\.){3}[0-9]{1,3}',host))
         opts=['-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=10']
         dest='sv-archive@'+host
