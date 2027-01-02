@@ -64,6 +64,7 @@ class Tool:
         self.path.write_text(f"""import json, os, sys
 from pathlib import Path
 with open({str(self.log)!r}, 'a', encoding='utf-8') as f: f.write(json.dumps([os.getcwd(), *sys.argv[1:]]) + '\\n')
+if not sys.stdout.isatty(): sys.stdout.reconfigure(encoding='utf-8')  # this machine's own code page has no Korean
 print('대역이 받았습니다: 다섯 대')
 end = Path({str(self.end)!r})
 if end.exists(): sys.exit(int(end.read_text()))
@@ -103,7 +104,7 @@ Console.Error.WriteLine("no rule"); return 97; } }""".replace("HERE", str(self.a
 DOWN = ("^", 1, "")
 
 def argv(e):   # NB-148b finds docker on PATH
-    N, label = "NB-148b", "SaintVisionIssuance 아래에 새로 만들 폴더 이름"; v = lambda name="argv-1", image=IMAGE: {"승인된 노드 이미지의 sha256: ID": image, label: name}
+    N, F = "NB-148b", "SaintVisionIssuance 아래에 새로 만들 폴더 이름"; v = lambda name="argv-1", image=IMAGE: {"승인된 노드 이미지의 sha256: ID": image, F: name}
     words = ["--serve", "--client-ca", "/config/client-ca.pem"]; cmd = json.dumps(words)
     rows = lambda **c: [(r"^image inspect --format \{\{\.Id\}\} " + IMAGE + "$", c.get("image", 0), "" if c.get("image") else IMAGE + "\n"), ("^create ", c.get("create", 0), "" if c.get("create") else CID + "\n"),
         (r"^inspect --format \{\{\.State\.Status\}\} \{\{\.Path\}\} " + CID, 0, c.get("state", "created /inv-node") + "\n"), (r"^inspect --format \{\{json \.Config\.Cmd\}\} " + CID, c.get("cmd", 0), cmd + "\n"), (f"^cp {CID}:/inv-node ", c.get("cp", 0), ""), (f"^rm {CID}$", c.get("rm", 0), CID + "\n")]
@@ -232,7 +233,7 @@ def resume():
     key = sha(b"".join(files[n] for n in sorted(files))); i = f"{base}/rounds/{batch}/finalize/{key}"
     took(t, N, "finalize, with the names the block works out", "RESUMED finalize", v("finalize"), [*head, "--commit-receipt", i + "/commit-receipt.json", "--first-operation", OP, "--first-batch-manifest", f"{base}/rounds/{batch}/inspect-install/batch.json", "--first-release", i + "/first-release.json", "--first-release-signature", i + "/first-release.sig"], repo)
     kept(t, N, "no such step", "빈칸을 확인하세요", v("close")); failed(t, N, "the tool stops", "이어 가지 못했습니다", v("install"), never=["RESUMED"]); (at / "install/scope.json").write_text("{}"); kept(t, N, "files of a second renewal", "둘째 갱신용 자료입니다", v("install")); (at / "install/scope.json").unlink()
-    for s in ("install", "finalize"): out = bad(N, "the product's own program without Docker: " + s, "이어 가지 못했습니다", v(s, PRODUCT), ["usage:", "unrecognized", "RESUMED", "SyntaxError"]); say("REAL", N, B[N]["sha256"][:8], s, "|", hide(" ".join(out.split()))[-260:])
+    for s in ("install", "finalize"): out = bad(N, "the product's own program without Docker: " + s, "이어 가지 못했습니다", v(s, PRODUCT), ["usage:", "unrecognized", "RESUMED", "SyntaxError"]); say("REAL", N, B[N]["sha256"][:8], s, "|", hide(" ".join(out.split()))[:200])
 def start_five():
     N, R = "NB-152", "후보 저장소 폴더의 절대 경로"; repo = TEMP / "repo s"; t = Tool(repo / "tools/node_layout_fleet.py"); F, D, E1, E2 = "SaintVisionIssuance 아래 founding.json의 절대 경로", "창설일. 창설을 시작한 UTC 시각. 예: 2027-01-10T03:00:00Z", "발급 CA가 끝나는 시각", "승인된 종료일과 교체일 가운데 가장 이른 시각"
     f = lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ"); now = datetime.now(timezone.utc).replace(microsecond=0); founding = ROOT / "founding.json"; founding.write_bytes(b"{}"); I = "승인된 노드 이미지의 sha256: ID"
@@ -240,7 +241,7 @@ def start_five():
     took(t, N, "the earliest end is taken", ["NODE_GRANT_UNTIL " + v[E2], "FIVE_NODES_STARTED"], v, args(v[E2]), repo); far = f(now + timedelta(days=800)); start = now - timedelta(hours=1); year = f(start.replace(year=start.year + 1)) if (start.month, start.day) != (2, 29) else f(start.replace(year=start.year + 1, day=28))
     took(t, N, "no longer than one year", ["NODE_GRANT_UNTIL " + year, "FIVE_NODES_STARTED"], v | {E2: far}, args(year), repo)
     for label, c, want in (("a day that does not exist", {E1: "2027-02-30T00:00:00Z"}, "실제로 있는 UTC 시각이 아닙니다"), ("an end that is not decided", {E2: ""}, "실제로 있는 UTC 시각이 아닙니다"), ("founded in the future", {D: f(now + timedelta(hours=1))}, "4시간이 넘었습니다"), ("founded too long ago", {D: f(now - timedelta(hours=5))}, "4시간이 넘었습니다"), ("an end in the past", {E1: f(now - timedelta(days=1))}, "이미 지난 시각입니다"), ("a name instead of the image number", {I: "node:latest"}, "빈칸을 확인하세요")): kept(t, N, label, want, v | c, never=["FIVE_NODES_STARTED"])
-    failed(t, N, "the tool stops", "다섯 대가 모두 켜졌는지", v, never=["FIVE_NODES_STARTED"]); out = bad(N, "the product's own program without the site", "다섯 대가 모두 켜졌는지", v | {R: PRODUCT}, ["usage:", "unrecognized", "required:", "FIVE_NODES_STARTED"]); say("REAL", N, B[N]["sha256"][:8], "|", hide(" ".join(out.split()))[-200:])
+    failed(t, N, "the tool stops", "다섯 대가 모두 켜졌는지", v, never=["FIVE_NODES_STARTED"]); out = bad(N, "the product's own program without the site", "다섯 대가 모두 켜졌는지", v | {R: PRODUCT}, ["usage:", "unrecognized", "required:", "FIVE_NODES_STARTED"]); say("REAL", N, B[N]["sha256"][:8], "|", hide(" ".join(out.split()))[:200])
 def observe():
     """NB-11b says its refusals without an error, so the window's own answer stays True; only the words tell."""
     N = "NB-11b"; git = lambda *a: sp.run(["git", "-C", str(repo), *a], check=True, capture_output=True, text=True).stdout.strip(); repo = TEMP / "candidate a"; sp.run(["git", "clone", "-q", "--no-hardlinks", str(PRODUCT), str(repo)], check=True, capture_output=True)
@@ -248,7 +249,7 @@ def observe():
     v = {K["T"]: t.path, K["P"]: PY, K["R"]: "run-1", K["C"]: str(repo) + "\\", K["S"]: head, K["I"]: str(site) + "\\", K["O"]: out}
     def no(label, want, c={}): before = len(t.calls()); good(N, "REFUSED in words: " + label, "중단: " + want, v | c); assert len(t.calls()) == before
     no("another tool", "도구가 승인본과 다릅니다"); swap(N, t.path); took(t, N, "paths with a space and a last backslash", "종료 코드 0", v, ["api", "--run", "run-1", "--candidate", repo, "--site", site, "--out", out])
-    no("a blank", "Run 값을 채우세요", {K["R"]: ""}); no("capitals", "Sha는 소문자", {K["S"]: head.upper()}); no("no checkout", "Candidate가 후보 저장소 폴더가 아닙니다", {K["C"]: site}); no("another commit", "커밋이 승인 SHA와 다릅니다", {K["S"]: "0" * 40}); extra = repo / "left behind.txt"; extra.write_text("x"); no("one file more", "바뀐 파일이 있습니다"); extra.unlink()
+    no("a blank", "Run 값을 채우세요", {K["R"]: ""}); no("capitals", "Sha는 소문자", {K["S"]: head.upper()}); no("no checkout", "Candidate가 후보 저장소 폴더가 아닙니다", {K["C"]: site}); no("another commit", "후보 폴더의 커밋이 승인 SHA와 다릅니다", {K["S"]: "0" * 40}); extra = repo / "left behind.txt"; extra.write_text("x"); no("one file more", "후보 폴더에 바뀐 파일이 있습니다"); extra.unlink()
     t.ends(3); took(t, N, "the tool's own end is shown", "종료 코드 3", v, ["api", "--run", "run-1", "--candidate", repo, "--site", site, "--out", out]); t.ends(0)
     got = real(N, "observe_five_nodes.py", t.path, v, code=0, want="종료 코드 ")
 def observer():
@@ -275,7 +276,7 @@ def screen():
     at = LOCAL / "SaintVisionScreen"; at.mkdir(); t = Tool(at / "screen.py", "import time\nprint('SCREEN READY', flush=True)\ntry:\n    time.sleep(60)\nexcept KeyboardInterrupt: print('SCREEN STOPPED')\n"); N, pin = "NB-199d", "3" * 64; line = B[N]["text"]; assert line.count("''") == 2
     def fill(p): TEXT[N] = line.replace("''", "'" + PY + "'", 1).replace("''", "'" + p + "'", 1)
     fill(pin); got, out = paste(N, answers=[("SCREEN READY", "\x03")]); assert KO in out and "SCREEN STOPPED" in out and [c[1:] for c in t.calls()] == [[pin]], (got, hide(out)[-900:]); say("OK", N, B[N]["sha256"][:8], "opens, and Ctrl+C closes it; the window answers", got)
-    shutil.copy(HERE / "real/portal_screen.py", at / "screen.py"); bad(N, "the real program without its seal", "SCREEN STOP FileNotFoundError"); (at / "screen.json").write_bytes(b"{}"); bad(N, "the real program with another seal", "SCREEN STOP ")
+    shutil.copy(HERE / "real/portal_screen.py", at / "screen.py"); [shutil.copy(HERE / "real" / n, at) for n in ("portal_bundle.py", "portal_pc5.py")]; bad(N, "the real program without its seal", "SCREEN STOP FileNotFoundError"); (at / "screen.json").write_bytes(b"{}"); bad(N, "the real program with another seal", "SCREEN STOP ")
     N = "NB-199e"; good(N, "both ports are free", "SCREEN LOCAL CLOSED")
     for port in (18081, 18443):
         with socket.socket() as s: s.bind(("127.0.0.1", port)); s.listen(); bad(N, f"port {port} is still open", "연결이 남았습니다", never=["SCREEN LOCAL CLOSED"])
