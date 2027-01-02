@@ -24,8 +24,12 @@ def fresh():
     assert os.name=="nt" and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_ACTIONS"]=="true"
     home.mkdir()
 
+def roots():
+    import ssl,hashlib
+    return {hashlib.sha1(der).hexdigest() for der,encoding,_ in ssl.enum_certificates("ROOT") if encoding=="x509_asn"}
+
 def present(pin):
-    return run("powershell","-NoProfile","-Command","$ErrorActionPreference='Stop'; Test-Path Cert:\\LocalMachine\\Root\\"+pin)=="True"
+    return pin in roots()
 
 def prepare(added):
     sid=run("powershell","-NoProfile","-Command","[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
@@ -139,8 +143,6 @@ time.sleep(.4)
 if __name__=="__main__":
     try:
         fresh()
-        def roots():
-            return run("powershell","-NoProfile","-Command","$ErrorActionPreference='Stop'; (Get-ChildItem Cert:\\LocalMachine\\Root).Thumbprint | Sort-Object")
         before=roots()
         try:fresh()
         except FileExistsError:
