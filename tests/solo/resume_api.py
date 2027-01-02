@@ -3,7 +3,7 @@ import hashlib,json,os,re,shlex,stat,subprocess,sys,tempfile,time
 from pathlib import Path
 import psycopg
 HOME=Path('/var/lib/saintvision-old-runs')
-PIN='6462141b4c6362ff32ea45c9ab17884340b03786404dba26fb60fcbcc755736e'
+PIN='ca654a986e1b198f9eda344dc1793266e99b62b5e4e76926dadbb1bc84bd8828'
 def need(x):
     if not x:raise ValueError('resume stopped')
 def sha(b):return hashlib.sha256(b).hexdigest()

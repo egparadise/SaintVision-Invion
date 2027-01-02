@@ -60,6 +60,9 @@ def reopen(c,log):
         for key,val in dict(vals,RECEIPT_SHA=pin(folder/'receipt.json') if action=='verify' else '').items():
             raw=raw.replace(key+"=''",key+'='+shlex.quote(str(val)))
         c['db_blocks']['193']=raw
+        if action=='verify':
+            from db_stages import fill
+            c['repeat193']='\n'.join([c['db_blocks']['T0'],fill(c['db_blocks']['T1'],dict(REPO=c['repo'],APPROVED_SHA=c['product'],PRIVATE=c['private'])),fill(raw,dict(fields))])
         return block(c,'193',fields,expected)
     out=run('copy','none','D /')
     folder=Path(re.search(r'(?m)^D (/.+)$',out)[1])

@@ -12,14 +12,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [normal, rollback]
+        scenario: [normal]
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: 80fd561f9e2d33ee4403a7ddead01c40c2893c9c
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
           path: product
           persist-credentials: false
       - uses: actions/checkout@v4

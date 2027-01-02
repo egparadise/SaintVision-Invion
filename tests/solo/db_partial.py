@@ -194,6 +194,10 @@ def main():
     reopen(c,log)
     delta(before,['AUTH-0050'])
     log('API_REOPENED_SAME_DATABASE')
+    docker('stop',c['api_container'])
+    rc,text=c['run'](c['repeat193'],'')
+    assert rc!=0 and text.splitlines().count('stale API receipt')==1 and 'S4_API_RECEIPT_ACCEPTED' not in text
+    log('NB193_STALE_REFUSED')
 if __name__=='__main__':
     try:main()
     except BaseException as e:
