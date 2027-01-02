@@ -159,7 +159,8 @@ if __name__ == "__main__":
                 publication_options(parser)
                 local = publication_input(parser.parse_args(sys.argv[4:]))
                 require(local is not None, "local publication required")
-            sys.stdout.buffer.write(canonical(roster(*sys.argv[2:4], local=local)))
+            result = roster(*sys.argv[2:4]) if local is None else roster(*sys.argv[2:4], local=local)
+            sys.stdout.buffer.write(canonical(result))
         else:
             main(*sys.argv[1:])
     except Exception as error:
