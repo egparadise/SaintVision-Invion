@@ -190,6 +190,8 @@ def measure(pilot, conn, args, scope):
     require(cert.not_valid_before_utc <= now < cert.not_valid_after_utc, "CP certificate expired")
     checkpoint = digest(release.canonical([scope, history, journal, channels, digest(control), digest(commit)]))
     extra = {}
+    if departure is not None:
+        extra["departure"] = pin
     if isolated is not None:
         checkpoint = digest(release.canonical([checkpoint,isolated]))
         extra["isolation"] = isolated
@@ -313,14 +315,27 @@ def publish(path, raw):
         tmp.unlink(missing_ok=True)
 
 
-def retained(path, raw, sig):
+def retained(path, raw, sig, *, departure=None):
     """The caller owns the issuance lock. Keep a single unexpired permit per device and batch."""
     grant = json.loads(raw)
     if path.exists():
         old = json.loads(secure(path).read_bytes(), object_pairs_hook=unique)
         prev, signature = bytes.fromhex(old["permit"]), bytes.fromhex(old["signature"])
-        original = json.loads(prev)
+        original = json.loads(prev, object_pairs_hook=unique)
         fields = release.SCOPE | {"checkpoint","inventory","controlCommit","restoreEvidence"}
+        if departure is not None and original.get("purpose") == release.PURPOSE:
+            # Only a verified, expired ordinary permit can give way to the first
+            # freshly measured isolated permit. Never move between departures.
+            before = datetime.fromisoformat(original["verifiedAt"])
+            end = datetime.fromisoformat(original["expires"])
+            require(release.HEX.fullmatch(departure) and grant["purpose"] == release.ISOLATED_PURPOSE
+                    and set(original) == release.FIELDS and before.tzinfo == end.tzinfo == timezone.utc
+                    and before < end <= before + release.MAX_AGE
+                    and end <= datetime.fromisoformat(grant["verifiedAt"]) <= datetime.now(timezone.utc)
+                    and original["nonce"] != grant["nonce"] and original["checkpoint"] != grant["checkpoint"],
+                    "previous ordinary release still active or inconsistent")
+            signed_document(prev, signature, release.PURPOSE, TRUST, at=before)
+            fields.remove("checkpoint")
         require(all(original[k] == grant[k] for k in fields), "previous release evidence differs")
         if datetime.fromisoformat(original["expires"]) > datetime.now(timezone.utc):
             return prev, signature
@@ -385,7 +400,7 @@ def issue(args):
             custody()
             require(sample("final")==first,"final CP state changed")
             custody()
-            raw,sig = retained(home / (slot + ".json"),raw,sig)
+            raw,sig = retained(home / (slot + ".json"),raw,sig,departure=first.get("departure"))
             grant = release.verify_node(raw,sig,**values)
             dest = private_dir(private_dir(args.output_root) / grant["nonce"])
             publish(dest / "permit.json", raw)
