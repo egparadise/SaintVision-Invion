@@ -124,7 +124,9 @@ if ($Action -eq 'Prepare') {
         if ($LASTEXITCODE) { Stop-Here 'SSH 열쇠를 만들지 못했습니다' }
         # 공개 열쇠를 먼저 놓는다. 그 사이에 끊기면 다음에 새 짝으로 다시 만든다
         if (Test-Path -LiteralPath "$identity.pub") { [IO.File]::Move("$identity.pub", "$identity.pub.unused-" + [guid]::NewGuid().ToString('N')) }
-        Set-Owner $fresh; Set-Owner "$fresh.pub"; [IO.File]::Move("$fresh.pub", "$identity.pub"); [IO.File]::Move($fresh, $identity)
+        # ssh-keygen은 만든 계정만 읽게 권한을 좁힌다. 수신부 계정도 읽도록 폴더의 권한을 물려받는 새 파일로 옮긴다
+        Write-New "$identity.pub" ([IO.File]::ReadAllBytes("$fresh.pub")); Write-New $identity ([IO.File]::ReadAllBytes($fresh))
+        [IO.File]::Delete($fresh); [IO.File]::Delete("$fresh.pub")
     }
     $key = Join-Path $root 'gate.key'; $pem = Join-Path $root 'gate.pem'
     if (-not (Test-Path -LiteralPath $pem)) {

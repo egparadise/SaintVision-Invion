@@ -316,7 +316,7 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     shut_now = lambda: "SCREEN CLOSED" in owner(SC + "check")[1]
     for name, arg in (("화면 열쇠", f"{D}/screen.pub"), ("다른 데 쓰는 열쇠", f"{D}/agent-read.pub"), ("없는 파일", f"{D}/none.pub"), ("시간을 붙임", f"{D}/watch.pub 24"), ("파일 없이", "")):
         code, out = owner(SC + "watch " + arg)
-        check("관측용 거절: " + name, code and "OPEN" not in out and shut_now(), out)
+        check("관측용 거절: " + name, code == (64 if name in ("시간을 붙임", "파일 없이") else 2) and "WATCH OPEN." not in out and "SCREEN OPEN." not in out and shut_now(), out)
     code, out = owner(SC + "on")
     was = root(f"cat {window} {live_key}").stdout
     code, out = owner(WATCH)
