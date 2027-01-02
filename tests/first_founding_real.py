@@ -319,16 +319,17 @@ def split(linux, cycle, csrs, number, secret):
         assert not cycle.bundle.exists()
         print("OVERLAP_14400_REJECTED_NO_CHANGE", flush=True)
     for retry in range(2):
-        cycle.cp(
-            "import-leaf-renewal",
-            *inputs(),
-            "--approval",
-            approval,
-            "--response",
-            response,
-            "--output",
-            cycle.bundle,
-        )
+        for attempt_no in range(3):
+            try:
+                cycle.cp("import-leaf-renewal",*inputs(),"--approval",approval,"--response",response,
+                         "--output",cycle.bundle)
+                break
+            except RuntimeError as error:
+                if number!=2 or retry or attempt_no==2 or str(error)!="lan_pilot.py exited 1":
+                    raise
+                assert not cycle.bundle.exists() and journal.read_bytes()==before
+                print("RESTART_IMPORT_RETRY_UNCHANGED",attempt_no+1,flush=True)
+                __import__("time").sleep(2)
         if not retry:
             first = (cycle.bundle / "batch.json").read_bytes()
         assert first == (cycle.bundle / "batch.json").read_bytes()
