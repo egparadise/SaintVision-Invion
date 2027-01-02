@@ -13,7 +13,6 @@ import secrets
 import subprocess as sp
 import sys
 import time
-from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -148,9 +147,8 @@ def permit(cycle, node):
 
 
 def quarantine(r, node):
-    """The product's own single-operator path: proposal, two-factor approval, then the quarantine."""
+    """The product's own single-operator path: proposal, protective decision, then the quarantine."""
     db = Database(r.runtime, recovery_epoch=r.epoch)
-    db.approval_origin = "https://web.invalid"
     actor = Principal(r.tenant, r.jwt.subject("requester"))
     ops, approvals = Containment(db), ControlApprovals(db)
     with psycopg.connect(r.owner) as conn:
@@ -161,12 +159,9 @@ def quarantine(r, node):
         mode="quarantine-before-revoke", stoppedInterval="after-container-stop-without-floor",
         certificate=pin, channelVersion=version))
     ref = approvals.propose(actor, dict(body, operation="quarantine", nodeId=node), str(uuid4()))
-    nonce = approvals.challenge(actor, ref["approvalId"])["nonce"]
-    time.sleep(1.1)
-    login = SimpleNamespace(principal=actor, client_id="sv-approval", approval_nonce=nonce,
-                            auth_time=int(time.time()), amr=("pwd", "otp"))
+    # Isolating a node is protective: one decision of the operator in the ordinary login, without a wait or a code.
     decided = approvals.decide(actor, ref["approvalId"], dict(
-        decision="approve", contentDigest=ref["contentDigest"], nonce=nonce), str(uuid4()), login=login)
+        decision="protective", contentDigest=ref["contentDigest"]), str(uuid4()))
     assert decided["status"] == "approved"
     result = ops.change(actor, "quarantine", dict(body, approvalId=ref["approvalId"]), str(uuid4()), node)
     assert result["control"]["nodeStatus"] == "quarantined"
