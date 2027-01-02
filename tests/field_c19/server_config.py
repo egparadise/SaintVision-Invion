@@ -399,7 +399,7 @@ def limits(box, image):
         return {"table 또는 make": step, "NB-190a가 낸 node1의 값. 프로세서 수:메모리 바이트": row["node1"],
                 **{f"NB-190a가 낸 node{n}의 값": row[f"node{n}"] for n in (2, 3, 4)},
                 "NB-190b가 낸 node5의 값. 프로세서 수:Docker 메모리:Windows 메모리": row["node5"],
-                "NB-184가 만든 설정 폴더의 renewal-public.json 절대 경로": row["public"],
+                "NB-232가 만든 설정 폴더의 renewal-public.json 절대 경로": row["public"],
                 "승인된 표의 TABLE_SHA256 64자. table이면 none": sha, "파일 다섯 개를 둘 새 보호 폴더의 절대 경로. table이면 none": folder}
     with Site(pc3=True) as t:
         slot = "node1, node2, node3, node4 중 이 PC의 자리"

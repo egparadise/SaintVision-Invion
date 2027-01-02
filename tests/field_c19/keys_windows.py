@@ -28,28 +28,17 @@ def own_files():
 
 
 def paste(name, values, answers=()):
-    """A console is required by the key tool, so the block runs in a pseudo console."""
-    import winpty
+    """Pasted into an open window. Each password answers its own prompt."""
+    from screen import typed
     text = BLOCKS[name]["text"]
     for old, new in values.items():
         assert text.count("'<" + old + ">'") == 1, old
         text = text.replace("'<" + old + ">'", "'" + str(new) + "'")
-    script = Path(os.environ["RUNNER_TEMP"]) / (name + ".ps1")
-    script.write_text(text + "\n'BLOCK_END ' + $?\n", encoding="utf-8-sig")
-    child = winpty.PtyProcess.spawn(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], dimensions=(50, 250))
-    got, left = "", list(answers)
-    while child.isalive():
-        try:
-            got += child.read(4096)
-        except EOFError:
-            break
-        if left and got.count("password: ") > len(answers) - len(left):
-            child.write(left.pop(0) + "\r")  # Enter; a second character would answer the next prompt
-    child.wait()
+    code, out = typed(text, [("password: ", a) for a in answers])
     for secret in answers:
-        assert secret not in got
-    print(name, "exit", child.exitstatus)
-    return child.exitstatus, got
+        assert secret not in out
+    print("PASTED", name, code, flush=True)
+    return code, out
 
 
 def why():

@@ -2,7 +2,7 @@ name: Field plans c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/plans.py, tests/field_c19/plans_windows.py, .github/workflows/plans-c19.yml]
+    paths: [tests/field_c19/plans.py, .github/workflows/plans-c19.yml]
 permissions:
   contents: read
 jobs:
@@ -60,16 +60,3 @@ jobs:
             /opt/saintvision/venv/bin/python -B tests/field_c19/plans.py root > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps; exit 1; }
           sudo cat /var/tmp/field-steps
           test "$(grep -cE '^(archive|revoke) PASS$' /var/tmp/field-steps)" = 2
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python tests/field_c19/plans_windows.py
-        env:
-          PYTHONUTF8: '1'

@@ -58,10 +58,54 @@ def observed(linux):
     return ObservationWorker(Database(r.runtime, recovery_epoch=r.epoch), NodeTLSClient(**{**tls(linux.state), "timeout": 35})).once(r.tenant)["observed"]
 
 
+def all_off(linux, database=False):
+    """All five PCs lose power at once. The control host's database goes with them and comes back by its own recovery."""
+    docker("kill", *(linux.live[s][0] for s in linux.ids), *(["saintvision-postgres"] if database else []))
+    assert all(docker("inspect", "--format", "{{.State.Status}}", linux.live[s][0]) == "exited" for s in linux.ids)
+    if database:
+        docker("start", "saintvision-postgres")
+        for _ in range(60):
+            if subprocess.run(["docker", "exec", "saintvision-postgres", "pg_isready", "-q", "-h", "127.0.0.1", "-U", "postgres"], stdin=subprocess.DEVNULL).returncode == 0:
+                return
+            time.sleep(1)
+        raise AssertionError("database")
+
+
+def pc5_start(linux, refuse=False):
+    """pc5_manager.py start: the product's own manual start in its own manager container. Only the clock read from PC3 over SSH is a stand-in."""
+    import pc5_manager
+    root, cid = linux.workers["node5"], linux.live["node5"][0]
+    status = lambda: docker("inspect", "--format", "{{.State.Status}}", cid)
+    mark = root / "boot-paused"  # only this shared machine needs it: a Windows PC has no service file
+    kept = mark.exists()
+    mark.unlink(missing_ok=True)
+    cfg = dict(linux.manager_cfg, nodes={"node5": linux.ids["node5"]}, hosts={"node3": None}, previous=None,
+               generation=json.loads((root / "fixed-host.json").read_bytes())["generation"])
+    try:
+        if refuse:
+            with patch.object(pc5_manager, "clock", lambda site: f"{time.time_ns() + 8 * 10**9}\n".encode()):
+                try:
+                    pc5_manager.manual(cfg, "start")
+                except ValueError:
+                    assert status() == "exited"
+                    say("PC5_REFUSED_WHEN_THE_CLOCKS_DIFFER")
+                else:
+                    raise AssertionError("another time was accepted")
+        with patch.object(pc5_manager, "clock", lambda site: f"{time.time_ns()}\n".encode()):
+            pc5_manager.manual(cfg, "status")
+            assert status() == "exited"
+            pc5_manager.manual(cfg, "start")
+        assert status() == "running"
+    finally:
+        if kept:
+            linux.r.put(mark, b"maintenance")
+
+
 def cut(linux, number, where):
-    """All four Linux nodes go down in the middle of a renewal, before anything is installed. The same renewal then goes on."""
+    """All five nodes go down in the middle of a renewal, before anything is installed. The same renewal then goes on."""
     begin = time.monotonic()
-    docker("kill", *(linux.live[s][0] for s in FOUR))
+    all_off(linux)
+    pc5_start(linux)
     for slot in FOUR:
         if number == 1:
             code, out = again(linux, slot, "start")
@@ -72,7 +116,7 @@ def cut(linux, number, where):
             assert publish(linux, LAST[0], slot) == 0
     time.sleep(3)
     assert observed(linux) == 5
-    say(number, "FOUR_RETURNED", where, "SECONDS", round(time.monotonic() - begin, 1))
+    say(number, "FIVE_RETURNED", where, "SECONDS", round(time.monotonic() - begin, 1))
 
 
 def helper(linux, site, slot):
@@ -84,7 +128,7 @@ def helper(linux, site, slot):
 def check_line(linux, step, **other):
     from psycopg.conninfo import conninfo_to_dict
     return {"before 또는 after": step, "DB 컨테이너의 전체 번호 또는 이름": "saintvision-postgres", "DB 이름": conninfo_to_dict(linux.r.owner)["dbname"], "DB 관리자 이름": "postgres", "조직 UUID": linux.r.tenant,
-            "꺼진 노드의 번호. 여러 대면 한 칸 띄움": " ".join(linux.ids[s] for s in FOUR), **other}
+            "꺼진 노드의 번호. 여러 대면 한 칸 띄움": " ".join(linux.ids.values()), **other}
 
 
 def allowed(linux, pc3):
@@ -96,7 +140,7 @@ def allowed(linux, pc3):
 
 
 def returned(linux, pc3):
-    assert pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK").count("NODE_BACK nod_") == 4
+    assert pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK").count("NODE_BACK nod_") == 5
 
 
 def before_first_renewal(linux):
@@ -200,16 +244,21 @@ def before_first_renewal(linux):
     time.sleep(3)
     assert observe() == 5
     say(0, "FOUR_RETURNED_AFTER_SUPERVISION_WAS_TURNED_OFF")
-    lost(*FOUR)
+    all_off(linux)
     with Site(pc3=True) as pc3:
+        for slot in FOUR:  # first only looked at: nothing is started before all of them are known
+            with Site() as node:
+                helper(linux, node, slot)
+                out = node.ok("NB-239c", {"look 또는 start": "look", "PC3 화면의 RETURN_ALLOWED 줄 전체. look이면 none": "none",
+                                          "승인된 node_return.py의 절대 경로": Path(__file__).with_name("node_return.py").resolve(), "창설 때 적은 이 노드의 컨테이너 ID 64자": linux.live[slot][0]}, "CONTAINER exited")
+                assert "FIRST_START done" in out and "LAST none" in out, out
         lines = allowed(linux, pc3)
+        pc5_start(linux, refuse=True)
         for slot in FOUR:
             with Site() as node:
                 helper(linux, node, slot)
                 given = {"승인된 node_return.py의 절대 경로": Path(__file__).with_name("node_return.py").resolve(), "창설 때 적은 이 노드의 컨테이너 ID 64자": linux.live[slot][0]}
                 step = lambda s, line: {"look 또는 start": s, "PC3 화면의 RETURN_ALLOWED 줄 전체. look이면 none": line, **given}
-                out = node.ok("NB-239c", step("look", "none"), "CONTAINER exited")
-                assert "FIRST_START done" in out and "LAST none" in out, out
                 other = next(s for s in FOUR if s != slot)
                 node.no("another node's line", "NB-239c", step("start", lines[other]), "이 노드의 RETURN_ALLOWED", 2)
                 assert status(slot) == "exited"
@@ -217,7 +266,7 @@ def before_first_renewal(linux):
         time.sleep(3)
         assert observe() == 5
         returned(linux, pc3)
-    say(0, "FOUR_RETURNED_BY_BLOCKS")
+    say(0, "FIVE_RETURNED_BY_BLOCKS")
     # Node 5 is a Windows PC and has no such service. Here it shares the one service file, and the product asks every folder for a mark.
     for slot in linux.ids:
         if slot not in FOUR:
@@ -373,6 +422,73 @@ def check(linux, number, cycle):
         blocks(linux, root, tools, cid, seen)
 
 
+CARRIED = "파일로 나르면 이 PC의 자리 node1부터 node4, 화면 글자로 옮기면 none"
+ASKED = "노드 화면의 BOOT_REQUEST 뒤의 글자 전체. 파일로 나르면 그 자리 node1부터 node4"
+GRANTED = "PC3 화면의 BOOT_GRANT 뒤의 글자 전체. 파일로 나르면 이 PC의 자리 node1부터 node4"
+SIGNED = "PC5 화면의 BOOT_SIGNATURE 뒤의 128자. 파일로 나르면 none"
+
+
+def asked_plain(node, dsn):
+    return {"이번에 등록하는 노드 ID": node, "PC3 비공개 런타임 DSN 파일": dsn}
+
+
+def relayed(linux, on_node, pc3, seen, signature, about, lan, step, first):
+    """The same registration with the three public files carried by the real sv-round. One machine plays both hosts; the SSH between them is not here."""
+    import base64
+    r, etc = linux.r, Path("/etc/saintvision")
+    home = etc / "sv-approval"
+    home.mkdir(mode=0o700, exist_ok=True)
+    r.put(home / "scope.json", json.dumps(dict(tenant=r.tenant, epoch=r.epoch, nodes=dict(linux.ids)), sort_keys=True, separators=(",", ":")).encode())
+    Path("/usr/local/share/sv-access").mkdir(mode=0o755, parents=True, exist_ok=True)
+    for path in (Path("/etc/sudoers.d/sv-relay"), Path("/usr/local/share/sv-access/sudoers-sv-relay-renewal")):  # what the seal leaves: the same file in both places
+        path.write_text("# stand-in\n")
+        path.chmod(0o440)
+
+    def host(slot):
+        (home / "slot").unlink(missing_ok=True)
+        r.put(home / "slot", slot.encode())
+
+    def relay(*args, doc=None):
+        done = subprocess.run(["/usr/local/sbin/sv-round", *args], input=json.dumps(doc).encode() if doc else b"", capture_output=True, timeout=60)
+        assert done.returncode == 0, (args, done.stderr)
+        return json.loads(done.stdout)
+
+    word = lambda out, name: next(line.split()[-1] for line in out.splitlines() if line.startswith(name + " "))
+    on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
+    host("node1")
+    on_node.no("another slot", "NB-10a", {**first, CARRIED: SLOT}, "refused: round")
+    host(SLOT)
+    out = on_node.ok("NB-10a", {**first, CARRIED: SLOT}, "BOOT_KEPT request " + SLOT)
+    sha = word(out, "BOOT_REQUEST_SHA")
+    assert word(out, "BOOT_KEPT") == sha and "BOOT_REQUEST " not in out
+    sent = relay("boot-send", "request", SLOT)["files"]
+    host("node3")
+    asked = {ASKED: SLOT, "노드 화면의 BOOT_REQUEST_SHA 64자": sha, **about}
+    pc3.no("not carried yet", "NB-10b", asked, "온 요청이 없습니다", 2, bare=lan)
+    relay("boot-store", "request", SLOT, doc=sent)
+    seen()
+    pc3.no("another hash", "NB-10b", {**asked, "노드 화면의 BOOT_REQUEST_SHA 64자": "0" * 64}, "온 요청이 없습니다", 2, bare=lan)
+    out = pc3.ok("NB-10b", asked, "BOOT_KEPT grant " + SLOT, bare=lan)
+    name = word(out, "BOOT_GRANT_SHA")
+    sent = relay("boot-send", "grant", SLOT)["files"]
+    host(SLOT)
+    relay("boot-store", "grant", SLOT, doc=sent)
+    back = {GRANTED: SLOT, "PC3 화면의 BOOT_GRANT_SHA 64자": name, SIGNED: "none"}
+    on_node.no("not signed yet", "NB-10c", back, "온 확인과 서명이 없습니다", 2)
+    raw = base64.b64decode(sent["file"])
+    relay("boot-store", "signature", SLOT, doc=dict(grant=name, signature=base64.b64encode(bytes.fromhex(signature(raw, name))).decode()))
+    on_node.ok("NB-10c", back, "BOOT_REGISTERED")
+    docker("kill", linux.live[SLOT][0])
+    for _ in range(60):
+        if docker("inspect", "--format", "{{.State.Status}}", linux.live[SLOT][0]) == "running":
+            break
+        time.sleep(1)
+    time.sleep(3)
+    assert seen() == 5
+    on_node.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
+    say("RELAYED_REGISTRATION_OK")
+
+
 def blocks(linux, root, tools, cid, seen):
     """The same turn with the site's own blocks. The PC5 screen and key are answered here; NB-235a itself runs on Windows."""
     import argparse
@@ -404,10 +520,9 @@ def blocks(linux, root, tools, cid, seen):
             helper(linux, on_node, SLOT)
             on_node.no("not registered", "NB-235b", step("pause"), "멈추지 않았습니다", 3)
             on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
-            out = on_node.ok("NB-10a", first, "BOOT_REQUEST_SHA")
+            out = on_node.ok("NB-10a", {**first, CARRIED: "none"}, "BOOT_REQUEST_SHA")
             seen()
-            asked = {"노드 화면의 BOOT_REQUEST 뒤의 글자 전체": word(out, "BOOT_REQUEST"), "노드 화면의 BOOT_REQUEST_SHA 64자": word(out, "BOOT_REQUEST_SHA"),
-                     "이번에 등록하는 노드 ID": node, "PC3 비공개 런타임 DSN 파일": dsn}
+            asked = {ASKED: word(out, "BOOT_REQUEST"), "노드 화면의 BOOT_REQUEST_SHA 64자": word(out, "BOOT_REQUEST_SHA"), **asked_plain(node, dsn)}
             lan = {"<PC3 영구 LAN 폴더>": tools}
             plain = pc3.ok
             pc3.no("another node", "NB-10b", {**asked, "이번에 등록하는 노드 ID": linux.ids["node1"]}, "다른 노드의 요청", 2, bare=lan)
@@ -415,8 +530,8 @@ def blocks(linux, root, tools, cid, seen):
             out = plain("NB-10b", asked, "BOOT_GRANT_SHA", bare=lan)
             grant, sha = word(out, "BOOT_GRANT"), word(out, "BOOT_GRANT_SHA")
             import base64
-            back = {"PC3 화면의 BOOT_GRANT 뒤의 글자 전체": grant, "PC3 화면의 BOOT_GRANT_SHA 64자": sha, "PC5 화면의 BOOT_SIGNATURE 뒤의 128자": signature(base64.b64decode(grant), sha)}
-            on_node.no("another signature", "NB-10c", {**back, "PC5 화면의 BOOT_SIGNATURE 뒤의 128자": "0" * 128})
+            back = {GRANTED: grant, "PC3 화면의 BOOT_GRANT_SHA 64자": sha, SIGNED: signature(base64.b64decode(grant), sha)}
+            on_node.no("another signature", "NB-10c", {**back, SIGNED: "0" * 128})
             on_node.ok("NB-10c", back, "BOOT_REGISTERED")
             on_node.no("still registered", "NB-235b", step("clear"), "아직 등록된 노드", 3)
             on_node.ok("NB-235b", step("pause"), "NODE_PAUSED")
@@ -429,8 +544,9 @@ def blocks(linux, root, tools, cid, seen):
             on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
             assert seen() == 5
             # The power goes before the node is registered again: the mark is gone, nothing supervises it.
-            docker("kill", *(linux.live[s][0] for s in FOUR))
+            all_off(linux, database=True)
             lines = allowed(linux, pc3)
+            pc5_start(linux)
             bundle = LAST[0]
             for slot in FOUR:
                 with Site() as one:
@@ -447,6 +563,8 @@ def blocks(linux, root, tools, cid, seen):
             time.sleep(3)
             assert seen() == 5
             returned(linux, pc3)
+            say("FIVE_AND_THE_DATABASE_RETURNED")
+            relayed(linux, on_node, pc3, seen, signature, {**asked_plain(node, dsn)}, lan, step, first)
     finally:
         print(STEPS.read_text(encoding="utf-8") if STEPS.exists() else "no steps", flush=True)
     say("BLOCKS_DONE")

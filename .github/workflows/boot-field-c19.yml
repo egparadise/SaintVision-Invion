@@ -37,6 +37,10 @@ jobs:
           sudo setfacl -b -k /opt /opt/saintvision 2>/dev/null || true
           sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
           sudo ln -s "$(command -v python)" /opt/saintvision/venv/bin/python
+          git fetch -q --depth=1 origin 6e49a3c54e045d9fbdfaffe6b2ddf2b9440b530a
+          git show FETCH_HEAD:access/sv-round > "$RUNNER_TEMP/sv-round"
+          echo "6a24639d3f9d64f96fdde6b1620b667607eaedfbd8dee4ba7284cc92f4a5f17e  $RUNNER_TEMP/sv-round" | sha256sum -c -
+          sudo install -o root -g root -m 0755 "$RUNNER_TEMP/sv-round" /usr/local/sbin/sv-round
       - name: Install disposable test dependencies
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
@@ -115,8 +119,10 @@ jobs:
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" '${{ matrix.target }}' | tee "$RUNNER_TEMP/founding.log"
           test "$(grep -cE '^BOOT_FIELD [012] DONE' "$RUNNER_TEMP/founding.log")" = 3
-          grep -qx 'BOOT_FIELD BLOCKS_DONE' "$RUNNER_TEMP/founding.log"
-          test "$(grep -cE '^BOOT_FIELD [12] FOUR_RETURNED AFTER_' "$RUNNER_TEMP/founding.log")" = 4
+          for line in BLOCKS_DONE FIVE_AND_THE_DATABASE_RETURNED PC5_REFUSED_WHEN_THE_CLOCKS_DIFFER RELAYED_REGISTRATION_OK '0 FIVE_RETURNED_BY_BLOCKS'; do
+            grep -qx "BOOT_FIELD $line" "$RUNNER_TEMP/founding.log"
+          done
+          test "$(grep -cE '^BOOT_FIELD [12] FIVE_RETURNED AFTER_' "$RUNNER_TEMP/founding.log")" = 4
           grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
           if test "$INV_FOUR_RELAY" = 1; then
             for line in FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED FOUR_DEPARTURE_CLOSED FOUR_ACCESS_OPEN FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED FOUR_REMOVED_WRITE_REFUSED FOUR_ACTIVE_UNREACHABLE_STOPPED FOUR_CLOCK FOUR_LATE_INSTALL_REFUSED FOUR_FINALIZE_DISCONNECTED FOUR_RELAY_RETIRED; do

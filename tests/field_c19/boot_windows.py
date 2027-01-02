@@ -9,6 +9,7 @@ import subprocess
 import sys
 
 from keys_windows import BLOCKS, REPO, TRUST, own_files
+from screen import typed
 
 TEMP, PHRASE = Path(os.environ["RUNNER_TEMP"]), "synthetic phrase 235"
 NODE, NODE5, CID = "nod_" + "0" * 25 + "2", "nod_" + "0" * 25 + "5", "c" * 64
@@ -39,10 +40,9 @@ def paste(name, values, answers=()):
     for old, new in values.items():
         assert text.count("'<" + old + ">'") == 1, old
         text = text.replace("'<" + old + ">'", "'" + str(new) + "'")
-    script = TEMP / (name + ".ps1")
-    script.write_text(text + "\n", encoding="utf-8-sig")
-    code, out = console(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], answers)
-    print(name, "exit", code, flush=True)
+    code, out = typed(text, answers)
+    assert PHRASE not in out
+    print("PASTED", name, code, flush=True)
     return code, out
 
 
@@ -124,7 +124,7 @@ def main():
     def turn(raw, **other):
         return {"승인된 Python의 절대 경로": sys.executable, "후보 저장소 폴더의 절대 경로": REPO, "승인된 boot_sign.py의 절대 경로": REPO / "tests/field_c19/boot_sign.py",
                 "node1부터 node4 가운데 이번 한 자리": "node2", "조직 UUID": TENANT, "복구 세대 UUID": EPOCH, "따로 적어 둔 그 자리의 노드 ID": NODE, "노드 화면에서 적은 컨테이너 ID 64자": CID,
-                "PC3 화면의 BOOT_GRANT 뒤의 글자 전체": base64.b64encode(raw).decode(), "PC3 화면의 BOOT_GRANT_SHA 64자": hashlib.sha256(raw).hexdigest(), **other}
+                "PC3 화면의 BOOT_GRANT 뒤의 글자 전체. 파일로 나르면 relay": base64.b64encode(raw).decode(), "PC3 화면의 BOOT_GRANT_SHA 64자": hashlib.sha256(raw).hexdigest(), **other}
     sign = ("SIGN node2", "SIGN node2")
     signatures = lambda: sorted((TRUST / "handover").glob("boot-*/grant.sig"))
 
@@ -180,6 +180,18 @@ def main():
     made, = signatures()
     assert made.read_bytes().hex() in out.replace("\r\n", "")
     public.verify(made.read_bytes(), PURPOSE.encode() + b"\0" + raw)
+    # The other way: the window of NB-174 has put the grant there and takes the signature away.
+    raw = grant()
+    folder, by_relay = TRUST / "handover" / ("boot-" + hashlib.sha256(raw).hexdigest()), {"PC3 화면의 BOOT_GRANT 뒤의 글자 전체. 파일로 나르면 relay": "relay"}
+    no("nothing was carried", raw, said="온 확인이 없습니다", **by_relay)
+    assert not folder.exists()
+    folder.mkdir()
+    (folder / "grant.json").write_bytes(grant(age=1))
+    no("another file was carried", raw, said="적은 해시와 다릅니다", **by_relay)
+    (folder / "grant.json").write_bytes(raw)
+    code, out = paste("NB-235a", turn(raw, **by_relay), [sign, ask])
+    assert code == 0 and "BOOT_SIGNED node2" in out, out[-1200:]
+    public.verify((folder / "grant.sig").read_bytes(), PURPOSE.encode() + b"\0" + raw)
     code, out = paste("NB-235c", step("start"))
     assert code == 0 and "PC5_NODE_ON" in out, out[-600:]
     clocks()

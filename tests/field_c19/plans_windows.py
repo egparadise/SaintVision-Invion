@@ -9,6 +9,8 @@ import subprocess
 import sys
 from uuid import uuid4
 
+from screen import typed
+
 BLOCK = json.loads(Path(__file__).with_name("blocks.json").read_text(encoding="utf-8"))["blocks"]["NB-221b"]["text"]
 ISSUE, TEMP = Path(os.environ["USERPROFILE"]) / "SaintVisionIssuance", Path(os.environ["RUNNER_TEMP"])
 assert os.environ["GITHUB_ACTIONS"] == "true" and not ISSUE.exists()
@@ -20,12 +22,10 @@ def paste(label, good, words, operation, sha, before):
     for old, new in {"앞 계획의 작업 번호": operation, "앞 plan.json의 SHA-256 64자": sha, "PC2에서 나온 PLAN_ARCHIVED 줄 전체": before}.items():
         assert text.count("'<" + old + ">'") == 1, old
         text = text.replace("'<" + old + ">'", "'" + new + "'")
-    script = TEMP / "b.ps1"
-    script.write_text("[Console]::OutputEncoding = [Text.Encoding]::UTF8\n" + text, encoding="utf-8-sig")
-    done = subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)], capture_output=True, stdin=subprocess.DEVNULL, timeout=120)
-    out = (done.stdout + done.stderr).decode("utf-8", "replace").replace("\r\n", "")
-    print("OK" if good else "REFUSED", "NB-221b", label, done.returncode, flush=True)
-    assert (done.returncode == 0) == good and words in out, out[-900:]
+    code, out = typed(text)
+    out = out.replace("\r\n", "")
+    print("OK" if good else "REFUSED", "NB-221b", label, code, flush=True)
+    assert (code == 0) == good and words in out, out[-900:]
 
 
 def tree(folder):
