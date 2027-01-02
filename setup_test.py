@@ -368,6 +368,32 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     code, out = owner(SC + "off")
     check("off로 관측용도 닫힘", code == 0 and "SCREEN CLOSED" in out and p.wait(20) is not None and not root("ls -A /run/sv-screen").stdout, out)
     check("닫힌 뒤 관측용 열쇠 거절", "Permission denied" in end(way(*good, key="watch")))
+    # a lost or unclear record never leaves the way open; a proven newer window is left alone
+    empty = lambda: not root("ls -A /run/sv-screen").stdout
+    jobs = lambda: root("systemctl list-units --all --no-legend 'sv-screen-close*'").stdout
+    other = "0" * 32
+    for opened, key in ((SC + "on", "screen"), (WATCH, "watch")):
+        for name, spoil in (("기록이 없음", f"rm {window}"), ("기록이 빔", f": > {window}"), ("식별자가 깨짐", f"sed -i 's/^....../zzzzzz/' {window}"), ("다른 식별자이고 열쇠와 맞지 않음", f"sed -i -E 's/^[0-9a-f]+ ([0-9]+) [0-9]+Z/{'1' * 32} \\1 20300101000000Z/' {window}"),
+                            ("기록의 권한이 바뀜", f"chmod 644 {window}; sed -i 's/^....../aaaaaa/' {window}"), ("기록과 열쇠가 모두 없고 연결만 남음", f"rm {window} {live_key}")):
+            owner(opened); number = root(f"cat {window}").stdout.split()[0]; p = way(*good, key=key); up = p.poll() is None
+            root(spoil); code = root(f"timeout 60 {tool} expire {number} 1").returncode
+            check(f"시간이 되면 기록을 몰라도 연결까지 닫음: {key}, {name}", up and code == 0 and p.poll() is not None and empty() and shut_now(), (up, code))
+            end(p); root("systemctl stop 'sv-screen-close-*'")
+        owner(opened); p = way(*good, key=key); was = root(f"cat {window} {live_key}").stdout
+        code = root(f"timeout 60 {tool} expire {other} 1").returncode
+        check("앞 창의 닫는 일은 정상인 새 창을 닫지 않음: " + key, code == 0 and p.poll() is None and root(f"cat {window} {live_key}").stdout == was and "OPEN." in owner(SC + "check")[1])
+        end(p); owner(SC + "off")
+        # the same questions while opening: the last look fails, the window is closed, or the program is killed
+        for name, act in (("마지막 확인이 실패", "exit 1"), ("창이 닫힘", "kill -HUP $PPID; exit 0"), ("Ctrl+C", "kill -INT $PPID; exit 0")):
+            root("rm -f /root/asked; cat > /usr/sbin/systemctl <<E\n#!/bin/bash\nif [ \"\\$1\" = is-active ] && [[ \"\\$*\" = *sv-screen-close* ]]; then echo x >> /root/asked; [ \"\\$(wc -l < /root/asked)\" -lt 2 ] || { " + act.replace("$", "\\$") + "; }; fi\nexec /usr/bin/systemctl \"\\$@\"\nE\nchmod 755 /usr/sbin/systemctl")
+            code, out = owner(opened); asked = root("wc -l < /root/asked").stdout.strip(); root("rm /usr/sbin/systemctl")
+            check(f"열쇠를 놓은 뒤 {name}: 다시 닫음: {key}", code and asked == "2" and "다시 닫았습니다" in out and empty() and shut_now() and not jobs(), (code, asked, out))
+        root("rm -f /root/asked; cat > /usr/sbin/systemctl <<E\n#!/bin/bash\nif [ \"\\$1\" = is-active ] && [[ \"\\$*\" = *sv-screen-close* ]]; then echo x >> /root/asked; [ \"\\$(wc -l < /root/asked)\" -lt 2 ] || kill -KILL \\$PPID; fi\nexec /usr/bin/systemctl \"\\$@\"\nE\nchmod 755 /usr/sbin/systemctl")
+        code, out = owner(opened); root("rm /usr/sbin/systemctl"); number = (root(f"cat {window}").stdout.split() or [""])[0]
+        p = way(*good, key=key)
+        check("열쇠를 놓은 뒤 강제로 죽어도 닫는 일은 돌고 있음: " + key, code and number and number in jobs(), (code, out))
+        check("그 창도 시간이 되면 닫힘: " + key, root(f"timeout 60 {tool} expire {number} 1").returncode == 0 and p.poll() is not None and empty() and shut_now())
+        end(p); root("systemctl stop 'sv-screen-close-*'")
     root(f"install -m 0644 {REG} {LINE}")
     check("여는 도중에 끊겨 남은 것은 닫혔다고 하지 않고 off로 정리", owner(SC + "check")[0] and owner(SC + "off")[0] == 0 and shut_now())
     code, out = owner(SC + "on")
