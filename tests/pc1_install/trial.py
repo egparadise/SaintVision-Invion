@@ -40,6 +40,7 @@ def tools(good):
     r = sp.run(["runuser", "-u", "pc1user", "--", "bash"], input=terminal.BLOCKS["NB-243"]["text"], capture_output=True, text=True)
     assert ("PC1_TOOLS_READY" in r.stdout) == good == (r.returncode == 0), r.stdout + r.stderr
 def normal():
+    guards(); container()
     tools(False); need = first_read("INSTALL"); assert need == ALL, need; say("OK NB-225b says", need)
     refused("another list than NB-225b", "differ. missing now: " + ALL, "age age-keygen", "preview")
     refused("nothing told", "differ", "-", "preview")
@@ -58,9 +59,12 @@ def normal():
     add = dict(re.findall(r"(?m)^ADD (\S+) (\S+) [0-9a-f]{64}$", out)); say("OK preview changes nothing", add, re.findall(r"(?m)^KEEP (\S+)$", out))
     assert add["python3.12-venv"] == sh("dpkg-query -W -f='${Version}' python3.12")
     refused("another approval", "not the approved one. Nothing was installed", ALL, "0" * 64)
+    was = state(); log = Path("/var/log/dpkg.log").read_bytes()   # another hook changes a file after the tool has compared it
+    unknown("a file changed just before dpkg", "apt-get failed", 'DPkg::Pre-Install-Pkgs {"while read -r f; do echo x >>$f; done";};\n', ALL, pin)
+    assert same(was, "guard") and Path("/var/log/dpkg.log").read_bytes() == log; say("OK the guard ended it before dpkg: packages and dpkg's own log as before")
     lock = sp.Popen(["python3", "-c", "import fcntl,time;f=open('/var/lib/dpkg/lock-frontend','w');fcntl.lockf(f,fcntl.LOCK_EX);print(1,flush=True);time.sleep(300)"], stdout=sp.PIPE); lock.stdout.readline()
     refused("the package manager is busy", "apt-get failed", ALL, pin); lock.kill(); lock.wait()
-    code, out = paste(ALL, pin); assert code == 0 and "ADDITIONS_INSTALLED pc1 " + pin in out and "Docker and SSH not restarted" in out, (code, out[-1200:])
+    code, out = paste(ALL, pin); assert code == 0 and "ADDITIONS_INSTALLED pc1 " + pin in out and "Docker, its running containers and SSH not restarted" in out, (code, out[-1200:])
     now = state(); old, new = (set(x[0].splitlines()) for x in (was, now))
     assert old < new and {l.split("\t")[0] for l in new - old} == set(add) and now[2] == was[2] and not sh("ls -A /var/tmp/sv-apt-* 2>/dev/null", False), new - old
     assert not os.path.exists("/run/reboot-required"); say("OK installed exactly the list,", len(old), "packages as before, same Docker and SSH process")
@@ -69,6 +73,26 @@ def normal():
     sh("dpkg --remove age >/dev/null"); need = first_read("INSTALL"); assert need == "age age-keygen"
     code, out = paste(need, "preview"); pin = re.search(r"(?m)^CHECK_ADDITIONS pc1 (\w+)$", out)[1]; assert re.findall(r"(?m)^ADD (\S+)", out) == ["age"] and "KEEP python3.12-venv" in out
     code, out = paste(need, pin); assert code == 0 and "ADDITIONS_INSTALLED" in out; say("OK only the one that is missing")
+    for label, said, hook in (("apt fails after dpkg has installed", "apt-get failed", 'DPkg::Post-Invoke {"false";};\n'), ("the container restarts meanwhile", "Docker, a container", 'DPkg::Post-Invoke {"docker restart -t 0 keep >/dev/null";};\n')):
+        sh("dpkg --remove age >/dev/null"); need = first_read("INSTALL"); code, out = paste(need, "preview"); pin = re.search(r"(?m)^CHECK_ADDITIONS pc1 (\w+)$", out)[1]
+        unknown(label, said, hook, need, pin); assert sh("dpkg-query -W -f='${Status}' age") == "install ok installed"; say("OK it was not taken back")
+def container():
+    """A running container of its own, so that a restart of it can be seen."""
+    sh("tar -ch -C / usr/bin/sleep lib/x86_64-linux-gnu/libc.so.6 lib64/ld-linux-x86-64.so.2 | docker import - tiny && docker run -d --name keep --network none tiny /usr/bin/sleep infinity")
+    assert sh("docker inspect -f '{{.State.Running}}' keep") == "true"
+def guards():
+    """The last check before dpkg, by itself: only exactly the approved contents pass."""
+    sys.path.insert(0, str(Path(TOOL).parent)); import hashlib, pc1_additions as tool
+    d = Path("/root/guard"); d.mkdir(); files = [d / n for n in ("a.deb", "b c.deb", "d.deb")]
+    for f in files: f.write_bytes(f.name.encode())
+    g = d / "guard"; g.write_text(tool.guard(hashlib.sha256(f.read_bytes()).hexdigest() for f in files[:2])); g.chmod(0o700)
+    ends = lambda *fs: sp.run([str(g)], input="".join(f"{f}\n" for f in fs), text=True, capture_output=True).returncode
+    assert ends(*files[:2]) == 0 == ends(*files[1::-1]); got = dict(missing=ends(files[0]), none=ends(), added=ends(*files), twice=ends(files[0], *files[:2]), absent=ends(files[0], d / "gone.deb"))
+    files[1].write_bytes(b"other"); got["changed"] = ends(*files[:2]); assert all(got.values()), got; say("OK guard passes the approved files only; it ended with", got)
+HOOK = Path("/etc/apt/apt.conf.d/00trial")
+def unknown(label, said, hook, need, pin):
+    HOOK.write_text(hook); code, out = paste(need, pin); HOOK.unlink()
+    line = [l for l in out.splitlines() if "STOP: CHANGE_UNKNOWN pc1" in l]; assert code and line and said in line[0] and "ADDITIONS_INSTALLED" not in out, (label, code, out[-900:]); say("OK change unknown:", label, "|", line[0][-120:])
 def older():
     """An Ubuntu whose own Python is older than the list: installing would have to change it."""
     say("python3.12", sh("dpkg-query -W -f='${Version}' python3.12")); need = first_read("INSTALL")

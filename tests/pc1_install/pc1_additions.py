@@ -37,8 +37,15 @@ def missing():
 def running():
     """What must not restart: the computer, Docker and its containers, SSH."""
     units = run("systemctl", "show", "-p", "Id,MainPID,ActiveEnterTimestampMonotonic", "docker.service", "containerd.service", "ssh.service")
-    boxes = run("docker", "ps", "-q", "--no-trunc") if subprocess.run(["systemctl", "-q", "is-active", "docker.service"]).returncode == 0 else ""
-    return Path("/proc/sys/kernel/random/boot_id").read_text(), units, sorted(boxes.split()), os.path.exists("/run/reboot-required")
+    boxes = run("docker", "ps", "-q", "--no-trunc").split() if subprocess.run(["systemctl", "-q", "is-active", "docker.service"]).returncode == 0 else []
+    boxes = run("docker", "inspect", "--type", "container", "-f", "{{.Id}} {{.State.StartedAt}} {{.RestartCount}}", *boxes).splitlines() if boxes else []
+    return Path("/proc/sys/kernel/random/boot_id").read_text(), units, sorted(boxes), os.path.exists("/run/reboot-required")
+
+
+def guard(files):
+    """apt gives this the files it is about to hand to dpkg. Anything but exactly these contents ends apt before dpkg starts."""
+    return ("#!/usr/bin/python3 -IB\nimport hashlib,sys\nfound=sorted(hashlib.sha256(open(l.rstrip('\\n'),'rb').read()).hexdigest() for l in sys.stdin)\n"
+            f"sys.exit(found!={sorted(files)!r})\n")
 
 
 def works():
@@ -129,18 +136,21 @@ def main(told, approval):
             print("CHECK_ADDITIONS pc1", digest)
             return
         need(approval == digest and plan() == new and packages() == before, "the list is not the approved one. Nothing was installed")
-        guard = work / "guard"  # apt calls it with the files it is about to hand to dpkg
-        guard.write_text("#!/usr/bin/python3 -IB\nimport hashlib,sys\nfound=sorted(hashlib.sha256(open(l.rstrip(),'rb').read()).hexdigest() for l in sys.stdin)\n"
-                         f"sys.exit(found!={sorted(h for _, h in seen.values())!r})\n")
-        guard.chmod(0o700)
-        run(*apt, "-o", "DPkg::Pre-Install-Pkgs::=" + str(guard), "--no-download", "-y", "install", *exact)
-    after = packages()
-    need({k: v for k, v in after.items() if k in before} == before and {k: v[0] for k, v in after.items() if k not in before} == new
-         and not run("dpkg", "--audit").strip(), "installed, but the packages differ from the list. Report it")
-    need(running() == alive, "installed, but Docker, SSH or the restart mark changed. Report it")
-    need(not missing(), "installed, but a program is still missing. Report it")
-    works()
-    print("KEPT", len(before), "packages, Docker and SSH not restarted")
+        check = work / "guard"
+        check.write_text(guard(h for _, h in seen.values()))
+        check.chmod(0o700)
+        try:  # from here on this PC may have changed, whatever goes wrong
+            run(*apt, "-o", "DPkg::Pre-Install-Pkgs::=" + str(check), "--no-download", "-y", "install", *exact)
+            after = packages()
+            need({k: v for k, v in after.items() if k in before} == before and {k: v[0] for k, v in after.items() if k not in before} == new
+                 and not run("dpkg", "--audit").strip(), "the packages differ from the list")
+            need(running() == alive, "Docker, a container, SSH or the restart mark changed")
+            need(not missing(), "a program is still missing")
+            works()
+        except BaseException as e:
+            why = str(e).removeprefix("STOP: ") if isinstance(e, SystemExit) else type(e).__name__
+            raise SystemExit("STOP: CHANGE_UNKNOWN pc1. Do not install again and do not remove anything. Report this line: " + why) from None
+    print("KEPT", len(before), "packages. Docker, its running containers and SSH not restarted")
     print("ADDITIONS_INSTALLED pc1", digest)
 
 

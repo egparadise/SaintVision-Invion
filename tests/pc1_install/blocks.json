@@ -16,8 +16,8 @@
    "shell": "bash"
   },
   "NB-248": {
-   "text": "( start || exit\nT='<검토한 pc1_additions.py 절대 경로>'\nNEED='<NB-225b 기록 파일의 15번 줄에서 to install: 뒤의 이름들. 없으면 ->'\nCHECK='<preview 또는 승인받은 64자>'\nfilled \"$T\" \"$NEED\" \"$CHECK\"; files \"$T\"\n[[ $(id -u) = 0 && -z ${SSH_CONNECTION-} ]] || { echo '중단: PC1 앞에서 root로 하세요' >&2; exit 2; }\n[[ $(sha256sum <\"$T\") = \"7eeeb5ddf361ea71288cd7ab55fa6df5a6c2dddb052095f5e2e6260aed08b449  -\" ]] || { echo '중단: 도구가 검토한 것과 다릅니다' >&2; exit 2; }\n/usr/bin/python3 -ISB \"$T\" \"$NEED\" \"$CHECK\"\n)\n",
-   "sha256": "788b1e07d771a931b477e6974c458597ec800bb15e09d4f957ce3bd7f53600bd",
+   "text": "( start || exit\nT='<검토한 pc1_additions.py 절대 경로>'\nNEED='<NB-225b 기록 파일의 15번 줄에서 to install: 뒤의 이름들. 없으면 ->'\nCHECK='<preview 또는 승인받은 64자>'\nfilled \"$T\" \"$NEED\" \"$CHECK\"; files \"$T\"\n[[ $(id -u) = 0 && -z ${SSH_CONNECTION-} ]] || { echo '중단: PC1 앞에서 root로 하세요' >&2; exit 2; }\n[[ $(sha256sum <\"$T\") = \"a149eb61914c57b4cefa5430f05bad85b9691305680b61dc0197722193b1a15a  -\" ]] || { echo '중단: 도구가 검토한 것과 다릅니다' >&2; exit 2; }\n/usr/bin/python3 -ISB \"$T\" \"$NEED\" \"$CHECK\"\n)\n",
+   "sha256": "17a76ff059479a596114868bb82f736b5d3ab52fec941b3fbefb88e67a98dc12",
    "shell": "bash"
   }
  }
