@@ -124,8 +124,11 @@ def old_api():
     auth = {}
     with psycopg.connect(DSN) as c:
         for role in ("prior_api", "prior_biz"): auth[role] = os.urandom(32).hex(); c.execute(sql.SQL("alter role {} password {}").format(sql.Identifier(role), sql.Literal(auth[role])))
-    at = f"@127.0.0.1:{PORT}/{BASE}"; env = dict(os.environ, INV_RECOVERY_EPOCH=T, INV_API_CONFIG=cfg + "api.json", INV_RUNTIME_DSN="postgresql://prior_api:" + auth["prior_api"] + at, INV_BUSINESS_DSN="postgresql+psycopg://prior_biz:" + auth["prior_biz"] + at)
+    at = f"@127.0.0.1:{PORT}/{BASE}"; env = dict(os.environ, INV_RECOVERY_EPOCH=T, INV_API_CONFIG=cfg + "api.json", INV_RUNTIME_DSN=f"host=127.0.0.1 port={PORT} dbname={BASE} user=prior_api password=" + auth["prior_api"], INV_BUSINESS_DSN="postgresql+psycopg://prior_biz:" + auth["prior_biz"] + at)
     more = [y for f in folders for y in ("-v", f"{f}:/{f.name}")]
+    why = "import inspect,inv.app as a;exec(inspect.getsource(a.create_configured_app).replace(') from None',')'),a.__dict__);a.create_configured_app();print('CONFIG_OK')"  # the product hides the reason
+    seen = subprocess.run(["docker", "run", "--rm", "--network", "host", "-v", f"{KITOLD}:/run/saintvision:ro", *more, "-e", "INV_RUNTIME_DSN", "-e", "INV_BUSINESS_DSN", "-e", "INV_RECOVERY_EPOCH", "-e", "INV_API_CONFIG", "trial-old-api", "python", "-c", why], env=env, capture_output=True, text=True)
+    assert "CONFIG_OK" in seen.stdout, seen.stderr[:3000]
     box = sh("docker", "run", "-d", "--network", "host", "--restart", "unless-stopped", "--name", "x-api", "-v", f"{KITOLD}:/run/saintvision:ro", *more, "-e", "INV_RUNTIME_DSN", "-e", "INV_BUSINESS_DSN", "-e", "INV_RECOVERY_EPOCH", "-e", "INV_API_CONFIG",
              "trial-old-api", "uvicorn", "saintvision.server:create_app", "--factory", "--no-proxy-headers", "--no-access-log", "--host", "127.0.0.1", "--port", "8080", env=env)
     idle = lambda n: sh("docker", "run", "-d", "--name", "x-" + n, "--network", "none", "--restart", "unless-stopped", "--stop-signal", "SIGKILL", "--entrypoint", "sleep", shape.IMAGE, "infinity")
