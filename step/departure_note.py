@@ -32,7 +32,7 @@ import warnings
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / "tools"), str(BASE / "deploy/lan")]
-from node_transition_approval import HEX, NODE, TRUST, digest, require, secure, unique
+from node_transition_approval import HEX, NODE, TRUST, digest, secure, unique
 from node_renewal_stop import canonical
 
 HOME = Path("/etc/saintvision/renewal-departure")
@@ -44,6 +44,8 @@ SCOPE = Path("/etc/saintvision/sv-approval/scope.json")
 CHECK = Path("/usr/local/sbin/sv-renewal-approval")
 LIMIT = 1 << 20
 MOST, IDLE = 3600, 900      # seconds. Fixed by the owner. There is no way to ask for more
+SPARE = 40                  # of MOST: no new work, only the end of the last command and of its database session
+HARD = 6                    # of MOST: whatever is still there, asleep or waiting for a key, is killed as a whole
 OLD = 25                    # seconds after which a question is no longer answered
 CHILD = 100                 # seconds for one product command, never beyond the end of the window
 SESSION, SAMPLES = 600, 30              # one measurement of a first permit, however many samples the signer needs
@@ -72,6 +74,15 @@ class Stop(Exception):
     """Nothing more may be asked of this window."""
 
 
+class Told(ValueError):
+    """One of our own fixed sentences. No other error text is ever shown or written, only its type."""
+
+
+def require(condition, text):
+    if not condition:
+        raise Told(text)
+
+
 class Missing(ValueError):
     """The owner has to do something on PC3 first. This text may be shown on the other machines."""
 
@@ -79,6 +90,9 @@ class Missing(ValueError):
 def boot():
     """Keeps counting while the machine sleeps."""
     return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+START = boot()
 
 
 def read(path):
@@ -388,7 +402,19 @@ def guarded():
     resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
     require(libc.prctl(4, 0) == 0 and libc.prctl(3) == 0, "memory could still be dumped")      # PR_SET/GET_DUMPABLE
     line, = [row for row in Path("/proc/self/cgroup").read_text().splitlines() if row.startswith("0::")]
-    require(Path("/sys/fs/cgroup" + line[3:] + "/memory.swap.max").read_text().strip() == "0", "memory could still be swapped")
+    group = Path("/sys/fs/cgroup" + line[3:])
+    require((group / "memory.swap.max").read_text().strip() == "0", "memory could still be swapped")
+    # Only this window and its commands are in the group, so the end can take all of them at once.
+    require(re.fullmatch(r"run-[A-Za-z0-9-]+[.]scope", group.name) and (group / "cgroup.kill").exists(), "the window has no group of its own")
+
+    def tick(*_):
+        if boot() >= START + MOST - HARD:
+            try:
+                (group / "cgroup.kill").write_text("1")
+            finally:
+                os._exit(3)
+    signal.signal(signal.SIGALRM, tick)
+    signal.setitimer(signal.ITIMER_REAL, 1, 1)
     awake()
 
 
@@ -439,7 +465,7 @@ class Journal:
 
 class Window:
     def __init__(self):
-        self.end = boot() + MOST
+        self.end = START + MOST - SPARE
         self.state, self.bundle, journal, members, _ = now()
         self.batch = journal["batchDigest"]
         self.doc = departed(self.batch)
@@ -475,10 +501,12 @@ class Window:
     def quiet(self):
         """The command is over only when the database has no session of this login any more."""
         until = boot() + 15
-        while sessions(self.state, self.login[0]):
-            if boot() > until:
-                raise Stop("a database session of the last command is still open. Nothing more is done here")
-            time.sleep(0.3)
+        try:
+            while sessions(self.state, self.login[0]):
+                require(boot() <= until, "")
+                time.sleep(0.3)
+        except Exception:
+            raise Stop("the end of the last database session was not seen. Nothing more is done here") from None
 
     def known(self):
         """The login itself, and the closed assignments, before the doors open. Each command proves the departure again."""
@@ -492,19 +520,26 @@ class Window:
         self.quiet()
 
     def listed(self, step, seconds):
-        """The product's roster with the departure. Only its own four fields, and only the members that we expect."""
+        """The product's roster with the departure."""
         env = dict(PATH="/usr/bin:/bin", LC_ALL="C.UTF-8")
         child = piped([secure(ENDPOINT), "roster", self.batch, step], self.login, self.doc, stdin=subprocess.DEVNULL, env=env)
         try:
             out, err = child.communicate(timeout=max(1, seconds))
         finally:
             end(child)
-        if child.returncode == 0:
-            answer = loads(out)
-            require(set(answer) == {"batch", "action", "active", "closed"} and answer["batch"] == self.batch and answer["action"] == step
-                    and answer["active"] == sorted(self.rest) and type(answer["closed"]) is list and self.doc["node"] in answer["closed"]
-                    and all(type(n) is str and NODE.fullmatch(n) for n in answer["closed"]), "unexpected answer")
         return child.returncode, out, err
+
+    def expected(self, kind, step, out):
+        """Of a roster only its own four fields, and only the members that we expect."""
+        if kind != "roster":
+            return 0 < len(out) <= LIMIT
+        try:
+            answer = loads(out)
+            return (set(answer) == {"batch", "action", "active", "closed"} and answer["batch"] == self.batch and answer["action"] == step
+                    and answer["active"] == sorted(self.rest) and type(answer["closed"]) is list and self.doc["node"] in answer["closed"]
+                    and all(type(n) is str and NODE.fullmatch(n) for n in answer["closed"]))
+        except (ValueError, TypeError):
+            return False
 
     def settle(self):
         """A command whose end we never saw. Nothing new starts before its effect is read from the product's own record."""
@@ -513,8 +548,11 @@ class Window:
             return
         import lan_pilot as pilot
         self.quiet()
-        with pilot.leaf_writer(self.state / "leaf-rotation.lock"):      # nobody is writing any more
-            done = row["kind"] == "stage" and self.ids[row["value"]] in now()[2]["stagedNodeIds"]
+        try:
+            with pilot.leaf_writer(self.state / "leaf-rotation.lock"):      # nobody is writing any more
+                done = row["kind"] == "stage" and self.ids[row["value"]] in now()[2]["stagedNodeIds"]
+        except Exception:
+            raise Stop("the result of the last command could not be read. Nothing more is done here") from None
         keep = {k: row[k] for k in ("number", "kind", "value", "receipt")}
         # A permit or a fleet check changes nothing in the ledger. It may have been signed, so it counts as given.
         self.log.add("done" if done or row["kind"] != "stage" else "not-done", **keep, settled=True)
@@ -578,14 +616,16 @@ class Window:
             code, out, err = self.listed(value, min(40, self.left() - 2)) if words is None else \
                 product(*words, doc=self.doc, login=self.login, seconds=min(CHILD, self.left() - 2))
         except subprocess.TimeoutExpired:
-            self.settle()
-            raise ValueError("the command was stopped at its time limit") from None
-        if code:
-            # A refusal leaves nothing behind, but only the product's record can say so for a receipt.
-            self.settle() if kind == "stage" else self.log.add("refused", **mark, why=reason(err))
-            raise ValueError("product: " + reason(err))
+            # The number stays open in the record. Only a new window, after reading the product's record, goes on.
+            raise Stop("the command was stopped at its time limit. Open the window again") from None
+        except Exception:
+            raise Stop("the result of the last command is not known. Open the window again") from None
         self.quiet()
-        require(0 < len(out) <= LIMIT, "unexpected answer")
+        good = code == 0 and self.expected(kind, value, out)
+        if not good:
+            # A refusal leaves nothing behind, but only the product's record can say so for a receipt.
+            self.settle() if kind == "stage" else self.log.add("refused", **mark, why=reason(err) if code else "unexpected answer")
+            raise Told("product: " + reason(err) if code else "unexpected answer")
         self.log.add("done", **mark)
         if kind in LIVE:
             self.answers = {k: v for k, v in self.answers.items() if k[0] != kind or k[1] != value}
@@ -604,6 +644,7 @@ class Window:
         """The product's own measurement over one connection: measure as often as asked, then final and close."""
         slot, until = q["value"], boot() + min(SESSION, self.left() - 5)
         self.still("measure", slot)
+        require(time.time() - q["at"] <= OLD and self.left() > 20, "no time left for this question")
         line.sendall(b"+")
         raw = line_of(line, min(until, boot() + 5), 2048)
         scope = loads(raw)
@@ -613,12 +654,16 @@ class Window:
                 and type(scope["operation"]) is str and re.fullmatch("[0-9a-f-]{36}", scope["operation"])
                 and type(scope["generation"]) is int, "another scope")
         mark = {k: q[k] for k in ("number", "kind", "value", "receipt")}
+        require(time.time() - q["at"] <= OLD and self.left() > 15, "no time left for this question")
         self.log.add("begin", **mark)
         env = dict(PATH="/usr/bin:/bin", HOME="/root", LC_ALL="C.UTF-8",
                    PYTHONPATH=f"{BASE / 'services/control-plane/src'}:{BASE / 'src'}")
-        child = piped([sys.executable, "-B", secure(NORMAL / "deploy/lan/node_first_release_cli.py"), "serve", "--state", self.state,
-                       "--batch", self.bundle, "--commits", secure(FILES / self.batch / "commits")], self.login, self.doc,
-                      stdin=subprocess.PIPE, env=env, bufsize=0)
+        try:
+            child = piped([sys.executable, "-B", secure(NORMAL / "deploy/lan/node_first_release_cli.py"), "serve", "--state", self.state,
+                           "--batch", self.bundle, "--commits", secure(FILES / self.batch / "commits")], self.login, self.doc,
+                          stdin=subprocess.PIPE, env=env, bufsize=0)
+        except Exception:
+            raise Stop("the result of the last command is not known. Open the window again") from None
         last, count, good, why = None, 0, False, "ended early"
         try:
             child.stdin.write(raw)
@@ -663,8 +708,8 @@ class Window:
                     pipe.close()
                 except OSError:
                     pass
+            self.quiet()        # not seen: the number stays open in the record and the window closes
             self.log.add("done" if good else "refused", **mark, **({} if good else {"why": why or "ended early"}))
-            self.quiet()
         require(good, "measurement: " + str(why))
 
     def one(self, line, door):
@@ -685,7 +730,7 @@ class Window:
             raise
         except Exception as error:
             # Our own short sentences or the name of an error. Never a text of the product or the database.
-            text = str(error) if type(error) in (ValueError, Missing) else type(error).__name__
+            text = str(error) if type(error) in (Told, Missing) else type(error).__name__
             print(time.strftime("%H:%M:%S"), "REFUSED", text, flush=True)
             answer = None if door == "measure" else dict(ok=False, out="")
         try:
@@ -704,12 +749,14 @@ class Window:
             guarded()
             self.still("fleet" if self.step == "install" else "roster")
             self.login = ask_login()
+            require(self.left() > 30, "too long without a login. Open the window again")
             require(not sessions(self.state, self.login[0]), "another session of this login is open. Close it first")
             self.known()
             self.settle()
             if not self.first:
-                require(self.listed(self.step, min(40, self.left()))[0] == 0, "the product refused the departure")
+                code, out, _ = self.listed(self.step, min(40, self.left()))
                 self.quiet()
+                require(code == 0 and self.expected("roster", self.step, out), "the product refused the departure")
             why, rest, doors = "상한 60분", None, {}
             try:
                 for name in DOORS:
@@ -751,10 +798,13 @@ class Window:
                     (RUN / name).unlink(missing_ok=True)
                 name, self.login, self.answers = self.login[0], None, {}
                 until = boot() + 15
-                while (rest := sessions(self.state, name)) and boot() < until:
-                    time.sleep(0.5)
+                try:
+                    while (rest := sessions(self.state, name)) and boot() < until:
+                        time.sleep(0.5)
+                except Exception:
+                    rest = True         # not seen is not gone
                 self.log.add("close")
-            require(not rest, "창은 닫혔지만 DB 접속이 남았습니다. 알려 주세요")
+            require(not rest, f"창은 닫혔지만({why}) DB 접속이 끝난 것을 확인하지 못했습니다. 알려 주세요")
         print("DEPARTURE_WINDOW_CLOSED", why)
 
 
@@ -762,7 +812,8 @@ def serve(*inner):
     """Starts itself again inside a group without swap and under a block against sleep."""
     if inner != ("inside",):
         require(not inner and sys.stdin.isatty(), "only in the owner's own window, without further words")
-        os.execv("/usr/bin/systemd-run", ["systemd-run", "--quiet", "--scope", "-p", "MemorySwapMax=0", "-p", f"RuntimeMaxSec={MOST + 60}",
+        os.execv("/usr/bin/systemd-run", ["systemd-run", "--quiet", "--scope", "-p", "MemorySwapMax=0",
+                                          "-p", f"RuntimeMaxSec={MOST - HARD + 1}", "-p", "TimeoutStopSec=4",
                                           "/usr/bin/systemd-inhibit", "--what=sleep:idle:handle-lid-switch", "--mode=block",
                                           "--who=sv-departure", "--why=renewal", sys.executable, "-B", str(Path(__file__).resolve()),
                                           "serve", "inside"])
@@ -793,4 +844,4 @@ if __name__ == "__main__":
         require(os.geteuid() == 0, "root only")
         {"write": write, "serve": serve, "stage": stage, "gone": gone, "roster": roster, "measure": measure}[sys.argv[1]](*sys.argv[2:])
     except (Exception, KeyboardInterrupt) as error:
-        sys.exit("중단: " + (str(error) if type(error) in (ValueError, Missing, Stop) else type(error).__name__))
+        sys.exit("중단: " + (str(error) if type(error) in (Told, Missing, Stop) else type(error).__name__))
