@@ -19,6 +19,7 @@ sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 sudo mkdir -p /opt/saintvision
 for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint founding-backup-endpoint renewal-step s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
+sudo setfacl -b -k /opt 2>/dev/null; sudo setfacl -R -b -k /opt/saintvision 2>/dev/null; sudo chown root:root /opt /opt/saintvision; sudo chmod 0755 /opt /opt/saintvision   # 실제 PC의 설치 블록은 아무나 쓸 수 있는 /opt를 거절한다
 sudo cp -r product /opt/saintvision/repo; sudo mkdir -p /opt/saintvision/repo/fieldtrial; sudo cp step/*.py /opt/saintvision/repo/fieldtrial/; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
 FX=/tmp/fx; PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B fixture.py $FX $SLOT || { echo 'FAIL fixture'; exit 1; }
@@ -219,6 +220,7 @@ if [ $SLOT = node3 ]; then
   led ''; has '원장이 답하지 않으면 열지 않음' "$(acc open $H)" '열지 않았습니다'
   lay four-open; sudo rm -r $P/$(hash four); led four-open; has '이탈이 마감되지 않았으면 열지 않음' "$(acc open $H)" '열지 않았습니다'; wipe; lay four; led four
 fi
+[ $SLOT != node3 ] || sudo /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/fieldtrial/departure_note.py roster $H install | cut -c1-60
 has '네 대: 열기' "$(acc open $H)" "OPEN $SLOT"; has '네 대: 설치' "$(r relay sv-relay "$go")" 'renewal-endpoint uid=0'
 if [ $SLOT = node3 ]; then
   is '명단 조회' "$(ro install)" "$(cat $FX/roster/four/install)"; for c in "$E roster $H" "$E roster $H remove" "$E roster $H install x" "$E roster ${H}a install" "$E roster $H install;id"; do is "명단 거절: ${c:40:12}${c: -10}" "$(r relay sv-relay "$c")" refused; done
