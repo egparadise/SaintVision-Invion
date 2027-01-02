@@ -233,7 +233,7 @@ def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signat
     monkeypatch.setattr(cli.release, "distinct_authorities", lambda _: None)
     monkeypatch.setattr(cli.release, "issue", issue)
     monkeypatch.setattr(cli.release, "verify_node", verify)
-    monkeypatch.setattr(cli, "retained", lambda path,raw,sig: (raw,sig))
+    monkeypatch.setattr(cli, "retained", lambda path,raw,sig,*,departure=None: (raw,sig))
     if change_after_signature:
         with pytest.raises(ValueError, match="retained backup changed"):
             cli.issue(args)
@@ -242,3 +242,73 @@ def test_issue_with_slow_backup_reads(registry, monkeypatch, change_after_signat
         cli.issue(args)
         assert (args.output_root/"test-output"/"permit.json").read_bytes() == b"permit"
     assert reads == [360, 720] and clock_at_signature == 720
+
+@pytest.mark.parametrize("mode", ["expired", "active", "changed", "no-departure", "already-isolated", "bad-signature"])
+def test_only_expired_ordinary_permit_can_follow_departure(registry, monkeypatch, mode):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.exceptions import InvalidSignature
+    import node_fixed_backup
+    key = Ed25519PrivateKey.generate()
+    monkeypatch.setattr(cli, "TRUST", registry.parent)
+    monkeypatch.setattr(node_fixed_backup, "secure", lambda path:path)
+    for fmt, name in (("PEM","operator.pub"), ("DER","operator.spki-sha256")):
+        data = key.public_key().public_bytes(getattr(serialization.Encoding, fmt),
+                                             serialization.PublicFormat.SubjectPublicKeyInfo)
+        (registry.parent/name).write_bytes(data if fmt=="PEM" else cli.digest(data).encode())
+    now = datetime.now(timezone.utc)
+    old = dict(json.loads(grant("old", 30 if mode=="active" else -1)),
+               purpose=cli.release.PURPOSE, verifiedAt=(now-timedelta(minutes=2)).isoformat())
+    new = dict(json.loads(grant("next")), purpose=cli.release.ISOLATED_PURPOSE, isolation={},
+               verifiedAt=now.isoformat(), checkpoint="e"*64)
+    if mode=="already-isolated":
+        old.update(purpose=cli.release.ISOLATED_PURPOSE, isolation={})
+    if mode=="changed":
+        new["inventory"]="1"*64
+    raw = cli.release.canonical(old)
+    sig = key.sign(old["purpose"].encode()+bytes(1)+raw)
+    cli.retained(registry,raw,bytes(64) if mode=="bad-signature" else sig)
+    original = registry.read_bytes()
+    candidate = cli.release.canonical(new)
+    def reissue():
+        return cli.retained(registry,candidate,b"checked-by-caller",
+                            departure=None if mode=="no-departure" else "f"*64)
+    if mode=="expired":
+        assert reissue()[0]==candidate
+    else:
+        with pytest.raises((ValueError,InvalidSignature)):
+            reissue()
+        assert registry.read_bytes()==original
+
+
+@pytest.mark.parametrize("kind", ["prepared", "staging", "staged", "switched", "missing", "changed", "unstaged", "closed"])
+def test_first_release_requires_exact_departure_and_survivor_stages(monkeypatch, kind):
+    from types import SimpleNamespace
+    import node_renewal_survivors as dep
+    active = list("abcd")
+    members = list("abcde")
+    bundles = {n:(b"",dict(targetChannelVersion=2,nextNodeCertificateSHA256=n*64,
+                            currentNodeCertificateSHA256="0"*64),{}) for n in members}
+    phase = kind if kind in ("prepared","staging","staged","switched") else "prepared"
+    staged = dict(prepared=[],staging=["a"],staged=members,switched=members)[phase]
+    original = dict(phase=phase,stagedNodeIds=staged)
+    current = dict(phase="switched",stagedNodeIds=members if "e" in staged else active)
+    if kind=="unstaged":
+        current["stagedNodeIds"]=active[:-1]
+    isolation = dict(mode="operator",receipt={"receiptId":"one"})
+    doc = dict(purpose=dep.SWITCHED if phase=="switched" else dep.INSTALL, batchSHA256="1"*64,
+               batchId="batch",remaining=[dict(nodeId=n,channelVersion=2,certificate=n*64) for n in active],
+               oldCertificate="0"*64,nextCertificate="e"*64,quarantine=isolation,removedNodeId="e",
+               installation=original,journalSHA256=cli.digest(cli.release.canonical(original)))
+    records = {} if kind=="missing" else {"e":(doc,"2"*64,{} if kind=="closed" else None)}
+    monkeypatch.setattr(dep,"history",lambda *_:records)
+    monkeypatch.setattr(dep,"validate_inventory",lambda *a,**kw:set(active))
+    monkeypatch.setattr(dep,"isolation",lambda *_:{} if kind=="changed" else isolation)
+    def measure():
+        return cli.founding_departure(SimpleNamespace(_canonical_json=cli.release.canonical),None,None,dict(tenantId="t",epoch="e"),
+            current,{"batchId":"batch"},bundles,active,dict(tenant="t",epoch="e",batch="1"*64))
+    if kind==phase:
+        assert measure()==(doc,"2"*64)
+    else:
+        with pytest.raises(ValueError):
+            measure()
