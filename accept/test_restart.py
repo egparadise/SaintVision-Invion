@@ -13,6 +13,7 @@ for k in ("read", "other"): sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "
 shutil.copy("C:/keys/read.pub", "C:/keys/sv-read")
 Path("C:/trial/say.py").write_text('''import json, sys
 row = json.load(open("C:/trial/row.json"))
+import time; time.sleep(row.pop("hold", 0))
 if row.pop("fail", None): print("boundary unavailable: no capture", file=sys.stderr); sys.exit(1)
 print(json.dumps(row, sort_keys=True))
 ''')
@@ -26,12 +27,12 @@ up, down = lambda: ps("Start-Service sshd"), lambda: ps("Stop-Service sshd -Forc
 root = Path(os.environ["USERPROFILE"], "SaintVisionIssuance"); keep = root / "restart"; root.mkdir(); (root / "relay.json").write_text(json.dumps(dict(nodes=dict(node1=NODE)))); (root / "relay-hosts.json").write_text(json.dumps(dict(hosts=dict(node1=dict(host=IP)))))
 host = " ".join(Path(os.environ["ProgramData"], "ssh/ssh_host_ed25519_key.pub").read_text().split()[:2]); pin = root / "node1.known"; pin.write_text(f"node1 {host}\n"); wrong = "node1 " + " ".join(Path("C:/keys/other.pub").read_text().split()[:2]) + "\n"
 BLOCK = (HERE / "founding_blocks/NB-406.ps1").read_text("utf-8"); W = Window(); holes = re.findall(r"= ('<[^']*>')", BLOCK); assert len(holes) == 2, holes
-SHORT = [("$sshLimit = 900; $nodeLimit = 300", "$sshLimit = 45; $nodeLimit = 15")]
+LIMITS = "$sshLimit = 900; $nodeLimit = 300"; SHORT = [(LIMITS, "$sshLimit = 45; $nodeLimit = 15")]
 saved = lambda: {p.name: p.read_bytes() for p in keep.iterdir()} if keep.exists() else {}
 def run(label, fine, wants, step, key="C:\\keys\\read", do=None, short=False, never=()):
     global count; was = saved()
     def act(w, at): w.until("기다리는 중", 60, at); do()
-    ok, out = W.paste(BLOCK, list(zip(holes, (f"'{step}'", f"'{key}'"))) + (SHORT if short else []), act if do else None, 300); shown = [l for l in out.split("\n") if not l.startswith((">>", "PS "))]; text = "\n".join(shown)
+    ok, out = W.paste(BLOCK, list(zip(holes, (f"'{step}'", f"'{key}'"))) + (short if isinstance(short, list) else SHORT if short else []), act if do else None, 300); shown = [l for l in out.split("\n") if not l.startswith((">>", "PS "))]; text = "\n".join(shown)
     if ok != fine or not all(re.search(w, text) for w in wants) or any(re.search(n, text) for n in never) or not fine and saved() != was: print("FAIL", label, ok, text[-2500:], flush=True); raw("after failure"); sys.exit(1)
     count += 1; print("OK" if fine else "REFUSED", label, flush=True); return text
 T = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"; B1, B2, SEEN = rf"(?m)^CHECK1_SSH_BACK 본시각 {T}", rf"(?m)^CHECK2_NODE_BACK 켜진시각 {T} 본시각 {T}", "(?m)^PC1_RESTART_SEEN"; B3 = (B2, SEEN)
@@ -48,15 +49,26 @@ def restart(): time.sleep(6); down(); time.sleep(12); say(fail=1); up(); time.sl
 text = run("restart: ssh first, the node later", True, [B1, *B3], "wait", do=restart); assert text.index("CHECK1_SSH_BACK") < text.index("CHECK2_NODE_BACK") and len([n for n in saved() if n.startswith("after-")]) == 1
 run("wait a second time", False, ["이미 확인을 마친"], "wait")
 before(); say(str(uuid.uuid4()), -1, -2); run("the node is back before wait looks", True, [B1, *B3], "wait")
-before(); run("ssh does not come back", False, [rf"(?m)^CHECK1_SSH_NOT_BACK 본시각 {T} 답이 없거나", "이어지지 않았습니다"], "wait", do=down, short=True, never=[B1, *B3]); up()
+before(); run("ssh does not come back", False, [rf"(?m)^CHECK1_SSH_NOT_BACK 본시각 {T} 답이 없거나", "확인하지 못했습니다"], "wait", do=down, short=True, never=[B1, *B3]); up()
 before(); run("never restarted", False, [rf"(?m)^PC1_NOT_RESTARTED 본시각 {T}"], "wait", short=True, never=[B1, *B3])
 before()
 def no_node(): down(); time.sleep(12); say(fail=1); up()
-run("the node does not come back", False, [B1, rf"(?m)^CHECK2_NODE_NOT_BACK 본시각 {T}", "스스로 켜지지"], "wait", do=no_node, short=True, never=B3)
-before(); (lambda f: run("only a failed answer, never away", False, ["PC1_NOT_RESTARTED"], "wait", do=f, short=True, never=[B1, *B3]))(lambda: say(fail=1))
+run("the node does not come back", False, [rf"(?m)^CHECK1_SSH_UNCONFIRMED {T}", rf"(?m)^CHECK2_NODE_UNCONFIRMED 본시각 {T}", "꺼졌다는 뜻은 아닙니다"], "wait", do=no_node, short=True, never=[B1, *B3])
+NOT = [rf"(?m)^CHECK1_SSH_NOT_BACK 본시각 {T}"]
+before(); run("only a failed answer, never away", False, NOT, "wait", do=lambda: say(fail=1), short=True, never=[B1, *B3])
 before()
 def blip(): down(); time.sleep(12); up(); time.sleep(8); say(fail=1)
-run("a short break before the restart is not a restart", False, ["PC1_NOT_RESTARTED"], "wait", do=blip, short=True, never=[B1, *B3])
+run("a short break before the restart is not a restart", False, NOT, "wait", do=blip, short=True, never=[B1, *B3])
+before()
+def false_back(): down(); time.sleep(12); say(fail=1); up(); time.sleep(8); say()
+run("a break, a failed answer, then the same boot", False, ["(?m)^앞의 접속은 다시 시작하기 전이었습니다", rf"(?m)^PC1_NOT_RESTARTED 본시각 {T}"], "wait", do=false_back, short=[(LIMITS, "$sshLimit = 50; $nodeLimit = 40")], never=[B1, *B3])
+before()
+def false_then_real(): false_back(); time.sleep(7); restart()
+text = run("the same, then a real restart", True, ["(?m)^앞의 접속은", B1, *B3], "wait", do=false_then_real); assert int(re.search(r"wait를 붙이고 (\d+)초", text)[1]) > 40, text
+before(); start = time.monotonic(); run("the first new answer comes after the limit", False, NOT, "wait", do=lambda: say(str(uuid.uuid4()), -1, -2, hold=40), short=[(LIMITS, "$sshLimit = 20; $nodeLimit = 300")], never=[B1, *B3]); assert time.monotonic() - start < 40
+before()
+def late_node(): down(); time.sleep(12); say(fail=1); up(); time.sleep(8); say(str(uuid.uuid4()), -1, -2, hold=40)
+start = time.monotonic(); run("the node answers after its limit", False, [rf"(?m)^CHECK1_SSH_UNCONFIRMED {T}", "(?m)^CHECK2_NODE_UNCONFIRMED"], "wait", do=late_node, short=[(LIMITS, "$sshLimit = 300; $nodeLimit = 20")], never=[B1, *B3]); assert time.monotonic() - start < 70
 for k in ("container", "certificate", "policy"): before(); say(str(uuid.uuid4()), -1, -2, **{k: "e" * 64}); run("another " + k, False, ["앞과 다릅니다: " + k], "wait", never=B3)
 before(); say(str(uuid.uuid4()), 3600); run("the node is older than the restart", False, ["켜진 것이 아닙니다"], "wait", never=B3)
 before(); run("another machine answers", False, ["접속 지문이 다릅니다"], "wait", do=lambda: pin.write_text(wrong), never=[B1, *B3]); pin.write_text(f"node1 {host}\n")
