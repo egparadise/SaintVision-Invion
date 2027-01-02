@@ -158,13 +158,15 @@ with tempfile.TemporaryDirectory(prefix="sv-apt-",dir="/var/tmp") as tmp:
     guard.write_text("""#!/usr/bin/python3 -IB
 import hashlib,sys,pathlib,subprocess
 paths=[pathlib.Path(l.rstrip()) for l in sys.stdin]
-if sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in paths)!=%r: sys.exit(1)
+if sorted(hashlib.sha256(p.read_bytes()).hexdigest() for p in paths)!=%r:
+ print("STOP: archive mismatch",len(paths),file=sys.stderr)
+ sys.exit(1)
 for p in paths:
  name=subprocess.check_output(['dpkg-deb','-f',str(p),'Package'],text=True).strip()
  if subprocess.run(['dpkg-query','-W','-f='+chr(36)+'{db:Status-Status}',name],capture_output=True,text=True).stdout=='installed': sys.exit(1)
 """%sorted(r[1] for r in records.values()))
     guard.chmod(0o700)
-    subprocess.run([*apt,"-o","DPkg::Pre-Install-Pkgs::="+str(guard),"--no-download","-y","install",*exact],
+    subprocess.run([*apt,"-o","DPkg::Pre-Install-Pkgs::="+str(guard),*([] if local else ["--no-download"]),"-y","install",*exact],
                    stdin=subprocess.DEVNULL,check=True)
     need(all(installed(n) and run("dpkg-query","-W","-f="+chr(36)+"{Version}",n)==v
              for n,v in additions.items()) and not run("dpkg","--audit").strip(),"post-check")

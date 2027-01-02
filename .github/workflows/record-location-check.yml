@@ -1,55 +1,18 @@
-name: Offline Windows tool compatibility
+name: Ubuntu tool rehearsal
 on:
   push:
     branches: [ci/codex/c19-record-probe]
 permissions:
   contents: read
 jobs:
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      PYTHONUTF8: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
+  client:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: 1efea494f026e932360c35ae811b6423d874a2e7
-          path: historical
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14.7'
-          architecture: x64
-      - name: Collect wheels and verify clean isolated install
-        shell: bash
-        run: |
+      - run: |
           set -euo pipefail
-          python -IB -c 'import struct,sys;assert sys.version_info[:3]==(3,14,7) and struct.calcsize("P")==8'
-          python -IB -m pip freeze --all > ../before
-          python -IB -m pip download --only-binary=:all: -d ../wheels -r requirements-backend.txt 'setuptools>=77' wheel > ../download
-          (cd ../wheels; LC_ALL=C sha256sum -- *.whl | sed 's/ \*/  /' > SHA256SUMS; sha256sum SHA256SUMS; sha256sum -c SHA256SUMS)
-          python -IB -m venv .venv
-          py=.venv/Scripts/python.exe
-          "$py" -IB -m pip --isolated install --no-index --find-links ../wheels --only-binary=:all: -r requirements-backend.txt > ../installed
-          cp -r services/control-plane ../build-control
-          "$py" -IB -m pip --isolated install --no-index --find-links ../wheels --no-deps ../build-control
-          "$py" -IB -m pip check
-          "$py" -IB -c 'import sys,inv,cryptography,psycopg;assert sys.prefix!=sys.base_prefix;print(sys.version.split()[0],cryptography.__version__,psycopg.__version__)'
-          "$py" -B tools/founding_prepare.py --help > /dev/null
-          python -IB -m pip freeze --all > ../after
-          cmp ../before ../after
-          cp ../wheels/SHA256SUMS wheel-list.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win-wheel-hashes
-          path: wheel-list.txt
-      - name: Field compatibility
-        shell: bash
-        run: |
-          set -euo pipefail
-          export TRANSITION_OPERATING_CHECKOUT="$(cygpath -w "$PWD/historical")"
-          .venv/Scripts/python.exe -B tests/windows_field_probe.py
+          d=$(mktemp -d)
+          docker run --rm -v "$PWD:/src:ro" -v "$d:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
+          docker run --rm -v "$PWD:/src:ro" -v "$d:/in:ro" ubuntu:26.04 bash /src/tests/pg_package_trial.sh
