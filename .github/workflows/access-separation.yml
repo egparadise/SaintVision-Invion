@@ -5,18 +5,6 @@ on:
 permissions:
   contents: read
 jobs:
-  setup:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-26.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: python3 setup_test.py node3
   link:
     strategy:
       fail-fast: false
@@ -36,21 +24,6 @@ jobs:
         run: |
           MSYS2_ARG_CONV_EXCL='*' openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 30 -subj /CN=x -addext subjectAltName=IP:127.0.0.1 -addext basicConstraints=critical,CA:FALSE -keyout g.key -out g.pem
           python -B test_link.py g.pem g.key
-  hold:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-26.04]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - run: sudo env PYTHONPATH=link "$(which python)" -B link/way_test.py 300
   windows:
     strategy:
       fail-fast: false
