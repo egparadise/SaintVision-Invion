@@ -67,6 +67,10 @@ def inspect_request(raw,independent,slot,prepared,armed,*,boot_start=None):
     c.before_sign()
     return c
 
+def numbered(full):
+    require(re.fullmatch('[0-9a-f]{64}',full),'full display')
+    return '\n'.join(f'{i+1}  {full[8*i:8*i+8]}' for i in range(8))
+
 def human_check(c,name,screen):
     require(name==c.slot and screen==c.full[:8]+c.full[-8:],'screen')
     c.before_sign()

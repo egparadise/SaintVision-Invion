@@ -11,6 +11,20 @@ PIN = "62d80eac0061d9f8605a166dd6a1e16e72080dfa5539079516d0603b7bb038be"
 OUT = 'OUT="/etc/saintvision/s14-files/$BATCH/permits"'
 
 
+def numbered(full):
+    require(re.fullmatch(r"[0-9a-f]{64}",full),"invalid full digest")
+    return "\n".join(f"{i+1}  {full[i*8:i*8+8]}" for i in range(8))
+
+
+def boot_screen(status, lines, slot, grant):
+    require(type(status) is int and status==0 and re.fullmatch("node[1-4]",slot),"boot status")
+    rows=lines.splitlines()
+    hashes=[row for row in rows if row.startswith("BOOT_GRANT_SHA")]
+    require(len(hashes)==1 and rows[-1]==hashes[0] and
+            hashes[0]=="BOOT_GRANT_SHA "+digest(grant),"boot digest")
+    return numbered(digest(grant))
+
+
 def packet(body):
     return "-|" + base64.b64encode(body.encode()).decode("ascii")
 
@@ -42,7 +56,7 @@ def run_pc4(base,scope,card,pem,pin,history,launch,display,confirm=None):
                     re.fullmatch("[0-9a-f]{64}",report["requestSHA256"]),"request diagnostic")
             from wait_contract import stamp
             require(stamp(report["expires"])>utc(),"request expired")
-            display(scope["node"],report["requestSHA256"],report["expires"])
+            display(scope["node"],numbered(report["requestSHA256"]),report["expires"])
             # The first line is consumed through an unbuffered pipe before communicate.
             stdout,rest=child.communicate(timeout=320)
             if child.returncode==1 and rest==(TIMEOUT_TEXT+"\n").encode() and stdout==b"":

@@ -83,13 +83,22 @@ def launch(packet):
                 import signal
                 os.killpg(child.pid,signal.SIGKILL)
 
+def notice(screen):
+    # Test oracle only. A person compares these two displays in the proposed procedure.
+    assert len(screen.splitlines())==8
+    full="".join(row[3:] for row in screen.splitlines())
+    assert screen==pc5.numbered(full)
+    return full
+
 checked=[]
-def display(node,full,end):
+def display(node,screen,end):
+    full=notice(screen)
     assert node==scope["node"] and end==grant["expires"]
     folder=exchange/grant["nonce"]
     raw=(folder/"request.json").read_bytes()
     prepared=dict(slot=slot,scope=scope,commit=digest(commit),publisher_nonce=grant["nonce"],spent=[])
     c=pc5.inspect_request(raw,full,slot,prepared,armed)
+    assert screen==pc5.numbered(c.full)
     pc5.human_check(c,slot,full[:8]+full[-8:])
     checked.append(c)
     terms,body,reply=signing.review(raw,full)
@@ -144,8 +153,17 @@ now=utc()
 grant=dict(purpose="saintvision/node-host-boot/v1",target=request,observed=now.isoformat(),
            expires=(now+timedelta(seconds=300)).isoformat())
 body=release.canonical(grant)+b"\n"
-full=digest(body)
+from runner_bridge import boot_screen
+line="BOOT_GRANT_SHA "+digest(body)+"\n"
+screen=boot_screen(0,line,slot,body)
+full=notice(screen)
+for status,lines in ((1,line),(0,line+line),(0,line[:-3]+"xx"),(0,"")):
+    try: boot_screen(status,lines,slot,body)
+    except ValueError: pass
+    else: raise AssertionError("bad boot display")
+print("RUNNER 8 rows PC3 PC4 PC5 OK")
 check=pc5.inspect_request(body,full,slot,dict(slot=slot,scope=target,original=raw),armed,boot_start=armed)
+assert screen==pc5.numbered(check.full)
 pc5.human_check(check,slot,full[:8]+full[-8:])
 put(folder/("grant-"+full+".json"),body)
 put(folder/("grant-"+full+".sig"),key.sign(grant["purpose"].encode()+b"\0"+body))
