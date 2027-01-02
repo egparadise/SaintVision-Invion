@@ -42,6 +42,7 @@ def after(self):
     serve(self)
     assign(self, home)
     renewed(self, home, path)
+    docker("exec", "saintvision-postgres", "dropdb", "-U", "postgres", "--force", "saintvision")  # the fixture removes its roles next
 
 
 def images(self):

@@ -138,6 +138,9 @@ def scopes(dsn, secret, epoch, tenant):
     put(site / "slot", "node3")
     (site / "scope.json").write_bytes(json.dumps(dict(tenant=tenant, epoch=epoch, nodes=nodes), sort_keys=True, separators=(",", ":")).encode())
     (site / "scope.json").chmod(0o600)
+    with psycopg.connect(dsn, autocommit=True) as c:  # sv-drain looks for the five of the founding in this database
+        for node in nodes.values():
+            c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'online',%s,0) ON CONFLICT DO NOTHING", (tenant, node, epoch))
     with Site(pc3=True, hide=[secret]) as t:
         mode("install")
         t.no("another drain tool", "NB-182", values("install", **{"install이면 sv-drain의 절대 경로, finalize면 none": home / "founding.json"}), "승인된 판이 아닙니다", 2)
