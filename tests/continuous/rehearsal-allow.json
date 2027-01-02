@@ -68,6 +68,10 @@
   {
    "path": "/var/lib/waagent",
    "reason": "the hosted machine's agent"
+  },
+  {
+   "path": "/run/runc",
+   "reason": "the engine's own state of running containers"
   }
  ],
  "services": [],

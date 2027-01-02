@@ -14,7 +14,7 @@ import json, os, re, subprocess, sys, threading, time
 
 CATEGORIES = ("virtual-pc", "human-stand-in", "time-shortened")
 KINDS = ("file", "account", "package", "container", "volume", "network", "image", "unit",
-         "db-role", "db-grant", "db-rows", "env", "value", "action")
+         "db-role", "db-grant", "db-rows", "env", "value", "action", "mount", "process")
 # The product and the field blocks own these. The trial may never be excused for touching them.
 PROTECTED = ("/etc/saintvision", "/opt/saintvision", "/var/lib/saintvision", "/var/lib/saintvision-issuance",
              "/var/lib/sv-old-stack", "/var/lib/sv-drain", "/root/sv-tools", "/root/sv-images", "/root/sv-wheels",
@@ -25,6 +25,10 @@ SLOW = ("/usr", "/opt")
 FAST = ("/usr/local/bin", "/usr/local/sbin", "/usr/local/etc", "/usr/local/lib/systemd", "/usr/lib/systemd/system", "/opt/saintvision")
 SAFE = r"[A-Za-z0-9_./:@%+,=-]+"
 FORMAT = r"%y\t%m\t%U\t%G\t%s\t%T@\t%C@\t%n\t%i\t%l\t%p\0"
+# The engine makes and drops these around every command sent into a machine.
+ENGINE = re.compile(r"/tmp/runc-process\d+")
+# Set anew by the hosted runner or by sudo for every step.
+STEP = ("GITHUB_", "RUNNER_", "ACTIONS_", "SUDO_", "INPUT_")
 FIELDS = ("type", "mode", "owner", "group", "size", "written", "touched", "links", "inode", "target")
 
 
@@ -42,6 +46,46 @@ def sha(data):
 
 
 # ---- official blocks -------------------------------------------------------------------------
+
+def names_now():
+    return {k: sha(v) for k, v in os.environ.items() if not k.startswith(STEP) and k not in ("_", "PWD", "OLDPWD", "SHLVL")}
+
+
+def label(argv):
+    """What a process is, without the rest of its command line."""
+    more = [Path(a).name for a in argv[1:2] if re.fullmatch(r"[\w./-]+\.(py|sh|js|mjs|cjs)", a)]
+    return " ".join([Path(argv[0]).name or "?", *more])
+
+
+def processes(ids):
+    """Processes that no service manager of the machine owns. Left behind by the trial, they could write during a block."""
+    mine, out, parents = Path("/proc/self/cgroup").read_text(), {name: {} for name in ["pc3", *ids]}, {}
+    homes = {cid: name for name, cid in ids.items()}
+    rows = []
+    for folder in Path("/proc").iterdir():
+        if not folder.name.isdigit():
+            continue
+        try:
+            stat = (folder / "stat").read_text("utf8", "replace").rsplit(")", 1)[1].split()
+            group = (folder / "cgroup").read_text()
+            argv = [os.fsdecode(a) for a in (folder / "cmdline").read_bytes().split(b"\0") if a]
+            inner = re.search(r"^NSpid:(.*)$", (folder / "status").read_text("utf8", "replace"), re.M).group(1).split()[-1]
+        except (OSError, IndexError, AttributeError):
+            continue   # it ended meanwhile
+        parents[folder.name] = stat[1]
+        if argv and stat[0] != "Z":
+            rows.append((folder.name, group, argv, inner, stat[19]))
+    above, pid = set(), str(os.getpid())
+    while pid in parents:
+        above.add(pid)
+        pid = parents[pid]
+    for pid, group, argv, inner, began in rows:
+        cid = re.search(r"docker[-/]([0-9a-f]{64})(?:\.scope)?(/init(?:\.scope)?)?$", group.strip())
+        name = homes.get(cid.group(1)) if cid else "pc3" if group == mine and pid not in above else None
+        if name and not (cid and inner == "1"):
+            out[name].setdefault(label(argv), set()).add(pid + ":" + began)
+    return out
+
 
 def blocks_in(text):
     """Every fenced command of one document, in order."""
@@ -185,9 +229,11 @@ done
 class Machine:
     def __init__(self, name, prefix, noise, own=()):
         self.name, self.prefix, self.noise, self.own = name, list(prefix), noise, set(own)
+        self.error, self.timed = "", None
 
     def run(self, *args, data=None, ok=(0,), limit=120):
-        p = subprocess.run([*self.prefix, *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=limit)
+        p = subprocess.run([*self.prefix, *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=limit)
+        self.error = p.stderr[-600:].decode("utf8", "replace")
         need(p.returncode in ok, self.name + " could not be read: " + Path(args[0]).name)
         return p.stdout
 
@@ -196,12 +242,20 @@ class Machine:
         cut = ["/proc", "/sys", "/dev", *self.noise, *([] if whole or not host else SLOW)]
         roots = ["/"] + ([] if whole or not host else [p for p in FAST if os.path.isdir(p)])
         skip = [x for p in cut for x in ("-path", p, "-o")][:-1]
-        raw = self.run("find", *(["/"]), "(", *skip, ")", "-prune", "-o", "-printf", FORMAT, ok=(0, 1))
+        jobs = [("find", "/", "(", *skip, ")", "-prune", "-o", "-printf", FORMAT)]
         if len(roots) > 1:
-            raw += self.run("find", *roots[1:], "-printf", FORMAT, ok=(0, 1))
+            jobs.append(("find", *roots[1:], "-printf", FORMAT))
+        if whole and host:
+            # A hosted machine reads its large folders from a cold disk, so they are walked side by side.
+            jobs[0] = ("find", "/", "(", *skip, *[x for p in SLOW for x in ("-o", "-path", p + "/*")], ")", "-prune", "-o", "-printf", FORMAT)
+            jobs += [("find", os.path.join(p, name), "-printf", FORMAT) for p in SLOW if os.path.isdir(p) for name in sorted(os.listdir(p))]
+        with ThreadPoolExecutor(8) as pool:
+            raw = b"".join(pool.map(lambda job: self.run(*job, ok=(0, 1), limit=900 if whole else 120), jobs))
         out = {}
         for row in raw.split(b"\0")[:-1]:
             *info, path = row.decode("utf8", "backslashreplace").split("\t", 10)
+            if ENGINE.fullmatch(path):
+                continue
             out[path] = tuple(info)
         need("/etc" in out and "/root" in out, self.name + " file list is incomplete")
         return out
@@ -215,9 +269,14 @@ class Machine:
             status, package, version = line.split("\t")
             if status == "installed":
                 out["package", package] = version
-        for line in self.run("sh", "-c", "command -v systemctl >/dev/null && test -d /run/systemd/system && systemctl list-units --no-legend --plain --type=service,socket,timer --state=active,activating,failed || :").decode().splitlines():
+        listing = "command -v systemctl >/dev/null && test -d /run/systemd/system && systemctl list-units --no-legend --plain "
+        if self.timed is None:
+            # What the machine's own timers start comes and goes by itself. Timers that appear later are not among these.
+            self.timed = {line.split()[0].rsplit(".", 1)[0] + ".service" for line in self.run("sh", "-c", listing + "--all --type=timer || :").decode().splitlines()}
+        for line in self.run("sh", "-c", listing + "--type=service,socket,timer --state=active,failed || :").decode().splitlines():
             fields = line.split()
-            out["unit", fields[0]] = fields[2]
+            if fields[0] not in self.timed:
+                out["unit", fields[0]] = fields[2]
         if self.run("sh", "-c", "command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo yes || :").strip():
             self.engine(out)
         return out
@@ -280,7 +339,10 @@ def compare(before, after):
                 yield "file", path, tuple(diff)
     a, b = before["rest"], after["rest"]
     for key in sorted(set(a) | set(b)):
-        if a.get(key) != b.get(key):
+        if key[0] == "process":
+            if b.get(key, set()) - a.get(key, set()):
+                yield *key, ("started",)
+        elif a.get(key) != b.get(key):
             change = "made" if key not in a else "removed" if key not in b else "changed"
             if key[0] == "container" and change == "changed":
                 x, y = a[key].split(" "), b[key].split(" ")
@@ -309,6 +371,7 @@ class Guard:
         self.machines, self.state, self.open, self.changes = {}, None, 0, 0
         self.found, self.used, self.windows, self.labels = [], set(), 0, set()
         self.stage_name, self.last, self.sites, self.seen = "begin", "-", [], []
+        self.ids = {}
         self.env0, self.done, self.slow0, self.block_dirs = None, False, None, set()
         self.pid = os.getpid()
         sys.addaudithook(self.hook)
@@ -376,7 +439,11 @@ class Guard:
             finally:
                 self.local.quiet = False
         with ThreadPoolExecutor(len(self.machines)) as pool:
-            return dict(pool.map(one, list(self.machines.values())))
+            out = dict(pool.map(one, list(self.machines.values())))
+        for name, found in processes(self.ids).items():
+            if name in out:
+                out[name]["rest"].update({("process", what): began for what, began in found.items()})
+        return out
 
     def settle(self, mine):
         """Read everything. `mine` is true when a block was running since the last reading."""
@@ -399,12 +466,13 @@ class Guard:
         """Before the trial builds anything. `origin` was written by the job's very first step."""
         noise = [r["path"] for r in self.doc["noise"]]
         host = self.machines["pc3"] = Machine("pc3", [], noise)
-        self.env0 = set(os.environ)
+        self.env0 = names_now()
         self.say("GUARD_BEGIN allow=" + self.allow_pin)
         self.origin = None
         try:
             doc = json.loads(Path(origin).read_bytes())
             self.origin = dict(files={k: tuple(v) for k, v in doc["files"].items()}, rest={tuple(k.split("\0", 1)): v for k, v in doc["rest"].items()})
+            self.env0 = doc["env"]
         except (OSError, ValueError, KeyError):
             self.violation("file", "pc3", "origin", ("removed",))
         self.local.quiet = True
@@ -418,7 +486,7 @@ class Guard:
         noise = [r["path"] for r in self.doc["noise"]]
         need(self.env0 is not None and ids and set(ids) == set(bases), "machines")
         self.stage_name = "machines"
-        self.machines["pc3"].own = set(ids.values())
+        self.machines["pc3"].own, self.ids = set(ids.values()), dict(ids)
         for name, cid in ids.items():
             self.machines[name] = Machine(name, ["docker", "exec", "-i", cid], noise)
         self.local.quiet = True
@@ -439,8 +507,19 @@ class Guard:
             start = self.origin if name == "pc3" else plain[bases[name]]
             if start is None:
                 continue
-            owned = self.packaged(name)
+            owned, mounts = self.packaged(name), set()
+            if name != "pc3":
+                self.local.quiet = True
+                try:
+                    raw = subprocess.run(["docker", "inspect", "-f", "{{json .Mounts}}", ids[name]], capture_output=True, check=True, timeout=60).stdout
+                    mounts = {m["Destination"] for m in json.loads(raw)}
+                finally:
+                    self.local.quiet = False
+                for path in sorted(mounts):
+                    self.judge("mount", name, path, ("made",))
             for kind, what, change in compare(start, state):
+                if kind == "file" and (what in mounts and state["files"].get(what, "?")[0] == "d" or any(inside(what, p) for p in PROTECTED) and what not in PROTECTED):
+                    continue   # the mount is judged above, a field path below
                 if kind == "file" and (what in owned or state["files"].get(what, "?")[0] == "d" and what + "/" in owned):
                     continue   # the package itself needs an entry
                 if kind == "file" and change != ("made",) and name != "pc3" and set(change) <= {"written", "touched", "inode", "links", "size"} and start["files"][what][:4] == state["files"][what][:4] and start["files"][what][4] == state["files"][what][4]:
@@ -464,9 +543,11 @@ class Guard:
 
     # -- blocks
     def environment(self):
-        for name in sorted(set(os.environ) - getattr(self, "env_seen", set())):
-            self.judge("env", "pc3", name, ("made",))
-        self.env_seen = set(os.environ)
+        now = names_now()
+        for name in sorted(set(now) | set(self.env0)):
+            if now.get(name) != self.env0.get(name):
+                self.judge("env", "pc3", name, ("made" if name not in self.env0 else "removed" if name not in now else "changed",))
+        self.env0 = now
 
     def values(self, pc, found):
         for label, filled in found:
@@ -484,7 +565,12 @@ class Guard:
         machine = pc.split("-")[0]
         found = self.blocks.read(script) if self.state else None
         if not found:
+            # While another block runs, what this text does would be taken for the block's work. So its machine is read on its own.
+            before = self.alone(machine) if self.open else None
             yield []
+            if before:
+                for kind, what, change in compare(before, self.alone(machine)):
+                    self.judge(kind, machine, what, change, before["rest"])
             return
         with self.lock:
             if not self.open:
@@ -506,6 +592,13 @@ class Guard:
                 self.open -= 1
                 if not self.open:
                     self.settle(True)
+
+    def alone(self, name):
+        quiet, self.local.quiet = getattr(self.local, "quiet", False), True
+        try:
+            return self.machines[name].read()
+        finally:
+            self.local.quiet = quiet
 
     def attach(self, ctx):
         """Right after job_channels.attach and before anything wraps these again."""
@@ -571,7 +664,7 @@ class Guard:
 def origin(path, allow):
     doc = check_allow(json.loads(Path(allow).read_bytes()))
     state = Machine("pc3", [], [r["path"] for r in doc["noise"]]).read()
-    Path(path).write_text(json.dumps(dict(files=state["files"], rest={"\0".join(k): v for k, v in state["rest"].items()})), "utf8")
+    Path(path).write_text(json.dumps(dict(files=state["files"], rest={"\0".join(k): v for k, v in state["rest"].items()}, env=names_now())), "utf8")
     print("GUARD_ORIGIN", len(state["files"]))
 
 

@@ -28,9 +28,9 @@ guard.begin(WORK / ("origin.json" if mode != "closed" else "none.json"))
 for pc in ("pc1", "pc2", "pc4", "pc5"):
     image = "trial-more" if pc == "pc1" and mode == "closed" else "trial-plain"
     init = ["dockerd", "--storage-driver=vfs", "--iptables=false", "--ip6tables=false", "--bridge=none"] if pc == "pc2" else ["sleep", "7200"]
-    ids[pc] = sh("docker", "run", "-d", "--name", pc, *(["--privileged", "-v", "/var/lib/docker"] if pc == "pc2" else []),
+    ids[pc] = sh("docker", "run", "-d", "--name", pc, *(["--privileged", "-v", "trial-engine:/var/lib/docker"] if pc == "pc2" else []),
                  *(["-v", "trial-issuance:/etc/saintvision"] if pc == "pc5" else []), image, *init)
-sh("docker", "run", "-d", "--name", "trial-postgres", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:16-alpine")
+sh("docker", "run", "-d", "--name", "trial-postgres", "-v", "trial-pg:/var/lib/postgresql/data", "-e", "POSTGRES_HOST_AUTH_METHOD=trust", "postgres:16-alpine")
 for name, test in (("trial-postgres", ["pg_isready", "-h", "127.0.0.1", "-U", "postgres"]), ("pc2", ["docker", "info"])):
     for _ in range(60):
         if subprocess.run(["docker", "exec", name, *test], capture_output=True).returncode == 0:
@@ -47,6 +47,8 @@ guard.blocks.add("T0.1", T0)
 for label, body in (("901", MAKE), ("902", ASK), ("903", DATA), ("904", LOOK)):
     guard.blocks.add(label, body)
 guard.seal(ids, {pc: "trial-plain" for pc in ids})
+if ("db-role", "trial-postgres/unreadable") in guard.state["pc3"]["rest"]:
+    print("TRIAL_DATABASE", subprocess.run(["docker", "exec", "-i", "trial-postgres", "sh", "-s"], input=fp.READ_DB, capture_output=True, text=True).stderr[-900:], flush=True)
 
 def block(pc, body, steps=(), ok=0, **blanks):
     for name, value in blanks.items():
@@ -145,7 +147,7 @@ def includes(name, machine, *wanted):
     got = guard.found[expect.seen:]
     expect.seen = len(guard.found)
     names = {(k, w) for k, _, w, _ in got}
-    good = set(wanted) <= names and {m for _, m, _, _ in got} == {machine}
+    good = set(wanted) <= names and (machine is None or {m for _, m, _, _ in got} == {machine})
     print("TRIAL_CAUGHT" if good else "TRIAL_MISS", name, *([] if good else [got]), flush=True)
     expect.bad += not good
 
@@ -203,6 +205,20 @@ def helped(_):
 rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), helped)])
 fp.need(rc == 0, "asking block")
 expect("help while a block waits", ("action", "pc3", "trial_guard.py:subprocess.Popen", "made"))
+
+# Another machine is changed through the trial's own channel while a block waits.
+def elsewhere(_):
+    ctx["channels"]["pc4"]("touch /srv/meanwhile", "")
+    return "GO"
+rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), elsewhere)])
+fp.need(rc == 0, "asking block")
+includes("another machine changed while a block waits", None, ("file", "/srv/meanwhile"), ("action", "trial_guard.py:subprocess.Popen"))
+inside("pc2", "nohup sh -c 'sleep 4; echo x >/srv/one/later; sleep 60' >/dev/null 2>&1 &")
+includes("a helper left running", "pc2", ("process", "sh"))
+child = subprocess.Popen(["sleep", "200"])
+includes("a helper left running on the host", "pc3", ("process", "sleep"))
+child.kill()
+child.wait()
 try:
     guard.blocks.add("905", LOOK.replace("/etc", "/srv"))
     raise SystemExit("unofficial block registered")
