@@ -91,7 +91,7 @@ if [ -e /run/nb188-watch ]; then compgen -e | grep -E '^(MINIO_ROOT_|POSTGRES_|I
 fault="$(cat /run/nb188-fault 2>/dev/null)"
 case "$fault:$*" in
   first:*" nginx -t") rm /run/nb188-fault; exit 1;;
-  mismatch:*" nginx -s reload") /usr/bin/docker "$@"; echo deny >/run/nb188-fault; exit 1;;
+  mismatch:*" nginx -s reload") /usr/bin/docker "$@"; sleep 2; echo deny >/run/nb188-fault; exit 1;;
   deny:*" nginx -"*) exit 1;;
   kill:*" nginx -s reload") rm /run/nb188-fault; /usr/bin/docker "$@"; code=$?; pkill -9 -f -- '-I -B - rotate'; exit $code;;
 esac
@@ -490,6 +490,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.no("the same folder twice", "NB-188c", gate("rotate", two, fresh), "이미 쓴 폴더입니다", 3)
         # A renewal that breaks half way. The result is told only from the disk, the key and what is really served.
         def parts(out):
+            note("STATE", *re.findall(r"GATEWAY_(?:DISK|SERVED|BEFORE|WANTED) .{0,24}", out))
             assert out.count("GATEWAY_DISK ") == out.count("GATEWAY_SERVED ") == 1  # the operator reads one state, the last one
             return {k: re.search(k + r" ([0-9a-f]{64})", out)[1] for k in ("GATEWAY_DISK", "GATEWAY_SERVED", "GATEWAY_BEFORE", "GATEWAY_WANTED")}
         good = files()
