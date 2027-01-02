@@ -1,0 +1,48 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 다시 붙입니다' >&2; exit 2; }
+REVOKED_NODE='<NB-42에서 회수한 노드 ID>'
+[[ $REVOKED_NODE =~ ^nod_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo '중단: 노드 ID의 형식이 다릅니다' >&2; exit 2; }
+files "${REG:?NB-246과 NB-41을 먼저 합니다}"
+"${PYTHON_BIN:?}" -I - "${STATE:?}" "${BUNDLE:?}" "$REG" "$REVOKED_NODE" <<'PY' || { echo '중단: 폐기 목록을 바꾸지 못했습니다. 목록을 손으로 고치지 말고 알립니다' >&2; exit 3; }
+import fcntl, hashlib, json, os, re, sys, tempfile
+from pathlib import Path
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+def need(ok, why):
+    if not ok: raise SystemExit(why)
+state, bundle, reg, node = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
+home = reg.parent
+need(home.resolve() == home and home.stat().st_uid == 0 and not home.stat().st_mode & 0o022, "목록의 폴더는 root만 바꿀 수 있어야 합니다")
+lock = os.open(home, os.O_RDONLY | os.O_DIRECTORY); fcntl.flock(lock, fcntl.LOCK_EX)
+info = reg.lstat()
+need(reg.resolve() == reg and info.st_uid == 0 and info.st_mode & 0o7777 == 0o600 and info.st_nlink == 1, "목록은 root 소유 0600의 보통 파일이어야 합니다")
+found = [n for n in json.loads((state / "private-state.json").read_bytes())["nodes"] if n["nodeId"] == node]
+need(len(found) == 1 and found[0].get("credentialRevoked") is True, "아직 회수하지 않은 노드입니다. NB-42를 먼저 합니다")
+reason, when = found[0]["credentialRevocationReason"], found[0]["credentialRevokedAt"]
+journal = json.loads((state / "leaf-rotation-batch.json").read_bytes()); raw = (bundle / "batch.json").read_bytes()
+need(hashlib.sha256(raw).hexdigest() == journal["batchDigest"], "이번 갱신의 묶음이 아닙니다. BUNDLE을 고칩니다")
+spec = [n for n in json.loads(raw)["nodes"] if n["nodeId"] == node]
+need(len(spec) == 1, "이번 묶음에 없는 노드입니다")
+add = []
+for name, key in (("previous-node-cert.pem", "currentNodeCertificateSHA256"), ("node-cert.pem", "nextNodeCertificateSHA256")):
+    cert = x509.load_pem_x509_certificate((bundle / "nodes" / node / name).read_bytes())
+    pin = cert.fingerprint(hashes.SHA256()).hex()
+    need(pin == spec[0][key], "묶음의 인증서가 묶음 목록과 다릅니다")
+    add.append(dict(certificateSHA256=pin, serialNumber=str(cert.serial_number), reason=reason, revokedAt=when))
+before = reg.read_bytes(); rows = json.loads(before)
+need(type(rows) is list and all(type(r) is dict and re.fullmatch("[a-f0-9]{64}", str(r.get("certificateSHA256", "")))
+     and all(type(r.get(k)) is str for k in ("serialNumber", "reason", "revokedAt")) for r in rows), "목록이 손상됐습니다")
+for row in add:
+    same = [r for r in rows if r["certificateSHA256"] == row["certificateSHA256"]]
+    need(same in ([], [row]), "이 인증서의 줄이 이미 다르게 적혀 있습니다")
+    if not same: rows.append(row)
+after = (json.dumps(rows, sort_keys=True, separators=(",", ":")) + "\n").encode()
+if json.loads(before) != rows:
+    fd, temp = tempfile.mkstemp(prefix=".revocations.", dir=home)
+    with os.fdopen(fd, "wb") as out: out.write(after); out.flush(); os.fsync(out.fileno())
+    os.replace(temp, reg); os.fsync(lock)
+done = json.loads(reg.read_bytes())
+need(done == rows and reg.lstat().st_mode & 0o7777 == 0o600, "쓴 목록을 다시 읽으니 다릅니다")
+print("REVOCATIONS_ADDED", node, len(done), hashlib.sha256(reg.read_bytes()).hexdigest())
+PY
+)
