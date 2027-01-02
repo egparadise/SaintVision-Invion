@@ -73,6 +73,9 @@ def main():
     tool = ["/opt/saintvision/venv/bin/python", "-B", str(REPO / "tools/pitr_archive.py"), "--config", str(CONFIG)]
     run(*tool, "offsite-init")
 
+    def state():  # its exit code is 1 when it only has an alarm to show
+        return json.loads(subprocess.run([*tool, "status"], capture_output=True, stdin=subprocess.DEVNULL).stdout)["state"]
+
     def at(stage, since="none"):
         return {STAGE: stage, EVERY: "7", SINCE: since}
     source = REPO / "tools/pitr_archive.py"
@@ -129,9 +132,9 @@ def main():
         setting = CONFIG.read_bytes()
         t.no("a wrong answer", "NB-96", off, "", None, answer=lambda code: "yes")
         t.no("neither yes nor no", "NB-96", {**off, list(off)[1]: "maybe"}, "no 또는 yes", 2)
-        assert json.loads(run(*tool, "status"))["state"] == "on-after-restart" and CONFIG.read_bytes() == setting
+        assert state() == "on-after-restart" and CONFIG.read_bytes() == setting
         out = t.ok("NB-96", off, "DISABLE_DONE RESTART=no", target=CONTAINER)
-        assert '"off"' in out and json.loads(run(*tool, "status"))["state"] == "off" and sql("SELECT pg_postmaster_start_time()") == started
+        assert '"off"' in out and state() == "off" and sql("SELECT pg_postmaster_start_time()") == started
         note("OK turned off before the restart: the database was not restarted")
         run(*tool, "enable")
         # 01b makes the container again on the same volume. Compose gives ten seconds.
@@ -184,7 +187,7 @@ def main():
         kept = sorted(p.name for p in (wal / "wal").iterdir())
         started = sql("SELECT pg_postmaster_start_time()")
         t.ok("NB-96", off, "DISABLE_DONE RESTART=no", target=CONTAINER)
-        assert json.loads(run(*tool, "status"))["state"] == "off-after-restart" and sql("SELECT pg_postmaster_start_time()") == started
+        assert state() == "off-after-restart" and sql("SELECT pg_postmaster_start_time()") == started
         assert run("systemctl", "is-active", "sv-pitr-collect.timer") == "active"
         t.ok("NB-96", {**off, list(off)[1]: "yes"}, "DISABLE_DONE RESTART=yes", target=CONTAINER)
         answers()
