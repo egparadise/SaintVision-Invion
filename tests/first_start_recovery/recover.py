@@ -370,7 +370,7 @@ def old_refused(self, doc):
     files = tls(self.state)
     old, new = NodeTLSClient(**{**files, "certificate_file": str(before), "timeout": 8}), NodeTLSClient(**{**files, "timeout": 8})
     pin = ChannelProof(was["tenant"], member["id"], was["epoch"], 1, member["endpoint"], member["leaf"])
-    current = NodeChannels(Database(self.r.runtime, recovery_epoch=self.r.epoch)).snapshot(NodePrincipal(was["tenant"], member["id"]))
+    current = NodeChannels(Database(self.r.runtime, recovery_epoch=self.r.epoch)).snapshot(NodePrincipal(was["tenant"], member["id"]), observation_only=True)  # dispatch stays stopped; this is the observer's read
     assert current.certificate_sha256 == doc["members"]["node1"]["leaf"] != member["leaf"] and current.version == 2
 
     def ask(client, channel):
