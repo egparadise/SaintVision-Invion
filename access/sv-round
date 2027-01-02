@@ -45,6 +45,7 @@ ETC = Path("/etc/saintvision")
 HOME = ETC / "sv-approval"
 PLANS, FIRST, BUNDLES, PROOFS = ETC / "renewal-relay", ETC / "s14", ETC / "renewal-bundle", ETC / "renewal-proofs"
 WINDOW, ARCHIVE = ETC / "sv-renewal-window", Path("/var/lib/sv-renewal-archive")
+WAIT = 20                             # seconds that one call waits for another one on the same host
 FILES = ETC / "s14-files"                    # first renewal: BATCH/{commits,permits} by the product, the rest by first-store
 SEND, RECEIVE = ETC / "founding-node/public", ETC / "founding-public"
 HANDOVER = ETC / "handover"
@@ -709,8 +710,16 @@ def main(mode, *args):
     os.umask(0o077)
     plain = {"facts": lambda: give(facts()), "seal": seal, "public-send": public_send, "public-receive": public_receive, "handover-list": handover_list}
     with open("/run/sv-round.lock", "a") as lock:
-        # Observing several nodes may overlap on one host only when that host is asked twice.
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The window that carries the first renewal's files asks every few seconds, also while the owner checks again before
+        # the next install. Each question is short, so the other one waits for it. Nothing was done yet when this gives up.
+        until = time.monotonic() + WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                require(time.monotonic() < until, "this host is still busy with another call, do the same again")
+                time.sleep(0.1)
         if mode in plain and not args:
             plain[mode]()
         elif mode in ("export", "place") and len(args) == 1 and HEX.fullmatch(args[0]):

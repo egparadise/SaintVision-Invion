@@ -412,6 +412,28 @@ kept.write_bytes(same)
 was = at("node3", f"sha256sum /etc/saintvision/s14/{B}/checked.json")
 code, out = pc5("round", B, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
 check("10분이 지나면 같은 명령으로 검사만 새로 함", code == 0 and "ROUND READY" in out and at("node3", f"sha256sum /etc/saintvision/s14/{B}/checked.json") != was, out)
+# The owner checks again before every install while the other window asks the same hosts for files every few seconds.
+PLACE_ = [(r"PLACE 를 적으세요: ", "PLACE")]
+again_ = []
+def while_first():
+    for _ in range(6):
+        again_.append(pc5("round", B, answers=PLACE_))
+    return "\x03"
+code, out = pc5("first", B, answers=[(r"닫지 마세요", while_first)], timeout=400)
+check("나르는 창이 떠 있는 동안 여섯 번 다시 해도 모두 됨", len(again_) == 6 and all(c == 0 and "ROUND READY 5" in o for c, o in again_), again_)
+check("그동안 나르는 창도 멈추지 않음", "다시 해 봅니다" not in out, out)
+busy = subprocess.Popen(["docker", "exec", "node1", "flock", "/run/sv-round.lock", "sleep", "6"])
+import time as clock_
+clock_.sleep(1)
+began_ = clock_.monotonic()
+code, out = pc5("round", B, answers=PLACE_)
+check("한 PC가 잠깐 바쁘면 기다렸다가 됨", code == 0 and "ROUND READY 5" in out and clock_.monotonic() - began_ > 3, out)
+busy.wait()
+busy = subprocess.Popen(["docker", "exec", "node1", "flock", "/run/sv-round.lock", "sleep", "45"])
+clock_.sleep(1)
+code, out = pc5("round", B, answers=PLACE_)
+check("계속 바쁘면 까닭을 말하고 멈춤", code and "node1 place" in out and "still busy" in out and "ROUND READY" not in out, out)
+busy.terminate(); at("node1", "pkill -f 'sleep 45'; true"); busy.wait()
 S2 = case["second"]["batch"]
 turn("second")
 code, out = pc5("round", S2, answers=[(r"PLACE 를 적으세요: ", "PLACE")])
