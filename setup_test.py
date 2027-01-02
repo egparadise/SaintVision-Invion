@@ -401,11 +401,12 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     for opened, key in ((SC + "on", "screen"), (WATCH, "watch")):
         cases = [("열쇠를 지우지 못함", f"mount --bind {live_key} {live_key}", f"umount {live_key}"), ("기록을 지우지 못함", f"mount --bind {window} {window}", f"umount {window}"), ("계정을 조회하지 못함", sick, "rm /usr/sbin/id")]
         if key == "watch": cases.append(("관측용 열쇠를 지우지 못함", f"mount --bind {LINE} {LINE}", f"umount {LINE}"))
+        # with the key still in place the way is open, and check has to say so. Otherwise it says that closing is not finished
         for name, spoil, mend in cases:
             code, out = owner(opened); number = (root(f"cat {window}").stdout.split() or [""])[0]; p = way(*good, key=key); up = code == 0 and p.poll() is None
             done = root(spoil).returncode == 0
             code, out = owner(SC + "off"); second, out2 = owner(SC + "check")
-            check(f"닫았다고 하지 않음: {key}, {name}", up and done and code and second and not re.search("CLOSED|ABSENT|REMOVED", out + out2) and number in jobs(), (up, done, code, second, out, out2, jobs()))
+            check(f"닫았다고 하지 않음: {key}, {name}", up and done and code and (" OPEN. " in out2 if "열쇠를 지우지" in name and "관측용" not in name else second) and not re.search("CLOSED|ABSENT|REMOVED", out + out2) and number in jobs(), (up, done, code, second, out, out2, jobs()))
             if "계정" not in name: check(f"그래도 연결은 끊음: {key}, {name}", p.wait(20) is not None)
             root(f"systemctl stop sv-screen-close-{number}"); job(number); time.sleep(13)
             check(f"닫는 일이 끝나지 않고 다시 함: {key}, {name}", number in jobs() and not empty(), jobs())
