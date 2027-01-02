@@ -32,7 +32,7 @@ def paste(text, marker, ok=True, **values):
         status, out, _ = term.paste(text)
     assert (status == 0) == ok and (marker is None or (marker in out.splitlines()) == ok)
     assert ("종료 코드 0" in out.splitlines()) == ok
-    print("verified", marker, "OK" if ok else "REFUSED", flush=True)
+    print("verified", marker or ("outbound" if "MODE" in values else "return"), "OK" if ok else "REFUSED", flush=True)
 
 
 def block(name, marker, ok=True, **values):
@@ -142,7 +142,7 @@ phase('default read only')
 p=sys.executable
 channel()
 if sys.argv[1]=="capture":
-    import secrets,pwd
+    import uuid
     tenant,epoch,op=map(str,(uuid.uuid4(),uuid.uuid4(),uuid.uuid4()))
     c=psycopg.connect(host='127.0.0.1',user='postgres',dbname='saintvision',password=key,autocommit=True)
 
