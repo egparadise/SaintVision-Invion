@@ -40,8 +40,9 @@ def compare(d,raw,init='',answer=''):
             if answer:
                 c.until('ANSWER?')
                 c.send(answer+'\n')
-            out=c.until('SV# ')
-            got.append((out,c.cmd('echo "rc=$? shell=$- normal=$NORMAL"; trap -p EXIT')))
+            c.send('echo "END_RESULT=$? shell=$- normal=$NORMAL"; trap -p EXIT\n')
+            out=c.until('END_RESULT=').replace(b'SV# ',b'')
+            got.append((out,b'rc='+c.until('SV# ')))
         finally:c.close()
     assert got[0]==got[1],got
     return got[0]
