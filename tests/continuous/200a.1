@@ -1,0 +1,10 @@
+export ORIGIN=https://127.0.0.1:18443
+export S0_REVIEWED_SHA256='<Codex 2와 Codex 3이 각각 대조하고 총괄이 승인한 REVIEW_REQUIRED 값>'
+export S2_RECORD='<별도 비공개 기록 폴더 절대경로>'
+export REALM REALM_ID OWNER_ID IDP_ID PRIVATE REPO PYTHON_BIN
+( start || exit
+[[ ${S0_LOGIN_ID-} =~ ^[0-9a-f]{64}$ && $S0_LOGIN_ID == "${IDP_ID-}" ]] || { echo 'STOP LOGIN_ID' >&2; exit 1; }
+[[ ${S0_REVIEWED_SHA256-} =~ ^[0-9a-f]{64}$ && ${S0_DNS_SHA256-} =~ ^[0-9a-f]{64}$ ]] || { echo 'STOP REVIEW' >&2; exit 1; }
+export S0_CA S0_CA_SHA256 S0_LEAF_SHA256 S0_LOGIN_HOST S0_LOGIN_IPV4 S0_LOGIN_ID S0_LOGIN_PORT S0_DNS_SHA256 IDP_ID S0_REVIEWED_SHA256
+s2_checked preflight
+)
