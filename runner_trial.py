@@ -150,3 +150,19 @@ pc5.human_check(check,slot,full[:8]+full[-8:])
 put(folder/("grant-"+full+".json"),body)
 put(folder/("grant-"+full+".sig"),key.sign(grant["purpose"].encode()+b"\0"+body))
 finish(gate,"10c")
+
+# Same PC4, same batch and operation, different target. The first original remains.
+previous=dest
+slot="node3"
+scope=dict(scope,node="nod_"+"2"*26)
+commit=b'{"synthetic":3}'
+armed=utc()
+grant=dict(scope,purpose=release.PURPOSE,nonce=str(uuid4()),verifiedAt=armed.isoformat(),
+           expires=(armed+timedelta(seconds=300)).isoformat(),controlCommit=digest(commit),
+           inventory="1"*64,checkpoint="2"*64,restoreEvidence=None)
+dest=run_pc4(root,scope,card,pem,pin,(),launch,display)
+assert len(checked)==2 and dest!=previous
+a,b=[(dest/name).read_bytes() for name in ("permit.json","permit.sig")]
+assert pc5.check_publication(checked[1],a,b,pem,pin)==dest.name
+assert (top/(".retained-"+previous.name)/"permits"/previous.name/"permit.json").read_bytes()==(previous/"permit.json").read_bytes()
+print("RUNNER same batch two nodes OK")
