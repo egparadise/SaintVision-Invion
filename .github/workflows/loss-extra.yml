@@ -1,0 +1,47 @@
+name: Disposable interruption probes
+on:
+  push:
+    branches: [ci/codex/c19-loss-extra]
+permissions:
+  contents: read
+jobs:
+  loss:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -eu
+          test "${{ runner.environment }}" = github-hosted
+          python -m pip install -q -r requirements-test.txt
+          sudo mkdir -p /opt/saintvision/repo
+          sudo cp -r tests tools src services deploy /opt/saintvision/repo/
+          sudo chown -R root:root /opt/saintvision/repo
+          sudo chmod -R go-w /opt/saintvision/repo
+      - name: S3 interruption
+        run: sudo -E env RUNNER_ENVIRONMENT=github-hosted "$(which python)" -IB /opt/saintvision/repo/tests/loss/drill.py keys
+      - name: Four seal states
+        if: ${{ !cancelled() }}
+        run: sudo -E env RUNNER_ENVIRONMENT=github-hosted "$(which python)" -IB /opt/saintvision/repo/tests/loss/drill.py seals
+      - name: Freeze and crash
+        if: ${{ !cancelled() }}
+        env:
+          INV_MINIO_VOLUME: sv-trial-storage
+          INV_POSTGRES_VOLUME: sv-trial-pg
+          MINIO_ROOT_USER: fixture
+          MINIO_ROOT_PASSWORD: synthetic-only
+        run: |
+          set -eu
+          test "${{ runner.environment }}" = github-hosted
+          export NB_MC=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+          docker pull "$NB_MC" || { export NB_MC="mirror.gcr.io/${NB_MC#docker.io/}"; docker pull "$NB_MC"; }
+          export INV_MINIO_IMAGE="$NB_MC"
+          docker run -d --network none --name saintvision-minio -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -v "$INV_MINIO_VOLUME:/data" "$NB_MC" server /data
+          docker run -d --network none --name saintvision-postgres -e POSTGRES_PASSWORD=synthetic -v "$INV_POSTGRES_VOLUME:/var/lib/postgresql/data" postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+          for name in saintvision-control-plane saintvision-worker; do docker create --name "$name" --network none "$NB_MC" server /data; done
+          sudo -E env RUNNER_ENVIRONMENT=github-hosted "$(which python)" -IB /opt/saintvision/repo/tests/loss/drill.py storage
