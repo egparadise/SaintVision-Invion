@@ -97,6 +97,7 @@ def emergency(t, owner_engine, app_engine, kernel_dsn, tenant, project, epoch, e
     admin = os.environ["INV_TEST_ADMIN_DSN"]
     with psycopg.connect(admin, autocommit=True) as c:
         c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s", (name,))
+        c.execute("DROP DATABASE IF EXISTS saintvision WITH (FORCE)")  # the empty one the image made; the trial has its own
         c.execute(f'CREATE DATABASE saintvision TEMPLATE "{name}"')
     try:
         file = put(box / "emergency.env", env.read_text().replace(name, "saintvision").encode())
