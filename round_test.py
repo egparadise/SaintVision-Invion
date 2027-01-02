@@ -172,6 +172,8 @@ for slot, words in (("node1", ("handover-store", "plan-full", "plan.json")), ("n
 # before the seal
 (TRUST / "relay.json").write_text(json.dumps(cfg))
 check("닫기 전에는 갱신 명령이 안 됨", all("refused" in raw("node3", *w, data={}) or "거절" in raw("node3", *w, data={}) for w in (("observe", "source", "a" * 64), ("place", B), ("export", B))))
+early = [raw("node1", "boot-send", "request", "node1"), raw("node3", "boot-store", "request", "node1", data=dict(file="e30="))]
+check("닫기 전에는 부팅 파일도 나르지 않음", all("refused" in x or "거절" in x for x in early) and "1" == at("node3", "test -e /etc/saintvision/boot-relay; echo $?").strip(), early)
 key = lambda name="encrypted.key": load_pem_private_key((FX / "pc5/bootstrap" / name).read_bytes(), b"trial passphrase")
 ca = (FX / f"pc5/issuance/regular/{ids['tenant']}/ca.pem").read_bytes()
 scope = {k: ids[k] for k in ("tenant", "epoch", "nodes")}
@@ -193,6 +195,175 @@ check("백업 명령도 닫힘", "ENTRY" not in ssh("node1", f"sudo -n /opt/sain
 code, out = pc5("seal")
 check("다시 해도 암호 없이 같은 결과", code == 0 and "passphrase" not in out and "RENEWAL ONLY" in out, out)
 check("닫은 뒤 다른 대상으로 바꾸지 못함", "different file" in raw("node1", "seal", data=packet(dict(scope, nodes={**ids["nodes"], "node5": "nod_" + "7" * 26}), key())))
+
+# After the seal: the three public files of a boot registration, and nothing else
+import time                                                                # noqa: E402
+from datetime import datetime, timedelta, timezone                         # noqa: E402
+from cryptography.hazmat.primitives import serialization as ser            # noqa: E402
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
+operator = Ed25519PrivateKey.generate()
+spki = operator.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
+(keys / "operator.pub").write_bytes(operator.public_key().public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo))
+(keys / "operator.spki-sha256").write_text(client.digest(spki))
+for s in LINUX:
+    for name in ("operator.pub", "operator.spki-sha256"):
+        must("operator", "docker", "cp", str(keys / name), f"{s}:{TRUST}/{name}")
+    at(s, f"chown root:root {TRUST}/operator.*; chmod 600 {TRUST}/operator.*")
+PURPOSE, Z = "saintvision/node-host-boot/v1", lambda t: t.astimezone(timezone.utc).isoformat()
+line = lambda doc: client.canonical(doc).rstrip(b"\n") + b"\n"
+b64 = lambda data: b64encode(data).decode()
+
+
+def wanted(slot, **more):
+    return dict(dict(tenant=ids["tenant"], epoch=ids["epoch"], node=ids["nodes"][slot], container="1" * 64, previous=None, layout="2" * 64, host="3" * 64,
+                     policy="4" * 64, certificate="5" * 64), **more)
+
+
+def admitted(target, age=0, **more):
+    begun = datetime.now(timezone.utc) - timedelta(seconds=age)
+    return dict(dict(purpose=PURPOSE, target=target, observed=Z(begun), expires=Z(begun + timedelta(seconds=300))), **more)
+
+
+def keep(slot, kind, about, data):
+    done = subprocess.run(["docker", "exec", "-i", slot, "/usr/local/sbin/sv-round", "boot-keep", kind, about], input=data, capture_output=True)
+    return (done.stdout + done.stderr).decode()
+
+
+def registered(slot, target, sign_with=operator, timeout=90):
+    """The owner at three machines: NB-10a has been kept, NB-10b and NB-235a follow what the window says."""
+    made, began = {}, time.monotonic()
+
+    def admit():
+        made["at"] = time.monotonic()
+        made["grant"] = line(admitted(target))
+        made["kept"] = keep("node3", "grant", slot, made["grant"])
+
+    def signed():
+        home = TRUST / "handover" / ("boot-" + client.digest(made["grant"]))
+        made["same"] = (home / "grant.json").read_bytes() == made["grant"]
+        part = home / "grant.part"
+        part.write_bytes(sign_with.sign(PURPOSE.encode() + b"\0" + made["grant"]))
+        part.chmod(0o600)
+        part.replace(home / "grant.sig")
+    code, out = pc5("boot", slot, answers=[(r"요청을 놓음 [0-9a-f]{64}", admit), (r"서명할 폴더", signed)], timeout=timeout)
+    made["carried"] = time.monotonic() - made.get("at", began)
+    return code, out, made
+
+
+old, new = line(wanted("node1", container="9" * 64)), line(wanted("node1"))
+check("이 노드의 요청만 간직함", "BOOT_KEPT request node1 " + client.digest(old) in keep("node1", "request", "node1", old) and "refused" in keep("node1", "request", "node1", line(wanted("node2")))
+      and "refused" in keep("node2", "request", "node1", new) and "refused" in keep("node1", "request", "node1", new.rstrip(b"\n")))
+time.sleep(1.1)
+check("다시 만든 요청은 나란히 놓임", "BOOT_KEPT" in keep("node1", "request", "node1", new) and len(at("node1", "ls /etc/saintvision/boot-relay/node1").split()) == 2)
+for s in ("node1", "node3", "node4"):
+    target = wanted(s)
+    keep(s, "request", s, line(target))
+    code, out, made = registered(s, target)
+    name = client.digest(made.get("grant", b""))
+    files = at(s, f"cd /etc/saintvision/boot-relay/{s}; sha256sum grant-{name}.json; stat -c '%s %a %u' grant-{name}.json grant-{name}.sig; stat -c '%a %u' . ..")
+    check(f"{s}: 요청, 확인, 서명이 모두 원문대로 놓임", code == 0 and f"BOOT FILES DONE {s} {name}" in out and made["same"] and "BOOT_KEPT grant" in made["kept"] and files.split()[0] == name
+          and "64 600 0" in files and files.count("700 0") == 2, out + files)
+    left_ = re.search(r"남은 시간 ([0-9]+)초", out)
+    print(f"TIME {s}: admit부터 서명이 놓일 때까지 {made['carried']:.1f}초, 창이 적은 남은 시간 {left_ and left_[1]}초", flush=True)
+    check(f"{s}: 나르는 시간이 30초 안", left_ and int(left_[1]) >= 270, out)
+bad, good = lambda target, kind, data: raw(target, "boot-store", kind, "node1", data=dict(file=b64(data))), wanted("node1")
+listed = lambda: [at(s, "find /etc/saintvision/boot-relay -type f | sort | xargs sha256sum") for s in LINUX]
+before = listed()
+for name, data in (("다른 노드", admitted(wanted("node2"))), ("다른 목적", admitted(good, purpose="saintvision/founding-first-start/v1")), ("모르는 칸", admitted(good, key="x")), ("지난 확인", admitted(good, age=301)),
+                   ("긴 기한", admitted(good, expires=Z(datetime.now(timezone.utc) + timedelta(seconds=900)))), ("앞선 시각", admitted(good, age=-60)), ("다른 세대", admitted(wanted("node1", epoch="other"))),
+                   ("대상이 글자", admitted("x")), ("요청을 확인으로", good)):
+    check("확인 거절: " + name, "refused" in bad("node1", "grant", line(data)), name)
+check("확인 거절: 다듬은 글", all("refused" in bad("node1", "grant", x) for x in (line(admitted(good)).rstrip(b"\n"), json.dumps(admitted(good), indent=1).encode(), b"", b"x" * 40000, b"-----BEGIN PRIVATE KEY-----\n")))
+check("요청 거절", all("refused" in bad("node3", "request", x) for x in (line(wanted("node2")), line(wanted("node1", container="x")), line(wanted("node1", token="x")), line(admitted(good)))))
+name = re.search(r"grant-([0-9a-f]{64})[.]sig", at("node1", "ls /etc/saintvision/boot-relay/node1"))[1]
+put_sig = lambda grant, data: raw("node1", "boot-store", "signature", "node1", data=dict(grant=grant, signature=b64(data)))
+fresh = line(admitted(good))
+check("서명 거절: 확인이 먼저", "refused" in put_sig(client.digest(fresh), operator.sign(PURPOSE.encode() + b"\0" + fresh)) and listed() == before)
+check("확인은 놓임", "sha256" in bad("node1", "grant", fresh))
+other = Ed25519PrivateKey.generate()
+check("서명 거절: 다른 키, 다른 목적, 길이", all("refused" in put_sig(client.digest(fresh), x) for x in (other.sign(PURPOSE.encode() + b"\0" + fresh), operator.sign(b"other\0" + fresh), operator.sign(fresh), b"x" * 63, b"x" * 65)))
+check("서명은 한 번 놓이고 달라지지 않음", "sha256" in put_sig(client.digest(fresh), operator.sign(PURPOSE.encode() + b"\0" + fresh)) and "sha256" in put_sig(client.digest(fresh), operator.sign(PURPOSE.encode() + b"\0" + fresh)))
+at("node1", f"echo ' ' >> /etc/saintvision/boot-relay/node1/grant-{client.digest(fresh)}.json")
+check("놓인 확인이 바뀌었으면 서명을 받지 않음", "refused" in put_sig(client.digest(fresh), operator.sign(PURPOSE.encode() + b"\0" + fresh)))
+code, out, made = registered("node2", wanted("node2"), timeout=12)
+check("요청이 없으면 놓지 않고 기다림", code and "요청을 놓음" not in out and "TIMEOUT" in out, out)
+keep("node2", "request", "node2", line(wanted("node2")))
+code, out, made = registered("node2", wanted("node2"), sign_with=other)
+check("잘못 서명하면 놓이지 않음", code and "wrong signature" in out and "BOOT FILES DONE node2" not in out and not re.search("[.]sig", at("node2", "ls /etc/saintvision/boot-relay/node2")), out)
+check("이 요청에 대한 것이 아닌 확인은 간직하지 않음", "no such request here" in keep("node3", "grant", "node2", line(admitted(wanted("node2", container="8" * 64)))))
+never = line(admitted(wanted("node1", container="7" * 64)))
+check("묻지 않은 확인은 노드가 받지 않음", "did not ask" in bad("node1", "grant", never))
+asked_ = f"/etc/saintvision/boot-relay/node1/request-{client.digest(line(good))}.json"
+later = line(admitted(good, age=1))
+at("node1", f"touch -d '16 minutes ago' {asked_}")
+check("15분이 지난 요청의 확인은 받지 않음", "did not ask" in bad("node1", "grant", later))
+check("사람이 그 PC에서 다시 간직하면 받음", "BOOT_KEPT" in keep("node1", "request", "node1", line(good)) and "sha256" in bad("node1", "grant", later))
+came = f"/etc/saintvision/boot-relay/node1/received-{client.digest(line(good))}.json"
+at("node3", f"touch -d '2 hours ago' {came}")
+aged = at("node3", f"stat -c %Y {came}")
+check("같은 요청이 다시 와도 새것이 되지 않음", "sha256" in bad("node3", "request", line(good)) and aged == at("node3", f"stat -c %Y {came}") and "No such" not in aged, aged)
+four = lambda n: raw("node3", "boot-store", "request", "node4", data=dict(file=b64(line(wanted("node4", container=f"{n:064x}")))))
+room = [four(n) for n in range(33)]
+count = at("node3", "ls /etc/saintvision/boot-relay/node4 | grep -c received-").strip()
+check("받은 요청은 자리마다 32개까지", "sha256" in room[30] and "too many boot files" in room[31] + room[32] and count == "32" and "sha256" in four(0), (room[29:], count))
+fill = [bad("node1", "grant", line(admitted(good, age=2 + n))) for n in range(33)]
+count = at("node1", "ls /etc/saintvision/boot-relay/node1 | grep -c 'grant-.*json'").strip()
+check("받은 확인도 32개까지", "too many boot files" in fill[-1] and count == "32", (fill[-1], count))
+
+
+def asks(text):
+    try:
+        return client.boot_request(cfg, "node1", text)["node"]
+    except ValueError as error:
+        return str(error)
+
+
+check("PC5가 조직과 세대를 따로 대조", asks(line(good)) == ids["nodes"]["node1"] and "세대" in asks(line(wanted("node1", epoch="00000000-0000-4000-8000-000000000001")))
+      and "조직" in asks(line(wanted("node1", tenant="00000000-0000-4000-8000-000000000001"))))
+
+
+def late():
+    """The grant runs out while the signature is being placed."""
+    import contextlib
+    import io
+    import threading
+    grant, real, said = line(admitted(good, age=295)), client.call, io.StringIO()
+    home = TRUST / "handover" / ("boot-" + client.digest(grant))
+
+    def sign_it():
+        while not (home / "grant.json").exists():
+            time.sleep(.05)
+        part = home / "grant.part"
+        part.write_bytes(operator.sign(PURPOSE.encode() + b"\0" + grant))
+        part.chmod(0o600)
+        part.replace(home / "grant.sig")
+
+    def answer(_cfg, _slot, word, kind, _about, data=None):
+        if word == "boot-send":
+            return dict(files=dict(file=b64(line(good) if kind == "request" else grant)))
+        if kind == "signature":
+            time.sleep(6)
+            return dict(sha256=client.digest(operator.sign(PURPOSE.encode() + b"\0" + grant)))
+        return dict(sha256=client.digest(line(good) if kind == "request" else grant))
+    threading.Thread(target=sign_it, daemon=True).start()
+    client.call = answer
+    try:
+        with contextlib.redirect_stdout(said):
+            client.boot("node1")
+        return "끝남 " + said.getvalue()
+    except ValueError as error:
+        return f"{error} | {said.getvalue()}"
+    finally:
+        client.call = real
+
+
+text = late()
+check("놓는 동안 기한이 지나면 끝났다고 하지 않음", "5분이 지났습니다" in text and "BOOT FILES DONE node1" not in text and "서명할 폴더" in text, text)
+gate = lambda slot, words: run(*client.relay.ssh(hosts[slot])[:-3], words, stdin=subprocess.DEVNULL).returncode
+for s, words in (("node1", "boot-keep request node1"), ("node1", "boot-store request node1"), ("node1", "boot-send grant node1"), ("node1", "boot-send request node2"), ("node1", "boot-store grant node2"), ("node3", "boot-send request node1"),
+                 ("node3", "boot-store grant node1"), ("node3", "boot-store grant node3"), ("node3", "boot-store request node3"), ("node3", "boot-store request node5"), ("node1", "boot-store key node1"), ("node1", "boot-send request ../node1")):
+    check("관문 거절: " + s + " " + words, gate(s, "sv-round " + words) == 64)
+check("닫은 뒤 다른 창설 파일은 여전히 나르지 않음", pc5("carry")[0] and all("refused" in raw(*w, data=dict(files={"plan.json": "eA=="})) for w in (("node1", "handover-store", "plan-full", "plan.json"), ("node2", "handover-store", "plan-full", "plan.json"), ("node3", "handover-send", "plan-full", "plan.json"))))
 
 # S14, first renewal
 code, out = pc5("observe")

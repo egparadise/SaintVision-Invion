@@ -6,12 +6,13 @@ seal              S12의 백업 바로 다음: 대상과 CA를 보고 한 번 �
 observe           S14: 다섯 노드를 새로 관측해 제어 서버에 놓는다. 요청 직전과 반입 직전에 한 번씩
 round <묶음 해시>  S14와 그 뒤의 갱신: 계획과 확인서를 놓고, 열고, 설치 전 검사까지 한다
 first <묶음 해시>  S14의 첫 갱신만: 설치 영수증, 서버의 커밋, 첫 마감 허가, 마감 증명을 제자리로 나른다. 끝까지 띄워 둔다
+boot <node1~node4>  S12의 seal 뒤: 부팅 등록의 요청, 확인, 서명 세 공개 파일만 나른다. 그 PC의 등록이 끝날 때까지 띄워 둔다
 scope <install|finalize> <묶음 해시>  둘째 갱신부터: 제어 서버에 등록된 허가 범위를 각 노드에 놓는다
 """
 import argparse
 from base64 import b64decode, b64encode
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ import secrets
 import subprocess
 import sys
 import time
+from uuid import UUID
 
 BASE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(BASE / "tools"), str(BASE / "deploy/lan")]
@@ -417,6 +419,109 @@ def first(batch):
     print("FIRST FILES DONE. 제어 서버의 NB-144에 넣을 폴더: /etc/saintvision/s14-files/" + batch + "/proofs")
 
 
+BOOT_PURPOSE = "saintvision/node-host-boot/v1"
+BOOT_TARGET = {"tenant", "epoch", "node", "container", "previous", "layout", "host", "policy", "certificate"}
+BOOT_WAIT = 1200            # 초. 이 안에 끝나지 않으면 창을 닫는다
+
+
+def boot_request(cfg, slot, raw):
+    """제품이 낸 원문 그대로이고, 이 자리에 정한 노드의 것이어야 한다."""
+    doc = loads(raw)
+    require(len(raw) <= 32768 and canonical(doc).rstrip(b"\n") + b"\n" == raw and set(doc) == BOOT_TARGET, "부팅 등록 요청이 아닙니다")
+    require(all(type(doc[k]) is str and HEX.fullmatch(doc[k]) for k in ("container", "layout", "host", "policy", "certificate"))
+            and (doc["previous"] is None or type(doc["previous"]) is str and HEX.fullmatch(doc["previous"])), "부팅 등록 요청이 아닙니다")
+    require(doc["node"] == cfg["nodes"][slot], "다른 노드의 요청입니다")
+    # 조직과 세대는 노드의 말이 아니라, 이 PC의 키로 seal 때 서명해 둔 범위와 대조한다.
+    require(type(doc["tenant"]) is str and str(UUID(doc["tenant"])) == doc["tenant"] and type(doc["epoch"]) is str, "부팅 등록 요청이 아닙니다")
+    home = TRUST / "issuance/regular" / doc["tenant"]
+    require(os.path.lexists(home / "ca.pem"), "이 PC가 닫은 조직의 요청이 아닙니다")
+    body = dict(scope=dict(tenant=doc["tenant"], epoch=doc["epoch"], nodes=cfg["nodes"]), ca=digest(public(read(home / "ca.pem"))))
+    saved = home / ("scope-" + digest(canonical(body)) + ".sig")
+    require(os.path.lexists(saved), "이 PC가 닫은 조직과 세대의 요청이 아닙니다")
+    verify(TRUST, "bootstrap", read(saved).decode("ascii"), SEAL + canonical(body))
+    return doc
+
+
+def boot_grant(target, raw):
+    doc = loads(raw)
+    require(len(raw) <= 32768 and canonical(doc).rstrip(b"\n") + b"\n" == raw and set(doc) == {"purpose", "target", "observed", "expires"}
+            and doc["purpose"] == BOOT_PURPOSE, "부팅 등록 확인이 아닙니다")
+    require(doc["target"] == target, "이 요청의 확인이 아닙니다")
+    observed, expires = (datetime.fromisoformat(doc[k]) for k in ("observed", "expires"))
+    now = datetime.now(timezone.utc)
+    require(observed.utcoffset() == expires.utcoffset() == timedelta(0) and timedelta(0) < expires - observed <= timedelta(seconds=315)
+            and observed <= now + timedelta(seconds=5), "확인의 시각이 이상합니다. 시계를 확인하세요")
+    require(now < expires, "5분이 지났습니다. 그 PC의 NB-10a부터 다시 하세요")
+    return expires
+
+
+def boot(slot):
+    cfg, end = config(), time.monotonic() + BOOT_WAIT
+
+    def wait(ask):
+        """거절은 한 번만 보이고 다시 묻는다. 모든 단계는 되풀이해도 같다."""
+        told = None
+        while time.monotonic() < end:
+            try:
+                found = ask()
+                if found is not None:
+                    return found
+            except (OSError, subprocess.SubprocessError) as error:
+                if told != type(error).__name__:
+                    told = type(error).__name__
+                    print("  다시 해 봅니다:", told, file=sys.stderr, flush=True)
+            time.sleep(1)
+        raise ValueError("20분 안에 끝나지 않았습니다. 같은 명령을 다시 하세요")
+
+    def fetch(source, kind):
+        files = call(cfg, source, "boot-send", kind, slot)["files"]
+        require(type(files) is dict and set(files) <= {"file"}, "답이 이상합니다")
+        return public(b64decode(files["file"], validate=True)) if files else None
+
+    def hand(target, kind, raw, **more):
+        data = more or dict(file=b64encode(raw).decode("ascii"))
+        require(call(cfg, target, "boot-store", kind, slot, data=data) == dict(sha256=digest(raw)), target + ": 놓인 것을 확인하지 못했습니다")
+
+    print(f"{slot}의 부팅 등록 파일을 나릅니다. BOOT FILES DONE이 나올 때까지 이 창을 닫지 마세요.", flush=True)
+    raw = wait(lambda: fetch(slot, "request"))
+    target, asked = boot_request(cfg, slot, raw), digest(raw)
+    if slot != CONTROL:
+        hand(CONTROL, "request", raw)
+    print(f"[{slot}] 요청을 놓음 {asked}. 제어 서버에서 NB-10b를 하세요", flush=True)
+
+    def granted():
+        found = fetch(CONTROL, "grant")
+        return found if found is not None and loads(found).get("target") == target else None
+    raw = wait(granted)
+    began = time.monotonic()
+    until, name = boot_grant(target, raw), digest(raw)
+    if slot != CONTROL:
+        hand(slot, "grant", raw)
+    home = private(private(TRUST / "handover") / ("boot-" + name))
+    if not (home / "grant.json").exists():
+        append(home / "grant.json", raw)
+    require(read(home / "grant.json") == raw, "이 PC에 다른 확인이 있습니다")
+    print(f"[{slot}] 확인을 놓음 {name}. {time.monotonic() - began:.1f}초. {until.astimezone():%H:%M:%S}까지 NB-235a의 서명과 NB-10c를 끝내세요", flush=True)
+    print("서명할 폴더", home, flush=True)
+
+    def signed():
+        boot_grant(target, raw)     # 기한
+        if not (home / "grant.sig").exists():
+            return None
+        try:
+            found = read(home / "grant.sig")
+        except ValueError:          # 아직 쓰는 중
+            return None
+        return found if len(found) == 64 else None
+    signature = wait(signed)
+    began = time.monotonic()
+    hand(slot, "signature", signature, grant=name, signature=b64encode(signature).decode("ascii"))
+    boot_grant(target, raw)         # 놓는 동안 기한이 지났으면 끝났다고 하지 않는다
+    left = int((until - datetime.now(timezone.utc)).total_seconds())
+    print(f"[{slot}] 서명을 놓음. {time.monotonic() - began:.1f}초. 남은 시간 {left}초. 그 PC에서 바로 NB-10c를 하세요")
+    print("BOOT FILES DONE", slot, name)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -425,6 +530,7 @@ def main():
     commands.add_parser("seal")
     commands.add_parser("observe").add_argument("--without", action="append", choices=SLOTS, default=[])
     commands.add_parser("round").add_argument("batch")
+    commands.add_parser("boot").add_argument("slot", choices=LINUX)
     commands.add_parser("first").add_argument("batch")
     part = commands.add_parser("scope")
     part.add_argument("step", choices=("install", "finalize"))
@@ -433,6 +539,8 @@ def main():
     require(sys.stdin.isatty(), "사용자가 직접 연 창에서만 합니다")
     if args.action == "round":
         renewal(args.batch)
+    elif args.action == "boot":
+        boot(args.slot)
     elif args.action == "first":
         first(args.batch)
     elif args.action == "scope":
