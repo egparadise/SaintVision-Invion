@@ -1,0 +1,200 @@
+name: Real succession exploration
+on:
+  push:
+    branches: [ci/codex/real-succession-02]
+    paths: ['tests/solo/**', '.github/workflows/s6-screen.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  move:
+    if: "!contains(github.event.head_commit.message, '[reference]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: former
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 85192d91d1a1a809baeb6f92e2aa1204113fccaf, path: client}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18466226239'
+          run-id: '53294722340'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/node
+      - run: |
+          set -eu
+          cd reviewed/node
+          echo '519abae540669fec059a707c9c8777c157b38ee14f60ea33806451bc0f43c0f9  node-image.tar' | sha256sum -c -
+          sudo install -D -m600 node-image.tar /root/approved-images/node/node-image.tar
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18464879936'
+          run-id: '53296404540'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/workload
+      - run: |
+          set -eu
+          cd reviewed/workload
+          echo 'addd4ad798f79ec2a81171b91943d2b773ef6f5cb5e16f36b27d813305e2ffa9  workload-image.tar' | sha256sum -c -
+          sudo install -D -m600 workload-image.tar /root/approved-images/workload/workload-image.tar
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18469378161'
+          run-id: '53307381366'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/manager
+      - working-directory: reviewed/manager
+        env:
+          APPROVED_MANAGER_TAR: '113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6'
+          APPROVED_MANAGER_ID: 'sha256:ddc634dda84b19d7f945b16643894a08925f548b627a71bda9c5e45d083fca54'
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          echo 'd4315a0b53bee5262a55e4e3eb9081726ec341d7a0507205ce155c11247b86ac  evidence.json' | sha256sum -c -
+          test -f pc5-manager.tar
+          test ! -L pc5-manager.tar
+          printf '%s  pc5-manager.tar\n' "$APPROVED_MANAGER_TAR" | sha256sum -c -
+          python - <<'PY'
+          import hashlib,tarfile,json,os,re
+          expected=os.environ['APPROVED_MANAGER_ID']
+          assert re.fullmatch(r"sha256:[0-9a-f]{64}",expected)
+          with tarfile.open('pc5-manager.tar') as t:
+              row,=json.load(t.extractfile('manifest.json'))
+              assert 'sha256:'+hashlib.sha256(t.extractfile(row['Config']).read()).hexdigest()==expected
+          PY
+          sudo install -m600 pc5-manager.tar /root/approved-images/
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18464617386'
+          run-id: '53294696110'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/backend
+      - working-directory: reviewed/backend
+        run: |
+          set -eu
+          echo 'd3c16e3b8c39985db6163deeb8afa0f1931b67c9b6dc9ef0931abb6989758db6  backend.tar' | sha256sum -c -
+          PYTHONPATH=../../tests/solo python -B -c 'from pathlib import Path; from verify_official_backend import verify; assert verify(Path.cwd())'
+          sudo install -m600 backend.tar /root/approved-images/backend.tar
+      - working-directory: apps/web
+        run: |
+          set -eu
+          npm ci
+          npm run build
+          sudo cp -a dist /root/trial-web
+      - working-directory: product
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python -B ../tests/solo/test_before91.py
+          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
+          PYTHONPATH=".:deploy/lan:tools:src:services/control-plane/src" python -B -m pytest -q --tb=short -p no:cacheprovider --noconftest ../tests/solo/check_signed.py
+          python -m pip install -q pexpect
+          python tools/ci_images.py pgvector/pgvector:pg16
+          python tools/ci_images.py --github-env postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+          echo "NGINX_IMAGE=$(python3 tools/ci_images.py --ref nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce)" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import sys,subprocess
+          sys.path.insert(0,'tools')
+          import ci_images
+          src='postgres@'+open('../client/tests/public_pg_pin').read().strip()
+          subprocess.run(['docker','pull',src],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          subprocess.run(['docker','tag',src,'sample:source'],check=True)
+          PY
+      - working-directory: product
+        env:
+          CASE: ${{ matrix.scenario }}
+        run: |
+          set -eu
+          for i in {1..6}; do sudo ip addr add "192.0.2.$i/32" dev lo; done
+          sudo apt-get update -qq
+          sudo apt-get install -y age openssh-server
+          sudo apt-get install -y nginx libnss3-tools acl
+          sudo systemctl stop nginx
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          python -m playwright install --with-deps chromium
+          sudo systemctl start ssh.socket
+          export CLIENT="$GITHUB_WORKSPACE/client"
+          export DRIVER="$GITHUB_WORKSPACE/tests/solo" OLD="$GITHUB_WORKSPACE/former"
+          export PRODUCT=$(git rev-parse HEAD) PRIOR=$(git -C "$OLD" rev-parse HEAD)
+          mkdir -p "$RUNNER_TEMP/native"
+          docker run --rm -v "$CLIENT:/src:ro" -v "$RUNNER_TEMP/native:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
+          deb=$(find "$RUNNER_TEMP/native" -name 'postgresql-client-16_*_amd64.deb')
+          echo "035f46ef7c74e717ee1136f6483640ddd7295b516086d5c1df9bf5f840044587  $deb" | sha256sum -c -
+          sudo dpkg-deb -x "$deb" /opt/test-client
+          sudo mkdir -p /usr/lib/postgresql/16/bin
+          sudo mount --bind /opt/test-client/usr/lib/postgresql/16/bin /usr/lib/postgresql/16/bin
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          export GITHUB_WORKSPACE=$PWD
+          export INV_PYTHON_NODE_IMAGE=sha256:$(printf '%064d' 1)
+          sudo chown -R root:root "$OLD" "$PWD" "$DRIVER"
+          sudo -E env HOME=/root PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONPATH=".:deploy/lan:src:services/control-plane/src:tools:tests:tests/integration:$DRIVER" PYTHONDONTWRITEBYTECODE=1 bash -euc '
+            umask 077
+            cp -a "$PWD" /root/candidate
+            cd /root/candidate
+            export GITHUB_WORKSPACE=$PWD
+            test ! -e /opt/saintvision && test ! -L /opt/saintvision || exit 1
+            install -d -m755 -o root -g root /opt/saintvision
+            setfacl -b -k /opt/saintvision
+            chmod 755 /opt/saintvision
+            python -m venv --copies --system-site-packages /opt/saintvision/venv
+            cmp "$(command -v python)" /opt/saintvision/venv/bin/python
+            test "$(readlink -f /opt/saintvision/venv/bin/python)" = /opt/saintvision/venv/bin/python
+            py=/opt/saintvision/venv/bin/python
+            "$py" -I -B - <<PY
+          import sysconfig
+          from pathlib import Path
+          site=Path(sysconfig.get_path("purelib"))
+          assert site.is_relative_to("/opt/saintvision/venv")
+          try:
+              from inv.generated.models import NodeExecutionLimitsV2
+          except ModuleNotFoundError as exc:
+              assert exc.name in ("inv","inv.generated","inv.generated.models")
+              print("CHECK_MODEL_MISSING_BEFORE_INSTALL")
+          else:
+              raise AssertionError("unexpected product installation")
+          PY
+            cp -a services/control-plane /root/trial-control-plane
+            "$py" -I -B -m pip install --no-deps /root/trial-control-plane
+            "$py" -I -B - <<PY
+          from pathlib import Path
+          import sysconfig
+          from inv.generated import models
+          source=Path("/root/candidate/services/control-plane/src/inv/generated/models.py")
+          loaded=Path(models.__file__).resolve()
+          assert loaded==Path(sysconfig.get_path("purelib"))/"inv/generated/models.py"
+          assert loaded.read_bytes()==source.read_bytes()
+          assert models.NodeExecutionLimitsV2
+          print("CHECK_MODEL_READY_IN_VENV")
+          PY
+            install -m600 "$DRIVER/approved-ref.json" /root/approved-ref.json
+            trap "grep -E \"^(PARTIAL_|DIAG|CHECK_|REALM_READY|S2 |S2_|S3_|REAL_S3_OK|BLOCK |CLOSED_REAL|PORTAL_LOGIN|S6_|S7_|S8_|FAIL |API_ONLY_91|WORKER_CONFIRMED|OBSERVER_CONFIRMED|CANDIDATE_VERIFIED|ARCHIVED_|SCREEN_CLOSED|FROZEN_RESTORED)\" /root/marks || true" EXIT
+            python -B "$DRIVER/db_partial.py" 3>/root/marks >/dev/null 2>&1
+            grep -qx CHECK_S11_STOP_BACKUP_RESTORE_SIGNED /root/marks
+            grep -qx CHECK_364_SUCCESSOR_PIN_AND_SIX_SPENT /root/marks
+            grep -qx CHECK_SUCCESSION_END /root/marks
+          '
