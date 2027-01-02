@@ -91,7 +91,7 @@ def audit(path,ref,base):
                     elif m.isfile():
                         data=content.extractfile(m).read()
                         name=str(Path(m.name))
-                        if name.endswith((".dist-info/RECORD",".dist-info/METADATA",".md5sums")) or name=="var/lib/dpkg/status":
+                        if name.endswith((".dist-info/RECORD",".dist-info/METADATA",".md5sums")) or name in ("var/lib/dpkg/status","var/lib/dpkg/status-old"):
                             installed[name]=data
                         labels=set(inspect_bytes(data))
                         if restricted:labels.add("restricted-name")
@@ -145,6 +145,8 @@ print(json.dumps(data))"""
             results["verified"]+=1
     print("CACHE_COUNTS",dict(results),flush=True)
     proofs.update(debs(base,installed,flagged))
+    from mail_proof import prove
+    proofs.update(prove(base,installed,findings,inspect_bytes))
     types=Counter()
     for name in set(flagged)-set(proofs):
         ext=Path(name).suffix
