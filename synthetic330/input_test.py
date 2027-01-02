@@ -18,6 +18,10 @@ def make(n,cid):
     return h(raw)
 def run(*args,bad=False):
     x=subprocess.run([sys.executable,'-IB','inputs.py',*args],capture_output=True)
+    if x.returncode!=0 and not bad:
+        sys.path.insert(0,str(Path.cwd()))
+        import inputs
+        inputs.main(*args)
     assert (x.returncode!=0)==bad
     return x.stdout.decode().strip()
 job=root/'cold-job-test'

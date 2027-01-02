@@ -17,7 +17,13 @@ fixture.write_text(json.dumps(dict(realm='sample',enabled=True)))
 fixture.chmod(0o644)
 os.environ['KC_BOOTSTRAP_ADMIN_PASSWORD']=secrets.token_hex(24)
 pw=os.environ['KC_BOOTSTRAP_ADMIN_PASSWORD']
-cid=d('run','-d','--log-driver=none','--name','test-idp','-p','127.0.0.1:18080:8080','-v',str(fixture)+':/opt/keycloak/data/import/sample-realm.json:ro','-e','KC_BOOTSTRAP_ADMIN_USERNAME=synthetic','-e','KC_BOOTSTRAP_ADMIN_PASSWORD',ref,'start-dev','--import-realm')
+quiet_gen=lambda *args:s.run(args,stdout=s.DEVNULL,stderr=s.DEVNULL,check=True)
+quiet_gen('openssl','req','-newkey','rsa:2048','-x509','-subj','/CN=idp.example.test','-addext','subjectAltName=DNS:idp.example.test','-nodes','-days','2','-keyout','tls.key','-out','tls.pem')
+quiet_gen('keytool','-importcert','-noprompt','-alias','local','-file','tls.pem','-keystore','public.jks','-storetype','JKS','-storepass','public-only')
+# Private synthetic key remains in a directory only the runner traverses.
+folder.chmod(0o700)
+for name in ['tls.key','tls.pem','public.jks']: (folder/name).chmod(0o644)
+cid=d('run','--add-host','idp.example.test:127.0.0.1',*[v for name in ('tls.key','tls.pem','public.jks') for v in ['-v',str(folder/name)+':/run/'+name+':ro']],'-d','--log-driver=none','--name','test-idp','-p','127.0.0.1:18080:8080','-v',str(fixture)+':/opt/keycloak/data/import/sample-realm.json:ro','-e','KC_BOOTSTRAP_ADMIN_USERNAME=synthetic','-e','KC_BOOTSTRAP_ADMIN_PASSWORD',ref,'start-dev','--import-realm','--https-certificate-file=/run/tls.pem','--https-certificate-key-file=/run/tls.key')
 base='http://127.0.0.1:18080'
 try:
     for i in range(150):
@@ -29,6 +35,19 @@ try:
     def get(name,path):
         with urllib.request.urlopen(urllib.request.Request(base+'/admin/realms/'+name+path,headers={'Authorization':'Bearer '+tok})) as r: return json.load(r)
     expected={label:dict(Users=get(name,'/users/count'),Clients=len(get(name,'/clients')),Flows=len(get(name,'/authentication/flows'))) for label,name in [('master','master'),('site','sample')]}
+    if version=='26.8.4':
+        import counts,contextlib,io
+        with urllib.request.urlopen(urllib.request.Request(base+'/admin/realms/sample',headers={'Authorization':'Bearer '+tok})) as r: rid=json.load(r)['id']
+        quiet_gen('docker','exec',cid,'/opt/keycloak/bin/kcadm.sh','config','truststore','--trustpass','public-only','/run/public.jks')
+        os.environ.update(IDP_ID=cid,S0_LOGIN_ID=cid,S0_LOGIN_PORT='8443',S0_LOGIN_HOST='idp.example.test')
+        s.run(['docker','exec','-i',cid,'/opt/keycloak/bin/kcadm.sh','config','credentials','--server','https://idp.example.test:8443','--realm','master','--user','synthetic'],input=(pw+'\n').encode(),stdout=s.DEVNULL,stderr=s.DEVNULL,check=True)
+        totals=[','.join(map(str,expected[label].values())) for label in ('master','site')]
+        with contextlib.redirect_stdout(io.StringIO()):
+            counts.main('sample',rid,*totals)
+            try:counts.main('sample',rid,'0,0,0',totals[1])
+            except ValueError:pass
+            else:raise RuntimeError('wrong counts')
+        print('COUNTS_OK',flush=True)
     d('stop','-t','45',cid)
     d('cp',cid+':/opt/keycloak/data/h2',str(folder/'h2'))
 finally:d('rm','-fv',cid)

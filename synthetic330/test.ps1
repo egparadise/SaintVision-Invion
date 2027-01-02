@@ -22,8 +22,13 @@ $acl.SetAccessRuleProtection($true,$false)
 $acl.SetOwner($sid)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
 Set-Acl -LiteralPath $dir.FullName -AclObject $acl
+'DIRECTORY_CHECK'
 Check-PathTree $dir.FullName
 $f=New-Item -ItemType File -Path "$dir\test"
+$fileAcl=Get-Acl -LiteralPath $f.FullName
+$fileAcl.SetOwner($sid)
+Set-Acl -LiteralPath $f.FullName -AclObject $fileAcl
+'FILE_CHECK'
 Check-PathTree $dir.FullName
 $null=New-Item -ItemType HardLink -Path "$dir\second" -Target $f.FullName
 Assert-Stop {Check-PathTree $dir.FullName}

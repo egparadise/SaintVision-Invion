@@ -54,7 +54,7 @@ def main(mode,*args):
         need(args==(h,))
         print(h)
         return
-    need(h==env['H2_PLAN'] and mode in ('trial','live','package'))
+    need(len(args)==2 and h==env['H2_PLAN'] and mode in ('trial','live','package'))
     role='trial' if mode=='trial' else 'live'
     obj=json.loads(read(w/role))
     cid=check(obj['id'])

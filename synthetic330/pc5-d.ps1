@@ -15,7 +15,7 @@ function Disk-Proof([string]$Letter) {
  if($d.BusType -notin @('NVMe','SATA') -or !$d.UniqueId -or !$d.SerialNumber -or $d.IsOffline -or $d.IsReadOnly){throw 'Disk'}
  $match=@(Get-PhysicalDisk | Where-Object { $_.SerialNumber -and $_.SerialNumber.Trim() -eq $d.SerialNumber.Trim() })
  if($match.Count -ne 1 -or $match[0].BusType -ne $d.BusType -or $match[0].DeviceId -ne [string]$d.Number -or !$match[0].UniqueId){throw 'Physical'}
- $pool=@(foreach($group in @(Get-StoragePool -IsPrimordial $false)){ $group | Get-PhysicalDisk | Where-Object { $_.UniqueId -eq $match[0].UniqueId } })
+ $pool=@(foreach($group in @(Get-StoragePool | Where-Object { -not $_.IsPrimordial })){ $group | Get-PhysicalDisk | Where-Object { $_.UniqueId -eq $match[0].UniqueId } })
  if($pool.Count){throw 'Pool'}
  $d
 }
