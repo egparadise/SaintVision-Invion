@@ -1,0 +1,48 @@
+name: Portal nginx release verification
+on:
+  push:
+    branches: [ci/codex/portal-1309]
+permissions:
+  contents: read
+jobs:
+  portal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          python3 -m pip install aiohttp
+          python3 tools/ci_images.py --github-env node@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 nginx:1.30.9-alpine
+      - run: |
+          frontend=$(python3 tools/ci_images.py --ref docker/dockerfile:1)
+          python3 tools/ci_images.py --render deploy/intranet/portal/Dockerfile > "$RUNNER_TEMP/Portal.Dockerfile"
+          sed -i "1c# syntax=$frontend" "$RUNNER_TEMP/Portal.Dockerfile"
+          cp deploy/intranet/portal/Dockerfile.dockerignore "$RUNNER_TEMP/Portal.Dockerfile.dockerignore"
+          docker build -f "$RUNNER_TEMP/Portal.Dockerfile" -t portal:test .
+          docker run --rm --entrypoint nginx portal:test -v 2>&1 | grep -F nginx/1.30.9
+          echo '127.0.0.1 portal.sv.lan' | sudo tee -a /etc/hosts
+          mkdir certs
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=cp.sv.lan -addext 'subjectAltName=DNS:portal.sv.lan,DNS:cp.sv.lan' -keyout certs/portal.key -out certs/portal.crt
+          cp certs/portal.crt certs/ca-bundle.crt
+          sudo chgrp 101 certs/portal.key
+          chmod 640 certs/portal.key
+          sed 's/cp.sv.lan:443/127.0.0.1:19443/' deploy/intranet/portal/conf.d/upstream.conf > certs/upstream.conf
+          python3 -u tests/portal1309/live.py
+  pc5:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - shell: bash
+        run: |
+          python -m venv "$LOCALAPPDATA/SaintVisionFieldVenv"
+          "$LOCALAPPDATA/SaintVisionFieldVenv/Scripts/python.exe" -m pip install cryptography
+          "$LOCALAPPDATA/SaintVisionFieldVenv/Scripts/python.exe" -B -u tests/portal1309/pc5.py
