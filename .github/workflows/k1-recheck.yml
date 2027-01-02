@@ -31,7 +31,7 @@ jobs:
           ssh-keygen -q -t ed25519 -N '' -f trial
           ssh-keygen -q -t ed25519 -N '' -f host
           sudo install -d -m755 /run/sshd
-          sudo install -m600 trial.pub /run/k1-authorized
+          sudo install -m644 trial.pub /run/k1-authorized
           echo "[127.0.0.1]:32456 $(cat host.pub)" > hosts
           sudo /usr/sbin/sshd -f /dev/null -h "$PWD/host" -p 32456 -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=/run/k1-authorized -o PasswordAuthentication=no -o AllowUsers="$USER" -o DisableForwarding=yes -o PidFile=/run/k1-sshd.pid
           /opt/saintvision/venv/bin/python k1-test.py
