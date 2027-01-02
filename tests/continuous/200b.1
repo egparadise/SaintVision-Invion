@@ -1,0 +1,7 @@
+( start || exit
+[[ ${S0_LOGIN_ID-} =~ ^[0-9a-f]{64}$ && $S0_LOGIN_ID == "${IDP_ID-}" ]] || { echo 'STOP LOGIN_ID' >&2; exit 1; }
+[[ ${S0_REVIEWED_SHA256-} =~ ^[0-9a-f]{64}$ && ${S0_DNS_SHA256-} =~ ^[0-9a-f]{64}$ ]] || { echo 'STOP REVIEW' >&2; exit 1; }
+export S0_CA S0_CA_SHA256 S0_LEAF_SHA256 S0_LOGIN_HOST S0_LOGIN_IPV4 S0_LOGIN_ID S0_LOGIN_PORT S0_DNS_SHA256 IDP_ID S0_REVIEWED_SHA256
+sure "PC5 화면 복귀 주소 등록" "sv-portal" "기존 주소를 보존하고 PC5의 세 값만 추가합니다" s2_checked register
+s2_checked check
+)
