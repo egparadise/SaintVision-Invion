@@ -1,0 +1,16 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+IMAGE='<승인된 노드 이미지의 sha256: ID>'
+OUT='<새로 만들 보호 폴더의 절대 경로>'
+filled "$OUT"; [[ $IMAGE =~ ^sha256:[0-9a-f]{64}$ ]] || { echo '중단: IMAGE는 sha256: 뒤에 64자여야 합니다' >&2; exit 2; }
+[[ $OUT = /* && ! -e $OUT && ! -L $OUT ]] || { echo '중단: OUT은 아직 없는 절대 경로여야 합니다' >&2; exit 2; }
+[ "$(docker image inspect --format '{{.Id}}' "$IMAGE")" = "$IMAGE" ] || { echo '중단: 이미지가 이 PC에 없습니다' >&2; exit 2; }
+mkdir -m 0700 -- "$OUT"
+CID="$(docker create --pull never --network none "$IMAGE" --serve --client-ca /config/client-ca.pem --tls-cert /config/node-cert.pem --tls-key /config/node-key.pem --peer-policy /state/peer-policy.json)"
+[[ $CID =~ ^[0-9a-f]{64}$ ]] || { echo '중단: 컨테이너 번호를 받지 못했습니다' >&2; exit 1; }
+trap 'docker rm "$CID" >/dev/null && echo "지움: 켜지 않은 $CID"; echo "종료 코드 $?"' EXIT
+[ "$(docker inspect --format '{{.State.Status}} {{.Path}}' "$CID")" = 'created /inv-node' ] || { echo '중단: 컨테이너 상태나 실행 파일이 다릅니다' >&2; exit 1; }
+umask 077; docker inspect --format '{{json .Config.Cmd}}' "$CID" >"$OUT/argv.json"
+docker cp "$CID:/inv-node" "$OUT/inv-node" >/dev/null; chown root:root "$OUT/inv-node"; chmod 0700 "$OUT/inv-node"
+sha256sum -- "$OUT/argv.json" "$OUT/inv-node"; echo NODE_ARGV_READY
+)
