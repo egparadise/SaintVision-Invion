@@ -43,10 +43,28 @@ Before the first record, stop writers and establish the restricted connection wi
 The transition operator checks session visibility with its current effective role.
 Verify effective usage of PostgreSQL's statistics reader for this session. A role
 membership that requires a role switch leaves other sessions' activity hidden.
-On the control database, the PostgreSQL 16 installation DBA runs `VACUUM (FREEZE)`
-outside a transaction, then `CHECKPOINT`, and disconnects before baseline, dump,
-seal and insert. This uses the DBA's existing privileges to vacuum all relations
-and issue a checkpoint. Keep application grants and server autovacuum settings intact.
+Then the PostgreSQL 16 installation DBA prepares the server, outside a transaction:
+
+1. Connect to each database that accepts connections, the control database included,
+   and run `VACUUM (FREEZE, ANALYZE)` and then `VACUUM (FREEZE)`. The guard compares
+   the WAL position of the whole server, and an automatic analyze that is already due
+   would otherwise start during a scan. ANALYZE rewrites `pg_statistic`, so that table
+   needs the second pass.
+2. Run `CHECKPOINT`.
+3. Read whether automatic maintenance is still running. Start only when this prints 0.
+   Otherwise wait and read it again. Never cancel a worker.
+
+   ```sql
+   SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'autovacuum worker';
+   ```
+
+4. Disconnect before baseline, dump, seal and insert.
+
+This uses the DBA's existing privileges to vacuum all relations and issue a
+checkpoint. Keep application grants and server autovacuum settings intact. Automatic
+maintenance can still start later. The scan is then refused, which is safe. When the
+rules in "Backup retry limit before the first database record" permit another attempt,
+repeat this whole preparation first. When they do not, stop.
 The first scan coincided with page-pruning WAL in the synthetic fleet. Its source
 has not been established.
 
@@ -261,7 +279,7 @@ After the first committed transition record the expired predecessor certificates
 
 ## Backup retry limit before the first database record
 
-Complete the independent PC3 backup and verify its restore first. Only after that check succeeds, and before writing the first transition record, stop ordinary writers and fence admission for the admission backup. On PC3, the PostgreSQL 16 installation DBA completes `VACUUM (FREEZE)` outside a transaction, then `CHECKPOINT`, and closes the preparation connection before capturing the first baseline. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
+Complete the independent PC3 backup and verify its restore first. Only after that check succeeds, and before writing the first transition record, stop ordinary writers and fence admission for the admission backup. On PC3, the PostgreSQL 16 installation DBA completes the whole preparation described under "Before the first record" above: `VACUUM (FREEZE, ANALYZE)`, `VACUUM (FREEZE)`, `CHECKPOINT` and the check that no autovacuum worker is running. The DBA closes the preparation connections before capturing the first baseline and repeats the preparation before every later permitted attempt. Keep cluster autovacuum settings unchanged. Take a new baseline and a new protected backup, validate the backup and compare the complete inventory, rows, sequences and WAL position. Keep the ordinary writer fence in place throughout.
 
 Before opening the inspection login, restore the independent archive to an isolated
 target and compare the restored inventory, schema and recovery identity. The DBA
