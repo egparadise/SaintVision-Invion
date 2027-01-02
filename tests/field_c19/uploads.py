@@ -145,6 +145,9 @@ def test_uploads(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, 
     except BaseException as error:
         places = [f"{Path(f.filename).name}:{f.lineno}" for f in __import__("traceback").extract_tb(error.__traceback__)][-4:]
         note("FAIL", type(error).__name__, *places, re.sub(r"(password|secret)\S*", "<hidden>", str(error))[:400])
+        for unit in ("sv-upload-writer", "sv-upload-maintain"):  # synthetic place: which job refused, and its own count line
+            said = subprocess.run(["journalctl", "-u", unit + ".service", "-n", "12", "-o", "short-iso", "--no-pager"], capture_output=True, text=True).stdout
+            note("UNIT", unit, re.sub(r"(password|secret)\S*", "<hidden>", said)[-1500:])
         raise
     finally:
         subprocess.run(["systemctl", "stop", "sv-upload-writer.timer", "sv-upload-maintain.timer"], capture_output=True)
