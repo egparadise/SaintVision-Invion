@@ -1,0 +1,27 @@
+name: NB340 succession boundaries
+on:
+  push:
+    branches: [agent/codex/task_63f6d25d40b1]
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: trial
+          sparse-checkout: |
+            nb340
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: product
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+      - name: Exercise exact shell blocks with simulated product commands and approvals
+        working-directory: product
+        run: |
+          sudo chown -R root:root .
+          sudo env PYTHONPATH="$PWD/tools" /usr/bin/python3 -B ../trial/nb340/trial.py
