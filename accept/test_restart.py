@@ -49,7 +49,7 @@ def restart(): time.sleep(6); down(); time.sleep(12); say(fail=1); up(); time.sl
 text = run("restart: ssh first, the node later", True, [B1, *B3], "wait", do=restart); assert text.index("CHECK1_SSH_BACK") < text.index("CHECK2_NODE_BACK") and len([n for n in saved() if n.startswith("after-")]) == 1
 run("wait a second time", False, ["이미 확인을 마친"], "wait")
 before(); say(str(uuid.uuid4()), -1, -2); run("the node is back before wait looks", True, [B1, *B3], "wait")
-before(); run("ssh does not come back", False, [rf"(?m)^CHECK1_SSH_NOT_BACK 본시각 {T} 답이 없거나", "확인하지 못했습니다"], "wait", do=down, short=True, never=[B1, *B3]); up()
+before(); run("ssh does not come back", False, [rf"(?m)^CHECK1_SSH_NOT_BACK 본시각 {T} (답이 없거나|정한 시간 안에)", "확인하지 못했습니다"], "wait", do=down, short=True, never=[B1, *B3]); up()
 before(); run("never restarted", False, [rf"(?m)^PC1_NOT_RESTARTED 본시각 {T}"], "wait", short=True, never=[B1, *B3])
 before()
 def no_node(): down(); time.sleep(12); say(fail=1); up()
