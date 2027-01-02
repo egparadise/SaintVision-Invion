@@ -194,8 +194,10 @@ if worker.get("outputRoot", DATA + "objects") != DATA + "objects":
     gaps.append("결과 저장 경로(outputRoot)가 새 서버가 받는 경로와 다름")
 if worker["tenantId"] != api["identity"]["tenant_id"]:
     gaps.append("api.json과 worker.json의 조직이 다름")
-if "sv-approval" in api["identity"].get("client_ids", []):
-    gaps.append("승인 전용 클라이언트가 보통 로그인 목록에 있음")
+if api["identity"].get("client_ids") != ["sv-portal"] or api["identity"].get("audience") != "sv-api":
+    gaps.append("보통 로그인 목록(client_ids)이 sv-portal 하나가 아니거나 audience가 sv-api가 아님. 지금 목록: " + json.dumps(api["identity"].get("client_ids"), ensure_ascii=True))
+if api.get("business", True) is not True:
+    gaps.append("업무 기능(business)이 꺼진 채로 적혀 있음")
 for name, root in (("working", "workingRoot"), ("objects", "snapshotObjectRoot"), ("restore", "restoreRoot")):
     if space and space.get(root) != DATA + name:
         gaps.append("작업 공간 경로가 다름: " + root)

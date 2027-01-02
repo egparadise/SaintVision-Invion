@@ -45,45 +45,11 @@ import pytest
 env['INV_LOGIN_SECRET_VALUES']=str(root/'secrets-local')
 auth=root/'auth'
 auth.mkdir()
-import test_portal_login_journey_harness as fixture_tls
-exec('def _generate_test_ca(cn: str):\n    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n    now = dt.datetime.now(dt.timezone.utc)\n    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])\n    cert = (\n        x509.CertificateBuilder()\n        .subject_name(name)\n        .issuer_name(name)\n        .public_key(key.public_key())\n        .serial_number(x509.random_serial_number())\n        .not_valid_before(now - dt.timedelta(hours=1))\n        .not_valid_after(now + dt.timedelta(days=3))\n        .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)\n        .add_extension(\n            x509.KeyUsage(False, False, False, False, False, True, True, False, False),\n            critical=True,\n        )\n        .add_extension(\n            x509.SubjectKeyIdentifier.from_public_key(key.public_key()),\n            critical=False,\n        )\n        .sign(key, hashes.SHA256())\n    )\n    pem = cert.public_bytes(serialization.Encoding.PEM)\n    fp = cert.fingerprint(hashes.SHA256()).hex().lower()\n    return key, cert, pem, fp\ndef _generate_server_cert(ca_key, ca_cert, hostname: str = "localhost"):\n    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)\n    now = dt.datetime.now(dt.timezone.utc)\n    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])\n    try:\n        ip_obj = ipaddress.ip_address(hostname)\n        san_list = [x509.IPAddress(ip_obj)]\n    except ValueError:\n        san_list = [x509.DNSName(hostname)]\n    cert = (\n        x509.CertificateBuilder()\n        .subject_name(name)\n        .issuer_name(ca_cert.subject)\n        .public_key(key.public_key())\n        .serial_number(x509.random_serial_number())\n        .not_valid_before(now - dt.timedelta(hours=1))\n        .not_valid_after(now + dt.timedelta(days=2))\n        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)\n        .add_extension(\n            x509.KeyUsage(True, False, False, False, False, False, False, False, False),\n            critical=True,\n        )\n        .add_extension(\n            x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),\n            critical=True,\n        )\n        .add_extension(\n            x509.SubjectAlternativeName(san_list),\n            critical=False,\n        )\n        .add_extension(\n            x509.SubjectKeyIdentifier.from_public_key(key.public_key()),\n            critical=False,\n        )\n        .add_extension(\n            x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_cert.public_key()),\n            critical=False,\n        )\n        .sign(ca_key, hashes.SHA256())\n    )\n    cert_pem = cert.public_bytes(serialization.Encoding.PEM)\n    key_pem = key.private_bytes(\n        serialization.Encoding.PEM,\n        serialization.PrivateFormat.PKCS8,\n        serialization.NoEncryption(),\n    )\n    return cert, cert_pem, key_pem',vars(fixture_tls))
-
 port=free_port()
-# Synthetic S0 boot only. Never rewrite a participant's pending actions.
-class LegacyLogin(RealLogin):
-    client_id="trial-previous"
-    actors=("requester","peer")
-    def _realm(self):
-        import card25_real_login as fixture
-        account=self.folder/'accounts'
-        account.touch(mode=0o600)
-        try:
-            account.write_text("".join(f"SV_USER{i}=ci.{actor}\nSV_USER{i}_PASSWORD={self.passwords[actor]}\n" for i,actor in enumerate(self.actors,1)))
-            for name,url in (("sv-portal","https://portal.sv.lan"),(self.client_id,self.origin)):
-                self._command('bash','deploy/intranet/idp-realm.sh',SV_IDP_USERS_ENV=str(account),
-                              SV_IDP_PORTAL_CLIENT=name,SV_IDP_PORTAL_ORIGINS=url,
-                              SV_REALM_CHECKER=str(Path('tools/check_idp_realm_config.py').resolve()))
-        finally:
-            account.unlink()
-        users=json.loads(self._kc('get','users','-r','saintvision','--fields','id,username'))
-        self.subjects={actor:next(u['id'] for u in users if u['username']=='ci.'+actor) for actor in self.actors}
-        self._kc('update','users/'+self.subject('requester'),'-r','saintvision','-f','-',record={'requiredActions':['CONFIGURE_TOTP']})
-        self._command(sys.executable,'tools/make_oidc_trust_bundle.py','--issuer',self.issuer,'--jwks-url',fixture.OIDC+'certs','--output',self.path)
-
-from r7_synthetic import r7_trial
-def report_cold(*args,**kwargs):
-    if args and args[0].startswith('R7_SYNTHETIC_ONLY'):
-        log(*args)
-r7_trial.print=report_cold
-LegacyLogin._server=r7_trial.server
-realm=LegacyLogin.__new__(LegacyLogin)
+realm=RealLogin.__new__(RealLogin)
 realm.__init__(auth,port,pytest.MonkeyPatch())
-origin, issuer = 'https://127.0.0.1:18443', realm.issuer
+origin,issuer=realm.origin,realm.issuer
 login_app=FastAPI()
-@login_app.get('/status')
-def status():
-    return {'ready':True}
-
 realm.add_return_address(login_app)
 callback=served_prod_app(login_app,port,realm.tls['portal.test'])
 callback.__enter__()
@@ -93,7 +59,7 @@ jwt_fix=NS(issuer=issuer,audience=realm.audience,subject=lambda actor:public_sub
 shutil.copyfile(realm.path,bundle/'jwks.json')
 log('keycloak-tls-ready')
 api=json.loads(api_config_path.read_bytes())
-api['identity'].update(issuer=issuer,audience=jwt_fix.audience,client_ids=['sv-portal',realm.client_id])
+api['identity'].update(issuer=issuer,audience=jwt_fix.audience,client_ids=['sv-portal'])
 api['workspace']['profile']={k:v for k,v in profile_dict.items() if k in 'version images executables max_cpu_millis max_memory_bytes max_timeout_seconds allow_terminal'.split()}
 api_config_path.write_text(json.dumps(api))
 setup=inspect.getsource(fu.previous).split('    run(*compose, "stop"')[0].replace('del api["workspace"]','pass').replace('("jwks.json",','("sign.key","ca.pem","client.key","client.pem","jwks.json",').replace('("tenantId", "tls")','("tenantId", "tls","outputRoot")')
@@ -133,270 +99,6 @@ def readapi():
 readapi()
 log('old-session')
 # Separate read-only negative case against the untouched historical fixture, before S0.
-# Dedicated legacy environment, before S0. Host is a disposable hosted runner.
-def gateway_fixture():
-    import ssl
-    from cryptography import x509
-    import types
-    gw=types.ModuleType('legacy_tls')
-    source=Path('tests/integration/test_role_gateway_live.py').read_text()
-    exec(source[:source.index('import psycopg')]+source[source.index('def write_certificate'):source.index('def request')]+source[source.index('def render'):source.index('def portal_candidate')],gw.__dict__)
-    folder=root/'gateway'
-    folder.mkdir()
-    tls=folder/'certs'
-    gw.certificates(tls)
-    live=folder/'live'
-    live.mkdir()
-    main=folder/'nginx.conf'
-    nginx=Path('deploy/release/nginx')
-    shutil.copyfile(nginx/'nginx.conf',main)
-    gw.render(nginx/'default-gateway.conf.template',live/'default-gateway.conf',8080,8443)
-    put(live/'cp-gateway.conf',b"""server {
- listen 8443 ssl;
- server_name cp.sv.lan;
- ssl_certificate /etc/nginx/certs/cp.crt;
- ssl_certificate_key /etc/nginx/certs/cp.key;
- access_log off;
- location / { proxy_pass http://saintvision-control-plane:8080; }
-}
-""")
-    with open('/etc/hosts','a') as out:
-        out.write('\n127.0.0.1 portal.sv.lan cp.sv.lan\n')
-    run('docker','run','--restart','unless-stopped','--name','previous-edge','--network',env['INV_RELEASE_COMPOSE_PROJECT']+'_saintvision-net','-d','-p','127.0.0.1:443:8443',
-        '-v',f'{main}:/etc/nginx/nginx.conf:ro','-v',f'{live}:/etc/nginx/conf.d:ro',
-        '-v',f'{tls}:/etc/nginx/certs:ro','-v',f'{live}:/usr/share/nginx:ro','nginx:1.27-alpine')
-    for _ in range(30):
-        try:
-            response=httpx.get('https://cp.sv.lan/readyz',verify=ssl.create_default_context(cafile=str(tls/'ca.crt')),trust_env=False)
-            if response.status_code==200: break
-        except httpx.TransportError:pass
-        time.sleep(1)
-    else:raise RuntimeError('legacy gateway')
-    leaf=hashlib.sha256(ssl.PEM_cert_to_DER_cert((tls/'cp.crt').read_text())).hexdigest()
-    kit=folder/'kit'
-    kit.mkdir()
-    for tool in ('s0_portal.py','s2_loopback.py','s0_login.py'):
-        shutil.copyfile(driver/'login-kit'/tool,kit/tool)
-    return dict(LIVE=live,INV_GATEWAY_MANAGER='container:previous-edge',INV_GATEWAY_IPV4='127.0.0.1',
-                REPO=Path.cwd(),PYTHON_BIN=sys.executable,S2_KIT=kit,S0_CA=tls/'ca.crt',S0_CA_SHA256=h.sha(tls/'ca.crt'),S0_LEAF_SHA256=leaf)
-
-
-# No terminal transcripts. Keep human answers and generated data on this runner.
-import pexpect
-def terminal(name,command,pairs,expected=(),context=None,timeout=240):
-    started=now()
-    log('begin-'+name)
-    f=root/('terminal-'+uuid4().hex)
-    put(f,command.encode('utf8'))
-    proc=pexpect.spawn('/bin/bash',[str(f)],encoding='utf-8',timeout=timeout,env=context,echo=False)
-    try:
-        for prompt,answer in pairs:
-            proc.expect(prompt)
-            proc.sendline(answer(proc.match) if callable(answer) else answer)
-        for result in expected:
-            proc.expect_exact(result)
-        proc.expect(pexpect.EOF)
-        proc.close()
-        assert proc.exitstatus==0 and proc.signalstatus is None
-        log(name,'command-count',1,'elapsed',round(now()-started,3))
-    except Exception:
-        text=str(proc.before)
-        codes=re.findall(r'STOP (?:S0_LOGIN|S2|S0|[0-9]+)|Permission denied|No such file|not found|OK preflight|PORTAL_MATCH [01] OTHER_OTP_PENDING [0-9]+|ADMIN_SESSION_CLEARED',text)
-        log('terminal-failed',name,codes[-4:])
-        raise
-    finally:
-        proc.close(force=True)
-def original(n,**values):
-    s=(driver/'founding_blocks'/('NB-'+n+'.bash')).read_text()
-    return re.sub(r"([A-Z_0-9]+)='<[^'>]+>'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
-def login_stop(cid,admin):
-    terminal("NB-166",original("T0")+'\n'+original("166",IDP_ID=cid,ADMIN=admin),[],['ADMIN_SESSION_CLEARED'])
-def pre_login(ctx,admin,admin_password):
-    cid=ctx['IDP_ID']
-    args=[ctx[k] for k in ['IDP_ID','REALM','REALM_ID','OWNER_ID']]
-    terminal('NB-200t',ctx['BOOT']+'\n'+original("200t"),list(zip(
-        ['컨테이너 번호: ','영역 이름: ','영역 번호: ','소유자 번호: ','관리자 로그인 이름: ','(?i)password:'],[*args,admin,admin_password])),
-        ['PORTAL_MATCH 1 OTHER_OTP_PENDING 0','OK S0_LOGIN'])
-    login_stop(cid,admin)
-def registration(ctx):
-    vals={k:str(v) for k,v in ctx.items() if k!='BOOT'}
-    command=ctx['BOOT']+'\n'+original("200a",**vals)
-    de=dict(env,**vals)
-    de.pop('IMPACT_ACCEPTED',None)
-    terminal('NB-200a',command,[],['OK preflight'],context=de)
-    for step in ('inspect','open','assign','close','flow','password','otp','client'):
-        if step=='open':de['IMPACT_ACCEPTED']='yes'
-        if step=='close':
-            readapi()
-            log('OTP-confirmed')
-        output=run('bash','deploy/intranet/idp-approval-client.sh',step,env=de)
-        assert 'OK '+step in output
-        if step=='inspect':
-            assert 'others_pending False' in output and 'owner_registered True' in output
-        log('S2-'+step)
-    terminal('NB-200b',ctx['BOOT']+'\n'+original('200b'),
-             [(r'번호 ([0-9]{4}): ',lambda m:'sv-portal '+m[1])],['OK register','OK check'],context=de)
-
-def admin_login(ctx,admin,pwd):
-    command,=[l for l in original('200t').splitlines() if l.startswith('docker exec -it ') and 'config credentials' in l]
-    terminal('S2-admin',command,[('(?i)password:',pwd)],context=dict(env,IDP_ID=ctx['IDP_ID'],ADMIN=admin))
-
-# Independent check for the hosted synthetic test only. Keep raw material in memory.
-def inspect_registration_copy(r7_trial, archive):
-    import tarfile,io
-    r7_trial.guard()
-    assert env['R7_SYNTHETIC_ONLY']=='1' and env['RUNNER_ENVIRONMENT']=='github-hosted'
-    with tarfile.open(fileobj=io.BytesIO(archive),mode='r:') as tar:
-        table,=[x for x in tar if Path(x.name).as_posix()=='h2/keycloakdb.mv.db']
-        assert table.isreg() and 0<table.size<=160*1024*1024
-        with tar.extractfile(table) as source:
-            db=source.read()
-    assert len(db)==table.size
-    # No live volume mounts, no user export, no container logs or host files.
-    payload="""set -eu
-umask 077
-cd /opt/keycloak/data
-mkdir h2
-cat > h2/keycloakdb.mv.db
-/opt/keycloak/bin/kc.sh export --db=dev-file --realm saintvision --users skip --file /opt/keycloak/data/check.json >/dev/null 2>&1
-cat check.json"""
-    name='replay-verify-'+uuid4().hex
-    try:
-        raw=r7_trial.run('docker','run','--rm','-i','--network','none','--log-driver','none',
-            '--name',name,'--tmpfs','/opt/keycloak/data:rw,noexec,nosuid,nodev,mode=0700,uid=1000,size=300m',
-            '--entrypoint','/bin/bash',r7_trial.IMAGE,'-ec',payload,data=db,timeout=180)
-        realm_copy=json.loads(raw)
-        if isinstance(realm_copy,list):
-            realm_copy,=realm_copy
-        assert realm_copy['realm']=='saintvision'
-        origin='https://127.0.0.1:18443'
-        old='https://portal.sv.lan'
-        for key,urls,origins,enabled in [
-            ('sv-portal',[old+'/*',origin+'/callback'],[old,origin],True),
-            ('sv-approval',[origin+'/approval-callback'],[origin],False)]:
-            client,=[c for c in realm_copy['clients'] if c['clientId']==key]
-            assert client['enabled'] is enabled and client['publicClient'] is True
-            assert sorted(client['redirectUris'])==sorted(urls) and sorted(client['webOrigins'])==sorted(origins)
-            assert client['attributes']['pkce.code.challenge.method']=='S256'
-            assert client['attributes'].get('post.logout.redirect.uris','')==(origin if enabled else '')
-    finally:
-        if r7_trial.run('docker','ps','-aq','--filter','name=^/'+name+'$').strip():
-            r7_trial.run('docker','rm','-f',name)
-        assert not r7_trial.run('docker','ps','-aq','--filter','name=^/'+name+'$').strip()
-    log('isolated-H2-registration-verified')
-
-def run_block(name,text):
-    start_time=now()
-    log('begin-'+name)
-    assert name in ('NB-156a','NB-156b','NB-156c') and os.geteuid()==0
-    token='cold'+uuid4().hex
-    directory=root/token
-    directory.mkdir(mode=0o700)
-    shell=directory/'input'
-    rc=directory/'status'
-    output=directory/'output'
-    body='umask 077\nexport PYTHONDONTWRITEBYTECODE=1\nexport CURL_CA_BUNDLE='+shlex.quote(str(realm.ca))+'\n'+original('T0')+'\n'+text+'\n'
-    put(shell,body.encode())
-    args=['tmux','-L',token,'-f','/dev/null']
-    run(*args,'new-session','-d','-s',token,'-x','225','-y','48','bash','-c',
-        'umask 077; bash "$1" >"$2" 2>&1; echo "$?" >"$3"; sleep 15','shell',shell,output,rc)
-    deadline=now()+380
-    answered=False
-    try:
-        while now()<deadline:
-            if rc.exists() and rc.stat().st_size:
-                if rc.read_text().strip()!='0':
-                    log('cold-refused',name,rc.read_text().strip(),re.findall(r'종료 코드 [0-9]+|STOP [A-Za-z]+|[A-Za-z]+Error|No such file|Permission denied',output.read_text(errors='replace'))[-6:])
-                    raise RuntimeError(name)
-                assert answered==(name=='NB-156b')
-                log(name,'command-count',1,'elapsed',round(now()-start_time,3))
-                return output.read_text()
-            if not answered and name=='NB-156b':
-                display=run(*args,'capture-pane','-p','-t',token)+(output.read_text(errors='replace') if output.exists() else '')
-                question=re.search(r'번호 ([0-9]{4}):',display)
-                if question:
-                    run(*args,'send-keys','-t',token,'login-server '+question[1],'Enter')
-                    answered=True
-            time.sleep(0.25)
-        raise TimeoutError(name)
-    finally:
-        if rc.exists():
-            sp.run([*args,'kill-session','-t',token],capture_output=True)
-
-def login_sequence():
-    from r7_synthetic import r7_trial
-    values=gateway_fixture()
-    cid=run('docker','inspect','--format','{{.Id}}','sv-idp').strip()
-    rid=json.loads(realm._kc('get','realms/saintvision','--fields','id'))['id']
-    admin=realm.r7_user
-    pwd=realm.r7_password
-    users=json.loads(realm._kc('get','users','-r','saintvision','-q','briefRepresentation=false','--fields','id,requiredActions'))
-    log('baseline-users',len(users),sum('requiredActions' in u for u in users),sum('CONFIGURE_TOTP' in u.get('requiredActions',[]) for u in users))
-    clients=json.loads(realm._kc('get','clients','-r','saintvision','-q','clientId=sv-portal'))
-    log('baseline-client',len(clients),clients[0]['webOrigins']==['https://portal.sv.lan'],clients[0]['redirectUris']==['https://portal.sv.lan/*'],clients[0]['attributes'].get('pkce.code.challenge.method')=='S256')
-    selected=json.loads(realm._kc('get','clients','-r','saintvision','-q','clientId=sv-portal','--fields','id,clientId,protocol,publicClient,standardFlowEnabled,enabled,redirectUris,webOrigins,attributes'))
-    for label,rows in [('full',clients),('selected',selected)]:
-        rec,=rows
-        attrs=rec.get('attributes') or {}
-        log('client-check-'+label, bool(re.fullmatch('[a-fA-F0-9-]{36}',rec.get('id',''))),
-            rec.get('clientId')=='sv-portal',rec.get('protocol')=='openid-connect',
-            rec.get('publicClient') is True,rec.get('standardFlowEnabled') is True,rec.get('enabled') is True,
-            rec.get('redirectUris')==['https://portal.sv.lan/*'],rec.get('webOrigins')==['https://portal.sv.lan'],
-            'attributes' in rec, attrs.get('pkce.code.challenge.method')=='S256','post.logout.redirect.uris' not in attrs)
-    login_stop(cid,admin)
-    s=original('T0')+'\n'+original('200s',**values)
-    de=dict(env,**{k:str(v) for k,v in values.items()})
-    proof=run('bash','-c',s,env=de)
-    assert 'PORTAL_PRESENT 0' in proof and 'DEFAULT_444_KEEP' in proof
-    pin=re.search('REVIEW_REQUIRED ([a-f0-9]{64})',proof)[1]
-    log('NB-200s')
-    prefix='\n'.join('export '+k+'='+shlex.quote(str(v)) for k,v in values.items())+'\n'
-    ctx=dict(values,BOOT=prefix+s,IDP_ID=cid,REALM='saintvision',REALM_ID=rid,OWNER_ID=realm.subject('requester'),
-        PRIVATE=root/'login-actions',S2_RECORD=root/'registration',ORIGIN='https://127.0.0.1:18443',S0_REVIEWED_SHA256=pin,IMPACT_ACCEPTED='yes')
-    pre_login(ctx,admin,pwd)
-    records=[]
-    def measured_backup(name,text):
-        answer=run_block(name,text)
-        if name=='NB-156c':
-            proof,=re.findall(r'^([0-9a-f]{64})  cipher\.sha256$',answer,re.M)
-            number,=re.findall(r'^LOGIN_BACKUP_OK ([0-9a-f]{64})$',answer,re.M)
-            assert number==cid
-            records.append((proof,number))
-        return answer
-    def cold(phase):
-        original_run=r7_trial.run
-        copy=[]
-        def observe(*args,**kwargs):
-            result=original_run(*args,**kwargs)
-            if args[0]=='gpg' and args[-1]=='--decrypt':
-                copy.append(result)
-            return result
-        try:
-            if phase=='S2':
-                r7_trial.run=observe
-            r7_trial.backup(realm,phase,'saintvision-control-plane','/run/saintvision/jwks.json',
-                'http://127.0.0.1:8080/readyz',realm.origin+'/status',measured_backup)
-        finally:
-            r7_trial.run=original_run
-        if phase=='S2':
-            assert len(copy)==1
-            inspect_registration_copy(r7_trial,copy.pop())
-        assert run('docker','inspect','--format','{{.Id}} {{.State.Running}}','sv-idp').strip()==cid+' true'
-        log(phase+'-same-container')
-    cold('S1')
-    r7_trial.recheck(realm,measured_backup)
-    assert len(records)==2 and records[0]==records[1]
-    ctx['IDP_ID']=records[-1][1]
-    log('S1-rechecked')
-    for key in ('PRIVATE','S2_RECORD'):ctx[key].mkdir(mode=0o700)
-    admin_login(ctx,admin,pwd)
-    registration(ctx)
-    login_stop(cid,admin)
-    cold('S2')
-    assert len(records)==3 and records[2][0]!=records[0][0]
-    log('separate-cipher-records-verified')
-    return ctx
-
 with psycopg.connect(owner_dsn) as con:
     proj=new_id('prj')
     con.execute('insert into inv.projects values(%s,%s)',(tenant_id,proj))
@@ -426,21 +128,188 @@ target('RUNTIME',owner_dsn.replace('127.0.0.1','s4-other'))
 target('BUSINESS',owner_dsn.replace('127.0.0.1','s4-other'))
 run('docker','rm','-f','s4-other')
 log('targets-verified')
-login_context=login_sequence()
-def rollback_trial(ctx):
-    # Separate recovery exercise, outside the normal S2 path.
-    assert realm.r7_id==run('docker','inspect','--format','{{.Id}}','sv-idp').strip()
-    readapi()
-    admin_login(ctx,realm.r7_user,realm.r7_password)
-    de=dict(env,**{k:str(v) for k,v in ctx.items() if k!='BOOT'})
-    terminal('NB-200b-readback',ctx['BOOT']+'\ns2_checked check',[],['OK check'],context=de)
-    terminal('NB-200c',ctx['BOOT']+'\n'+original('200c'),
-             [(r'번호 ([0-9]{4}): ',lambda m:'sv-portal '+m[1])],['OK rollback'],context=de)
-    for step in ('remove-client','remove-flow','undo-owner','undo-global','verify'):
-        answer=run('bash','deploy/intranet/idp-approval-client.sh',step,env=de)
-        assert 'OK '+step in answer
-        log('undo-'+step)
-    login_stop(realm.r7_id,realm.r7_user)
-    log('S2-rollback-verified')
-rollback_trial(login_context)
-sys.exit(0)
+old=Path('/etc/saintvision/upload/previous.env')
+old.parent.mkdir(parents=True)
+settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_LOGIN_','INV_RELEASE_BACKUP','INV_MIGRATION','INV_RELEASE_EXECUTE','INV_RELEASE_APPROVED','INV_RELEASE_SOURCE'))}
+available=json.loads(run('docker','image','inspect','-f','{{json .RepoDigests}}',env['INV_MINIO_IMAGE']))
+expected=env['INV_MINIO_IMAGE']
+if expected not in available:
+    raise ValueError('live MinIO digest differs')
+settings.update(GITHUB_ACTIONS='true',INV_CONFIG_VOLUME='prior_api',INV_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_CONFIG_VOLUME='prior_api',INV_ROLLBACK_WORKER_CONFIG_VOLUME='prior_worker',INV_ROLLBACK_LOCAL_MODELS='0',INV_LOCAL_MODELS='0')
+def render(v):return ''.join(k+'='+shlex.quote(str(x))+'\n' for k,x in v.items()).encode()
+put(old,render(settings))
+live=root/'login/admin.dsn'
+live.parent.mkdir()
+put(live,(runtime_dsn+'\n').encode())
+ns=dict(vars(h),BLOCKS=driver/'founding_blocks')
+src=inspect.getsource(h.Handover.block).replace('else "none",\n            SERVICE=', 'else self.after if step=="restore" else "none",\n            SERVICE=').replace('if installer else []','if installer or step=="restore" else []').replace('{"install":','{"restore":"ADMIN_DSN_RESTORED","install":')
+exec(textwrap.dedent(src),ns)
+exec(textwrap.dedent(inspect.getsource(h.Handover.install)).replace('upgrade(self.r.owner, HEAD)','pass'),ns)
+class Driver(h.Handover):
+    block=ns['block']
+    install=ns['install']
+a=Driver(NS(tmp=root,tenant=tenant_id,epoch=epoch_id,owner=owner_dsn,put=put),NS(dsn=live))
+log('read-login')
+def block(n,**v):
+    values=dict(REPO=Path.cwd(),PYTHON_BIN=sys.executable,APPROVED_SHA=env['PRODUCT'],PRIVATE=root)
+    values['ENV_FILE']=old
+    values.update(v)
+    s=''.join((driver/'founding_blocks'/('NB-'+key+'.bash')).read_text() for key in ['T0','T1',n])
+    s=re.sub(r"([A-Z_0-9]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python)'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
+
+    s=s.replace('S4DB',database)
+    s=s.replace('{{C19_PC3_RESTORE_SHA256}}',h.sha(Path('tools/pc3_restore.py')))
+    args=[Path('/root/restore'),sys.executable,values.get('BACKUP'),a.role] if n=='51a' else [Path('/root/restore'),sys.executable,values.get('BACKUP'),env['INV_POSTGRES_IMAGE_ID'],values.get('PIN'),a.role] if n=='51b' else [Path('/root/restore'),sys.executable,values.get('BACKUP')] if n=='54a' else [Path('/root/restore'),values.get('BACKUP')] if n=='54b' else []
+    if n=='restore':s=re.sub(r"([A-Z_0-9]+)=''",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),s)
+    for item in args:s=re.sub(r"'<[^']+>'",shlex.quote(str(item)),s,count=1)
+    f=root/('field-'+n+uuid4().hex)
+    put(f,s.encode())
+    out=run('bash',f,env=h.clean())
+    log('NB-'+n)
+    return out
+cfg=dict(OLD_ENV=old,IMAGE=env['BACKEND'],ORIGIN=origin,POLICY='journey-policy:1',PROFILE=profile.version,SPACE=mode,BUSINESS='keep',MINIO='none',STORE='local',STORE_KEY='none',CA=bundle/'ca.pem',CERT=bundle/'client.pem',KEY=bundle/'client.key',PRODUCT=root/'receipt.pem',JWKS=bundle/'jwks.json',DSN_FILE=dsn,DIR=root/'settings',NEW_ENV=root/'candidate.env',API_VOLUME='candidate_api',WORKER_VOLUME='candidate_work')
+put(cfg['PRODUCT'],Ed25519PrivateKey.generate().private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
+legacy=root/'previous.json'
+m=json.loads(legacy.read_bytes())
+m['services']['minio']['repoDigest']=settings['INV_MINIO_IMAGE']
+m.update(sourceSha=env['PRODUCT'],alembicVersion=h.HEAD)
+ids={}
+for service in ['control-plane','worker','observer']:
+    image=run('docker','image','inspect','-f','{{.Id}}',env['INV_RELEASE_COMPOSE_PROJECT']+'-'+service).strip()
+    m['services'][service]=dict(container='saintvision-'+service,imageId=image)
+    ids[service.upper().replace('-','_')+'_ID']=image
+manifest=root/'candidate.json'
+put(manifest,json.dumps(m).encode())
+card=root/'card'
+receipt=root/'workspace.original/receipt.json'
+fields=dict(**ids,SPACE=mode,APPROVED_SHA=env['PRODUCT'],MANIFEST_SHA256=h.sha(manifest),REPO=Path.cwd(),PYTHON_BIN=sys.executable,CANDIDATE=manifest,OLD_ENV=old,LEGACY=legacy,NEW_ENV=cfg['NEW_ENV'],DIR=cfg['DIR'],ORIGIN=origin,ISSUER=issuer,RECEIPT=receipt,MIGRATION_FILE=root/'migration',AUDIT_FILE=root/'audit')
+put(fields['MIGRATION_FILE'],env['INV_MIGRATION_DSN'].encode())
+put(fields['AUDIT_FILE'],owner_dsn.encode())
+def phase(name,*args,reject=False):
+    out=run('bash',driver/'01b-step.sh',name,card,*args,env=dict(PATH=env['PATH'],HOME='/root'),reject=reject)
+    log(name,'refused' if reject else 'accepted')
+    return out
+put(card,render(dict(fields,SPACE='keep' if mode=='later' else 'later')))
+assert 'STOP 01b S0 workspace' in phase('pins',reject=True)
+card.write_bytes(render(fields))
+phase('pins')
+for field in ['INV_CONFIG_VOLUME','INV_WORKER_CONFIG_VOLUME']:
+    altered=root/field
+    put(altered,render(dict(settings,**{field:'another_volume'})))
+    card.write_bytes(render(dict(fields,OLD_ENV=altered)))
+    assert 'STOP 01b prior volume' in phase('pins',reject=True)
+card.write_bytes(render(fields))
+if mode=='later':
+    marker=Path('/var/lib/saintvision/objects/test-marker')
+    put(marker,b'x')
+    assert 'STOP 01b existing workspace data' in phase('pins',reject=True)
+    marker.unlink()
+assert 'S0_DECISION SPACE='+mode+' BUSINESS=keep STORE=local' in block('184',STEP='check',**cfg)
+
+
+assert 'ENV_COMPLETE' in block('184',STEP='env',**cfg)
+assert 'saintvision-observer' not in run('docker','ps','-a','--format','{{.Names}}').splitlines()
+log('observer-absent')
+nb=root/'release_receipt.py'
+put(nb,(driver/'founding_blocks/receipt.in').read_bytes().replace(b'S4DB',database.encode()))
+assert h.sha(nb)=='e01ed75fe61229887a6564fb3b039ce4d497eafcae000653c683bee61f39f807'
+put(Path('/root/.pg_service.conf'),a.service.read_bytes())
+put(Path('/root/.pgpass'),a.password.read_bytes())
+# Injected as test driver functions only. Terminal functions and blocks are read from source.
+def console(n,who,values,remote=False):
+    script=(driver/'founding_blocks/NB-T0.bash').read_text()+'\n'+(driver/'founding_blocks'/('NB-'+n+'.bash')).read_text()
+    for value in values:
+        script,count=re.subn(r"'<[^']+>'",lambda _:shlex.quote(str(value)),script,count=1)
+        assert count==1
+    script=script.replace('{{C19_PC3_RESTORE_SHA256}}',h.sha(Path('tools/pc3_restore.py')))
+    assert not re.search(r"'<[^']+>'",script)
+    cmd=['docker','exec','-i','-u',who,'-w','/home/restore' if who=='restore' else '/root','pc4','bash','-c',script] if remote else ['runuser','-u',who,'--','bash','-c',script]
+    log('begin-'+n)
+    out=run(*cmd)
+    log('exit0-'+n)
+    return out
+
+def hand(path,names):
+    out=Path(run("runuser","-u","sender","--","mktemp","-d","/home/sender/send.XXXXXXXX").strip())
+    for name in names:
+        run("install","-o","sender","-g","sender","-m","600",path/name,out/name)
+        assert h.sha(path/name)==h.sha(out/name)
+    return out
+
+def restore_pc4(backup,pin):
+    work=console('work','restore',[],True).splitlines()[0]
+    out=hand(backup,['manifest.json','snapshot.dump'])
+    console('send','sender',[out,'pc4',work])
+    im=env['INV_POSTGRES_IMAGE_ID']
+    with sp.Popen(['docker','save',im],stdout=sp.PIPE,stderr=sp.DEVNULL) as save:
+        sp.run(['docker','exec','-i','pc4','docker','load'],stdin=save.stdout,stdout=sp.DEVNULL,check=True)
+        assert save.wait()==0
+    result=console('54b','restore',[work,env['PRODUCT'],pin,im,'/opt/tools/bin/python','','/home/restore/product',work+'/copy'],True)
+    rp,=[x.removeprefix('저장: ') for x in result.splitlines() if x.startswith("저장: ")]
+    digest=run('docker','exec','-u','restore','pc4','sha256sum',rp).split()[0]
+    folder=Path(console('return','sender',['pc4',work,rp,digest]).splitlines()[0])
+    p=folder/'restore-result.json'
+    assert h.sha(p)==digest
+    return p
+
+def store_pc4(path,pin):
+    out=hand(Path(path).parent,['release.tar.age'])
+    dest=run('docker','exec','pc4','mktemp','-d','/root/custody/box.XXXXXXXX').strip()
+    work=run('docker','exec','-u','restore','pc4','mktemp','-d','/home/restore/in.XXXXXXXX').strip()
+    run("runuser","-u","sender","--","scp","-B","-o","StrictHostKeyChecking=yes","-o","UpdateHostKeys=no",out/'release.tar.age','pc4:'+work+'/')
+    run('docker','exec','pc4','install','-m600',work+'/release.tar.age',dest+'/release.tar.age')
+    return console('193custody','root',[dest,'/root/custody/identity',pin],True)
+
+recipient=run('docker','exec','pc4','age-keygen','-y','/root/custody/identity').strip()
+def frozen():
+    inputs=dict(NB193=nb,SERVICE='trial',RECIPIENT=recipient,STAGE='S4')
+    out=block('193',STEP='copy',D='none',SET='none',REMOTE='none',**inputs)
+    assert 'MINIO_RESTORE_OK' in out
+    entry,=[r.split() for r in out.splitlines() if r.startswith('COPY_TO_CUSTODIAN ')]
+    _,path,pin,_,stamp=entry
+    folder=Path(path).parent
+    assert folder.parent==root and stamp==h.sha(folder/'set.json')
+    proof=store_pc4(path,pin)
+    remote,=[line.split()[0] for line in proof.splitlines() if line.startswith(pin+' ')]
+    verified=block('193',STEP='finish',D=folder,SET=stamp,REMOTE=remote,**inputs)
+    receipt=folder/'receipt.json'
+    assert 'RELEASE_RECEIPT_OK S4 '+str(receipt)+' '+h.sha(receipt) in verified
+    if mode=='later':
+        for k in ('working','objects','restore'):assert run('tar','tf',folder/(k+'.tar')).strip()==k+'/'
+    return receipt
+def verify_before_founding():
+    original_dir=root/'s3-snapshot'
+    capture=block('162a',SERVICE='trial',SERVICE_FILE=a.service,PASS_FILE=a.password,TENANT=tenant_id,EPOCH=epoch_id,ORIGINAL=original_dir)
+    pin,archive=[h.sha(original_dir/f) for f in ('manifest.json','snapshot.dump')]
+    assert pin in capture and archive in capture
+    export=root/'approved-restore'
+    built=console('163a','root',[Path('/root/restore'),env['PRODUCT'],export])
+    tools=re.search(r'^TOOLS (sha256:[a-f0-9]{64})$',built,re.M)[1]
+    pg=run('docker','image','inspect','-f','{{.Id}}','postgres:16').strip()
+    # Preinstalled PC4 PG16, independently rechecked by NB-164b.
+    assert run('docker','exec','pc4','docker','image','inspect','-f','{{.Id}}','postgres:16').strip()==pg
+    work=re.search(r'^WORK (\S+)$',console('163b','restore',[],True),re.M)[1]
+    out=hand(original_dir,['manifest.json','snapshot.dump'])
+    hashes=[]
+    for f in ('verify.tar','pc4_restore.py','pc4_founding_restore.py'):
+        run('install','-o','sender','-g','sender','-m','600',export/f,out/f)
+        assert h.sha(out/f)==h.sha(export/f) and h.sha(out/f) in built
+        hashes.append(h.sha(out/f))
+    console('191send','sender',[out,'pc4',work,'163b'])
+    verified=console('164b','restore',[work,original_dir,tools,pg,*hashes,pin,archive],True)
+    assert 'PC4_FOUNDING_RESTORE_OK' in verified
+    result=Path(console('191return','sender',['pc4',work,'S3']).splitlines()[0])
+    dest=root/'s3-returned'
+    dest.mkdir(mode=0o700)
+    compared=[]
+    for f in ('result.json','witness.json'):
+        run('install','-o','root','-g','root','-m','600',result/f,dest/f)
+        compared.append(h.sha(dest/f))
+        assert compared[-1] in verified
+    block('162b',RESTORE=dest,RESULT_SHA=compared[0],WITNESS_SHA=compared[1])
+    names=[re.search(pattern+'[a-f0-9]{32}',verified)[0] for pattern in ['pc4-verify-','sv-independent-restore-']]
+    assert 'PC4_COPY_REMOVED' in console('165','restore',[work,*names,pin],True)
+    log('S3-verified-and-returned')
+    return dest
+
+verify_before_founding()
