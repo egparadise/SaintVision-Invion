@@ -1,4 +1,4 @@
-"""One connection solely for a confirmed physical stop after a finalized founding renewal."""
+"""One connection solely for a confirmed physical stop within a founding renewal."""
 from contextlib import contextmanager
 import os
 import stat
@@ -56,11 +56,26 @@ def departure_connection(args, state, journal, members, pilot):
         with psycopg.connect(state["adminDSN"]) as conn:
             yield conn
         return
-    require(args.command == "authorize-renewal-departure" and journal["phase"] == "finalized"
-            and state.get("origin") == "fleet-founding" and args.previous_archive is None
-            and args.peer_floor_observations is None and NODE.fullmatch(args.stopped_node or "")
-            and sum(map(bool, (args.inspect,args.check,args.apply))) == 1,
-            "installation login restricted to post-finalization departure")
+    command = args.command
+    installing = ("prepared", "staging", "staged")
+    phases = {
+        "authorize-renewal-departure": (*installing, "switched", "finalized"),
+        "fleet-preflight": ("prepared", "staging"),
+        "stage-leaf-rotation-batch": installing,
+        "commit-leaf-rotation-batch": (*installing, "switched"),
+        "retire-leaf-rotation-batch": ("switched", "finalized"),
+    }
+    require(journal["phase"] in phases.get(command, ()) and state.get("origin") == "fleet-founding"
+            and getattr(args, "previous_archive", None) is None
+            and getattr(args, "peer_floor_observations", None) is None
+            and getattr(args, "interrupted_commit_directory", None) is None
+            and NODE.fullmatch(getattr(args, "stopped_node", None) or ""),
+            "installation login restricted to a founding departure")
+    if command == "authorize-renewal-departure":
+        require(sum(map(bool, (args.inspect, args.check, args.apply))) == 1, "ambiguous departure mode")
+    else:
+        require(getattr(args, "departure", None) and getattr(args, "revocations", None),
+                "departure evidence required for installation login")
     stopped = args.stopped_node
     live = {n["nodeId"] for n in pilot.active_configured_nodes(state)}
     require(set(members) - live == {stopped} and live < set(members),
