@@ -1,4 +1,4 @@
-"""The old stack stops, a new database and store start, the new server's first configuration. One disposable machine, synthetic values."""
+"""The old stack stops, a new database and store start, the new server's first configuration. One disposable machine, synthetic values only."""
 import json
 import os
 from pathlib import Path

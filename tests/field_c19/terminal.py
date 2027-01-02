@@ -20,6 +20,7 @@ for _name, _b in BLOCKS.items():
 SLOT = re.compile(r"'<([^'<>]+)>'")
 NUMBER = re.compile(r"번호 (\d{4}): $")
 SECRET = "DSN(화면에 나오지 않음): "
+PAPER = re.compile(r"같으면 ([A-Z]+) 를 적으세요: $")
 CONFIRM = "확인 코드를 적으세요: "
 MOVED = "PC3 화면에 나온 해시를 적으세요: "
 STEPS = Path("/var/tmp/field-steps")
@@ -80,7 +81,7 @@ class Terminal:
         self._run(None, 20)
         self._run("umask 022", 20)
 
-    def _run(self, text, limit, target=None, dsn=None, answer=None, confirm=None, moved=None):
+    def _run(self, text, limit, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None):
         """text=None waits for the first prompt."""
         data = b"\x1b[200~" + text.rstrip("\n").encode() + b"\x1b[201~\r" if text is not None else b""
         got, start, asked, questions = b"", 0 if text is None else None, 0, 0
@@ -114,6 +115,10 @@ class Terminal:
                 assert target is not None or answer is not None, "unexpected question: " + self._clean(tail.encode())
                 data = ((answer(m[1]) if answer else f"{target} {m[1]}") + "\r").encode()
                 asked, questions = len(got), questions + 1
+            elif m := PAPER.search(tail):
+                assert paper is not None, "unexpected paper question"
+                data = (paper(m[1]) + "\r").encode()
+                asked, questions = len(got), questions + 1
             elif tail.endswith(SECRET):
                 assert dsn is not None, "unexpected secret question"
                 data = (dsn + "\r").encode()
@@ -136,9 +141,9 @@ class Terminal:
             assert h not in text, "a secret reached the screen"
         return text.strip()
 
-    def paste(self, text, *, target=None, dsn=None, answer=None, confirm=None, moved=None, limit=120):
+    def paste(self, text, *, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None, limit=120):
         """Return the exit status as the operator sees it, the output and the number of questions."""
-        code, out, questions = self._run(text, limit, target, dsn, answer, confirm, moved)
+        code, out, questions = self._run(text, limit, target, dsn, answer, confirm, moved, paper)
         if code is None:
             _, shown, _ = self._run("printf 'STATUS=%s\\n' \"$?\"", 20)
             code = int(re.search(r"STATUS=(\d+)", shown)[1])

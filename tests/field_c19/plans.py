@@ -1,0 +1,289 @@
+"""NB-221a (an expired plan is put away), NB-42 (the product's own revocation) and NB-225a/b (the first key of a PC). Synthetic values only."""
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from uuid import uuid4
+
+from terminal import Terminal, block, note, where
+
+ROOT = Path("/etc/saintvision")
+OP, PIN, BEFORE, PLACE = "앞 계획의 작업 번호", "앞 plan.json의 SHA-256 64자", "node3이면 none, node2면 PC3에서 나온 PLAN_ARCHIVED 줄 전체", "node3 또는 node2"
+TENANT, EPOCH = str(uuid4()), str(uuid4())
+
+
+def database():
+    import psycopg
+    from common import REPO
+    sys.path.insert(0, str(REPO / "tests"))
+    from pg_full_schema import upgrade
+    admin = os.environ["INV_TEST_ADMIN_DSN"]
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("CREATE DATABASE saintvision")
+    dsn = psycopg.conninfo.make_conninfo(admin, dbname="saintvision")
+    upgrade(dsn, "0091_single_operator_approval")
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute((REPO / "deploy/lan/transition/ledger.sql").read_text("utf-8"))
+        c.execute("INSERT INTO inv.tenants VALUES(%s,'synthetic')", (TENANT,))
+    return dsn
+
+
+def delivered(operation, expires, root=ROOT):
+    """What NB-220a and the relay leave behind: two folders of root-only files."""
+    plan = json.dumps(dict(operation=operation, tenant=TENANT, expires=expires.strftime("%Y-%m-%dT%H:%M:%SZ")), separators=(",", ":"), sort_keys=True).encode()
+    (root / "handover").mkdir(mode=0o700, exist_ok=True)
+    for name, files in (("history-full", {"history.json": b"{}", "history.sig": b"h"}), ("plan-full", {"plan.json": plan, "operator.sig": b"s", "owner.sig": b"o"})):
+        folder = root / "handover" / name
+        folder.mkdir(mode=0o700)
+        for file, raw in files.items():
+            (folder / file).touch(0o600)
+            (folder / file).write_bytes(raw)
+    return hashlib.sha256(plan).hexdigest()
+
+
+def tree(folder):
+    return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def archive(dsn):
+    import psycopg
+    from common import Site
+    ROOT.mkdir(mode=0o700, exist_ok=True)
+    past, later = (datetime.now(timezone.utc) + timedelta(hours=h) for h in (-1, 1))
+    live, old = str(uuid4()), str(uuid4())
+    source = ROOT / "handover"
+    with Site(pc3=True) as t:
+        sha = delivered(live, later)
+        given = lambda op, pin, slot="node3", before="none": {PLACE: slot, OP: op, PIN: pin, BEFORE: before}
+        t.no("a plan that is still good", "NB-221a", given(live, sha), "아직 쓸 수 있는 계획", 1)
+        shutil.rmtree(source)
+        sha = delivered(old, past)
+        kept, before = ROOT / "founding-plans" / old, tree(source)
+        t.no("another hash", "NB-221a", given(old, "0" * 64), "앞 계획과 다릅니다", 1)
+        t.no("another operation", "NB-221a", given(live, sha), "앞 계획과 다릅니다", 1)
+        t.no("PC2 before PC3", "NB-221a", given(old, sha, "node2"), "PC3부터 합니다", 2)
+        (source / "bundles").mkdir(mode=0o700)
+        t.no("after enrolment", "NB-221a", given(old, sha), "노드 묶음이 있습니다", 1)
+        (source / "bundles").rmdir()
+        (ROOT / "sv-approval").mkdir(mode=0o700)
+        (ROOT / "sv-approval/scope.json").write_bytes(b"{}")
+        t.no("sealed for renewals", "NB-221a", given(old, sha), "갱신 전용으로 봉인", 1)
+        shutil.rmtree(ROOT / "sv-approval")
+        source.chmod(0o755)
+        t.no("a folder others can read", "NB-221a", given(old, sha), "root만 쓰는", 1)
+        source.chmod(0o700)
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("INSERT INTO sv_transition.operations(operation,scope,batch,plan_digest,digest,phase) VALUES(%s,%s,%s,%s,%s,'prepared')", (old, TENANT + "/synthetic", "1" * 64, "2" * 64, "3" * 64))
+            t.no("the founding has begun", "NB-221a", given(old, sha), "DB에 창설 기록이 있습니다", 1)
+            c.execute("DELETE FROM sv_transition.operations")
+        holder = subprocess.Popen(["flock", "/run/sv-round.lock", "sleep", "300"])
+        try:
+            for _ in range(100):
+                if subprocess.run(["flock", "-n", "/run/sv-round.lock", "true"]).returncode:
+                    break
+            t.no("files are being carried", "NB-221a", given(old, sha), "나르는 명령이 돌고 있습니다", 2)
+        finally:
+            subprocess.run(["pkill", "-P", str(holder.pid)])
+            holder.kill()
+            holder.wait()
+        assert tree(source) == before and not kept.exists()
+        t.cut("NB-221a", given(old, sha), at=1)
+        assert tree(source) == before
+        t.cut("NB-221a", given(old, sha), at=2)
+        assert tree(source) == before and (kept / "handover.sha256").exists()
+        t.cut("NB-221a", given(old, sha), at=2)
+        assert {p.name for p in source.iterdir()} == {"plan-full"} and {p.name for p in (kept / "handover").iterdir()} == {"history-full"}
+        plan = source / "plan-full/owner.sig"
+        plan.write_bytes(b"x")
+        t.no("a file changed in between", "NB-221a", given(old, sha), "적어 둔 해시와 다릅니다", 1)
+        plan.write_bytes(b"o")
+        line = f"PLAN_ARCHIVED {old} {sha} node3"
+        for _ in range(2):  # and once more, after it is done
+            t.ok("NB-221a", given(old, sha), line)
+            assert tree(kept / "handover") == before and not list(source.iterdir())
+        delivered(live, later)
+        t.no("a new plan is there already", "NB-221a", given(old, sha), "함께 있습니다", 1)
+        assert tree(kept / "handover") == before
+        # PC2 is another PC: no database, its own folders.
+        shutil.rmtree(ROOT)
+        ROOT.mkdir(mode=0o700)
+        assert delivered(old, past) == sha
+        t.no("another PC's line", "NB-221a", given(old, sha, "node2", line.replace(old, live)), "PC3부터 합니다", 2)
+        t.ok("NB-221a", given(old, sha, "node2", line), f"PLAN_ARCHIVED {old} {sha} node2")
+        assert tree(kept / "handover") == before
+    shutil.rmtree(ROOT)
+    note("archive PASS")
+
+
+def revoke(dsn):
+    """Real migrations and the product's own command; the certificates and the state are only as deep as this command reads them."""
+    import psycopg
+    from common import PRIVATE, REPO, Site, run
+    nodes = ["nod_" + "0" * 25 + str(i) for i in range(1, 6)]
+    state, bundle = PRIVATE / "state", PRIVATE / "bundle"
+    for folder in (state, bundle):
+        folder.mkdir(mode=0o700)
+    secret = psycopg.conninfo.conninfo_to_dict(dsn)["password"]
+    (state / "private-state.json").write_text(json.dumps(dict(tenantId=TENANT, adminDSN=dsn, serverIP="10.99.0.1", nodes=[dict(nodeId=n, nodeIP=f"10.99.0.{i}", provisioned=True) for i, n in enumerate(nodes, 11)])))
+    cert = b"-----BEGIN CERTIFICATE-----\nc3ludGhldGlj\n-----END CERTIFICATE-----\n"
+    (state / "control-cert.pem").write_bytes(cert)
+    with psycopg.connect(dsn, autocommit=True) as c:
+        for i, node in enumerate(nodes):
+            c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) VALUES(%s,%s,'online',%s,0)", (TENANT, node, EPOCH))
+            c.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,certificate_not_after,enabled) VALUES(%s,%s,%s,1,%s,%s,now()+interval '1 day',true)",
+                      (TENANT, node, EPOCH, f"https://10.99.0.{11 + i}:18443", str(i) * 64))
+            c.execute("INSERT INTO inv.node_channel_audit(tenant_id,node_id,version,action,certificate_sha256) VALUES(%s,%s,1,'provision',%s)", (TENANT, node, str(i) * 64))
+
+    def volumes(tag, pem=cert, inside=nodes):
+        for part, name, config in (("api", "api.json", dict(identity=dict(tenant_id=TENANT), workspace=dict(nodeId=inside[0], destinations=[dict(nodeId=n) for n in inside[1:]], tls=dict(certificate_file="/run/saintvision/api-cert.pem")))),
+                                   ("worker", "worker.json", dict(tls=dict(certificate_file="/run/saintvision-worker/worker-cert.pem")))):
+            box = PRIVATE / (tag + "-" + part)
+            box.mkdir(mode=0o755)
+            (box / name).write_text(json.dumps(config))
+            (box / (part + "-cert.pem")).write_bytes(pem)
+            run("docker", "volume", "create", box.name)
+            run("docker", "run", "--rm", "--network", "none", "--entrypoint", "sh", "-v", f"{box}:/from:ro", "-v", f"{box.name}:/to", "postgres:16", "-c", "cp /from/* /to/ && chown -R 65532:65532 /to && chmod 700 /to && chmod 600 /to/*")
+    volumes("now")
+    volumes("other", b"another server\n")
+    volumes("short", inside=nodes[:4])
+
+    def phase(name, staged=(), version=1):
+        raw = json.dumps(dict(nodes=[dict(nodeId=n, currentChannelVersion=version if n not in staged else 99, targetChannelVersion=version if n in staged else version + 1) for n in nodes])).encode()
+        (bundle / "batch.json").write_bytes(raw)
+        (state / "leaf-rotation-batch.json").write_text(json.dumps(dict(phase=name, bundlePath=str(bundle), stagedNodeIds=list(staged), batchDigest=hashlib.sha256(raw).hexdigest())))
+    channels = lambda: psycopg.connect(dsn).execute("SELECT node_id,version,enabled FROM inv.node_channels ORDER BY node_id").fetchall()
+    first, target, second = channels(), nodes[1], nodes[2]
+
+    def given(node=target, reason="cessation-of-operation", api="now-api", worker="now-worker"):
+        return {"회수할 노드 ID": node, "사유 다섯 가지 중 하나": reason, "지금 서버 인증서가 든 API 설정 볼륨 이름. 키가 새어 급하면 none": api, "그 볼륨과 함께 만든 worker 설정 볼륨 이름. 키가 새어 급하면 none": worker}
+    with Site(pc3=True, hide=[secret]) as t:
+        t.helper("NB-T2", {"대조한 정기갱신 패키지 폴더": REPO, "state 폴더": state, "이번 묶음 폴더": bundle})
+        no = lambda label, words, **kw: t.no(label, "NB-42", given(**kw), words)
+        no("a volume that is not there", "적은 볼륨이 없습니다", api="absent")
+        no("a server certificate that is not the present one", "지금 것이 아닙니다", api="other-api", worker="other-worker")
+        no("only the worker is another one", "지금 것이 아닙니다", worker="other-worker")
+        no("a volume with four nodes", "지금의 등록과 다릅니다", api="short-api", worker="short-worker")
+        no("a node of nobody", "등록된 노드가 아닙니다", node="nod_" + "0" * 26)
+        no("unchecked without a leaked key", "키가 새었을 때", api="none", worker="none")
+        phase("unknown")
+        no("an unknown step", "갱신 단계를 알 수 없습니다")
+        phase("staged", nodes[:2], version=7)
+        no("other channel numbers", "갱신 단계와 다릅니다")
+        phase("staged", nodes[:2])
+        (bundle / "batch.json").write_bytes(b"{}")
+        no("another bundle", "갱신 묶음과 진행 기록이 다릅니다")
+        phase("switched", nodes)
+        no("after the switch with the old volume", "NB-154(renewed)", api="other-api", worker="other-worker")
+        t.no("the wrong number", "NB-42", given(), "실행하지 않았습니다", answer=lambda n: target + " 0000" if n != "0000" else target + " 1111")
+        t.no("another node typed", "NB-42", given(), "실행하지 않았습니다", target=second)
+        assert channels() == first and "credentialRevoked" not in (state / "private-state.json").read_text()
+        phase("staged", nodes[:2])
+        out = t.ok("NB-42", given(), '"channel": "revoked"', target=target)
+        assert "REVOKE_VOLUME_READY staged 5" in out and [r for r in channels() if r != (target, 2, False)] == [r for r in first if r[0] != target]
+        out = t.ok("NB-42", given(), '"channel": "already-revoked"', target=target)
+        t.no("another reason the second time", "NB-42", given(reason="superseded"), "", target=target)
+        no("the next node with that volume", "지금의 등록과 다릅니다", node=second)
+        out = t.ok("NB-42", given(second, "key-compromise", "none", "none"), '"channel": "revoked"', target=second)
+        assert "다음에 할 일" in out and [r[2] for r in channels()] == [True, False, False, True, True]
+    note("revoke PASS")
+
+
+def key(folder):
+    """As an ordinary account at the PC itself, with the PC's real SSH server."""
+    home, folder = Path.home(), Path(folder)
+    assert os.geteuid()
+    call = lambda *a, **kw: subprocess.run([str(x) for x in a], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60, **kw)
+    for name in ("mine", "other", "other2"):
+        assert not call("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f", folder / name).returncode
+    finger = lambda path: call("ssh-keygen", "-lf", path).stdout.split()[1]
+    host = finger("/etc/ssh/ssh_host_ed25519_key.pub")
+    known = folder / "known"
+    known.write_text("127.0.0.1 " + Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
+    keys = home / ".ssh/authorized_keys"
+    secret = (folder / "mine.pub").read_text().split()[1]
+
+    def given(step="add", **change):
+        row = dict(file=folder / "mine.pub", fp=finger(folder / "mine.pub"), host=host, where="127.0.0.1")
+        row.update(change)
+        return {"add 또는 remove": step, "PC5 공개키 파일의 절대 경로": row["file"], "PC5 화면에서 적어 온 공개키 지문. SHA256:으로 시작": row["fp"],
+                "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": row["host"], "PC5의 내부망 IPv4 주소": row["where"]}
+
+    def enters():
+        return call("ssh", "-F", "none", "-i", folder / "mine", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=none", "-o", "StrictHostKeyChecking=yes", "127.0.0.1", "true").returncode == 0
+    with Terminal(cwd=str(home)) as t:
+        def turn(label, good, words, values, **kw):
+            code, out, _ = t.paste(block("NB-225a", values), **kw)
+            if (code == 0) != good or words not in out:
+                note("FAIL", "NB-225a", label, code, out[-700:])
+                raise AssertionError(label)
+            note("OK" if good else "REFUSED", "NB-225a", label, code)
+        yes = dict(paper=lambda word: word)
+        turn("another fingerprint", False, "적어 온 지문과 다릅니다", given(fp=finger(folder / "other.pub")))
+        turn("another PC", False, "PC1이 맞는지", given(host=finger(folder / "other.pub")))
+        turn("a private key", False, "공개키 파일은", given(file=folder / "mine"))
+        t.paste("export SSH_CONNECTION=synthetic")
+        turn("an SSH window", False, "SSH 창입니다", given())
+        t.paste("unset SSH_CONNECTION")
+        turn("not confirmed", False, "확인하지 않았습니다", given(), paper=lambda word: "no")
+        assert not keys.exists() and not enters()
+        keys.parent.mkdir(mode=0o700, exist_ok=True)
+        keys.write_text((folder / "other.pub").read_text().rstrip("\n"))  # someone else's key, without a last newline
+        keys.chmod(0o666)
+        turn("a file others can write", False, "다른 사람이 쓸 수 있습니다", given())
+        keys.chmod(0o600)
+        turn("add", True, "PC1_KEY_READY", given(), **yes)
+        assert enters() and keys.read_text().startswith((folder / "other.pub").read_text()) and keys.read_text().count(secret) == 1
+        turn("add again", True, "이미 등록되어", given())
+        turn("another address the second time", False, "다른 조건으로", given(where="10.99.0.5"))
+        turn("remove", True, "PC1_KEY_REMOVED", given("remove"), **yes)
+        turn("remove again", True, "등록된 열쇠가 없습니다", given("remove"))
+        assert not enters() and keys.read_text() == (folder / "other.pub").read_text()
+        turn("add for another address", True, "PC1_KEY_READY", given(where="10.99.0.5"), **yes)
+        assert not enters()
+        turn("remove that one", True, "PC1_KEY_REMOVED", given("remove", where="10.99.0.5"), **yes)
+        turn("add for the reading", True, "PC1_KEY_READY", given(), **yes)
+    # NB-225b in PowerShell, with Windows' ssh.exe paths leading to this machine's ssh. Linux PowerShell, so not the field's 5.1.
+    windows = folder / "windows"
+    (windows / "System32/OpenSSH").mkdir(parents=True)
+    for name in ("ssh", "ssh-keygen"):
+        (windows / "System32/OpenSSH" / (name + ".exe")).symlink_to(shutil.which(name))
+    before = tree_of(home)
+
+    def read(label, good, words, **change):
+        row = {"PC1의 내부망 IPv4 주소": "127.0.0.1", "NB-225a 화면의 계정": os.environ["USER"], "PC5 접속 열쇠(개인키) 파일의 절대 경로": folder / "mine", "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known,
+               "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": "18443,18447"}
+        row.update(change)
+        script = folder / "b.ps1"
+        script.write_text(block("NB-225b", row), encoding="utf-8")
+        done = call("pwsh", "-NoProfile", "-File", script, env=dict(os.environ, SystemRoot=str(windows), LOCALAPPDATA=str(folder / "local")))
+        out = done.stdout + done.stderr
+        if (done.returncode == 0) != good or words not in out:
+            note("FAIL", "NB-225b", label, done.returncode, out[-900:])
+            raise AssertionError(label)
+        note("OK" if good else "REFUSED", "NB-225b", label, done.returncode)
+        return out
+    read("another host key", False, "접속하지 않았습니다", **{"보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": finger(folder / "other.pub")})
+    read("a key that is not registered", False, "PC1을 읽지 못했습니다", **{"PC5 접속 열쇠(개인키) 파일의 절대 경로": folder / "other2"})
+    out = read("read", True, "PC1_FIRST_READ_DONE")
+    assert all(f"{n}번 " in out for n in range(11, 23)), out
+    assert tree_of(home) == before
+    note("key PASS")
+
+
+def tree_of(folder):
+    return {str(p): (p.stat().st_mtime_ns, p.stat().st_size) for p in folder.rglob("*") if p.is_file()}
+
+
+if __name__ == "__main__":
+    with where():
+        if sys.argv[1] == "key":
+            key(sys.argv[2])
+        else:
+            assert os.environ["GITHUB_ACTIONS"] == "true" and os.geteuid() == 0
+            dsn = database()
+            archive(dsn)
+            revoke(dsn)
