@@ -1,63 +1,27 @@
-name: Offline Windows tool compatibility
+name: Ubuntu tool rehearsal
 on:
   push:
     branches: [ci/codex/c19-record-probe]
 permissions:
   contents: read
-  actions: read
 jobs:
-  windows:
-    runs-on: windows-2025
-    timeout-minutes: 25
-    env:
-      PYTHONUTF8: '1'
-      PYTHONDONTWRITEBYTECODE: '1'
+  provision:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: 1efea494f026e932360c35ae811b6423d874a2e7
-          path: historical
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14.7'
-          architecture: x64
-      - name: Collect wheels and verify clean isolated install
-        shell: bash
-        run: |
+      - run: |
           set -euo pipefail
-          python -IB -c 'import struct,sys;assert sys.version_info[:3]==(3,14,7) and struct.calcsize("P")==8'
-          python -IB -m pip freeze --all > ../before
-          python -IB -m pip download --only-binary=:all: -d ../wheels -r requirements-backend.txt 'setuptools>=77' wheel > ../download
-          (cd ../wheels; LC_ALL=C sha256sum -- *.whl | sed 's/ \*/  /' > SHA256SUMS; sha256sum SHA256SUMS; sha256sum -c SHA256SUMS)
-          python -IB -m venv .venv
-          py=.venv/Scripts/python.exe
-          "$py" -IB -m pip --isolated install --no-index --find-links ../wheels --only-binary=:all: -r requirements-backend.txt > ../installed
-          cp -r services/control-plane ../build-control
-          "$py" -IB -m pip --isolated install --no-index --find-links ../wheels --no-deps ../build-control
-          "$py" -IB -m pip check
-          "$py" -IB -c 'import sys,inv,cryptography,psycopg;assert sys.prefix!=sys.base_prefix;print(sys.version.split()[0],cryptography.__version__,psycopg.__version__)'
-          "$py" -B tools/founding_prepare.py --help > /dev/null
-          python -IB -m pip freeze --all > ../after
-          cmp ../before ../after
-          cp ../wheels/SHA256SUMS wheel-list.txt
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win-wheel-hashes
-          path: wheel-list.txt
-      - uses: actions/download-artifact@v4
-        with:
-          github-token: ${{ github.token }}
-          run-id: 53182631344
-          pattern: wire-1-*
-          path: ${{ runner.temp }}/public-replay
-      - name: Field compatibility
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags --depth=1 ./historical HEAD
-          export TRANSITION_OPERATING_CHECKOUT="$(cygpath -w "$PWD/historical")"
-          .venv/Scripts/python.exe -B tests/windows_field_probe.py
+          docker run -d --name trial -v "$PWD:/opt/saintvision/repo:ro" ubuntu:26.04 sleep infinity
+          docker exec trial bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get -qq -y install --no-install-recommends ca-certificates python3-venv > /dev/null
+            cd /opt/saintvision
+            python3 -IB -m venv venv
+            venv/bin/python -Im pip download -q --only-binary=:all: -r repo/requirements-backend.txt "setuptools>=77" wheel -d /wheels
+          '
+          docker network disconnect bridge trial
+          docker exec -w /opt/saintvision trial bash repo/tests/native_entry.sh
