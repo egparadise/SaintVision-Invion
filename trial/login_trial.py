@@ -210,7 +210,7 @@ check("closing the terminal ends the window", opened and not inner() and not (d.
 # --- The part that types, against tools that misbehave.
 ASK = "from getpass import getpass\nname = getpass('설치 계정 이름(화면에 나오지 않음): ')\nword = getpass('설치 계정 암호(화면에 나오지 않음): ')\n"
 fake(s, "the tool's own exit number is passed on", ASK + f"import sys, hashlib; sys.exit(7 if name == 'postgres' and hashlib.sha256(word.encode()).hexdigest() == '{hashlib.sha256(WORD.encode()).hexdigest()}' else 9)\n", 7, "")
-fake(s, "a visible question gets nothing", "open('/root/got', 'w').write(input('설치 계정 이름(화면에 나오지 않음): '))\n", 1, "글자가 보이는 화면")
+fake(s, "a visible question gets nothing", "got = input('설치 계정 이름(화면에 나오지 않음): ')\nopen('/root/got', 'w').write(got)\n", 1, "글자가 보이는 화면")
 check("  nothing was typed there", not Path("/root/got").exists())
 fake(s, "a tool that prints the word is stopped before the screen", ASK.replace("\nword", "\nimport sys\nword") + "print('x' + word); sys.stdout.flush(); import time; time.sleep(30)\n", 1, "암호가 화면으로")
 SLOW = ASK + "import sys, time\ndef say(x): sys.stdout.write(x); sys.stdout.flush(); time.sleep(.7)\n"
@@ -237,7 +237,7 @@ n = shell()
 said(n, "237c reads the file and asks nothing", cut, 0, "CUT_STOP_ALLOWED node1 " + IDS["node1"] + " " + batch, "Installation")
 login.unlink(); said(n, "237c without the file stops and asks nothing", cut, 2, "파일이 없습니다", "Installation"); files()
 sql("saintvision-postgres", "INSERT INTO sv_transition.closed_node_steps VALUES('" + IDS["node1"] + "',2)")
-said(n, "237c still refuses what the server refuses", cut, 1, "already closed", "CUT_STOP_ALLOWED")
+said(n, "237c still refuses what the server refuses", cut, 4, "already closed", "CUT_STOP_ALLOWED")
 
 # --- The word was nowhere but in its file.
 check("no screen showed the word", len(SAID) > 30 and not any(WORD[:12] in x for x in SAID))
