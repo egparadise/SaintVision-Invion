@@ -38,4 +38,4 @@ jobs:
           sparse-checkout: |
             nb340
       - shell: powershell
-        run: python -B nb340/archive_trial.py
+        run: python -B -X utf8 nb340/archive_trial.py

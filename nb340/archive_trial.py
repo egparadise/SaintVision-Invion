@@ -7,6 +7,7 @@ from datetime import datetime,timezone,timedelta
 here=Path(__file__).resolve().parent
 if not os.name=="nt": sys.path.insert(0,str(Path.cwd()/"tools"))
 win=os.name=="nt"
+sys.stdout.reconfigure(encoding="utf-8",errors="backslashreplace")
 revision="825de23c349467ee959921bf426ded0194bdb7a8"
 doc=(here/"before.md").read_text(encoding="utf8")
 gate,linux,windows=re.findall(r"```(?:bash|powershell)\n(.*?)```",doc,re.S)
@@ -40,7 +41,9 @@ if len(sys.argv)>1:
     if stage=="gate":
         import psycopg
         def evidence(*a):
-            need(not meta["reject"],"stop / block")
+            if meta["reject"]=="blocked":
+                print("TEST_STOP_BLOCKED",flush=True)
+                raise ValueError("stop / block")
             return {"epoch":"current"}
         sys.modules["node_writer_evidence"]=NS(evidence=evidence)
         sys.modules["node_overlap_authorization"]=NS(utc=datetime.fromisoformat)
@@ -119,7 +122,7 @@ if win:
     (src/(slot+".tar")).rename(src/"bundles"/(slot+".tar"))
 shim=case/("python-fixture.cmd" if win else "python-fixture")
 if win:
-    shim.write_text('@echo off\r\n"'+sys.executable+'" -I -B -X utf8 "'+str(Path(__file__).resolve())+'" "'+str(case)+'" %*\r\n')
+    shim.write_text('@echo off\n"'+sys.executable+'" -I -B -X utf8 "'+str(Path(__file__).resolve())+'" "'+str(case)+'" %*\n',encoding="ascii")
 else:
     shim.write_text('#!/bin/bash\nexec "'+sys.executable+'" -B "'+str(Path(__file__).resolve())+'" "'+str(case)+'" "$@"\n')
     shim.chmod(0o700)
@@ -138,7 +141,7 @@ def exercise(step,fail="",expect="none",marker="",ticket=None):
     r=subprocess.run(cmd,capture_output=True,env=dict(os.environ,REPO=str(Path.cwd()),PYTHON_BIN=str(shim),APPROVED_SHA=revision))
     out=(r.stdout+r.stderr).decode("utf8","replace")
     if bool(r.returncode)!=bool(fail) or marker not in out:
-        print("FAIL",step,fail,r.returncode,re.sub("[0-9a-f-]{16,}|nod_[A-Z0-9]+","...",out[-500:]) if not win else out[-500:])
+        print("FAIL",step,fail,r.returncode,re.sub("[0-9a-f-]{16,}|nod_[A-Z0-9]+","...",out[-500:]) if not win else ascii(re.sub("[0-9a-f-]{16,}|nod_[A-Z0-9]+","...",out[:1300])))
         raise SystemExit(1)
     return out
 if not win:
@@ -166,7 +169,7 @@ if not win:
     assert result.returncode==0 and b"NODE_BUNDLES_READY" in result.stdout
     assert (src/"bundles/node3.tar").stat().st_mode&0o777==0o644
     print("PASS actual NB149 umask 022 five bundles")
-    exercise("gate","blocked",marker="STOP switched")
+    assert "TEST_STOP_BLOCKED" in exercise("gate","blocked",marker="STOP switched")
     original=old.read_bytes()
     other=plan.read_bytes()
     expiry=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat()
@@ -176,7 +179,11 @@ if not win:
     exercise("gate","clock",marker="NOT_EXPIRED")
     put(old,original);put(TRUST/"founding"/op/"plan.json",other)
     pin=sha(original)
-    ticket=exercise("gate",marker="STOPPED BLOCKED EXPIRED").split("GATE "+slot+" ")[1].splitlines()[0]
+    lines=exercise("gate",marker="STOPPED BLOCKED EXPIRED")
+    gates={line.split()[1]:line.split()[2] for line in lines.splitlines() if line.startswith("GATE ")}
+    assert set(gates)=={"node"+str(i) for i in range(1,6)}
+    ticket=gates[slot]
+    print("PASS PostgreSQL before and after expiry, blocked stop, five gate lines")
 else:
     now=int(time.time())
     a=".".join([slot,op,pin,sha(plan.read_bytes()),node,str(now),str(now-3600)])
@@ -217,13 +224,16 @@ archive("keep",expect=want,marker="RECOVERY_NAMES_FREE")
 assert (src/"limits/keep.json").exists() and not (src/"bundles").exists()
 assert archive("look",marker="FILES_SHA256").split("FILES_SHA256 ")[1].split()[0]==want
 if not win:
-    absent=change(0,"node1")
+    absent=gates["node1"]
     put(root/"founding-node/public/node1.json",{"id":node})
-    fresh=str(uuid.uuid4())
-    a=absent.split(".")[:-1];a[1]=fresh
-    b=".".join(a);absent=b+"."+sha(b.encode())
+    parked=root/"handover-kept"
+    parked.rename(root/"pc3-evidence")
     empty=archive("look",marker="FILES_SHA256",value=absent).split("FILES_SHA256 ")[1].split()[0]
     archive("keep",expect=empty,marker="RECOVERY_NAMES_FREE",value=absent)
+    for i,why,msg in [(2,"container","use NB-207"),(4,"volume","creation trace only")]:
+        name="node"+str(i)
+        put(root/"founding-node/public"/(name+".json"),{"id":node})
+        archive("look",why,"none",msg,gates[name])
     print("PASS no carried folders and mixed slot decisions")
 print("PASS", "Windows PowerShell 5.1" if win else "Linux DB gate", "volume container record tamper interrupted rename reentry limits")
 if not win:
@@ -233,5 +243,6 @@ if not win:
     launcher.write_text('#!/bin/bash\nexec "'+sys.executable+'" -B "'+str(here/"trial.py")+'" "$@"\n')
     launcher.chmod(0o700)
     r=subprocess.run(["bash","-c",(here/"t0").read_text()+"\n"+text],capture_output=True,env=dict(os.environ,REPO=str(Path.cwd()),PYTHON_BIN=str(launcher),APPROVED_SHA=revision))
+    if r.returncode: print("NB340 stopped",ascii(r.stderr.decode("utf8","replace")[-180:]))
     assert not r.returncode and "앞 창설 switched" in r.stdout.decode() and "새 계획 없음" in r.stdout.decode()
     print("PASS NB347 to NB340 switched after archive")
