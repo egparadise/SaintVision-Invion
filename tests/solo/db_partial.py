@@ -97,7 +97,7 @@ def main():
         aid='apr_'+'3'*26
         db.execute("insert into inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,policy_version,recovery_epoch,bound_run_version,required_approvals,expires_at,created_at) select tenant_id,project_id,run_id,%s,requester_id,%s,'synthetic','trial',recovery_epoch,4,2,clock_timestamp()+%s::interval,clock_timestamp()-interval '3 hours' from inv.workspace_starts",(aid,'f'*64,ago))
         db.execute("insert into inv.approval_audit(tenant_id,approval_id,event_id,actor_id,phase,record) select tenant_id,approval_id,gen_random_uuid(),requester_id,'requested','{}' from inv.approval_requests")
-        assert db.execute("select count(*) from inv.nodes").fetchone()==(0,)
+        assert db.execute("select status,recovery_epoch::text from inv.nodes").fetchall()==[("offline",c["epoch"])]
         assert db.execute("select p.state,r.state from public.runs p join inv.runs r using(tenant_id,run_id)").fetchall()==[('draft','awaiting_approval')]
         log('FALSE_FOUR_LINKED')
         assert dict(db.execute('select state,count(*) from inv.runs group by state').fetchall())=={'draft':3,'awaiting_approval':1}
