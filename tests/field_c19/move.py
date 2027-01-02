@@ -270,7 +270,7 @@ def config(t, old, out, env, hidden):
     box.mkdir(mode=0o700)
     root = issue("root")
     middle = issue("issuing", root)
-    leaf = issue("server", middle, ca=False)
+    leaf = issue("server", middle, ca=False, uri=f"spiffe://saintvision.ai/tenant/{TENANT}/control-plane/epoch/{env['INV_RECOVERY_EPOCH']}")
     signer = Ed25519PrivateKey.generate()
     from cryptography.hazmat.primitives import serialization as ser
     import hashlib
@@ -324,6 +324,8 @@ def serve(out, env, dsn):
         time.sleep(2)
     running = docker("inspect", "--format", "{{.State.Running}} {{.RestartCount}}", "saintvision-worker")
     note("NEW_SERVER", *health, "worker", running)
+    if health != ["healthy", "healthy"]:
+        print(docker("logs", "--tail", "20", "saintvision-observer")[-1500:])
     assert health == ["healthy", "healthy"] and running == "true 0"
 
 

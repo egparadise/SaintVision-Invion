@@ -16,7 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-from cryptography.x509.oid import NameOID
+from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 import jwt
 
 from common import BLOCKS, PRIVATE, PY, REPO, Site, note, run
@@ -38,13 +38,16 @@ def pem(key):
     return key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
 
 
-def issue(name, parent=None, ca=True, start=-1, end=72):
+def issue(name, parent=None, ca=True, start=-1, end=72, uri=None):
     key = Ed25519PrivateKey.generate()
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
-    cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(parent[1].subject if parent else subject).public_key(key.public_key())
+    made = (x509.CertificateBuilder().subject_name(subject).issuer_name(parent[1].subject if parent else subject).public_key(key.public_key())
             .serial_number(x509.random_serial_number()).not_valid_before(NOW + datetime.timedelta(hours=start)).not_valid_after(NOW + datetime.timedelta(hours=end))
-            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True).sign(parent[0] if parent else key, None))
-    return key, cert
+            .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True))
+    if uri:  # what the product puts into a control certificate; the observer refuses any other
+        made = (made.add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(uri)]), critical=False)
+                .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False))
+    return key, made.sign(parent[0] if parent else key, None)
 
 
 def text(*certs):
