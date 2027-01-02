@@ -50,15 +50,29 @@ jobs:
           Write-Host ('OS '+[Environment]::OSVersion.VersionString)
           Write-Host ('PROCESSES '+@(Get-Process).Count)
           Write-Host ('SCRIPT '+(Get-FileHash C:\checks\K1.ps1).Hash)
+          # Network stays disabled. Record whether a local-only status stream affects Get-NetTCPConnection.
+          $session=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0)
+          $session.Start()
+          $client=[Net.Sockets.TcpClient]::new()
+          try {
+            $client.Connect([Net.IPAddress]::Loopback,$session.LocalEndpoint.Port)
+            $peer=$session.AcceptTcpClient()
+            $session.Stop()
+            $status=[IO.StreamWriter]::new($peer.GetStream())
+            $status.AutoFlush=$true
+            $read=[IO.StreamReader]::new($client.GetStream())
+            Write-Host 'K1_PROFILE loopback status stream, no external network'
           1..4|ForEach-Object {
               $watch=[Diagnostics.Stopwatch]::StartNew()
               $result=& "$PSHOME\powershell.exe" -NoProfile -File C:\checks\K1.ps1
               $rc=$LASTEXITCODE
               $watch.Stop()
-              Write-Host "K1_ISOLATED $_ $rc $($watch.ElapsedMilliseconds)"
+              $status.WriteLine("K1_ISOLATED $_ $rc $($watch.ElapsedMilliseconds)")
+              Write-Host ($read.ReadLine())
               foreach($line in $result){Write-Host ('K1_VERDICT '+($line -replace '[^ -~]', '.'))}
               if($rc -ne 0 -or !($result -match '^AGENTS STOPPED')){exit 1}
           }
+          } finally {if($peer){$peer.Dispose()};$client.Dispose();$session.Stop()}
           '@
           $encoded=[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($inner))
           docker run --rm --network none --isolation=process -v "$($dir):C:\checks:ro" $image powershell.exe -NoProfile -EncodedCommand $encoded
