@@ -35,18 +35,20 @@ def member(stage,i,m,head,data,labels,compression):
         header=sha(head),file=sha(data) if m.isfile() else None,bytes=len(data),
         headerEnvironment=environment(head),contentEnvironment=environment(data),
         buildEnvironment=environment(head) or environment(data),matches=sorted(labels),compression=compression)
+PUBLIC_WHEELS={
+    "22486a15ea1ca42c1c4f7c3091bbe367887b8220a04ca3c44b29d806a81e95f6":"4f40c790f0cb384a793663331904117a914a50ef220b112c399d77f1463e3dd5",
+    "b9bc97a8a887431738f1d974176329a08921f7f2543e17a62c9df4d72740f76b":"c18b4fe9ed584ef5bfa9e1296fd946ae282c2bc719b5961d7b69fc598174d348"}
 def complete(rows,proofs,counts):
     totals=Counter()
     for row in rows:
         totals[row["stage"]+"/"+row["category"]]+=1
         proof=proofs.get(row["path"],{})
         matching=bool(row["file"] and proof.get("file")==row["file"])
-        source=proofs.get(proof.get("source"),{})
-        original=matching and bool({"wheel","base","deb"} & proof.keys())
-        compiled=matching and "source" in proof and source.get("file")==proof["sourceSha256"] and bool({"wheel","base"} & source.keys())
-        if not row["headerEnvironment"] and row["contentEnvironment"]=="user-path" and (original or compiled):
+        if (not row["headerEnvironment"] and row["contentEnvironment"]=="runner" and matching
+            and "wheel" in proof and row["stage"]=="pip" and row["category"]=="python-metadata"
+            and PUBLIC_WHEELS.get(sha(row["path"].encode()))==row["file"]):
             row["buildEnvironment"]=False
-            row["verifiedExample"]="public-source-cache" if compiled else "public-distribution"
+            row["verifiedExample"]="public-distribution"
             print("PUBLIC_EXAMPLE",row["category"],row["verifiedExample"],sha(row["path"].encode()),row["file"],flush=True)
         if row["buildEnvironment"]:
             counts["builder-value"]+=1

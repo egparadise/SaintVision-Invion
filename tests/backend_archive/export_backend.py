@@ -105,7 +105,7 @@ def audit(path,ref,base):
                     elif m.isfile():
                         data=content.extractfile(m).read()
                         name=str(Path(m.name))
-                        if name.endswith((".dist-info/RECORD",".dist-info/METADATA",".md5sums")) or name in ("var/lib/dpkg/status","var/lib/dpkg/status-old"):
+                        if name.endswith((".dist-info/RECORD",".dist-info/METADATA",".md5sums")) or name in ("var/lib/dpkg/status","var/lib/dpkg/status-old","var/cache/debconf/templates.dat"):
                             installed[name]=data
                         need(stage!="application","non-application outside install")
                         compression=None
@@ -167,7 +167,8 @@ print(json.dumps(data))"""
             results["verified"]+=1
     print("CACHE_COUNTS",dict(results),flush=True)
     proofs.update(debs(base,installed,flagged))
-    from mail_proof import prove
+    from mail_proof import prove,templates
+    proofs.update(templates(base,installed,findings,inspect_bytes))
     proofs.update(prove(base,installed,findings,inspect_bytes))
     types=Counter()
     for name in set(flagged)-set(proofs):
