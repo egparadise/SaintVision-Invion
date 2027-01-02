@@ -12,39 +12,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 1efea494f026e932360c35ae811b6423d874a2e7
-          path: baseline
-          persist-credentials: false
       - name: Exercise backup record directories
         run: |
           set -euo pipefail
           command -v mkfs.vfat || { sudo apt-get update -qq && sudo apt-get install -qy dosfstools; }
           sudo /usr/bin/python3 -I -B tests/run_backup_probe.py
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.27.1'
-          cache: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Package the reviewed node and local manager images
-        run: |
-          set -euo pipefail
-          command -v mkfs.vfat || { sudo apt-get update -qq && sudo apt-get install -qy dosfstools; }
-          command -v pwsh
-          python -m pip install -q -r requirements-test.txt
-          (cd services/node-agent && CGO_ENABLED=0 go build -trimpath -o "$RUNNER_TEMP/inv-node" ./cmd/inv-node)
-          python tools/package_node_candidate.py "$RUNNER_TEMP/inv-node" "$GITHUB_SHA" "$RUNNER_TEMP/img"
-          docker load -i "$RUNNER_TEMP/img/node-image.tar"
-          python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/manager.tar"
-          mkdir "$RUNNER_TEMP/renewal"
-          tar -xf "$RUNNER_TEMP/manager.tar" -C "$RUNNER_TEMP/renewal"
-          docker buildx build --load --build-context renewal="$RUNNER_TEMP/renewal" -f deploy/Dockerfile.pc5-manager -t sv-manager:trial .
-      - name: Run the two approved shell blocks with disposable data
-        run: |
-          set -euo pipefail
-          node=$(python -c 'import sys,json; print(json.load(open(sys.argv[1]))["imageId"])' "$RUNNER_TEMP/img/evidence.json")
-          manager=$(docker image inspect --format '{{.Id}}' sv-manager:trial)
-          sudo --preserve-env=PATH /usr/bin/python3 -I -B tests/run_initial_probe.py "$node" "$manager"

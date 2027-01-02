@@ -31,9 +31,31 @@ trial(key,True)
 target.mkdir(parents=True,mode=0o700)
 trial(key,True)
 folder.mkdir(mode=0o700)
+old=folder
+folder=inv
+trial("prepare",True)
+folder=old
 inv.mkdir(mode=0o700)
 (inv/"marker").write_bytes(b"unchanged")
+config=target/"founding-backup.json"
+def configure(slot, path):
+    config.write_text(json.dumps(dict(slot=slot,folder=str(path)),sort_keys=True))
+trial(key,True)
+configure("node3",folder)
+trial(key,True)
+configure("node4",base/"other")
+trial(key,True)
+configure("node4",folder)
+config.chmod(0o644)
+trial(key,True)
+config.chmod(0o600)
+config.rename(target/"saved")
+config.symlink_to(target/"saved")
+trial(key,True)
+config.unlink()
+(target/"saved").rename(config)
 assert trial(key)==key
+print("configured path, slot, symlink and mode checks: passed",flush=True)
 trial("0"*64,True)
 assert not list(folder.iterdir())
 trial("prepare",True)
