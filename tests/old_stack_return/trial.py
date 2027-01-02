@@ -145,7 +145,17 @@ for p in KIT.iterdir(): p.chmod(0o600); os.chown(p, 0, 0)
 DB = shape.start("trial-old-db", BASE, WORD, PORT, ask=CASE == "ask"); DSN = f"postgresql://postgres:{WORD}@127.0.0.1:{PORT}/{BASE}"
 sh(PY, "-B", "-m", "alembic", "upgrade", "0068", cwd=LEGACY, env=dict(os.environ, INV_MIGRATION_DSN=DSN.replace("://", "+psycopg://"), PYTHONPATH=":".join(str(LEGACY / p) for p in ("tools", "src", "services/control-plane/src"))))
 sh(PY, "-B", HERE / "rows.py", DSN, T, T, NODE, ME)
-OLD = old_api(); print("READY", f"{time.time() - began:.0f}s", flush=True)
+def reference():
+    """The kit's structure reference is exact to the pg_dump build and the old database. Say where this made-up one differs, then use its own as the reference of this run."""
+    code = ("import json,sys,runpy,psycopg;from pathlib import Path;k,d=sys.argv[1:];sys.path[:0]=[str(Path.cwd()/x) for x in ('tools','src','services/control-plane/src')];m=runpy.run_path(k+'/move68.py');f=Path(k)/'ref.json';r=json.loads(f.read_bytes());c=psycopg.connect(d)\n"
+            "c.execute('set transaction isolation level repeatable read read only');m['settings'](c);got=json.loads(json.dumps(m['ref'](c,True),default=str));want=r['native']\n"
+            "def diff(a,b,at=''):\n    return [x for n in sorted(set(a)|set(b)) for x in diff(a.get(n),b.get(n),at+'/'+n)] if isinstance(a,dict) and isinstance(b,dict) else ([at] if a!=b else [])\n"
+            "print('REFERENCE differs at',diff(got,want) or 'nothing');r['native']=got;f.write_text(json.dumps(r))")
+    ask_ = dict(os.environ, PATH="/usr/lib/postgresql/16/bin:/usr/bin:/bin", PGHOST="127.0.0.1", PGPORT=str(PORT), PGUSER="postgres", PGPASSWORD=WORD, PGDATABASE=BASE)
+    seen = subprocess.run([PY, "-IB", "-c", code, KIT, DSN], cwd=PRODUCT, env=ask_, capture_output=True, text=True); assert seen.returncode == 0, seen.stderr[-2500:]
+    print(seen.stdout.strip(), "|", sh("/usr/lib/postgresql/16/bin/pg_dump", "--version"), flush=True)
+
+reference(); OLD = old_api(); print("READY", f"{time.time() - began:.0f}s", flush=True)
 for a in (dict(STEP="show", WHEN="none"), dict(STEP="save", WHEN="none")): block("158", dict(a, PG="trial-old-db", DB=BASE), "OLD_RUNS_ANSWER CANCEL_OK" if a["STEP"] == "show" else "^OLD_RUNS_SAVED")
 
 # the day, rows 5-10: everything that can be looked at before the stop
