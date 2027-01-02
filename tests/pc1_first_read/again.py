@@ -66,13 +66,22 @@ def cases():
         "field tool changed": changed("repo/fieldtrial/s12.py"), "normal changed": changed("normal/manifest.json"), "installed product changed": changed(str(py)), "compiled product changed": changed(str(pyc)), "the environment's own program changed": changed("venv/bin/pip"),
         "others may write a file": mode("tools/lan_pilot.py", 0o666), "a file turned runnable": mode("tools/lan_pilot.py", 0o755), "others may write a folder": mode("deploy", 0o775), "the top folder opened": mode(".", 0o775), "another owner": owner("tools/lan_pilot.py", 1000, 0), "another group": owner("normal/manifest.json", 0, 1000),
         "a file is missing": gone("normal/manifest.json"), "a link": link("tools/x", "/etc/passwd"), "a second name for a file": hard("repo/.git/x", "tools/lan_pilot.py"), "the node folder exists too early": folder("/srv/saintvision-node"), "the settings folder exists too early": folder("/etc/saintvision")}
+# what the refusal must say; the second word is for make where it differs, None where make cannot know it and only writes the hash down
+SAYS = {"an unknown file at the top": ("note.txt",), "an unknown hidden file in tools": ("'.x'",), "an unknown file in the environment": ("extra.pth",), "an unknown file in normal": ("normal/tools/x.py", "normal이 승인한 묶음과"), "a sixth field tool": ("fieldtrial이",),
+    "an unknown folder, empty": ("deploy/x",), "a git program that runs by itself": ("post-checkout",), "another git setting": ("core.fsmonitor",), "a file git was told to overlook": ("git 목록이",), "tools changed, same size and time": ("tools의 내용이",), "repo changed, same size and time": ("repo의 내용이",),
+    "deploy changed": ("deploy의 내용이",), "field tool changed": ("fieldtrial이",), "normal changed": ("normal/manifest.json", "normal이 승인한 묶음과"), "installed product changed": ("site-packages/inv/", "승인 커밋에 없습니다"), "compiled product changed": ("inv/__pycache__/", None), "the environment's own program changed": ("venv/bin/pip", None),
+    "others may write a file": ("특별한 권한입니다: 'tools/lan_pilot.py'",), "a file turned runnable": ("tools의 내용이나 실행",), "others may write a folder": ("특별한 권한입니다: 'deploy'",), "the top folder opened": ("아닙니다: /opt/saintvision",), "another owner": ("root의 것이 아닙니다: 'tools/lan_pilot.py'",), "another group": ("root의 것이 아닙니다: 'normal/manifest.json'",),
+    "a file is missing": ("normal/manifest.json", "normal이 승인한 묶음과"), "a link": ("모르는 연결입니다: 'tools/x'",), "a second name for a file": ("보통 파일이 아닙니다",), "the node folder exists too early": ("아직 없어야 하는",), "the settings folder exists too early": ("아직 없어야 하는",)}
 def main():
-    place(); C = cases(); part = sys.argv[1]
+    place(); C = cases(); assert set(C) == set(SAYS); part = sys.argv[1]
     at = time.monotonic(); out = placed("make", 0, "TOOLS_SHA256 ") if part == "again" else None
     if part == "make":   # the list is not made while anything is wrong
+        placed("make", 0, "TOOLS_SHA256 "); KEEP.unlink(); say("OK make on the good state, before anything is made wrong")
         for label in C:
-            do, back = C[label]; do()
-            try: placed("make", 1, "중단: "); assert not KEEP.exists(); say("REFUSED make |", label)
+            do, back = C[label]; do(); word = SAYS[label][-1]
+            try:
+                if word is None: placed("make", 0, "TOOLS_SHA256 "); KEEP.unlink(); say("NOT SEEN by make, as the document says |", label); continue
+                placed("make", 1, word); assert not KEEP.exists(); say("REFUSED make |", label)
             except AssertionError as e: FAILED.append(label); say("WRONG make |", label, str(e)[:900])
             finally: back()
         was = W["pin"]; W["pin"] = "0" * 64; placed("make", 1, "승인한 것이 아닙니다"); W["pin"] = was; say("REFUSED make | another bundle hash")
@@ -85,7 +94,7 @@ def main():
     placed(pin, 2, "PC1 앞의 root 창", before="export SSH_CONNECTION=synthetic"); say("REFUSED again | SSH window")
     for label, (do, back) in C.items():
         do(); had = state()
-        try: placed(pin, 1, "중단: "); assert state() == had, "it changed something"; say("REFUSED again |", label)
+        try: placed(pin, 1, SAYS[label][0]); assert state() == had, "it changed something"; say("REFUSED again |", label)
         except AssertionError as e: FAILED.append(label); say("WRONG again |", label, str(e)[:900])
         finally: back()
     KEEP.rename("/root/list.away"); placed(pin, 0, "PC1_PLACED_OK " + pin); say("OK again without the list kept on PC1: only the hash from the record decides"); Path("/root/list.away").rename(KEEP)
