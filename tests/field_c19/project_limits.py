@@ -84,10 +84,13 @@ def trial(t, *, base, config, disk, seen, tool, container, image):
         assert quota(out) == 100 and min(rule(free(local), 0), rule(free(away), away_kept)) > 100, out[-600:]
         note("OK never more than 100 GiB")
         filler = away / "filler"
-        run("fallocate", "-l", str(free(away) - 90 * GIB), str(filler))
+        run("fallocate", "-l", str(free(away) - int(away_kept) - 80 * GIB), str(filler))
         out = t.ok("NB-249", values, "PROJECT_QUOTA")
         assert quota(out) == rule(free(away), away_kept) < rule(free(store), 0), out[-600:]
         note("OK the restore PC's disk is the smaller one")
+        filler.unlink()
+        run("fallocate", "-l", str(free(away) - 90 * GIB), str(filler))
+        no("the restore PC has less than what it will still take", "10GiB보다 작습니다", 3)
         filler.unlink()
         # The volume on the disk of the archive: what the archive will still take is not room for results.
         shared = wal / "objects"
