@@ -25,7 +25,7 @@ TRUST = Path("/etc/saintvision/node-transition-approval")
 TENANT, EPOCH = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
 STATE, CONTROL = Path("/root/stop-state"), Path("/root/stop-control")
 SERVERS = ("control-plane", "worker", "observer")
-WHEN = dict(zip(("step", "out", "file"), ("capture 또는 begin", "begin이면 NB-136b의 OUT, capture면 none", "S10에서 조립하고 승인받은 founding.json의 절대 경로")))
+WHEN = dict(zip(("step", "out", "file"), ("capture, begin, after 중 하나", "capture면 none, 나머지는 NB-136b의 OUT", "S10에서 조립하고 승인받은 founding.json의 절대 경로")))
 
 
 def put(path, raw):
@@ -58,7 +58,7 @@ CREATE TABLE inv.execution_deliveries(tenant_id text, node_id text, phase text);
 CREATE TABLE inv.tool_claims(tenant_id text, node_id text, command_id text, claim_id text, project_id text, run_id text);
 CREATE TABLE inv.node_stop_receipts(tenant_id text, command_id text, claim_id text);
 CREATE TABLE inv.runs(tenant_id text, project_id text, run_id text, state text);
-CREATE TABLE sv_transition.operations(operation text, scope text);
+CREATE TABLE sv_transition.operations(operation text, scope text); CREATE TABLE sv_transition.fleet_foundings(operation text);
 CREATE FUNCTION sv_transition.approved_kill(uuid, uuid) RETURNS TABLE(gate_version int, approval_id uuid) LANGUAGE sql AS 'SELECT 1, $1';
 CREATE ROLE inv_kernel; CREATE ROLE inv_app; CREATE ROLE inv_renewal_worker;
 CREATE ROLE synthetic_api LOGIN IN ROLE inv_app; CREATE ROLE synthetic_kernel LOGIN IN ROLE inv_kernel;
@@ -134,7 +134,7 @@ def make():
     with Site(pc3=True, hide=[secret]) as t:
         t.no("the server still runs", "NB-263a", look("capture", long), "서버가 켜져 있습니다", 2)
         stop = {"지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env, "위 네 가지를 모두 확인했으면 YES": "YES"}
-        timed(t, "NB-136a", stop, "FOUNDING_STOP_DONE")
+        ids = re.search(r"STOPPED_IDS ([0-9a-f]{64})", timed(t, "NB-136a", stop, "FOUNDING_STOP_DONE"))[1]
         assert running() == set()
         timed(t, "NB-263a", look("capture", long), "GO 마지막 시각")
         t.no("74 minutes before the record", "NB-263a", look("capture", short), "GIVE_UP", 5)
@@ -154,6 +154,15 @@ def make():
             (box / "ev").mkdir(mode=0o700, exist_ok=True)
             ends(box / "ev/stopped.json", record)
             t.no(label, "NB-263a", look("begin", ends(box / "plan", plan), box / "ev"), wanted, code)
+        t.no("nothing has begun", "NB-263a", look("after", long, OUT), "begin의 기록이 없습니다", 2)
+        begun(True)
+        t.no("do not begin again", "NB-263a", look("begin", long, OUT), "after로 바꿔", 4)
+        for label, plan, record, wanted, code in (("the record is over after the founding began", 5, -1, "REDO_EVIDENCE", 3), ("the document is over", -1, 5, "EXPIRED", 6), ("both are over", -1, -1, "EXPIRED", 6)):
+            ends(box / "ev/stopped.json", record)
+            t.no(label, "NB-263a", look("after", ends(box / "plan", plan), box / "ev"), wanted, code)
+        ends(box / "ev/stopped.json", 5)
+        t.ok("NB-263a", look("after", ends(box / "plan", 5), box / "ev"), "CONTINUE")
+        begun(False)
         ends(box / "ev/stopped.json", 46)
         t.ok("NB-263a", look("begin", ends(box / "plan", 61), box / "ev"), "GO 마지막 시각")
         values = {"NB-136b의 OUT": OUT, "NB-136b가 낸 해시": pin}
@@ -170,13 +179,14 @@ def make():
         (MOVE / "big-pin").write_text(hashlib.sha256(big).hexdigest())
         (MOVE / "stopped.json").write_bytes(raw)  # the next runner stands in for the same PC3
         note("FACT record", len(raw), "bytes in", lines.count("\n") + 1, "lines; the largest", len(big), "bytes in", (MOVE / "big").read_text().count("\n") + 1, "lines")
-        back_on(t, raw, stop)
+        back_on(t, raw, stop, ids, secret)
 
 
-def back_on(t, raw, stop):
+def back_on(t, raw, stop, ids, secret):
     """The way out from the stopped state, and the end of the old record."""
     import psycopg
-    nb, who, yes = "NB-263b", {"조직 UUID": TENANT}, dict(target="GIVE-UP")
+    pinned = "NB-136a가 낸 STOPPED_IDS 64자"
+    nb, who, yes = "NB-263b", {"조직 UUID": TENANT, pinned: ids}, dict(target="GIVE-UP")
     dsn = (STATE / "admin.dsn").read_text()
     spec = {k: json.loads(raw)[k] for k in ("writers", "logins")}
     with psycopg.connect(dsn) as conn:
@@ -194,10 +204,39 @@ def back_on(t, raw, stop):
     refused("assignment is open", "켜도 되는 상태가 아닙니다", 3, "UPDATE inv.tenant_controls SET kill_switch=false", "UPDATE inv.tenant_controls SET kill_switch=true")
     refused("an unfinished run", "켜도 되는 상태가 아닙니다", 3, "INSERT INTO inv.runs(state) VALUES ('draft')", "DELETE FROM inv.runs")
     refused("another schema", "켜도 되는 상태가 아닙니다", 3, "UPDATE public.alembic_version SET version_num='0074_device_withdrawal'", "UPDATE public.alembic_version SET version_num='0091_single_operator_approval'")
-    t.no("another organisation", nb, {"조직 UUID": EPOCH}, "켜도 되는 상태가 아닙니다", 3)
+    t.no("another organisation", nb, {**who, "조직 UUID": EPOCH}, "켜도 되는 상태가 아닙니다", 3)
+    key = f"SELECT pg_advisory_xact_lock(hashtextextended('{TENANT}/{EPOCH}',0))"  # the product's own, lock_scope
     with psycopg.connect(dsn) as conn:
         conn.execute("SELECT 1")
-        t.no("a founding may be at work", nb, who, "다른 DB 접속이 1개", 3)
+        t.no("a stranger in the database", nb, who, "DB 접속이 1개", 3)
+        conn.execute(key)
+        t.no("a founding holds its lock", nb, who, "DB 잠금을 쥐고", 3)
+    sql("INSERT INTO sv_transition.fleet_foundings VALUES ('synthetic')")
+    t.no("another founding table has a row", nb, who, "sv_transition.fleet_foundings", 4)
+    sql("DELETE FROM sv_transition.fleet_foundings")
+    folder = Path("/etc/saintvision/founding-server")
+    folder.mkdir(mode=0o700)
+    (folder / "private-state.json").symlink_to("/nowhere")
+    t.no("the server folder says a founding began", nb, who, "private-state.json", 4)
+    (folder / "private-state.json").unlink()
+    with subprocess.Popen(["sh", "-c", "sleep 300; true", "node_fleet_founding.py"]) as busy:
+        t.no("the founding command runs, not connected yet", nb, who, "창설 명령이 돌고 있거나", 3)
+        busy.kill()
+    t.no("another set of containers", nb, {**who, pinned: "0" * 64}, "NB-136a가 멈춘 컨테이너가 아닙니다", 3)
+    run("docker", "rename", "saintvision-worker", "aside")
+    run("docker", "create", "--name", "saintvision-worker", os.environ["STAND_IN"])
+    t.no("a container with the same name only", nb, who, "NB-136a가 멈춘 컨테이너가 아닙니다", 3)
+    run("docker", "rm", "saintvision-worker")
+    run("docker", "rename", "aside", "saintvision-worker")
+    # Everything was in order when the question appeared; then the founding went on in another window.
+    def during(act):
+        return lambda number: (act(), "GIVE-UP " + number)[1]
+    t.no("the founding began while the person read the question", nb, who, "begin이 이미 기록", 4, answer=during(lambda: begun(True)))
+    begun(False)
+    held = []
+    t.no("the founding took its lock while the person read the question", nb, who, "DB 잠금을 쥐고", 3, answer=during(lambda: held.append(psycopg.connect(dsn)) or held[0].execute(key)))
+    held[0].close()
+    assert running() == set()
     run("docker", "stop", "saintvision-minio")
     t.no("the store is off", nb, who, "saintvision-minio가 꺼져", 2)
     run("docker", "start", "saintvision-minio")
@@ -206,7 +245,23 @@ def back_on(t, raw, stop):
     (CONTROL / "control-plane-sick").touch()
     t.no("the API does not become healthy", nb, who, "90초 안에 정상이 되지", 1, limit=200, **yes)
     assert running() == {"control-plane"}
+    begun(True)
+    t.no("only the API is back, and a founding has begun", nb, who, "begin이 이미 기록", 4)
+    begun(False)
     (CONTROL / "control-plane-sick").unlink()
+    with psycopg.connect(dsn) as conn:
+        conn.execute("SELECT 1")
+        t.no("only the API is back, and a stranger is there", nb, who, "DB 접속이 1개", 3)
+    assert running() == {"control-plane"}
+    home = json.loads(run("docker", "inspect", "saintvision-postgres"))[0]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
+    run("docker", "exec", "-d", "-e", "PGPASSWORD=" + secret, "saintvision-control-plane", "psql", "-h", home, "-U", "postgres", "-d", "saintvision", "-c", "SELECT pg_sleep(600)")
+    for _ in range(50):
+        if sql("SELECT count(*) FROM pg_stat_activity WHERE query LIKE '%pg_sleep(600)' AND pid<>pg_backend_pid()") == "1":
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the API's own connection did not appear")
+    note("FACT the API that is back has its own connection")
     t.ok(nb, who, "SERVER_BACK_ON", **yes)
     assert running() == set(SERVERS)
     t.ok(nb, who, "SERVER_BACK_ON", **yes)
