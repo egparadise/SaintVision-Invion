@@ -20,6 +20,7 @@ import psycopg
 from node_offline_renewal import canonical
 from node_transition_approval import TRUST, digest
 from second_live import info, run, WRITERS
+from settings_mounts import same, settings, volumes
 
 
 def stopped(r, api, count):
@@ -198,8 +199,7 @@ def restart_during_install(linux, cycle):
     cert = (linux.state/"control-cert.pem").read_bytes()
     assert x509.load_pem_x509_certificate(cert).fingerprint(hashes.SHA256()).hex() == batch["currentControlCertificateSHA256"]
     assert datetime.now(timezone.utc) < datetime.fromisoformat(batch["overlapExpiresAt"])
-    volumes = [next(m["Name"] for m in info(n)["Mounts"] if m["Destination"].startswith("/run/saintvision"))
-               for n in WRITERS]
+    kept = {n: volumes(n, info(n)) for n in WRITERS}
     assert all(info(n)["State"]["Running"] for n in WRITERS)
     run("docker", "stop", WRITERS[0])
     assert not info(WRITERS[0])["State"]["Running"]
@@ -215,11 +215,13 @@ def restart_during_install(linux, cycle):
     stopped(linux.r, False, 5)
     print("STAGING_API_ONLY_CLOSED_OK", flush=True)
     assert "FOUNDED_SERVER_READY" in svc.block(155, GATE="closed", confirm=True)
-    for n, volume in zip(WRITERS, volumes):
+    for n in WRITERS:
         spec = info(n)
-        mount = next(m for m in spec["Mounts"] if m["Destination"].startswith("/run/saintvision"))
-        assert spec["State"]["Running"] and mount["Name"] == volume
-        assert cert in [p.read_bytes() for p in Path(mount["Source"]).glob("*.pem")]
+        assert spec["State"]["Running"], (n, "not running")
+        same(n, kept[n], spec)
+        for path, mount in settings(n, spec).items():
+            assert cert in [p.read_bytes() for p in Path(mount["Source"]).glob("*.pem")], (n, path, "another server certificate")
+    print("STAGING_OLD_VOLUMES_KEPT", flush=True)
     with psycopg.connect(linux.r.owner, autocommit=True) as db:
         start = db.execute("SELECT clock_timestamp()").fetchone()[0]
         for _ in range(60):

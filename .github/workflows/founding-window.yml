@@ -1,12 +1,12 @@
 name: Disposable departure window
 on:
   push:
-    branches: [ci/codex/departure-window]
+    branches: [ci/claude/loss-mounts]
 permissions:
   contents: read
 jobs:
   rehearsal:
-    if: github.ref == 'refs/heads/ci/codex/departure-window'
+    if: github.ref == 'refs/heads/ci/claude/loss-mounts'
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:
@@ -50,6 +50,7 @@ jobs:
           sudo apt-get install -y age
           python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
           PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
+          PYTHONPATH=tests python -m pytest -q tests/test_settings_mounts.py
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -143,7 +144,7 @@ jobs:
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done
           test "$(grep -Fc NB199_LINUX_GATEWAY_OK "$RUNNER_TEMP/founding.log")" = 3
-          for mark in STAGING_API_ONLY_CLOSED_OK STAGING_OLD_VOLUME_FIVE_FRESH_OK NB197_FOUR_RECHECK_OK API_WINDOW_TIMEOUT_CLOSED EARLY_APPROVAL_CLOSED DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
+          for mark in STAGING_API_ONLY_CLOSED_OK STAGING_OLD_VOLUMES_KEPT STAGING_OLD_VOLUME_FIVE_FRESH_OK NB197_FOUR_RECHECK_OK API_WINDOW_TIMEOUT_CLOSED EARLY_APPROVAL_CLOSED DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done
       - name: Close disposable screen
