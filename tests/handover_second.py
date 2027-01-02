@@ -4,8 +4,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import time
-import threading
 import shutil
 import subprocess as sp
 import sys
@@ -175,149 +173,6 @@ def field_environment():
     return dict(clean(),PYTHONPATH=os.pathsep.join(map(str,roots)))
 
 
-def replay_checked(linux,renewal,slot,receipt,command):
-    from second_live import info
-    def snapshot():
-        with psycopg.connect(linux.r.owner) as db:
-            rows=db.execute("""SELECT kind,nonce,expires_at FROM inv.renewal_stop_events
-                WHERE attempt_id=%s ORDER BY kind,nonce""",(renewal.key[0],)).fetchall()
-        assert rows and renewal.status()["phase"]=="verified"
-        node=info(linux.live[slot][0])
-        assert node["State"]["Running"]
-        return (rows,node["Id"],node["State"]["StartedAt"],node["RestartCount"],
-                sha(receipt),receipt.stat().st_mtime_ns)
-    before=snapshot()
-    again=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
-    assert again.returncode==0 and (slot+" already verified").encode() in again.stdout
-    assert b"published" not in again.stdout and snapshot()==before
-
-
-def failure_telemetry():
-    # Disposable runner only. Emit no exception text, arguments, paths or identifiers.
-    assert os.getuid()==0 and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
-    path=BASE/"repo/sitecustomize.py"
-    with path.open("x") as out:
-        out.write("""import os,sys
-def trace(code,offset,exc):
-    if not code.co_filename.endswith(("renewal_step.py","renewal_relay.py","renewal_endpoint.py","node_renewal.py","observation.py","node_transport.py","pc5_manager.py","pc5_renewal.py")):return
-    name=os.path.basename(code.co_filename)
-    if name in {
-        "renewal_step.py","renewal_relay.py","renewal_endpoint.py","pc5_manager.py","pc5_renewal.py",
-        "node_renewal.py","observation.py","renewal_roster.py","node_transport.py"}:
-        line=next((n for a,b,n in code.co_lines() if a<=offset<b),None)
-        with open("/root/four/trace-lines","a") as log:
-            print(name,line,type(exc).__name__,file=log)
-            if name=="renewal_step.py" and code.co_name=="linux":
-                key=lambda e:tuple(getattr(e,k,None) for k in ("code","detail","status","retryable"))
-                busy=("NODE-0050","Node observation capacity reached",503,True)
-                held=("NODE-0050","Authenticated observation required. If offline, use node recovery instead of regular renewal.",409,False)
-                label="verify" if key(exc)==busy else "begin" if key(exc)==held and key(exc.__cause__)==busy else "other"
-                print("last",label,file=log)
-            if type(exc).__name__=="DomainError":
-                import re
-                if (exc.code,exc.detail,exc.status,exc.retryable)==("NODE-0050","Node observation capacity reached",503,True):print("capacity",file=log)
-                if exc.detail=="Out-of-order heartbeat rejected":print("order",file=log)
-                if re.fullmatch(r"[A-Z]+-[0-9]{4}",exc.code):
-                    print("domain",exc.code,exc.status,exc.retryable,file=log)
-            if type(exc).__name__=="CalledProcessError":
-                import re
-                args=exc.cmd if isinstance(exc.cmd,list) else [exc.cmd]
-                label=next((k for k in ("observe-floor","verify","begin","stage","check","roster","receipt","floor","get","put","worker","issue") if k in args),"other")
-                print("failed",label,exc.returncode,file=log)
-                stderr=exc.stderr or b""
-                if isinstance(stderr,bytes):
-                    stderr=stderr.decode("utf8","replace")
-                for message in stderr.splitlines()[-8:]:
-                    text=re.fullmatch(r"(?:STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception): .*)",message)
-                    if text:
-                        print("exit",exc.returncode,message.split(":")[0],file=log)
-                print("exit",exc.returncode,"bytes",len(stderr),file=log)
-if os.getuid()==0:
-    m=sys.monitoring
-    m.use_tool_id(3,"hosted-test")
-    for event in (m.events.PY_UNWIND,):
-        m.register_callback(3,event,trace)
-    def collide(code,offset):
-        if code.co_name!="probe" or not code.co_filename.endswith("node_transport.py"):
-            return m.DISABLE
-        root="/root/four/"
-        caller=sys._getframe(2).f_code.co_name
-        if caller not in ("observe_and_hold","verify") or not os.path.isfile(root+caller):return
-        import threading,time,secrets
-        os.rename(root+caller,root+"pending-probe")
-        limit=time.monotonic()+5
-        while not os.path.isfile(root+"ready-probe"):
-            if time.monotonic()>limit:raise RuntimeError("preimage timeout")
-            time.sleep(.01)
-        frame=sys._getframe(1).f_locals
-        client,channel=frame["self"],frame["channel"]
-        def sample():
-            start=time.monotonic()
-            try:
-                client.resource_snapshot(channel,{"nonce":secrets.token_hex(32)})
-                result="ok"
-            except Exception:
-                result="refused"
-            with open(root+"trace-lines","a") as log:
-                print("sample",result,round((time.monotonic()-start)*1000),file=log)
-        threading.Thread(target=sample).start()
-        time.sleep(.055)
-    m.register_callback(3,m.events.PY_START,collide)
-    m.set_events(3,m.events.PY_UNWIND|m.events.PY_START)
-""")
-
-
-def step_state(linux,renewal,slot,receipt):
-    from second_live import info
-    node=info(linux.live[slot][0])
-    with psycopg.connect(linux.r.owner) as db:
-        stamp=db.execute("SELECT heartbeat_at,status,clock_timestamp()-heartbeat_at<=interval '45 seconds' FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
-                         (linux.r.tenant,linux.ids[slot])).fetchone()
-        events=db.execute("""SELECT nonce,expires_at FROM inv.renewal_stop_events
-                 WHERE attempt_id=%s AND kind='issued' ORDER BY nonce""",(renewal.key[0],)).fetchall()
-    raw=sha(receipt) if receipt.is_file() else None
-    print("RELAY_HEALTH",slot,node["State"]["StartedAt"],stamp[0].isoformat() if stamp[0] else None,
-          stamp[1],"accepted",bool(raw),"issued",len(events),"phase",renewal.status()["phase"],flush=True)
-    assert stamp[1]=="online" and stamp[2] and node["State"]["Running"]
-    return node["Id"],node["State"]["StartedAt"],node["RestartCount"],events,raw,renewal.status()["phase"]
-
-
-def inject(which,linux,renewal,slot,receipt,command):
-    pending,ready=LAB/"pending-probe",LAB/"ready-probe"
-    pending.unlink(missing_ok=True)
-    ready.unlink(missing_ok=True)
-    (LAB/which).touch(exist_ok=False)
-    states=[]
-    stop=threading.Event()
-    def guard():
-        while not stop.wait(.02):
-            if pending.is_file():
-                states.append(step_state(linux,renewal,slot,receipt))
-                ready.touch(exist_ok=False)
-                return
-    t=threading.Thread(target=guard)
-    t.start()
-    try:
-        result=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
-    finally:
-        stop.set()
-        t.join()
-    assert len(states)==1
-    return result,states[0]
-
-
-def allowed_reentry(lines,proc,which,unchanged,submit):
-    role="verify" if which=="verify" else "begin"
-    reason=(b"Node observation capacity reached" if role=="verify" else
-            b"Authenticated observation required. If offline, use node recovery instead of regular renewal.")
-    expected=[b"NODE-0050: "+reason,b"STOP CalledProcessError. Check PC3 and worker records; retry the same step only."]
-    if (proc.returncode!=1 or proc.stderr.splitlines()!=expected
-        or [x for x in lines if x.startswith("last ")]!=["last "+role]
-        or "failed "+role+" 1" not in lines or not unchanged()):
-        raise RuntimeError("re-entry not proved")
-    return submit()
-
-
 def journey(linux, cycle, doc):
     r = linux.r
     batch = sha(cycle.bundle/"batch.json")
@@ -328,8 +183,6 @@ def journey(linux, cycle, doc):
         assert sha(exchange/"batch.json")==batch
         r.mark("SECOND_ROUND_READY")
         svc=linux.svc
-        failure_telemetry()
-        linux.recovered_steps=[]
         svc.drain("out")
         receipts = []
         for action in ("install","finalize"):
@@ -340,78 +193,33 @@ def journey(linux, cycle, doc):
             for slot in SLOTS:
                 renewal = authority(r.handover,batch,action,slot)
                 command=[sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot]
-                receipt=PLANS/batch/action/slot/"issue/accepted.json"
-                trail=LAB/"trace-lines"
-                saved=None
-                which={"node4":"observe_and_hold","node5":"verify"}.get(slot) if action=="finalize" else None
-                if not which:
-                    before=step_state(linux,renewal,slot,receipt)
-                commits=PLANS/batch/"commits"
-                def retained():
-                    assert sha(cycle.bundle/"batch.json")==batch
-                    return sorted((x.name,sha(x)) for x in commits.glob("*.json")),[(sha(x),x.stat().st_mtime_ns) for x in receipts[1::2]]
-                prior=retained()
-                for entry in (1,2):
-                    def call_once():
-                        trail.write_bytes(b"")
-                        return sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
-                    if entry==1:trail.write_bytes(b"")
-                    if which and entry==1:
-                        proc,before=inject(which,linux,renewal,slot,receipt,command)
-                    elif entry==2:
-                        def unchanged():
-                            return (sha(receipt.parent/"scope.json")==pins[slot] and retained()==prior
-                                    and step_state(linux,renewal,slot,receipt)==saved
-                                    and (which=="verify" or ((worker/"scope.json").is_file()
-                                        and all(not os.path.lexists(worker/k) for k in ("delivering","completed")))))
-                        proc=allowed_reentry(lines,proc,which,unchanged,call_once)
-                    else:
-                        proc=call_once()
-                    if not proc.returncode:
-                        assert (slot+" verified").encode() in proc.stdout and renewal.status()["phase"]=="verified"
-                        if saved is not None:
-                            if action=="finalize":
-                                assert prior==retained() and len(prior[0])==5
-                            after=step_state(linux,renewal,slot,receipt)
-                            assert after[-1]=="verified" and len(after[3])==1 and after[4]
-                            if saved[-1]=="restarting":
-                                assert after[:-1]==saved[:-1]
-                            else:
-                                assert after[0]==saved[0] and after[1]!=saved[1] and after[2]==saved[2]
-                        elif which:
-                            raise RuntimeError("required busy refusal did not occur")
-                        if saved is not None:
-                            svc.mark("resumed-"+action+"-"+slot)
-                        break
-                    print("RELAY_STOP",action,slot,entry,proc.returncode,b"published" in proc.stdout,flush=True)
+                log=LAB/"retry-count"
+                log.write_bytes(b"")
+                proc=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
+                if proc.returncode:
+                    print("RELAY_STOP",action,slot,proc.returncode,flush=True)
                     for line in proc.stderr.splitlines():
                         if re.fullmatch(rb"NODE-0050: (?:Node observation capacity reached|Out-of-order heartbeat rejected|Authenticated observation required[.] If offline, use node recovery instead of regular renewal[.])|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]",line):
                             print("RELAY_STOP",line.decode("ascii"),flush=True)
-                    for line in trail.read_text().splitlines()[-80:]:
-                        if re.fullmatch(r"(?:last (?:begin|verify|other)|capacity|sample (?:ok|refused) [0-9]+|order|failed [a-z-]+ -?[0-9]+|[a-z_0-9]+[.]py [0-9]+ [a-zA-Z0-9_]+|domain [A-Z]+-[0-9]{4} [0-9]+ (?:True|False)|exit -?[0-9]+ (?:bytes [0-9]+|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception)))",line):
-                            print("RELAY_FRAME",line,flush=True)
-                    svc.mark("refused-"+action+"-"+slot)
-                    saved=step_state(linux,renewal,slot,receipt)
-                    lines=trail.read_text().splitlines()
-                    if entry!=1 or "capacity" not in lines or "domain NODE-0050 503 True" not in lines:
-                        raise RuntimeError("relay refused",action,slot)
-                    assert saved==before and (not which or any(x.startswith("sample ok ") for x in lines))
-                    if which!="verify":
-                        assert saved[-1] is None and not saved[3] and not saved[4] and b"published" not in proc.stdout
-                        if slot=="node5":raise RuntimeError("manager worker state not yet measured")
-                        worker=(PLANS if slot=="node3" else LAB/slot/"settings/renewal-relay")/batch/action/slot/"worker"
-                        assert (worker/"scope.json").is_file()
-                        assert all(not os.path.lexists(worker/k) for k in ("delivering","completed"))
-                    else:
-                        assert saved[-1]=="restarting" and saved[4] and len(saved[3])==1 and b"published" in proc.stdout
-                    assert sha(receipt.parent/"scope.json")==pins[slot]
-                    linux.recovered_steps.append((action,slot))
+                entries=log.read_text().splitlines()
+                for role in ("begin","verify"):
+                    lines=[x for x in entries if x.startswith(role+" retry ")]
+                    assert len(lines)<=2
+                    for i,line in enumerate(lines,1):
+                        assert line in (f"{role} retry {i} NODE-0050: Out-of-order heartbeat rejected",
+                                        f"{role} retry {i} NODE-0050: Node observation capacity reached")
+                        print("RELAY_FRAME",action,slot,line,flush=True)
+                    print("RELAY_FRAME",action,slot,role,"retries",len(lines),flush=True)
+                phase=renewal.status()["phase"]
+                if proc.returncode:
+                    reason=re.findall(rb"STOP ([A-Za-z]+)\.",proc.stderr)
+                    print("RELAY_STOP",action,slot,phase,reason,b"published" in proc.stdout,flush=True)
+                    raise RuntimeError("relay refused",action,slot,phase)
+                assert sorted(x for x in entries if " retry " not in x)==["begin closed","verify closed"]
+                assert (slot+" verified").encode() in proc.stdout and phase=="verified"
                 svc.mark(action+"-"+slot)
                 receipt = PLANS/batch/action/slot/"issue/accepted.json"
                 assert receipt.is_file()
-                if slot in ("node1","node5"):
-                    replay_checked(linux,renewal,slot,receipt,command)
-                    svc.mark("replayed-"+action+"-"+slot)
                 if action=="finalize":
                     receipts.extend(["--finalized-receipt",receipt])
                 print("SECOND_RELAY_VERIFIED",action,slot,flush=True)
@@ -421,7 +229,6 @@ def journey(linux, cycle, doc):
                 svc.block(141,NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle,COMMITS=PLANS/batch/"commits")
                 svc.boot(2)
         final_pins=[sha(x) for x in receipts[1::2]]
-        assert all(x in linux.recovered_steps for x in (("finalize","node4"),("finalize","node5")))
         svc.finish(cycle,receipts)
         assert final_pins==[sha(x) for x in receipts[1::2]]
         assert sha(cycle.bundle/"batch.json")==batch

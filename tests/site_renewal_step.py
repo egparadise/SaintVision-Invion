@@ -77,14 +77,37 @@ class ExpiredPermit(ValueError):
     pass
 
 
-# The observer of the server may record a newer heartbeat between our challenge and its answer. The product then
-# refuses with exactly this error and keeps nothing. Only this one is asked again, at most three times in all.
+# The server's observer asks every node at the same time as we do. A node has one place for such questions, and the server
+# keeps one order of answers. Only these two refusals are ever asked again, and never for their words alone: see seen().
+# At most three tries in all, whatever the reasons were. "fresh authenticated heartbeat required" is not among them: it also
+# means an old heartbeat or another challenge, and comes after the product has recorded an answer. A person compares the state.
 ORDER=("NODE-0050","Out-of-order heartbeat rejected",409,True)
+BUSY=("NODE-0050","Node observation capacity reached",503,True)    # only after the node's own 429
+# The product's hold puts this in place of every failed question, also of a dead node. Only its direct cause tells them apart.
+HELD=("NODE-0050","Authenticated observation required. If offline, use node recovery instead of regular renewal.",409,False)
 TRIES=3
+PAUSE=.5    # the observer holds the place for some 0.2 seconds
+VERIFY_FOR=20      # seconds in which verify may be asked again, counted from right before its first question, not from the stop permit
 
 
-def overtaken(error):
-    return tuple(getattr(error,k,None) for k in ("code","detail","status","retryable"))==ORDER
+def overtaken(error,holding):
+    key=lambda e:tuple(getattr(e,k,None) for k in ("code","detail","status","retryable"))
+    return key(error)==ORDER or (key(error)==HELD and key(error.__cause__)==BUSY if holding else key(error)==BUSY)
+
+
+def seen(r,state,d):
+    """What must not have changed, read from the database and the records. None when the node is not surely alive and in use."""
+    from inv.observation import HEARTBEAT_SILENCE_SECONDS
+    with r.db.transaction(r.node.tenant_id) as c:
+        phase=r._scope(c)["phase"]
+        events=c.execute("SELECT kind,nonce,expires_at FROM inv.renewal_stop_events WHERE attempt_id=%s ORDER BY kind,nonce",(r.key[0],)).fetchall()
+        c.execute("RESET ROLE")
+        node=c.execute("SELECT status,heartbeat_at>=clock_timestamp()-make_interval(secs=>%s) AS recent FROM inv.nodes WHERE node_id=%s",
+                       (HEARTBEAT_SILENCE_SECONDS,r.node.node_id)).fetchone()
+    if not node or node["recent"] is not True or node["status"] not in ("online","draining"):return None
+    receipt=d/"accepted.json"
+    return (phase,[tuple(e.values()) for e in events],node["status"],digest(read(state/"leaf-rotation-batch.json")),
+            digest(read(receipt)) if os.path.lexists(receipt) else None)
 
 
 def told(error):
@@ -111,16 +134,21 @@ def renewal(p,q):
     return Renewal(db,NodePrincipal(str(UUID(p["tenant"])),p["node"]),UUID(q["attempt"]),q["batch"],q["publication"]),client
 
 
-def again(act,unchanged,until):
-    """act, and only after an overtaken heartbeat that left the recorded phase as it was, act once more."""
+def again(act,look,until,holding):
+    """act, and only after such a refusal with everything else as it was before, act once more."""
+    before=look()
     for n in range(1,TRIES+1):
         try:return act()
         except Exception as error:
-            if n==TRIES or not overtaken(error) or time.time()>=until or not unchanged():raise
-            print("retry",n,told(error),file=sys.stderr,flush=True)
+            if n==TRIES or before is None or not overtaken(error,holding):raise
+            time.sleep(PAUSE)
+            try:same=look()==before     # read right before the next question, not before the pause
+            except Exception:same=False
+            if not same or time.time()>=until:raise
+            print("retry",n,told(error) if not holding or told(error)==": ".join(ORDER[:2]) else ": ".join(BUSY[:2]),file=sys.stderr,flush=True)
 
 
-def begin(d,p,q,until):
+def begin(state,d,p,q,until):
     """renewal_endpoint begin, with that one retry. Nothing is asked again once a fence or a permit exists."""
     import fcntl
     import renewal_endpoint as endpoint
@@ -130,8 +158,9 @@ def begin(d,p,q,until):
         now=phase()
         if now in (None,"waiting"):
             r,client=renewal(p,q)
-            now=again(lambda:r.publish(lambda *_:None,client=client),lambda:now is None and phase() is None,
-                      min(until,time.time()+30))
+            act=lambda:r.publish(lambda *_:None,client=client)
+            # Once the node is held, a second question would belong to another hold. It is asked once, as before.
+            now=again(act,lambda:seen(r,state,d),min(until,time.time()+30),True) if now is None else act()
         require(now in ("restarting","verified"),"fence not ready")
         print(now,flush=True)
 
@@ -234,7 +263,7 @@ def linux(role,slot,h,step,node):
         part=bundle/"nodes"/node
         if role=="begin":
             require(not sys.stdin.buffer.read(1),"unexpected input")
-            return begin(d,p,q,until)
+            return begin(state,d,p,q,until)
         if role=="get":
             require(not sys.stdin.buffer.read(1),"unexpected input")
             if step=="install" and fewer:
@@ -393,8 +422,8 @@ def finish(role,slot,h,step,node,state,bundle,j,d,p,q,fewer,until):
         r,client=renewal(p,q)
         cert=read(part/"node-cert.pem")
         # Every try has a new nonce and a new signed floor. The stop permit and the restart are never repeated.
-        require(again(lambda:r.verify(observe,cert,client),
-                      lambda:endpoint.control(p,q,"status")["phase"]=="restarting",until)=="verified","verification failed")
+        require(again(lambda:r.verify(observe,cert,client),lambda:seen(r,state,d),
+                      min(until,time.time()+VERIFY_FOR),False)=="verified","verification failed")
         print("verified",flush=True)
 
 
