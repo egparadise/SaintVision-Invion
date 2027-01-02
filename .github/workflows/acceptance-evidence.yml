@@ -1,0 +1,60 @@
+name: Acceptance evidence blocks
+on:
+  push:
+    branches: [ci/claude/acceptance-evidence]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  linux:
+    if: ${{ !contains(github.event.head_commit.message, '[windows only]') }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 53295275097 -R "$GITHUB_REPOSITORY" -n desktop-browser-safe-evidence -D "$RUNNER_TEMP/web"
+          SHA=825de23c349467ee959921bf426ded0194bdb7a8
+          sudo mkdir -p -m755 /opt/saintvision /etc/saintvision; sudo mkdir -m700 /root/private; sudo chmod 755 /opt
+          sudo git init -q /opt/saintvision/repo; sudo git -C /opt/saintvision/repo remote add origin "https://github.com/$GITHUB_REPOSITORY.git"
+          sudo git -C /opt/saintvision/repo fetch -q origin "$SHA" +refs/heads/trial/next-final-19:refs/remotes/origin/trial/next-final-19
+          sudo git -C /opt/saintvision/repo -c advice.detachedHead=false checkout -q --detach "$SHA"
+          sudo cp -r /opt/saintvision/repo /opt/trial-product
+          cd /opt/trial-product; sudo python3 tools/ci_images.py postgres:16
+          sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/python -m pip install -q -r requirements-backend.txt
+          sudo cp "$RUNNER_TEMP/web/vf-desktop-browser-ci.json" /root/web.json; sudo chown root:root /root/web.json
+          cd "$GITHUB_WORKSPACE"; sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" WEB_PROOF=/root/web.json /opt/saintvision/venv/bin/python -B accept/test_linux.py | tee "$RUNNER_TEMP/log"
+          grep '^LINUX_TRIAL_DONE' "$RUNNER_TEMP/log"
+  windows:
+    if: ${{ !contains(github.event.head_commit.message, '[linux only]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item -Recurse (Split-Path (Get-Command python).Source) C:\Py; & C:\Py\python.exe -m pip install -q pywinpty; Copy-Item -Recurse accept C:\accept
+          if (!(Test-Path D:\)) { "create vdisk file=C:\d.vhdx maximum=200 type=expandable`nselect vdisk file=C:\d.vhdx`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick`nassign letter=D" | Set-Content C:\d.txt -Encoding ascii; diskpart /s C:\d.txt }
+          icacls D:\ /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
+          $word = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force; New-LocalUser owner1 -Password $word | Out-Null; Add-LocalGroupMember -SID S-1-5-32-545 -Member owner1 -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory C:\out | Out-Null; icacls C:\out /grant 'owner1:(OI)(CI)M' | Out-Null
+          Set-Content C:\out\go.cmd "set RUNNER_ENVIRONMENT=$env:RUNNER_ENVIRONMENT`r`nset PYTHONUTF8=1`r`nC:\Py\python.exe -B C:\accept\test_win.py > C:\out\log.txt 2>&1" -Encoding ascii
+          $p = Start-Process cmd.exe -ArgumentList '/c C:\out\go.cmd' -WorkingDirectory C:\out -Credential (New-Object pscredential "$env:COMPUTERNAME\owner1", $word) -LoadUserProfile -PassThru
+          if (!$p.WaitForExit(900000)) { 'TIMEOUT' }
+          Get-Content C:\out\log.txt -Encoding UTF8
+          if (!(Select-String -Path C:\out\log.txt -Pattern '^WINDOWS_TRIAL_DONE')) { exit 1 }

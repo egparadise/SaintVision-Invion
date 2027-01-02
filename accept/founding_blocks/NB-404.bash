@@ -1,0 +1,41 @@
+( start || exit
+TENANT='<조직 UUID>'
+WEB='<vf-desktop-browser-ci.json의 절대 경로. 없으면 none>'
+filled "$TENANT" "$WEB"
+[[ $(id -u) = 0 ]] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+[[ $TENANT =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo '중단: TENANT 형식이 아닙니다' >&2; exit 2; }
+[[ -z ${GITHUB_ACTIONS-}${CI-} ]] || { echo '중단: 자동 시험용 환경 변수가 있습니다. 새 창에서 합니다' >&2; exit 2; }
+S=/opt/saintvision/s12-source; E=/root/SaintVision-Private-Evidence-825de23c; umask 077
+[[ -d $S && ! -L $S && $(stat -c %u:%a "$S") = 0:700 && $(git -C "$S" rev-parse HEAD) = 825de23c349467ee959921bf426ded0194bdb7a8 ]] || { echo '중단: NB-402의 사본이 없습니다' >&2; exit 2; }
+[[ -d $E && ! -L $E && $(stat -c %u:%a "$E") = 0:700 && -f $E/SHA256SUMS && ! -L $E/SHA256SUMS ]] || { echo '중단: NB-400의 폴더가 없습니다' >&2; exit 2; }
+[[ ! -e $E/D8-s12 && ! -L $E/D8-s12 ]] || { echo '중단: 이미 수집했습니다. 첫 결과만 씁니다. 다시 하지 않습니다' >&2; exit 2; }
+MORE=(); if [ "$WEB" != none ]; then files "$WEB"; echo "061a80366dc2df23e4c1a8344cef08a90b679f1d9b84911c4b48a259d99ec361  $WEB" | sha256sum -c --quiet; MORE=(--web-smoke-proof "$WEB" --web-smoke-sha 825de23c349467ee959921bf426ded0194bdb7a8); fi
+PITR="$("$PYTHON_BIN" -I -c 'import json, os, sys
+c = json.load(open("/etc/saintvision/pitr.json")); v = [c["archive"], c["backups"]]
+if not all(isinstance(p, str) and os.path.isabs(p) and "\n" not in p and os.path.isdir(p) for p in v): sys.exit("중단: pitr.json의 보관 폴더가 없습니다")
+print("\n".join(v))')"; mapfile -t P <<<"$PITR"
+usedb install
+DSN="$INV_PROVISION_DSN options='-c default_transaction_read_only=on'"; unset INV_PROVISION_DSN
+"$PYTHON_BIN" -I -c 'import psycopg, sys
+with psycopg.connect(sys.argv[1], connect_timeout=5) as c:
+    if c.execute("SHOW transaction_read_only").fetchone()[0] != "on": sys.exit("중단: 읽기 전용 접속이 아닙니다")
+    if c.execute("SELECT count(*) FROM public.tenants WHERE tenant_id=%s", (sys.argv[2],)).fetchone()[0] != 1: sys.exit("중단: 그 조직이 없습니다")' "$DSN" "$TENANT"
+N="$(mktemp -d "$E/.s12.XXXXXX")"; RC=0
+( cd "$S" && INV_READINESS_DSN="$DSN" INV_PITR_DSN="$DSN" PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -B tools/collect_s12_acceptance_evidence.py --tenant "$TENANT" --executor site-owner --pitr-archive "${P[0]}" --pitr-backups "${P[1]}" "${MORE[@]}" --out-dir "$N" >"$N/stdout.txt" 2>"$N/stderr.txt" ) || RC=$?
+LINE="$("$PYTHON_BIN" -I - "$N" "$RC" <<'PY'
+import json, sys
+from pathlib import Path
+home, code = Path(sys.argv[1]), int(sys.argv[2]); found = list(home.glob("s12-acceptance-*.json"))
+if len(found) != 1 or code not in (0, 1, 3): raise SystemExit(1)
+doc = json.loads(found[0].read_text("utf-8")); v, s = doc["verdict"], doc["scope"]
+if {"FAIL": 1, "NOT_OBSERVED": 3, "PASS": 0, "PASS_MEASURED_PARTIAL": 0}.get(v) != code: raise SystemExit(1)
+print("S12_RECORDED", v, *(f"{k}={len(s.get(k) or [])}" for k in ("PASS", "FAIL", "NOT_OBSERVED", "BLOCKED_EXTERNAL")))
+PY
+)" || LINE=''
+T=D8-s12; [ -n "$LINE" ] || T="D8-s12-not-collected-$(date -u +%Y%m%dT%H%M%SZ)"
+mv -T -n -- "$N" "$E/$T"; [ ! -e "$N" ] || { echo '중단: 그사이 같은 이름이 생겼습니다. 알립니다' >&2; exit 2; }
+(cd "$E" && sha256sum -- "$T"/* >>SHA256SUMS); sync -- "$E/SHA256SUMS"
+[ -n "$LINE" ] || { echo "중단: 수집하지 못했습니다(도구의 종료 코드 $RC). 기록은 $E/$T 에 있습니다. 다시 하지 말고 알립니다" >&2; exit 2; }
+echo "$LINE"
+[[ $LINE = 'S12_RECORDED PASS PASS='* ]] || echo '이 결과는 통과가 아닙니다. 나온 그대로 적습니다'
+)
