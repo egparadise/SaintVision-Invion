@@ -391,6 +391,7 @@ def old_store():
         arrived = []
         t.no("a visit while the question waits", nb, stop, "지켜본 뒤에", 3, answer=lambda code: (arrived.append(health()), f"{host} {code}")[1], limit=200)
         assert arrived == [200] and state() == first and not (said / "record").exists()
+        time.sleep(65)  # the end of that visit stays visible for a minute
         t.no("started again while the question waits", nb, stop, "지켜본 뒤에", 3, answer=lambda code: (run("docker", "restart", name), f"{host} {code}")[1], limit=200)
         assert state() == first and not (said / "record").exists()
         for _ in range(60):
@@ -526,6 +527,8 @@ def old_use():
         run("docker", "exec", db, "psql", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", text)
         run("docker", "exec", db, "psql", "-U", "postgres", "-c", "SELECT pg_reload_conf()")
         time.sleep(1)
+    units = [p for p in Path("/etc/systemd/system").rglob("*") if p.is_symlink()]
+    note("FACT", len(units), "links among the services of an ordinary Ubuntu;", sum(not p.exists() for p in units), "lead nowhere,", sum(p.is_dir() for p in units), "lead to folders")
     with Site(hide=[far, "synthetic-key"]) as t:
         def use(label, word, who=""):
             code, out, _ = t.paste(block(nb, said))
@@ -587,6 +590,16 @@ def old_use():
         link = Path("/etc/systemd/system/old-copy.service")
         link.symlink_to(unit)
         use("a service linked from elsewhere", "yes", "예: 예약 작업이나 서비스 /etc/systemd/system")
+        link.unlink()
+        link.symlink_to("/root/not-there.service")
+        use("a service link to nowhere: nothing can start", "no")
+        link.unlink()
+        folder = Path("/root/old-units")
+        folder.mkdir()
+        put(folder / "copy.conf", unit.read_text(), 0o644)
+        link = Path("/etc/systemd/system/old-copy.service.d")
+        link.symlink_to(folder)
+        use("a linked folder of a service", "yes", "예: 예약 작업이나 서비스 /etc/systemd/system")
         link.unlink()
         job = put(Path("/etc/cron.d/old-copy"), f"0 3 * * * root mc mirror /x http://{far}:9000/b\n", 0o644)
         use("a scheduled job", "yes", "예: 예약 작업이나 서비스 /etc/cron.d")
