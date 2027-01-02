@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     env:
-      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+      PYTHONPATH: .:src:services/control-plane/src:tools:tests:tests/integration
     steps:
       - uses: actions/checkout@v4
         with:
