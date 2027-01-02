@@ -31,7 +31,9 @@ import time
 import warnings
 
 BASE = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(BASE / "tools"), str(BASE / "deploy/lan")]
+# The server's own modules, which the product's commands import. The virtual environment holds only their packages.
+SOURCES = [str(BASE / name) for name in ("services/control-plane/src", "src", "contracts/proposed/fleet5-node-ca-r3")]
+sys.path[:0] = [str(BASE / "tools"), str(BASE / "deploy/lan"), *SOURCES]
 from node_transition_approval import HEX, NODE, TRUST, digest, secure, unique
 from node_renewal_stop import canonical
 
@@ -278,7 +280,8 @@ def product(script, *words, doc, login, seconds=CHILD):
     """One product command with both departure arguments. The login goes in by pipe and nowhere else."""
     args = [sys.executable, str(secure(NORMAL / "tools" / script)), *map(str, words), "--departure", doc["departure"],
             "--revocations", doc["revocations"], "--installation-login", "-", "--stopped-node", doc["node"]]
-    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    env = dict(PATH="/usr/bin:/bin", HOME="/root", LC_ALL="C.UTF-8", PYTHONPATH=":".join(SOURCES))
+    with subprocess.Popen(args, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           start_new_session=True, preexec_fn=bound) as child:
         try:
             out, err = child.communicate((login[0] + "\n" + login[1] + "\n").encode(), timeout=max(1, seconds))
@@ -656,8 +659,7 @@ class Window:
         mark = {k: q[k] for k in ("number", "kind", "value", "receipt")}
         require(time.time() - q["at"] <= OLD and self.left() > 15, "no time left for this question")
         self.log.add("begin", **mark)
-        env = dict(PATH="/usr/bin:/bin", HOME="/root", LC_ALL="C.UTF-8",
-                   PYTHONPATH=f"{BASE / 'services/control-plane/src'}:{BASE / 'src'}")
+        env = dict(PATH="/usr/bin:/bin", HOME="/root", LC_ALL="C.UTF-8", PYTHONPATH=":".join(SOURCES))
         try:
             child = piped([sys.executable, "-B", secure(NORMAL / "deploy/lan/node_first_release_cli.py"), "serve", "--state", self.state,
                            "--batch", self.bundle, "--commits", secure(FILES / self.batch / "commits")], self.login, self.doc,
