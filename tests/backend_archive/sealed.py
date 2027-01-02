@@ -1,15 +1,19 @@
 """Single-recipient transport. No key material or plaintext filenames in process output."""
 from pathlib import Path
+from transport import encrypt,decrypt,packets
 import hashlib,json,os,re,shutil,stat,subprocess as sp,tarfile,tempfile
 
 NAMES=("backend.tar","evidence.json","verified.json","packages.json","audit.json","distributions.json","public-blobs.json","allow.json")
-CIPHER="backend.bundle.age"
+CIPHER="backend.bundle.gpg"
 def need(condition):
     if not condition:raise ValueError("transport check failed")
 def pin(p):
     st=p.lstat()
     need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and p.resolve(strict=True)==p)
-    with p.open("rb") as f:return hashlib.file_digest(f,"sha256").hexdigest()
+    h=hashlib.sha256()
+    with p.open("rb") as f:
+        for chunk in iter(lambda:f.read(1<<20),b""):h.update(chunk)
+    return h.hexdigest()
 def digest(b):return hashlib.sha256(b).hexdigest()
 def encode(data):return json.dumps(data,sort_keys=True,separators=(",",":")).encode()
 def read(p):
@@ -31,9 +35,8 @@ def inspect(root,identity):
         need(doc[field]==items[name]["sha256"])
     need(v["image"] in (e["imageId"],e["manifest"]) and e["dockerImageId"] in (e["imageId"],e["manifest"]))
     return items
-def seal(root,dest,identity,recipient,binary):
-    need(re.fullmatch("age1[023456789acdefghjklmnpqrstuvwxyz]{58}",recipient))
-    need(identity["recipient"]==digest(recipient.encode()) and identity["age"]==pin(binary))
+def seal(root,dest,identity,recipient,binary,home):
+    need(identity["recipient"]==recipient and identity["gpg"]==pin(binary))
     need(identity["kind"]=="synthetic" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted")
     need(not os.path.lexists(dest))
     items=inspect(root,identity)
@@ -41,7 +44,7 @@ def seal(root,dest,identity,recipient,binary):
         staging=Path(temp)/"finished"
         staging.mkdir(mode=0o700)
         cipher=staging/CIPHER
-        with cipher.open("xb") as out,sp.Popen([binary,"-r",recipient],stdin=sp.PIPE,stdout=out,stderr=sp.DEVNULL) as proc:
+        with cipher.open("xb") as out,sp.Popen(encrypt(binary,home,recipient),stdin=sp.PIPE,stdout=out,stderr=sp.DEVNULL) as proc:
             with proc.stdin,tarfile.open(fileobj=proc.stdin,mode="w|",format=tarfile.USTAR_FORMAT) as t:
                 for n in NAMES:
                     info=tarfile.TarInfo(n)
@@ -52,6 +55,7 @@ def seal(root,dest,identity,recipient,binary):
             out.flush()
             os.fsync(out.fileno())
         need(items==inspect(root,identity))
+        packets(cipher,recipient)
         authority=dict(identity=identity,files=items,cipher=pin(cipher))
         (staging/(CIPHER+".sha256")).write_bytes((authority["cipher"]+"  "+CIPHER+"\n").encode())
         need(set(x.name for x in staging.iterdir())=={CIPHER,CIPHER+".sha256"})
@@ -67,7 +71,7 @@ def receive(cipher,dest,authority,expected,key,binary,binary_sha):
         safe.mkdir(mode=0o700)
         raw=Path(temp)/"plain"
         with raw.open("xb") as out:
-            sp.run([binary,"-d","-i",key,cipher],stdout=out,stderr=sp.DEVNULL,check=True,timeout=900)
+            decrypt(binary,key,expected["recipient"],cipher,out)
         with tarfile.open(raw,"r:") as t:
             for n in NAMES:
                 m=t.next()
