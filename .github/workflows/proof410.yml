@@ -21,14 +21,6 @@ jobs:
         run: |
           set -euo pipefail
           systemctl --version
-          python -m pip install -q -r requirements-backend.txt
-          trap 'docker rm -fv sv410src sv410logical saintvision-observer >/dev/null 2>&1 || true' EXIT
-          secret=$(openssl rand -hex 32)
-          echo "::add-mask::$secret"
-          export POSTGRES_PASSWORD="$secret"
-          docker run -d --name sv410logical -e POSTGRES_PASSWORD -p 127.0.0.1:55482:5432 postgres:16-alpine
-          for i in {1..60}; do docker exec sv410logical pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
-          docker create --name saintvision-observer postgres:16-alpine >/dev/null
-          export INV_TEST_ADMIN_DSN="postgresql://postgres:${secret}@127.0.0.1:55481/postgres"
+          python -m pip install -q -r requirements-backend.txt pexpect
           export PYTHONPATH="$PWD/src:$PWD/services/control-plane/src:$PWD/tests"
-          python -m pytest -q -s --tb=short proof410/test410.py -k 'test_watch_shell or test_timer_and_ids'
+          python -m pytest -q -s --tb=short proof410/test410.py -k test_pasted
