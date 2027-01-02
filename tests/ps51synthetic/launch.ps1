@@ -13,11 +13,6 @@ function Ordinary($stage,$id,$digest) {
   Get-Content $log,$err -Encoding UTF8
   if ($p.ExitCode -ne 0){throw "standard $stage"}
 }
-$account=New-LocalUser -Name $user -Password $pw -AccountExpires (Get-Date).AddHours(1)
-try {
-  $group=Get-LocalGroup -SID 'S-1-5-32-545'
-  if(!(Get-LocalGroupMember -Group $group | Where-Object {$_.SID -eq $account.SID})){Add-LocalGroupMember -Group $group -Member $account}
-  $cred=[PSCredential]::new("$env:COMPUTERNAME\$user",$pw)
   $admin=Join-Path $PSScriptRoot 'real.ps1'
   $readOk=$true
   foreach($stage in 'prep','repeat'){
@@ -25,6 +20,11 @@ try {
     $rc=$LASTEXITCODE
     if($rc){$readOk=$false; "PREFLIGHT_REFUSED $stage"}
   }
+$account=New-LocalUser -Name $user -Password $pw -AccountExpires (Get-Date).AddHours(1)
+try {
+  $group=Get-LocalGroup -SID 'S-1-5-32-545'
+  if(!(Get-LocalGroupMember -Group $group | Where-Object {$_.SID -eq $account.SID})){Add-LocalGroupMember -Group $group -Member $account}
+  $cred=[PSCredential]::new("$env:COMPUTERNAME\$user",$pw)
   Ordinary empty ([guid]::NewGuid().ToString('N')) none
   Ordinary make $token none
   $line=@(Get-Content (Join-Path $env:RUNNER_TEMP 'make.out') | Where-Object {$_ -cmatch '^STANDARD_HANDOVER [0-9a-f]{64}$'})

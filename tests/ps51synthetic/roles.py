@@ -22,7 +22,7 @@ def fill(k,*args):
     verify(len(holes)==len(args),k)
     return render(k,dict(zip(holes,args)))
 def start():
-    home.mkdir()
+    home.mkdir(mode=0o700)
     session('scope',"""$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $own=New-Object Security.AccessControl.DirectorySecurity
 $own.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)(A;OICI;FRFX;;;BA)",'Access')
