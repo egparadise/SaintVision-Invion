@@ -54,9 +54,10 @@ class Shell:
                 elif over: data, sent = f"printf '\\n{mark}=%s=\\n' \"$?\"\r".encode(), True
             m = re.search(rf"\n{mark}=(\d+)=".encode(), got)
             if m:
-                out = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", got[:m.start()].decode("utf-8", "replace")).replace("\r", "")
+                seen = got[:m.start()].split(b"\x1b[?2004l", 1)[-1]  # only what came after Enter, never the echoed block
+                out = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", seen.decode("utf-8", "replace")).replace("\r", "")
                 shown = re.findall(r"^종료 코드 (\d+)", out, re.M)
-                return int(shown[-1]) if shown else int(m[1]), out.split("\n)\n")[-1]
+                return int(shown[-1]) if shown else int(m[1]), out
         return None, "TIMEOUT " + got[-900:].decode("utf-8", "replace")
 
 

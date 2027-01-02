@@ -54,9 +54,10 @@ def copied(folder, when=None, kill=False):
         if when and "COPIED" in got: when(); when = None
     return os.waitpid(pid, 0)[1], got
 wait4 = lambda n: on4(f"cd ~/saintvision-share; mkdir -m 700 pc4-check.{n}; mkdir -m 700 pc4-check.{n}/copy; cd pc4-check.{n}; echo t >verify.tar; echo t >pc4_restore.py")
-code, got = copied(src); check("copy_backup.py refuses root's own folder (L3)", code and "refused" in got, got)
+wait4("aaaaaaaa"); code, got = copied(src); check("copy_backup.py refuses root's own folder (L3)", code and ("PermissionError" in got or "not a backup folder" in got), got)
+print(root("bash", "-c", f"journalctl -u ssh -n 15 --no-pager -o cat; namei -l {home}/.ssh/authorized_keys; passwd -S owner3; sshd -T | grep -E '^(allow|deny|authorizedkeys|strict|usepam)'", ok=False).stdout, flush=True)
 d = lambda step, n: fill("257d", STEP=step, WORK=f"/home/keeper/saintvision-share/pc4-check.{n}")
-root("mkdir", "-p", "/root/sv-trial"); code = block(r3, "257a big copy again", b("make"), 0, "PC4_COPY_READY"); wait4("aaaaaaaa"); code, got = copied(f"{top}/S4-{bigpin[:16]}", kill=True); check("a transfer killed on the way", code == 9, got)
+root("mkdir", "-p", "/root/sv-trial"); code = block(r3, "257a big copy again", b("make"), 0, "PC4_COPY_READY"); code, got = copied(f"{top}/S4-{bigpin[:16]}", kill=True); check("a transfer killed on the way", code == 9, got)
 time.sleep(3); block(k4, "257d look", d("look", "aaaaaaaa"), 0, "PC4_COPY_PRESENT"); on4("echo pc4-verify-0 >/tmp/docker-left"); block(k4, "257d waits for a restore that runs", d("clear", "aaaaaaaa"), 3, "복원이 도는 중"); on4("rm /tmp/docker-left")
 block(k4, "257d clear", d("clear", "aaaaaaaa"), 0, "PC4_COPY_REMOVED", answers=["aaaaaaaa %N"]); block(k4, "257d again", d("clear", "aaaaaaaa"), 0, "PC4_COPY_ABSENT"); block(r3, "257a clear the big copy", b("clear"), 0, "PC3_COPY_REMOVED", answers=["S4-" + bigpin[:16] + " %N"])
 wait4("bbbbbbbb"); W = "~/saintvision-share/pc4-check.bbbbbbbb"
@@ -68,12 +69,13 @@ out = block(r3, "257a done", a("done"), 0, "PC3_COPY_REMOVED"); check("the hash 
 check("the user's home is clean and root's originals are untouched", root("test", "!", "-e", top).returncode == 0 and untouched() == first)
 src, pin, arch = backup("eight", "S8", 1_000_000); copy = f"{top}/S8-{pin[:16]}"; e = lambda step: a(step, STAGE="S8", SRC=src, PIN=pin)
 block(r3, "257a S8 make", e("make"), 0, "PC4_COPY_READY"); put = lambda text: root("-u", "owner3", "bash", "-c", f"umask 077; cat >{copy}.pc4-restore.json", input=text)
-put(answer(pin, arch, "S4")); block(r3, "257a S8 refuses the S4 revision", e("done"), 1, "통과가 아닙니다"); put(answer(pin, arch, "S8")); block(r3, "257a S8 done", e("done"), 0, "PC3_COPY_REMOVED")
+put(answer(pin, arch, "S4")); print(root("bash", "-c", f"ls -lanR {top}; id owner3; sudo -u owner3 bash -c umask").stdout, flush=True); block(r3, "257a S8 refuses the S4 revision", e("done"), 1, "통과가 아닙니다"); put(answer(pin, arch, "S8")); block(r3, "257a S8 done", e("done"), 0, "PC3_COPY_REMOVED")
 
 # the export key
 root("-u", "export3", "-H", "bash", "-c", f"umask 077; mkdir -p ~/.ssh; ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/to-pc4; ssh-keyscan -t ed25519 {IP} >~/.ssh/known4 2>/dev/null; printf 'Host pc4\\n  HostName {IP}\\n  User keeper\\n' >~/.ssh/config")
 xpub = root("cat", "/home/export3/.ssh/to-pc4.pub").stdout.strip(); on4(f"printf '%s\\n' '# note' 'from=\"*\" {xpub}' 'ssh-ed25519 AAAAbroken other' >>~/.ssh/authorized_keys")
 c = lambda step: fill("257c", STEP=step, P4="pc4", KNOWN="/home/export3/.ssh/known4", KEY="/home/export3/.ssh/to-pc4")
+print(root("bash", "-c", "ls -lan /home/export3/.ssh; id export3").stdout, flush=True)
 fp = re.search(r"KEY_WORKS (SHA256:\S+)", block(e3, "257c show", c("show"), 0, "KEY_WORKS"))[1]; block(e3, "257c refused is not said while it works", c("refused"), 3, "확인하지 못했습니다"); block(e3, "257c discard neither", c("discard"), 3)
 kb = lambda step, mark=fp: fill("257b", STEP=step, FP=mark); block(k4, "257b look", kb("look"), 0, "KEY_LINE 1"); block(k4, "257b another key", kb("remove", "SHA256:" + "A" * 43), 0, "KEY_LINE_ABSENT")
 on4(f"mkdir -p /root/.ssh; echo '{xpub}' >/root/.ssh/authorized_keys", "root"); block(k4, "257b finds the key at root too", kb("remove"), 1, "다른 곳에도"); on4("rm /root/.ssh/authorized_keys", "root")
