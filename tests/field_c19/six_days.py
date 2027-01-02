@@ -170,6 +170,7 @@ def split(linux, cycle, csrs, number, secret):
     if number == 2:  # loaded here, as late as the rehearsal itself does
         import handover_second
         real_previous(handover_second)
+        with_reason(handover_second, cycle, linux)
     if number == 1:  # the rehearsal finds the previous bundle under its own name
         wanted.mkdir(mode=0o700)
         subprocess.run(["mount", "--bind", cycle.bundle, wanted], check=True)
@@ -194,6 +195,98 @@ def real_previous(module):
         text = text.replace(old, new)
     module.PLACED = PLACED
     exec(compile(text, module.__file__, "exec"), module.__dict__)
+
+
+@contextlib.contextmanager
+def busy(state, node):
+    """Keep the one place where a node answers a health question: a question whose body never comes, asked again as soon as the node gives up."""
+    import http.client
+    import threading
+    import lan_pilot as pilot
+    from inv.node_transport import NodeTLSClient, endpoint_parts
+    client, doc = NodeTLSClient(**pilot.tls(state)), pilot.load(state)
+    with psycopg.connect(doc["adminDSN"]) as db:
+        db.execute("SELECT set_config('inv.tenant_id',%s,false)", (doc["tenantId"],))
+        endpoint = db.execute("SELECT endpoint FROM inv.node_channels WHERE node_id=%s", (node,)).fetchone()[0]
+    host, port = endpoint_parts(endpoint)
+    done, held, seen = threading.Event(), threading.Event(), []
+
+    def hold():
+        while not done.is_set():
+            conn = http.client.HTTPSConnection(host, port, context=client.context, timeout=8)
+            try:
+                conn.putrequest("POST", "/v1/heartbeats")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Content-Length", "80")
+                conn.endheaders()
+                conn.sock.settimeout(0.3)
+                try:
+                    seen.append(conn.sock.recv(12))  # an answer at once: somebody else was first
+                except TimeoutError:
+                    held.set()
+                    conn.sock.settimeout(8)
+                    conn.sock.recv(12)
+            except OSError as problem:
+                seen.append(type(problem).__name__)
+            finally:
+                conn.close()
+    thread = threading.Thread(target=hold, daemon=True)
+    thread.start()
+    try:
+        assert held.wait(20), seen[-5:]
+        yield
+    finally:
+        done.set()
+        thread.join(20)
+
+
+def with_reason(module, cycle, linux):
+    """The owner's round. When it is refused, NB-377 on PC3 says why; once it is ready, the same is done on purpose with a busy node."""
+    ask, tried = module.round_command, []
+
+    def say(*words):
+        from terminal import note
+        note(*words)
+        print(*words, flush=True)
+
+    def reason(batch):
+        from terminal import Terminal, block
+        with Terminal() as t:
+            t.helper("NB-T0")
+            t.helper("NB-T1", {"후보 저장소 폴더": Path.cwd(), "최종 승인 SHA 40자": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(), "비공개 작업 폴더": linux.r.tmp})
+            t.helper("NB-T2", {"대조한 정기갱신 패키지 폴더": "/opt/saintvision/normal", "state 폴더": cycle.state, "이번 묶음 폴더": cycle.bundle})
+            code, out, _ = t.paste(block("NB-377", {"round에 적은 묶음 해시 64자": batch}), limit=150)
+        say("NB-377 SAID", code, re.sub(r"[0-9a-f]{32,}", "<hex>", " / ".join(out.split("FLEET_REASON", 1)[-1].split("\n")))[:300])
+        return code, out
+
+    def round_command(*args):
+        try:
+            answer = ask(*args)
+        except RuntimeError as problem:
+            if args[0] == "round" and "the fleet check refused" in str(problem):
+                say("ROUND_REFUSED_BY_ITSELF")  # not arranged here: it stays a failure
+                reason(args[1])
+            raise
+        if args[0] != "round" or tried:
+            return answer
+        tried.append(1)
+        code, out = reason(args[1])
+        assert code == 0 and "지금은 같은 검사가 통과합니다" in out
+        with busy(cycle.state, linux.ids["node2"]):
+            try:
+                ask(*args)
+            except RuntimeError as problem:
+                assert "refused: round: the fleet check refused" in str(problem), problem
+            else:
+                raise AssertionError("a busy node was not noticed")
+            say("ROUND_REFUSED_WHILE_BUSY")
+            code, out = reason(args[1])
+            assert code == 0 and "다른 확인을 받고 있었습니다" in out
+        again = ask(*args)
+        assert "ROUND READY 5" in again
+        say("ROUND_READY_AGAIN 5")
+        return again
+    module.round_command = round_command
 
 
 def longer(run):
