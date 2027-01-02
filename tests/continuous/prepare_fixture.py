@@ -14,7 +14,7 @@ RELEASE={"pc1":"26.04","pc2":"26.04","pc4":"24.04","pc5":"24.04","ubuntu24":"24.
 def pc1_release(env):
     if "EXPLORE_PC1_24" not in env:return "26.04"
     if not (env["EXPLORE_PC1_24"]=="1" and env.get("PACKAGE_KIND")=="rehearsal"
-            and env.get("GITHUB_REF")=="refs/heads/ci/codex/field-linkage"):
+            and env.get("GITHUB_REF")=="refs/heads/ci/codex/s11-link"):
         raise RuntimeError("PC1 24.04 is exploration only")
     return "24.04"
 RELEASE["pc1"]=pc1_release(os.environ)

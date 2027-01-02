@@ -563,7 +563,7 @@ echo "OLD_NODES_OFF $n"
 
 def run(ctx):
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-         and os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/field-linkage" and os.geteuid()==0,"hosted only")
+         and os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/s11-link" and os.geteuid()==0,"hosted only")
     need(ctx["product"]==BASE and ctx["origin"]==ORIGIN and ctx["cancel_confirmed"] is True,"preview binding")
     need(ctx["trust"]==Path("/etc/saintvision/node-transition-approval") and
          pin(ctx["repo"]/"tools/pc3_restore.py")==RESTORE,"product tree")

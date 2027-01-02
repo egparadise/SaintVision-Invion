@@ -318,7 +318,7 @@ def main(relay_only=False):
             return local(src,"ssh-keygen","-lf",stem+".pub").split()[1]
         host=pub("pc1","/etc/ssh/ssh_host_ed25519_key","pc5","/run/known",addr("pc1")+" ")
         key=pub("pc5","/run/trial-login","pc1","/etc/trial-register.pub")
-        cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/field-linkage",
+        cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/s11-link",
                  registration=dict(KEY_FILE="/etc/trial-register.pub",KEY_FP=key,HOST_FP=host,FROM=addr("pc5")))
         cfg["firewall"]=dict(pc3=docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private"),ports="34501,34502")
         ctx=dict(pc1_firewall_review=trial_firewall.check,users=dict(fx.USERS),preparation=blocks,prepare_inputs=cfg)
@@ -596,6 +596,8 @@ def main(relay_only=False):
         sys.path.insert(0,str(kit))
         require(quiet(front_s0.run,ctx,m,cfg["firewall"]["pc3"],phase) is ctx,"S0 handoff")
         print("EXPLORE_NODE_DOUBLE_BUILD_OK",preparation.BASE,g.pin(g.TRIAL_NODE/"inv-node"),file=report,flush=True)
+        import s11_link
+        quiet(s11_link.prepare5,ctx,m)
         phase("S1-input")
         checkout_sample(ctx["repo"],"S1-input",report)
         def relay(c,finish):
@@ -677,6 +679,11 @@ def main(relay_only=False):
             require([line for line in folders.splitlines() if line.startswith("ISSUANCE_FOLDERS_READY")]==[marker],"271a PC3")
             ctx["pc3_issuance_ready"]=ctx["tenant"]
             require(owner_prepare.run(ctx) is True,"owner custody")
+            def db_log(label,*unused):
+                if label in ("CHECK_S13_SERVERS_FIVE_ONLINE_CLOSED","CHECK_S13_BOOT_FOUR_NODE5_ON","CHECK_PC5_BOOT_CALL"):
+                    print(label,file=report,flush=True)
+            ctx["db_log"]=db_log
+            quiet(s11_link.prepare8,ctx,s9_s13.Later(ctx))
             phase("S9-input")
             tool=Path("/root/s9/plan47.py")
             tool.parent.mkdir(mode=0o700)
@@ -709,7 +716,9 @@ def main(relay_only=False):
             quiet(later.issue,out,registered)
             phase("S11-backup")
             quiet(later.stop_and_backup)
-            phase("S12-input")
+            require(quiet(s11_link.run,ctx,later,out,registered) is ctx,"S13 context")
+            print("S13_LINKED_SAME_LEDGER LINUX_PC5 NO_S14",file=report,flush=True)
+            phase("S14-input")
             raise RuntimeError("next stage not supplied")
     except Exception as exc:
         import traceback

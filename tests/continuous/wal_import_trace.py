@@ -6,7 +6,7 @@ def main():
     if not (sys.flags.isolated and sys.dont_write_bytecode and os.geteuid()!=0 and
             os.getuid()==os.geteuid()==pwd.getpwnam("runner").pw_uid and
             os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' and
-            os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('GITHUB_REF')=='refs/heads/ci/codex/field-linkage'):
+            os.environ.get('GITHUB_ACTIONS')=='true' and os.environ.get('GITHUB_REF')=='refs/heads/ci/codex/s11-link'):
         print("TRIAL_REFUSED_0");raise SystemExit(2)
     folder=Path('/var/lib/continuous-trial/tools')
     target=folder/'pitr_archive.py'

@@ -542,6 +542,9 @@ class Later(Middle):
         log=self.nb("199b",ISSUER=self.f["issuer"],LOGIN_CA=self.f["login_ca"],DIR=folder,API_SHA=pin(api),OUT=auth)
         src=auth/"public/auth-config.js"
         expected=one("^("+HEX+")  "+re.escape(str(src))+"$",log)
+        if "s13_screen_copy" in c:
+            hosted()
+            need(pin(src)==expected and c["s13_screen_copy"](c,src,expected) is True,"S13 screen copy")
         self.checkfile("pc5",self.f["screen"]/"auth-config.js",expected)
         with c["approval_screen"]():
             page=self.page()
@@ -569,11 +572,19 @@ class Later(Middle):
         relay=l["boot_method"]=="relay"
         need(l["boot_method"]=="screen" or relay and l.get("relay_trial") is True,"boot transport")
         if relay:
-            self.checkfile("pc5",l["boot_round"],"81c1ac89112c1382b75a69547ae802b15eb1563ea74a29204798c59e5b007d07")
+            self.checkfile("pc5",l["boot_round"],"691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d")
             for i in range(1,5):
-                self.checkfile("pc"+str(i),"/usr/local/sbin/sv-round","a39ac98e9e20e674b0fc750ea1ca61345e981e4d617b264b519ecd2e19923a94")
-                self.checkfile("pc"+str(i),l["relay_gate"],"00073a4c4eb17d6021fe37ec12fadf20a7261ecfa2d9fc689dd1559c9b2828aa")
+                self.checkfile("pc"+str(i),"/usr/local/sbin/sv-round","e7c806ddae8c8693df80cd9e3699d8ae384c407ca8b2d8ac2a52fae0f71c612f")
+                self.checkfile("pc"+str(i),l["relay_gate"],"8a2ca23e4a7f180289e58bb661c2f16720a34ac55cf5c4c208dfce31a0fef7f7")
         self.checkfile("pc5",l["boot_sign"],"8a4e33962ebdf5bde7bff60dc683cbcfd13e57bff0e2927635fb7fefd7a7d2e6")
+        if "s13_boot_register" in c:
+            hosted()
+            import boot_trial
+            need(not relay and c["s13_boot_register"] is boot_trial.register and "boot_seconds" not in c,"S13 boot source")
+            boot_trial.register(self)
+            times=c["boot_seconds"]
+            need(set(times)==set(SLOTS[:-1]) and all(0<=t<300 for t in times.values()),"S13 boot times")
+            return
         self.check_pc5_others(self.doc["members"]["node5"]["id"])
         self.call("pc5",cmd(PY,"-I","-c",STOP5,self.doc["members"]["node5"]["id"]),"PC5_NODE_OFF")
         times={}
