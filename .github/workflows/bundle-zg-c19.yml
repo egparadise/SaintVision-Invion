@@ -1,0 +1,28 @@
+name: Field checks zg c19
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [.github/workflows/bundle-zg-c19.yml]
+permissions:
+  contents: read
+jobs:
+  why:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The reason of a refused fleet check
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv >/dev/null
+          sudo sh -c 'umask 022; mkdir -p /opt/saintvision; python3 -m venv /opt/saintvision/venv'
+          sudo git config --global --add safe.directory "$PWD"
+          sudo --preserve-env=RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -B tests/field_c19/why_refused.py
+      - if: always()
+        run: sudo cat /var/tmp/field-steps || true
