@@ -6,7 +6,7 @@ import sys
 from common import REPO, Site, note
 from terminal import where
 
-sys.path.insert(0, str(REPO / "tools"))
+sys.path[:0] = [str(REPO / "tools"), str(REPO / "deploy/lan")]
 from node_issuance_authority import reserve  # noqa: E402
 
 TRUST = Path("/etc/saintvision/node-transition-approval")

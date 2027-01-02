@@ -78,6 +78,17 @@ def broken(t, tool, when):
     shim.unlink()
 
 
+@contextmanager
+def half(t, when, answer=""):
+    """Docker gives its answer, or another one, and then fails or not: what was printed is no proof that the reading succeeded."""
+    last = f"echo {answer}; exit 0" if answer else f'{shutil.which("docker")} "$@"; exit 1'
+    shim = put(Path("/root/broken-bin/docker"), f'#!/bin/bash\ncase "$*" in {when}) {last};; esac\nexec {shutil.which("docker")} "$@"\n', 0o700)
+    t.paste("PATH=/root/broken-bin:$PATH; hash -r")
+    yield
+    t.paste("PATH=${PATH#/root/broken-bin:}; hash -r")
+    shim.unlink()
+
+
 def folder():
     pc, commit = "PC1, PC2, PC3, PC4 중 이 PC", "최종 승인 SHA 40자"
     a, b = "NB-252a", "NB-252b"
@@ -414,6 +425,13 @@ def old_store():
         t.no("the connections stop being readable", nb, stop, "연결을 읽지 못했습니다", 3, limit=200)
         t.paste("PATH=${PATH#/root/broken-bin:}; hash -r")
         late.unlink()
+        with half(t, "*'network inspect'*"):
+            t.no("the kind of network is shown but the reading failed", nb, look, "알 수 없습니다", 3)
+        with half(t, "*StartedAt*"):
+            t.no("the start is shown but the reading failed", nb, stop, "연결을 읽지 못했습니다", 3)
+        with half(t, "*StartedAt*", "unknown"):
+            t.no("a start that is no time", nb, stop, "연결을 읽지 못했습니다", 3)
+        assert state() == first and not (said / "record").exists()
         import http.client
         line = http.client.HTTPConnection(lan, 9000, timeout=300)
         line.request("GET", "/minio/health/live")
@@ -466,6 +484,9 @@ def old_store():
         line.close()
         assert state() == first and (said / "record").read_bytes() == kept_
         time.sleep(65)
+        with half(t, "*'network inspect'*", "macvlan"):
+            t.no("a stop that broke off and another kind of network now", nb, stop, "알 수 없습니다", 3)
+        assert state() == first and (said / "record").read_bytes() == kept_
         began = time.monotonic()
         t.ok(nb, stop, "OLD_STORE_STOPPED", limit=200)
         assert time.monotonic() - began > 55 and state() == off
@@ -588,6 +609,9 @@ def old_use():
         real.unlink()
         use("a link to nowhere", "unknown", "읽지 못한 링크")
         conf.unlink()
+        conf.symlink_to("settings.json")
+        use("a link that goes round", "unknown", "읽지 못한 링크")
+        conf.unlink()
         put(conf, "{}")
         moved = files.rename("/root/old-api-moved")
         use("a mounted folder that is gone", "unknown", "없어진")
@@ -600,6 +624,13 @@ def old_use():
         link.symlink_to("/root/not-there.service")
         use("a service link to nowhere: nothing can start", "no")
         link.unlink()
+        link.symlink_to(link)
+        use("a service link that goes round", "unknown", "읽지 못한 링크")
+        link.unlink()
+        ended = subprocess.Popen(["/usr/bin/true"], stdin=subprocess.DEVNULL, env=dict(STORE=f"{far}:9000"))
+        time.sleep(1)
+        use("a program that ended and was not collected yet", "no")
+        ended.wait()
         folder = Path("/root/old-units")
         folder.mkdir()
         put(folder / "copy.conf", unit.read_text(), 0o644)

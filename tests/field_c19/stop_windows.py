@@ -2,6 +2,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 
@@ -13,9 +14,9 @@ PHRASE = "synthetic phrase 19"
 ASK, KEY = "with SIGN: ", "key password: "
 
 
-def sign(pin, lines, answers=()):
+def sign(pin, lines, answers=(), repo=REPO):
     text = BLOCKS["NB-258b"]["text"]
-    for old, new in {"'<승인된 Python의 절대 경로>'": f"'{sys.executable}'", "'<후보 저장소 폴더의 절대 경로>'": f"'{REPO}'",
+    for old, new in {"'<승인된 Python의 절대 경로>'": f"'{sys.executable}'", "'<후보 저장소 폴더의 절대 경로>'": f"'{repo}'",
                      "'<NB-136b가 낸 해시>'": f"'{pin}'", "\n<NB-258a가 낸 줄>\n": f"\n{lines}\n"}.items():
         assert text.count(old) == 1, old
         text = text.replace(old, new)
@@ -25,10 +26,17 @@ def sign(pin, lines, answers=()):
     return code, out
 
 
-def refused(label, wanted, *args):
-    code, out = sign(*args)
+def refused(label, wanted, *args, **more):
+    code, out = sign(*args, **more)
     assert code and wanted in out and "STOP_SIGNATURE " not in out, (label, code, out[-1500:])
     print("REFUSED NB-258b", label, flush=True)
+
+
+CHECKED = "소유자, 권한, 링크 검사"
+
+
+def everyone(how, path, rights=""):
+    subprocess.run(["icacls", str(path), how, "*S-1-1-0" + rights], check=True, capture_output=True)
 
 
 def main():
@@ -49,15 +57,30 @@ def main():
     refused("a line is missing", "중단: 붙인 줄", pin, "\n".join(rows[:1] + rows[2:]))
     refused("another hash", "해시가 다릅니다", "0" * 64, lines)
     assert not made.exists()
-    refused("the person does not agree", "서명하지 않았습니다", pin, lines, [(ASK, "no")])
-    refused("wrong password", "서명하지 않았습니다", pin, lines, [(ASK, "SIGN"), (KEY, "not the phrase at all")])
+    refused("the person does not agree", "서명 파일이 만들어지지 않았습니다", pin, lines, [(ASK, "no")])
+    refused("wrong password", "서명 파일이 만들어지지 않았습니다", pin, lines, [(ASK, "SIGN"), (KEY, "not the phrase at all")])
     assert {p.name for p in made.iterdir()} == {"stopped.json"}
+    other = Path(os.environ["RUNNER_TEMP"]) / "other"  # a signing command that stops after the file was written
+    shutil.copytree(REPO / "tools", other / "tools")
+    (other / "tools/node_writer_evidence.py").write_text("import sys, pathlib\n(pathlib.Path(sys.argv[3]) / 'stopped.sig').write_bytes(bytes(64))\nsys.exit(1)\n")
+    refused("the command failed and left a file", "서명 파일이 남아 있습니다", pin, lines, repo=other)
+    (made / "stopped.sig").unlink()
+    everyone("/grant", made, ":(OI)(CI)R")
+    refused("others can read the folder", CHECKED, pin, lines)
+    everyone("/remove:g", made)
     code, out = sign(pin, lines, [(ASK, "SIGN"), (KEY, PHRASE)])
     found = re.search(r"STOP_SIGNATURE ([A-Za-z0-9+/]{86}==)", out)
     assert code == 0 and "sign OK " + pin in out and found, out[-1500:]
     code, again = sign(pin, lines)
-    assert code == 0 and "STOP_SIGNATURE " + found[1] in again and ASK not in again, again[-1500:]
+    assert code == 0 and "SIGNED_BEFORE" in again and "SIGNED_BEFORE" not in out and "STOP_SIGNATURE " + found[1] in again and ASK not in again, again[-1500:]
     print("OK NB-258b and once more without signing again", flush=True)
+    for name in ("stopped.sig", "stopped.json"):
+        everyone("/grant", made / name, ":R")
+        refused("others can read " + name, CHECKED, pin, lines)
+        everyone("/remove:g", made / name)
+    os.link(made / "stopped.sig", TRUST / "second.sig")
+    refused("the signature has a second name", CHECKED, pin, lines)
+    (TRUST / "second.sig").unlink()
     real = (made / "stopped.json").read_bytes()
     (made / "stopped.json").write_bytes(real[:-1])
     refused("the placed record differs", "놓인 증거가 다릅니다", pin, lines)
