@@ -142,8 +142,12 @@ def authorize(linux, doc, cycle, node, commits):
     # CP process and the real durable issuer, including its final locked sample.
     @contextmanager
     def pipes(args, scope):
+        from install_departure import local_login, refuses_measurement
+        refuses_measurement(cycle, name, commits, scope)
+        command, extra, kept = local_login(cycle)
         with subprocess.Popen(
-            [
+            [sys.executable, str(name), "serve", "--state", cycle.state, "--batch", cycle.bundle, "--commits", commits, *command]
+            if command else [
                 sys.executable,
                 "-c",
                 "import sys;sys.path.insert(0,sys.argv.pop(1));import node_first_release_cli as c;"
@@ -154,11 +158,13 @@ def authorize(linux, doc, cycle, node, commits):
                 cycle.bundle,
                 commits,
             ],
+            **extra,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         ) as proc:
             try:
+                kept()
                 cli.send_frame(proc.stdin, scope)
 
                 def sample(action="measure"):
@@ -174,8 +180,12 @@ def authorize(linux, doc, cycle, node, commits):
                     proc.terminate()
                 import re
 
+                trouble = proc.stderr.read()
+                if trouble:
+                    from install_departure import kind_of
+                    print("measure error", kind_of(trouble), flush=True)
                 for filename, line in re.findall(
-                    rb'File ".*?/([a-z_]+.py)", line ([0-9]+)', proc.stderr.read()
+                    rb'File ".*?/([a-z_]+.py)", line ([0-9]+)', trouble
                 ):
                     print("measure frame", filename, line, flush=True)
 
@@ -234,7 +244,8 @@ def split(linux, cycle, csrs, number, secret):
         ca_chain=cycle.state / "ca.pem",
         revocations=r.tmp / "revoked",
         safety_window_hours=48,
-        leaf_valid_seconds=171000 if number == 1 else 258900,
+        # a trial of a stopped member may renew once more, which is allowed only in the last 48 hours
+        leaf_valid_seconds=171000 if number == 1 or os.getenv("INV_STUCK") else 258900,
         overlap_seconds=14400 if number == 1 else 21600,
     )
     with psycopg.connect(state["adminDSN"]) as locked:
@@ -279,6 +290,11 @@ def split(linux, cycle, csrs, number, secret):
             *[v for file in csrs.values() for v in ("--csr", file)],
         ]
 
+    if os.getenv("INV_STUCK"):      # the product accepts a request only when this is at most the safety window
+        from datetime import datetime, timezone
+        until = min(pilot.x509.load_pem_x509_certificate(pilot.node_certificate_path(cycle.state, state, n).read_bytes()).not_valid_after_utc for n in active)
+        print("DEPART RENEWAL", number, "hours left", round((until - datetime.now(timezone.utc)).total_seconds() / 3600, 1),
+              "safety window", args.safety_window_hours, flush=True)
     cycle.cp("request-leaf-renewal", *inputs())
     raw = request.read_bytes()
     if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
@@ -382,6 +398,9 @@ def run(linux, doc):
         r.put(csrs[node], linux.csrs[slot])
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
+    if os.getenv("INV_STUCK"):
+        from install_departure import run as stuck
+        return stuck(linux, doc, csrs, secret, normal)
     labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
     for number, label in enumerate(labels, 1):
         cycle = RegularCycle(

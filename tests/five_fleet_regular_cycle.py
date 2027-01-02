@@ -49,6 +49,9 @@ def checked_json(program, *args):
                 print(line, file=sys.stderr)
             if re.fullmatch(r"worker-frame [a-z_][a-z_0-9]*\.py:[0-9]{1,5}", line):
                 print(line, file=sys.stderr)
+        kind = re.search(rb"[(]([A-Za-z]{1,40}(?:Error|Exception|Privilege|Canceled))[)]|([A-Za-z]{1,40}(?:Error|Exception|Privilege|Canceled))(?=: |\s*$)",
+                         result.stderr.strip().split(b"\n")[-1])
+        print("child-error", stage, (kind[1] or kind[2]).decode() if kind else "unknown", file=sys.stderr)
         raise RuntimeError(f"{program.name} exited {result.returncode}")
     try:
         value = json.loads(result.stdout)
