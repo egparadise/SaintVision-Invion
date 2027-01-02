@@ -28,6 +28,9 @@ NON_CLEANUP_LABELS = {
     "ai.saintvision.node",
     "ai.saintvision.owner",
     "ai.saintvision.output",
+    # The PC5 Desktop restart check makes this volume, reads it after the restart and removes it
+    # itself by its exact token. Removing it by age would break a check that is still waiting.
+    "ai.saintvision.pc5.probe",
     "ai.saintvision.pilot",
     "ai.saintvision.role",
     "ai.saintvision.run",

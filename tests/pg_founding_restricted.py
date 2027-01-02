@@ -42,15 +42,16 @@ def installed():
 
 
 @pytest.mark.parametrize("initial", [os.environ.get("INV_INITIAL_WINDOW")],
-                         ids=["initial-two-renewals" if os.environ.get("INV_INITIAL_WINDOW")=="1"
-                              else "expired-switched-succession"])
+                         ids=[("four-pending" if os.environ.get("INV_PENDING")=="1" else "four-relay")
+                              if os.environ.get("INV_FOUR_RELAY")=="1" else "initial-two-renewals"
+                              if os.environ.get("INV_INITIAL_WINDOW")=="1" else "expired-switched-succession"])
 def test_hosted_founding(installed, tmp_path, monkeypatch, request, initial):
     assert initial in ("0","1")
     exercise(installed, tmp_path, monkeypatch, request, True, "single-operator")
 
 
 class Recovery:
-    def __init__(self, db, tmp, tenant, epoch, trust, put, monkeypatch, kill):
+    def __init__(self, db, tmp, tenant, epoch, trust, put, monkeypatch, kill, *, legacy=False):
         self.monkeypatch = monkeypatch
         self.tmp, self.trust, self.put, self.tenant, self.epoch = tmp, trust, put, tenant, epoch
         self.kill = kill
@@ -72,19 +73,24 @@ class Recovery:
             )
             put(trust / (name + ".spki-sha256"), fingerprint(key).encode())
         put(tmp / "product.pem", private_pem(self.product))
-        self.login = "restricted_" + uuid4().hex[:12]
-        password = uuid4().hex
         self.owner = psycopg.conninfo.make_conninfo(
             os.environ["INV_TEST_ADMIN_DSN"], dbname=db.info.dbname
         )
-        db.execute(
-            sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE inv_kernel").format(
-                sql.Identifier(self.login), sql.Literal(password)
+        if legacy:
+            self.runtime = (tmp / "state/admin.dsn").read_text().strip()
+            self.login = psycopg.conninfo.conninfo_to_dict(self.runtime)["user"]
+            assert self.login == "inv_lan_runtime"
+        else:
+            self.login = "restricted_" + uuid4().hex[:12]
+            password = uuid4().hex
+            db.execute(
+                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {} IN ROLE inv_kernel").format(
+                    sql.Identifier(self.login), sql.Literal(password)
+                )
             )
-        )
-        self.runtime = psycopg.conninfo.make_conninfo(self.owner, user=self.login, password=password)
+            self.runtime = psycopg.conninfo.make_conninfo(self.owner, user=self.login, password=password)
         import node_writer_evidence
-        self.logins = node_writer_evidence.logins(db)
+        self.logins = None if legacy else node_writer_evidence.logins(db)
         self.container = uuid4().hex * 2
         self.window = trust / "writer-windows" / tenant / epoch
         self.single = False

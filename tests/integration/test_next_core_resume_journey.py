@@ -710,8 +710,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         # =====================================================================
         # STRICTLY OFFICIAL OPERATOR CLIs ONLY FROM HERE ONWARD (ZERO DIRECT SQL!)
         # =====================================================================
-        local_screen = single_operator and getattr(login, "local_single_screen", False)
-        port = 18443 if local_screen else free_port()
+        port = free_port()
         origin = f"http://127.0.0.1:{port}"
         realm = tmp_path / "realm"
         realm.mkdir(mode=0o700)
@@ -924,19 +923,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         app = create_app()
         if idp:
             idp.add_return_address(app)
-        if local_screen:
-            full = api_config_path.read_bytes()
-            before = json.loads(full)
-            del before["workspace"]
-            before["userUploads"] = False
-            api_config_path.write_text(json.dumps(before))
-            try:
-                idp.before_workspace = create_app()
-            finally:
-                api_config_path.write_bytes(full)
-            from portal_trial import via_gateway
-        else:
-            mount_prod_spa(app)
+        mount_prod_spa(app)
 
         db_kernel = Database(runtime_dsn, recovery_epoch=epoch_id)
         tls_client = NodeTLSClient(**{k: str(v) for k, v in client_files.items()})
@@ -983,17 +970,13 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
         worker_thread.start()
 
         try:
-            with (via_gateway(app, port, idp) if local_screen else served_prod_app(app, port, idp.tls["portal.test"] if idp else None) as activate,
+            with (served_prod_app(app, port, idp.tls["portal.test"] if idp else None),
                   nullcontext() if idp else multi_actor_synthetic_idp(jwt_fix, origin) as idp_for):
                 with sync_playwright() as p:
                     browser = p.chromium.launch(
                         headless=True, **({"env": {**os.environ, "HOME": str(idp.home)}} if idp else {}))
                     if idp:
-                        if local_screen:
-                            idp.factory_gate = (lambda: clear_initial_stop(operations(origin, jwt_fix.token))) if fresh else None
                         idp.enroll(browser)
-                        if local_screen:
-                            activate()
                     contexts = {}
                     pages = {}
                     for actor in ("requester", "approver1", "approver2"):
@@ -1005,9 +988,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         pages[actor] = page
 
                     def login_actor(actor: str, page):
-                        if not local_screen:
-                            page.add_init_script(
-                                idp.config if idp else f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
+                        page.add_init_script(
+                            idp.config if idp else f"window.__SAINTVISION_CONFIG__ = {json.dumps(idp_for(actor))};")
                         page.goto(origin + "/", wait_until="domcontentloaded")
                         btn = page.get_by_role("button", name="조직 계정으로 로그인")
                         expect(btn).to_be_visible(timeout=15_000)
@@ -1036,7 +1018,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                                      {"hiddenCounts": hidden_sim}, take_shot(req_page, "01_login_prod_hidden.png"))
 
                         control = operations(origin, jwt_fix.token)
-                        if fresh and not local_screen:
+                        if fresh:
                             clear_initial_stop(control)
 
                         if single_operator:
@@ -1070,12 +1052,12 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         )
 
                         # Add project members via official API + official CLIs
-                        for actor, role_code in (() if local_screen else (
+                        for actor, role_code in (
                             ("approver1", "approver"),
                             ("approver2", "approver"),
                             *((("viewer", "viewer"),) if idp else (
                                 ("removed_req", "viewer" if viewer else "operator"), ("removed_app", "approver"))),
-                        )):
+                        ):
                             resp = httpx.put(
                                 f"{origin}/v1/projects/{project_id}/members/{user_ids[actor]}",
                                 json={"roleCode": role_code},
@@ -1084,7 +1066,8 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                             )
                             assert resp.status_code == 200, f"Member add {actor} failed: {resp.status_code} {resp.text}"
 
-                        grants = () if local_screen else (
+                        grants = (
+                            # The designated creator must already have both grants from the UI creation.
                             *(() if single_operator else (("requester", "request"),)),
                             ("approver1", "approve"),
                             ("approver2", "approve"),
@@ -1114,7 +1097,7 @@ def official_journey(monkeypatch, tmp_path, *, fresh=True, eval_stub=True, viewe
                         run_cli([*pe_base, "--apply", "--confirm", pe_chk["confirm"], "--reason", "Official CLI project node assignment"], env_extra=op_env)
                         record_cli("08_project_node_assignment", "tools/provision_project_execution.py", {"assignedNode": True})
 
-                        for actor in (() if local_screen else ("approver1", "approver2")):
+                        for actor in ("approver1", "approver2"):
                             login_actor(actor, pages[actor])
 
                         # Create Workspace -> ready

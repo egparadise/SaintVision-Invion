@@ -1,4 +1,4 @@
-"""Field gate. Never opens the real node volume or mounts the Docker socket."""
+"""Field gate. Never opens the real node volume. Ready checks the daemon separately."""
 import argparse
 import json
 import re
@@ -31,19 +31,28 @@ print(hashlib.sha256(open(p,'rb').read()).hexdigest())
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=("before","after"))
+    parser.add_argument("action", choices=("before","after","ready"))
     parser.add_argument("--image", required=True)
     parser.add_argument("--proof")
+    parser.add_argument("--port",type=int)
     args = parser.parse_args()
     require(re.fullmatch("sha256:[a-f0-9]{64}", args.image), "approved manager image ID required")
     def docker(*args):
         return subprocess.run([*engine(), *args], capture_output=True, check=True, timeout=45,
-                              stdin=subprocess.DEVNULL).stdout.decode("ascii").strip()
-    versions = docker("version","--format","{{.Client.Version}} {{.Server.Version}} {{.Server.APIVersion}}").split()
-    require(len(versions)==3 and min(int(v.split(".")[0]) for v in versions[:2]) >= 26
-            and tuple(map(int,versions[2].split("."))) >= (1,45), "Docker 26+ and API 1.45 required")
-    print("Docker client, server, API", *versions)
-    before = args.action == "before"
+                              stdin=subprocess.DEVNULL).stdout.decode("utf8").strip()
+    def version():
+        values = docker("version","--format","{{.Client.Version}} {{.Server.Version}} {{.Server.APIVersion}}").split()
+        require(len(values)==3 and min(int(v.split(".")[0]) for v in values[:2]) >= 26
+                and tuple(map(int,values[2].split("."))) >= (1,45), "Docker 26+ and API 1.45 required")
+        return values
+    ready = args.action == "ready"
+    if ready:
+        import pc5_ready as gate
+        backend = gate.prepare(docker,args.port)
+    versions = version()
+    if not ready:
+        print("Docker client, server, API", *versions)
+    before = args.action != "after"
     if before:
         require(not args.proof, "unexpected proof")
         token = secrets.token_hex(32)
@@ -52,6 +61,7 @@ def main():
         require(HEX.fullmatch(token) and HEX.fullmatch(expected), "invalid proof")
     name = "sv-pc5-probe-"+token
     if before:
+        require(name not in docker("volume", "ls", "-q").splitlines(), "probe name already present")
         require(docker("volume","create","--driver","local","--label",LABEL+"="+token,name)==name,
                 "probe creation failed")
     def inspect():
@@ -68,14 +78,23 @@ def main():
         run(["--cap-add=CHOWN","--mount",mount],WRITE)
     actual = run(["--user=1000:1000","--mount",mount+",volume-subpath=state,readonly"], READ)
     require(HEX.fullmatch(actual), "probe read failed")
-    if before:
+    if ready:
+        group = gate.check_socket(run)
+        down, up = gate.restart(docker, args.image, LABEL, token, backend)
+        require(version() == versions and gate.check_socket(run) == group, "runtime changed")
+        expected = actual
+        actual = run(["--user=1000:1000","--mount",mount+",volume-subpath=state,readonly"], READ)
+    if before and not ready:
         print("Restart Desktop. Then run on PC5:")
         print("python tools/pc5_volume_check.py after --image",args.image,"--proof",token+"."+actual)
     else:
         require(actual == expected, "volume data changed")
         inspect()
         require(docker("volume","rm",name)==name, "probe cleanup failed")
-        print("PC5 disposable volume persistence verified and probe removed.")
+        if ready:
+            print("PC5_READY_OK", down, up, *versions, "updates=off socket=ok restart=no volume=ok")
+        else:
+            print("PC5 disposable volume persistence verified and probe removed.")
 
 
 if __name__ == "__main__":

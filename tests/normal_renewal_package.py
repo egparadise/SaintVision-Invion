@@ -155,7 +155,9 @@ def test_every_packaged_command_starts_without_pythonpath(tmp_path):
     result = start(program, "prepare", *arguments, "--node", "unused", "--requester", "unused",
                    "--isolated-at", "unused", cwd=elsewhere)
     assert result.returncode == 1 and not result.stdout and not paths["output"].exists()
-    assert result.stderr.startswith("Device withdrawal refused") and "ModuleNotFoundError" not in result.stderr
+    warning, refusal = result.stderr.splitlines()
+    assert warning.startswith("WARNING: permanent withdrawal blocks the restricted founding renewal path. ")
+    assert refusal.startswith("Device withdrawal refused") and "ModuleNotFoundError" not in result.stderr
 
 
 def test_fixed_worker_package_interface(tmp_path):
