@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: The papers of S3 at S8, the old nodes and the public keys
+      - name: The papers of S3 at S8, the old nodes and the public keys, again with the written exit number
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv jq >/dev/null
