@@ -31,7 +31,13 @@ Path('/root/.pg_service.conf').write_text('[sv_backup]\nhost=127.0.0.1\nport=1\n
 Path('/root/.pgpass').write_text('')
 def prep(step,ok=True):
     block('240a','BACKUP_FILES_READY',ok,OUT=root,PIN=pin,STEP=step)
+root.chmod(0o755)
+prep('create',False)
+root.chmod(0o700)
 prep('create')
+dbdir.chmod(0o755)
+prep('check',False)
+dbdir.chmod(0o700)
 prep('create',False)
 prep('check')
 service=dbdir/'service.conf'

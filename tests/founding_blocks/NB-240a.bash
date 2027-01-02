@@ -25,7 +25,7 @@ def docker(*args):
 def main():
     os.umask(0o077)
     out=Path(sys.argv[1]); target=Path('/root/sv-backup-db')
-    protected(out)
+    protected(out,True)
     meta=out/'data-services.json'; config=out/'server.env'
     protected(meta); protected(config)
     raw=meta.read_bytes()
@@ -54,7 +54,7 @@ def main():
         for path,data in values.items():
             with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as stream:
                 stream.write(data); stream.flush(); os.fsync(stream.fileno())
-    protected(target)
+    protected(target,True)
     need(set(target.iterdir())==set(values))
     for path,data in values.items():
         protected(path); need(path.read_bytes()==data)
