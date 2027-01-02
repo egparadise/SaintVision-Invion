@@ -12,7 +12,7 @@ if win:
     print(version)
 else:
     print(os.uname().sysname)
-for name in ['ok','card','pin','second','extra','missing','duplicate','error','exit','interrupted']:
+for name in ['ok','card','pin','second','extra','missing','duplicate','error','early','immediate','exit','interrupted']:
     with tempfile.TemporaryDirectory() as temp:
         q = pathlib.Path(temp)
         for src in [runner,'card.txt','one.'+ext,'two.'+ext]:
@@ -21,13 +21,13 @@ for name in ['ok','card','pin','second','extra','missing','duplicate','error','e
             file=q/('card.txt' if name=='card' else ('one.' if name=='pin' else 'two.')+ext)
             file.write_bytes(file.read_bytes()+b'\n')
         # Fault injection only in the disposable harness. Do not change deployed pins.
-        if name in ('extra','missing','duplicate','error','exit'):
+        if name in ('extra','missing','duplicate','error','early','immediate','exit'):
             source=q/('one.'+ext)
             raw=source.read_bytes()
-            faults={'extra':('"UNEXPECTED"','echo UNEXPECTED'), 'missing':('$null = 1','true'),
+            faults={'immediate':('exit 0','exit 0'),'early':('exit 0','exit 0'),'extra':('"UNEXPECTED"','echo UNEXPECTED'), 'missing':('$null = 1','true'),
                     'duplicate':('"READY PC3"','echo READY PC3'), 'error':('Write-Warning "UNEXPECTED"','echo UNEXPECTED >&2'),
                     'exit':('throw "UNEXPECTED"','return 7')}
-            new=(b'' if name=='missing' else raw)+(faults[name][0 if win else 1]+'\n').encode()
+            new=(b'' if name in ('missing','immediate') else raw)+(faults[name][0 if win else 1]+'\n').encode()
             source.write_bytes(new)
             h=lambda b:hashlib.sha256(b).hexdigest().encode()
             (q/runner).write_bytes((q/runner).read_bytes().replace(h(raw),h(new)))

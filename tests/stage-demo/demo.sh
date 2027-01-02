@@ -27,6 +27,7 @@ load_exact card.txt 93f2355bdeb951bb9c2b7600ff2b82bcd56ddd8b21df9c167f9163fb1218
 [[ $data == $'PC3\n' ]] || fail card
 readonly slot=${data%$'\n'}
 printf 'DEMO ONLY slot=%s\n' "$slot"
+(
 for step in one two; do
     if [[ $step == one ]]; then
         pin=42c346e21dd83f8ca515b0cf5c3df0214703c168d881fd38a89d401c6296d443
@@ -51,4 +52,10 @@ for step in one two; do
     : > ".linux-progress/$step.ok" || fail journal
     printf '%s\n' "$expect"
 done
+)
+rc=$?
+for step in one two; do
+    [[ -f .linux-progress/$step.ok ]] || fail incomplete
+done
+(( rc == 0 )) || fail exit
 echo 'DEMO END; manual comparison required; no authorization'

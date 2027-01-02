@@ -41,8 +41,15 @@ try {
         $block=[ScriptBlock]::Create($body)
         New-Item -ItemType File -Path (Join-Path $journal "$step.started") | Out-Null
         $global:LASTEXITCODE=0
-        $lines=@(. $block *>&1)
-        if (-not $? -or $LASTEXITCODE -ne 0 -or $lines.Count -ne 1 -or
+        $returned=$false
+        try {
+            $lines=@(. $block *>&1)
+            $ok=$?
+            $returned=$true
+        } finally {
+            if (-not $returned) { [Console]::Error.WriteLine("STOP $step; incomplete"); exit 2 }
+        }
+        if (-not $ok -or $LASTEXITCODE -ne 0 -or $lines.Count -ne 1 -or
             $lines[0] -isnot [string] -or -not [string]::Equals($lines[0],$expected,[StringComparison]::Ordinal)) { throw 'result' }
         New-Item -ItemType File -Path (Join-Path $journal "$step.ok") | Out-Null
         Write-Host $expected
