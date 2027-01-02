@@ -83,19 +83,26 @@ doc = json.loads(next((E / "D8-s12").glob("*.json")).read_text()); items = {k: v
 assert items["pitr-configuration-possible"] == items["pitr-rehearsal-dry-run-observed"] == items["web-smoke-journeys"] == "PASS" and doc["verdict"] == "FAIL" and items["release-manifest-recorded"] == "BLOCKED_EXTERNAL"
 assert doc["provenance"]["remoteReachable"] is True and doc["provenance"]["working_tree_clean_status"] is True and not doc["provenance"]["unpushedHeadAllowed"] and not doc["provenance"]["dirtyTreeAllowed"]
 held = b"".join(p.read_bytes() for p in (E / "D8-s12").iterdir()); assert PW.encode() not in held and TENANT.encode() not in held and {p.stat().st_mode & 0o777 for p in (E / "D8-s12").iterdir()} == {0o600}
-good("400 check after 404", 400, "EVIDENCE_OK PC3 7", STEP="check", **N); bad("404 a second time", 404, "이미 수집했습니다", **W); good("402 copy still clean", 402, "S12_SOURCE_READY")
+good("400 check after 404", 400, "EVIDENCE_OK PC3 7", STEP="check", **N); bad("404 a second time", 404, "이미 수집을 시작했습니다", **W); good("402 copy still clean", 402, "S12_SOURCE_READY")
 # answers an empty database cannot give. Only the collector's answer is prepared; the block is the same
 real = Path(PY + ".real"); Path(PY).rename(real); fake = f'''#!/bin/bash
 for a; do [ "$a" != tools/collect_s12_acceptance_evidence.py ] || hit=1; done
 [ -n "${{hit-}}" ] || exec -a {PY} {real} "$@"
-while [ "$1" != --out-dir ]; do shift; done; . /root/say; exit $CODE
+echo TOOL-SAID-THIS; echo TOOL-SAID-THIS >&2; while [ "$1" != --out-dir ]; do shift; done; . /root/say; exit $CODE
 '''; put(PY, fake, 0o755)
 def say(v, code, n=1): put("/root/say", f"CODE={code}\n" + "".join(f"echo '{{\"verdict\":\"{v}\",\"scope\":{{\"PASS\":[1]}}}}' > \"$2/s12-acceptance-{i}.json\"\n" for i in range(n)))
 def again(): shutil.rmtree(E / "D8-s12", ignore_errors=True); put(E / "SHA256SUMS", "".join(l + "\n" for l in (E / "SHA256SUMS").read_text().splitlines() if "  D8-s12/" not in l))
 for v, code in (("PASS_MEASURED_PARTIAL", 0), ("NOT_OBSERVED", 3), ("PASS", 0)):
     again(); say(v, code); out = good("404 " + v, 404, f"S12_RECORDED {v} PASS=1 FAIL=0", **W); assert ("통과가 아닙니다" in out) == (v != "PASS"), out
 for label, v, code, n in (("declined", "x", 2, 0), ("verdict and exit differ", "PASS", 1, 1), ("no file", "x", 0, 0), ("two files", "PASS", 0, 2), ("unknown verdict", "GOOD", 0, 1)):
-    again(); say(v, code, n); bad("404 " + label, 404, "수집하지 못했습니다", same=False, **W); assert not (E / "D8-s12").exists() and "S12_RECORDED" not in (E / "SHA256SUMS").read_text(); import time; time.sleep(1.1)
+    again(); say(v, code, n); bad("404 " + label, 404, "수집하지 못했습니다", same=False, **W); assert (E / "D8-s12/result.txt").read_text().startswith(f"S12_NOT_COLLECTED\n도구의 종료값 {code}\n"); bad("404 again after " + label, 404, "이미 수집을 시작했습니다", **W); good("400 check after " + label, 400, "EVIDENCE_OK PC3", STEP="check", **N)
+again(); say("PASS", 0); open("/root/say", "a").write("kill -9 0\n"); dead = shell.paste(ft.text("404", **W), limit=25); assert "S12_RECORDED" not in dead[1] and sorted(p.name for p in (E / "D8-s12").iterdir()) == ["s12-acceptance-0.json", "started.txt"], (dead, tree().keys()); print("OK 404 killed after its first file", flush=True)
+say("PASS", 0); bad("404 again after it was killed", 404, "이미 수집을 시작했습니다", **W); bad("400 check after it was killed", 400, "목록과 다른 파일이 있습니다", STEP="check", **N)
+import threading, time
+again(); say("PASS_MEASURED_PARTIAL", 0); open("/root/say", "a").write("echo x >>/root/runs; sleep 8\n"); two = ft.Shell("bash", "--norc", "--noprofile", "-i"); two.paste(ft.text("T1", REPO=REPO, APPROVED_SHA=SHA, PRIVATE="/root/private")); seen = []
+t = threading.Thread(target=lambda: seen.append(two.paste(ft.text("404", **W)))); t.start(); first = paste(404, **W); t.join(); got = sorted([first, seen[0]], key=lambda r: r[0] != 0)
+assert got[0][0] == 0 and "S12_RECORDED PASS_MEASURED_PARTIAL" in got[0][1] and got[1][0] != 0 and "이미 수집을 시작했습니다" in got[1][1] and Path("/root/runs").read_text() == "x\n", got; passed.append("two"); print("OK 404 started twice at once, collected once", flush=True)
+held = b"".join(p.read_bytes() for p in (E / "D8-s12").iterdir()); assert b"TOOL-SAID" not in held
 good("400 check after the refusals", 400, "EVIDENCE_OK PC3", STEP="check", **N)
 Path(PY).unlink(); real.rename(PY); good("256 close", 256, "INSTALL_DB_CLOSED", STEP="close", LEDGER="none", **DB); assert not Path("/run/sv-install-db").exists() and rows() == state
 print("LINUX_TRIAL_DONE", len(passed), flush=True)
