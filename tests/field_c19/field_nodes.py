@@ -286,6 +286,8 @@ def node(self, slot, doc, nonce):
     if not hasattr(self, "field"):
         prepare(self, doc)
         close(self, doc)
+        from cut_backup import cut_backup
+        cut_backup(self, doc)
     return (self.state / "founding" / doc["operation"] / "observations" / (self.ids[slot] + ".json")).read_bytes()
 
 

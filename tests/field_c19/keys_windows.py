@@ -181,7 +181,7 @@ if sys.argv[1] == "renew":
     out.mkdir(exist_ok=True)
     (out / (sys.argv[2] + ("-" + sys.argv[5] if len(sys.argv) > 5 else "") + ".json")).write_text("{{}}")
 """
-    for name in ("pc5_manager.py", "pc5_volume_check.py"):
+    for name in ("pc5_manager.py", "pc5_volume_check.py", "node_founding_backup_relay.py"):
         (fake / "tools" / name).write_text(body, encoding="ascii")
     calls = lambda: [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
     at = {**at, "후보 저장소 폴더의 절대 경로": fake}
@@ -229,6 +229,48 @@ if sys.argv[1] == "renew":
     bad("NB-172", {**backup, "따로 확인한 공개 수신자 age1...": "AGE-SECRET-KEY-SYNTHETIC"})
     for _ in range(2):
         good("NB-172", backup, "BACKUP_READY node5", ["backup-setup", "--sha256", sha, "--recipient", "age1" + "q" * 58])
+
+    op, end = "12345678-1234-4234-8234-123456789012", "2027-01-31T00:00:00Z"
+    plan = TRUST / "backup-check/founding.json"
+    plan.parent.mkdir()
+    plan.write_text(json.dumps(dict(operation=op)), encoding="ascii")
+    sha = hashlib.sha256(plan.read_bytes()).hexdigest()
+    look = {"승인된 founding.json의 절대 경로": plan, "따로 적어 둔 창설 원문의 SHA-256 64자": sha}
+
+    def turn(work, said, copy="none"):
+        return {**at, **look, "PC5 백업 작업 폴더의 절대 경로": TRUST / work, "앞 블록의 마지막 줄 전체": said, "COPY 뒤의 글자. 없으면 none": copy}
+
+    def told(wanted):
+        code, out = paste("NB-210", look)
+        assert code == 0 and wanted in out, out[-1500:]
+    ready, head = f"PC4_BACKUP_FOLDER_READY {op} {end}", ["--approval", str(plan), "--sha256", sha, "--expires", end, "--work"]
+    told("PC5_BACKUP_NOT_COMPLETE " + op)
+    busy = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)", "node_founding_backup_relay"])
+    bad("NB-210", look)
+    bad("NB-212", turn("backup-1", ready))
+    busy.kill()
+    busy.wait()
+    good("NB-212", turn("backup-1", ready), "FOUNDING_BACKUP_PINNED " + op, ["collect", *head, str(TRUST / "backup-1")])
+    bad("NB-212", turn("backup-1", ready))
+    bad("NB-212", turn("backup-1/deeper", ready))
+    bad("NB-212", turn("backup-2", ready.replace("1234-4", "1235-4")))
+    for cut in (b"", b"\0" * 40, b'{"backups":{'):  # what a power loss leaves
+        (TRUST / "backup-1/backup.json").write_bytes(cut)
+        told("PC5_BACKUP_NOT_COMPLETE " + op)
+    row = dict(backups={str(i): "a" * 64 for i in range(11)}, expires=end, operation=op, purpose="saintvision/node-fixed-first-finalization/v4")
+    raw = json.dumps(row, sort_keys=True, separators=(",", ":")).encode()
+    copy64, hashed = __import__("base64").b64encode(raw).decode(), hashlib.sha256(raw).hexdigest()
+    whole = f"PC4_BACKUP_COMPLETE {hashed} {op}"
+    bad("NB-212", turn("backup-2", whole))
+    bad("NB-212", turn("backup-2", whole.replace(hashed, "0" * 64), copy64))
+    assert not (TRUST / "backup-2").exists()
+    good("NB-212", turn("backup-2", whole, copy64), "FOUNDING_BACKUP_PINNED " + op, ["resume", *head, str(TRUST / "backup-2")])
+    assert (TRUST / "backup-2/backup.json").read_bytes() == raw
+    told(f"PC5_BACKUP_COMPLETE {hashed} {op}")
+    good("NB-212", turn("backup-2", f"PC5_BACKUP_COMPLETE {hashed} {op}"), "FOUNDING_BACKUP_PINNED " + op, ["resume", *head, str(TRUST / "backup-2")])
+    (TRUST / "backup-1/backup.json").write_bytes(raw)
+    bad("NB-210", look)  # two whole lists
+    (TRUST / "backup-1/backup.json").unlink()
 
     batch, nonce = "5" * 64, "6" * 64
     (TRUST / "renewal-node5" / batch / "finalize").mkdir(parents=True)
