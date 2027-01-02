@@ -244,7 +244,8 @@ def split(linux, cycle, csrs, number, secret):
         ca_chain=cycle.state / "ca.pem",
         revocations=r.tmp / "revoked",
         safety_window_hours=48,
-        leaf_valid_seconds=171000 if number == 1 else 258900,
+        # a trial of a stopped member may renew once more, which is allowed only in the last 48 hours
+        leaf_valid_seconds=171000 if number == 1 or os.getenv("INV_STUCK") else 258900,
         overlap_seconds=14400 if number == 1 else 21600,
     )
     with psycopg.connect(state["adminDSN"]) as locked:
