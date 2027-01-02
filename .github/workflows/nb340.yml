@@ -38,4 +38,9 @@ jobs:
           sparse-checkout: |
             nb340
       - shell: powershell
-        run: python -B -X utf8 nb340/archive_trial.py
+        run: |
+          foreach ($cp in '949','65001') {
+            $env:TRIAL_CP = $cp
+            python -B -X utf8 nb340/archive_trial.py
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }

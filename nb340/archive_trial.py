@@ -28,7 +28,7 @@ if len(sys.argv)>1:
     root=case/"data" if win else Path("/etc/saintvision")
     if win:
         sys.argv=sys.argv[sys.argv.index("-"):]
-        source=sys.stdin.read()
+        source=sys.stdin.read().removeprefix("\ufeff")
         assert source.strip()==body.strip()
         sys.modules["node_bootstrap_windows"]=NS(TRUST=root,secure=lambda p:p)
         sys.modules["node_transition_approval"]=NS(NODE=re.compile("nod_[A-Z0-9]{26}"),unique=dict)
@@ -133,12 +133,19 @@ def exercise(step,fail="",expect="none",marker="",ticket=None):
     put(case/"meta",dict(stage=step,reject=fail,node=node))
     if win:
         script=case/"field.ps1"
-        script.write_text("[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\nif ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) { throw '5.1' }\n"+fill(windows,shim,here,step,ticket,expect),encoding="utf-8-sig")
+        cp=int(os.environ.get("TRIAL_CP","65001"))
+        script.write_text(f"[Console]::InputEncoding=[Text.Encoding]::GetEncoding({cp})\n[Console]::OutputEncoding=[Text.Encoding]::GetEncoding({cp})\nif ([Console]::InputEncoding.CodePage -ne {cp}) {{throw 'code page'}}\nif ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {{ throw '5.1' }}\n"+fill(windows,shim,here,step,ticket,expect),encoding="utf-8-sig")
         cmd=[str(Path(os.environ["SystemRoot"])/"System32/WindowsPowerShell/v1.0/powershell.exe"),"-NoProfile","-NonInteractive","-File",script]
     else:
         text=fill(gate,old,pin) if step=="gate" else fill(linux,step,ticket,expect)
         cmd=["bash","-c",(here/"t0").read_text()+"\n"+text]
-    r=subprocess.run(cmd,capture_output=True,env=dict(os.environ,REPO=str(Path.cwd()),PYTHON_BIN=str(shim),APPROVED_SHA=revision))
+    opts={}
+    if win:
+        si=subprocess.STARTUPINFO()
+        si.dwFlags|=subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow=0
+        opts.update(creationflags=subprocess.CREATE_NEW_CONSOLE,startupinfo=si)
+    r=subprocess.run(cmd,capture_output=True,**opts,env=dict(os.environ,REPO=str(Path.cwd()),PYTHON_BIN=str(shim),APPROVED_SHA=revision))
     out=(r.stdout+r.stderr).decode("utf8","replace")
     if bool(r.returncode)!=bool(fail) or marker not in out:
         print("FAIL",step,fail,r.returncode,re.sub("[0-9a-f-]{16,}|nod_[A-Z0-9]+","...",out[-500:]) if not win else ascii(re.sub("[0-9a-f-]{16,}|nod_[A-Z0-9]+","...",out[:1300])))
@@ -212,6 +219,13 @@ archive("keep","wrong",want,"wrong gate",change(0,"node1" if win else "node5"))
 for prefix,message in [("kept-","ALREADY_KEPT"),(".keeping-","KEEP_PENDING")]:
     saved=record.parent/(prefix+op+"-"+slot)
     saved.mkdir()
+    if prefix=="kept-":
+        archive("look","container","none","KEEP_PENDING")
+        archive("keep","container",want,"KEEP_PENDING")
+        record.mkdir()
+        archive("look","phase","none","KEEP_PENDING")
+        archive("keep","phase",want,"KEEP_PENDING")
+        record.rename(record.parent/"with-kept")
     archive("look","phase","none",message)
     archive("keep","phase",want,message)
     saved.rename(record.parent/("sample"+message))
@@ -235,7 +249,7 @@ if not win:
         put(root/"founding-node/public"/(name+".json"),{"id":node})
         archive("look",why,"none",msg,gates[name])
     print("PASS no carried folders and mixed slot decisions")
-print("PASS", "Windows PowerShell 5.1" if win else "Linux DB gate", "volume container record tamper interrupted rename reentry limits")
+print("PASS", "Windows PowerShell 5.1 CP"+os.environ.get("TRIAL_CP","65001") if win else "Linux DB gate", "volume container record tamper interrupted rename reentry limits")
 if not win:
     shell=re.search(r"```bash\n(.*?)```",(here/"blocks.md").read_text(),re.S)[1]
     text=fill(shell,old,pin,root/"evidence")
