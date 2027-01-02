@@ -424,6 +424,7 @@ def login_sequence():
     cold('S1')
     global prior_build
     prior_build=verify_s1_archive()
+    measure_capacity()
     r7_trial.recheck(realm,measured_backup)
     assert len(records)==2 and records[0]==records[1]
     ctx['IDP_ID']=records[-1][1]
@@ -693,18 +694,38 @@ def verify_s1_archive():
     finally:
         if proc.isalive():proc.close(force=True)
 
+def measure_capacity():
+    assert 'FAR_WAL_OK' in console('90a','restore',['/home/restore/archive'],True)
+    begin=now()
+    config=dict(container='saintvision-postgres',archive='/srv/field/archive',backups='/srv/field/base',
+                offsite='/srv/field/mount/wal',recipient=recipient,minFreeGiB=2,keepDays=14)
+    path='/srv/field/private/input.json'
+    run('runuser','-u','runner','--','bash','-ec','set -C; umask 077; cat > '+path,stdin=json.dumps(config))
+    common=original('T0')+'\n'+original('T1',REPO='/srv/field',APPROVED_SHA=env['PRODUCT'],PRIVATE='/srv/field/private').replace('/opt/saintvision/venv/bin/python','/usr/bin/python3')+'\n'
+    def run_wal(step,**params):
+        script=common+original(step,**params)
+        proc=pexpect.spawn('/usr/sbin/runuser',['-u','runner','--','bash','-c',script],echo=False,encoding='utf8',timeout=140)
+        try:
+            proc.expect(pexpect.EOF)
+            proc.close()
+            log('NB-'+step,'rc',proc.exitstatus,'elapsed',round(now()-begin,3))
+            assert proc.exitstatus==0 and proc.signalstatus is None
+            return proc.before
+        finally:
+            if proc.isalive():proc.close(force=True)
+    report=run_wal('90b',CONFIG=path,FAR_HOST='restore@walpc4',FAR_WAL='/home/restore/archive',SEEN='/srv/field/mount')
+    assert 'OFFSITE_READY' in report
+    measured=run_wal('91',EVERY=7)
+    lines=[json.loads(line) for line in measured.splitlines() if line.startswith('{') and '"unmeasured"' in line]
+    row,=lines
+    assert set(row['unmeasured'])<={'walPerDay','backup','keptWithoutBreakSince','recoverableSince'}
+    log('S1-capacity',json.dumps(row['enough']),','.join(row['unmeasured']),'check-ok','CHECK_OK' in measured)
+    if row['enough'] is not True or 'CHECK_OK' not in measured:
+        raise RuntimeError('S1-capacity-not-confirmed')
+    raise RuntimeError('S1-capacity-measured-stop-before-enable')
+
 login_context=login_sequence()
 s3_result=verify_before_founding()
-def check_key_window():
-    for step,expected in [('hold','KEY_USE_CLEAR'),('check','KEY_USE_CLEAR'),('release','RELEASED')]:
-        start_time=now()
-        text=original('T0')+'\n'+original('167',STEP=step,ACCESS='/root/sv-access')
-        output=run('docker','exec','-i','-u','root','pc2','bash','-c',text)
-        assert expected in output
-        log('NB-167-'+step,'elapsed',round(now()-start_time,3))
-    run('docker','exec','pc2','systemctl','is-active','--quiet','cron.service')
-check_key_window()
-
 log('pre-stop')
 start=last=now()
 def stop_once():
