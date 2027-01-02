@@ -173,10 +173,17 @@ describe('Studio', () => {
     await studio();
     await act(async () => { at('studio-stepper-step-3')!.click(); });
     const input = at('studio-new-file-path') as HTMLInputElement;
+    const warning = () => at('studio-draft-warning')!.textContent;
+    expect(warning()).toContain('자동 저장되지 않습니다');
+    expect(warning()).toContain('Studio를 떠나거나 새로고침하면 이 창의 편집 내용이 사라질 수 있습니다');
+    expect(warning()).toContain('원본은 내 PC에 따로 보관하세요');
+    expect(host.textContent).not.toContain('여기 있는 파일이 모두 서버로 보내집니다');
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'main.py');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+    expect(warning()).toContain('실행 준비를 요청할 때 이 목록의 모든 파일을 서버로 보냅니다');
+    expect(warning()).toContain('요청 뒤에 수정한 내용은 이미 보낸 파일에 반영되지 않습니다');
     starts.run_B = { workspaceId: B, terminal: true };
     await act(async () => { at('studio-stepper-step-4')!.click(); });
     await later();

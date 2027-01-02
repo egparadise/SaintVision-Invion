@@ -2074,6 +2074,12 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               </div>
             </div>
 
+            <p data-testid="studio-draft-warning">
+              <strong>여기서 만든 파일과 편집 내용은 자동 저장되지 않습니다.</strong>{' '}
+              Studio를 떠나거나 새로고침하면 이 창의 편집 내용이 사라질 수 있습니다. 원본은 내 PC에 따로 보관하세요.
+              <br />
+              실행 준비를 요청할 때 이 목록의 모든 파일을 서버로 보냅니다. 요청 뒤에 수정한 내용은 이미 보낸 파일에 반영되지 않습니다.
+            </p>
             <form
               style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}
               onSubmit={(event) => {
@@ -2100,7 +2106,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             {fileError && <p role="alert" data-testid="studio-file-error">{fileError}</p>}
             {files.length === 0 && (
               <p role="status" data-testid="studio-no-files">
-                실행할 파일이 없습니다. 새 파일을 만들거나 내 PC의 파일을 여세요. 여기 있는 파일이 모두 서버로 보내집니다.
+                실행할 파일이 없습니다. 새 파일을 만들거나 내 PC의 파일을 여세요.
               </p>
             )}
 
