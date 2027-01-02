@@ -1,0 +1,180 @@
+name: Permanent removal from the field blocks
+on:
+  push:
+    branches: [ci/claude/permanent-removal]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    if: github.ref == 'refs/heads/ci/claude/permanent-removal'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build screen and prepare loopback-only trial
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 825de23c349467ee959921bf426ded0194bdb7a8
+          test "$(git rev-parse HEAD^^{tree})" = 74f674f16e04755f0efb6d9ed4965bee320fd149
+          git diff --exit-code HEAD^ HEAD -- services packages tools deploy apps
+          cd tests/founding_blocks
+          sha256sum --check --strict blocks.sha256
+          login_hash=$(sha256sum login_keys.py | cut -d' ' -f1)
+          site_hash=$(sha256sum site_inputs.py | cut -d' ' -f1)
+          [[ "$login_hash" =~ ^[0-9a-f]{64}$ && "$site_hash" =~ ^[0-9a-f]{64}$ ]]
+          for block in NB-{154,155,179}.bash; do
+            grep -Fq "$login_hash" "$block"
+          done
+          grep -Fq "$site_hash" NB-197.bash
+          cd ../..
+          (cd apps/web && npm ci --ignore-scripts && npm run build)
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx openssh-server
+          sudo systemctl stop nginx
+          sudo systemctl start ssh
+          sudo install -m755 tests/loss_portal/sv-screen /usr/local/sbin/sv-screen
+          sudo install -d -m700 /etc/saintvision/sv-approval
+          echo node3 | sudo tee /etc/saintvision/sv-approval/slot >/dev/null
+          mkdir -m700 /tmp/trial-screen
+          ssh-keygen -q -t ed25519 -N '' -f /tmp/trial-screen/screen.identity
+          sudo install -m600 /tmp/trial-screen/screen.identity.pub /root/screen.pub
+          sudo sv-screen add 127.0.0.1 /root/screen.pub > "$RUNNER_TEMP/installed"
+          printf 'sv-screen-pc3 %s\n' "$(cat /etc/ssh/ssh_host_ed25519_key.pub)" > /tmp/trial-screen/known_hosts
+      - name: Install disposable test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
+          PYTHONPATH=tests python -m pytest -q tests/test_settings_mounts.py
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 49e5a276addb337a8a88b668e457f13f1e26c84d
+          path: access-trial
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 407b71f22507df8da5637df2356edcd8863da033
+          path: custody-trial
+      - name: Prepare isolated relay
+        run: |
+          printf "%s\n" "a39ac98e9e20e674b0fc750ea1ca61345e981e4d617b264b519ecd2e19923a94  access-trial/access/sv-round" | sha256sum -c
+          printf "%s\n" "72cb6df1312aa6e01a000cb3c635d4fc4b999ec4375393f36dc35d37fcc8d925  access-trial/access/SHA256SUMS" | sha256sum -c
+          printf "%s\n" "81c1ac89112c1382b75a69547ae802b15eb1563ea74a29204798c59e5b007d07  access-trial/pc5/sv_round.py" | sha256sum -c
+          printf "%s\n" "745e752f7e7e44c4f4d43e03e417064e09dd5af2dc1389e9ca36bf6f0449b7e8  tests/founding_blocks/NB-174.ps1" | sha256sum -c
+          printf "%s\n" "5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68  access-trial/step/departure_note.py" | sha256sum -c
+          echo 'e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe  tests/site_renewal_step.py' | sha256sum -c
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
+      - name: Build deployment recipes and prepare isolated services
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16-alpine postgres:16 python:3.12-slim
+          minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          go_image=$(python tools/ci_images.py --ref golang@sha256:d82c8c8dab5c865232fec0667bc1d1e7796800739ec1cac0c9ba88dd744adeb0)
+          docker run --rm "$go_image" go version | grep -Fx 'go version go1.26.12 linux/amd64'
+          sed -e "1s|^FROM golang@[^ ]* |FROM $go_image |" -e "s|go build -trimpath -o /out/inv-node|go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o /out/inv-node|" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
+          docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          mkdir "$RUNNER_TEMP/probe"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" sh -ec 'go build -buildvcs=false -trimpath -o /out/probe ./tests/probe && go build -mod=readonly -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/inv-supervisor ./cmd/inv-supervisor'
+          docker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial "$RUNNER_TEMP/probe"
+          docker build --pull=false --build-arg INV_RELEASE_SOURCE_SHA="$GITHUB_SHA" -f deploy/Dockerfile.backend -t founding-api:trial .
+          cid=$(docker create founding-node:trial)
+          sudo install -d -m 700 /root/founding-bin
+          sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
+          docker rm "$cid"
+          echo '59a1876f4354bfef90db04dca40f4144b922e84088027b56ffa83975a87c4872  /root/founding-bin/inv-node' | sudo sha256sum -c
+          echo "eec8a52b97c17a20f3e887c38b00cf599d522e7e59ec22a31cb2994afe2c8ae8  $RUNNER_TEMP/probe/inv-supervisor" | sha256sum -c
+          echo GO12612_EXECUTABLES_PINNED
+          docker network create founding
+          export MINIO_ROOT_USER=storage_test MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$MINIO_ROOT_PASSWORD"
+          export POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export INV_CONFIG_VOLUME=prev-api INV_WORKER_CONFIG_VOLUME=prev-worker INV_POSTGRES_VOLUME=handover-db INV_MINIO_VOLUME=handover-store INV_MINIO_IMAGE="$minio"
+          export INV_WEB_AUTH_CONFIG=/root/unused SAINTVISION_DEV_CERT_DIR=/root INV_RUNTIME_DSN=unused INV_BUSINESS_DSN=unused INV_RECOVERY_EPOCH=unused
+          for name in handover-db handover-store; do docker volume create "$name"; done
+          for name in observer worker control-plane; do docker tag founding-api:trial "second-$name"; done
+          docker compose -p second -f docker-compose.prod.yml up -d --no-build postgres minio
+          docker network connect founding saintvision-postgres
+          sudo ip link add s4test type dummy
+          sudo ip link set s4test up
+          for n in {1..5}; do sudo ip addr add "10.235.246.$n/32" dev s4test; done
+          sudo git config --global --add safe.directory "$PWD"
+          (cd custody-trial && sha256sum --strict --check ../tests/founding_blocks/custody.sha256)
+          sudo install -m600 custody-trial/{owner_*.py,issuance_transfer.py} /opt/saintvision/
+          echo 'c6005c30984621d336139f20d60adab894ccb6a1416db679a0057d74230a563d  tests/founding_blocks/sv-drain' | sha256sum -c
+          sudo install -m755 tests/founding_blocks/sv-drain /usr/local/sbin/
+          sudo git clone --no-hardlinks --no-checkout -q "$PWD" /root/meta
+          sudo cp -r /opt/saintvision/repo /root/pc5copy
+          sudo cp -r /root/meta/.git /opt/saintvision/repo/
+          sudo git -C /opt/saintvision/repo update-ref --no-deref HEAD "$GITHUB_SHA"
+          sudo install -d -m700 /etc/saintvision/login-keys /root/c19-inputs
+          sudo install -Dm600 tests/founding_blocks/login_keys.py /etc/saintvision/login-keys/login_keys.py
+          sudo install -Dm600 tests/founding_blocks/site_inputs.py /root/c19-inputs/site_inputs.py
+          for n in {1..60}; do
+            if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+      - name: Verify real API and five agents
+        env:
+          INV_FOUNDING_REAL_WAIT: "1"
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_restore --version | grep -F ' 16.'
+          echo '13bfa13505dd439e32098d899cb092b56ec71bfde360a5697eefb315fe5f3ccb  tests/begin_rollback.py' | sha256sum -c
+          echo 'ca654a986e1b198f9eda344dc1793266e99b62b5e4e76926dadbb1bc84bd8828  tests/site_release_receipt.py' | sha256sum -c
+          echo 'e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf  tests/founding_blocks/s14.py' | sha256sum -c
+          sudo git config --global --add safe.directory "$PWD/baseline"
+          sudo git config --global --add safe.directory "$PWD"
+          sudo git clone -q --no-hardlinks --no-checkout "$PWD" /root/approved-tools
+          sudo git -C /root/approved-tools checkout -q --detach "$GITHUB_SHA"
+          python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+          mkdir "$RUNNER_TEMP/n"
+          tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
+          docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
+          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py | tee "$RUNNER_TEMP/founding.log"
+          grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
+          test "$(grep -Fc NB142C_OK "$RUNNER_TEMP/founding.log")" = 4
+          test "$(grep -Fc NB179_14400 "$RUNNER_TEMP/founding.log")" = 3
+          for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "FIVE_LIVE_LIMITS_MATCH" "OVER_LIMIT_REFUSED" "AT_LIMIT_V2_OK" "SIGNED_PROBE_OK" "FIELD_174 first" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
+            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
+          done
+          test "$(grep -Fc NB199_LINUX_GATEWAY_OK "$RUNNER_TEMP/founding.log")" = 3
+          for mark in NB246_EMPTY_OK NB247_REVOCATIONS_ADDED_TWO_OK STAGING_API_ONLY_CLOSED_OK STAGING_OLD_VOLUMES_KEPT STAGING_OLD_VOLUME_FIVE_FRESH_OK NB197_FOUR_RECHECK_OK API_WINDOW_TIMEOUT_CLOSED EARLY_APPROVAL_CLOSED DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
+            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
+          done
+          for block in P T1 T2 41 41-proposed 41b 42 44 44reg 45a 137a 138 140 141 142c 144 149 150 154 155 159 179 180 181 190c 193 197 219a 219b 219c 246 247 256; do
+            grep -Eq "^BLOCK_OK NB-$block( |\$)" "$RUNNER_TEMP/founding.log" || { echo "MISSING $block"; exit 1; }
+          done
+          test "$(grep -Ec '^BLOCK_OK NB-45b(-proposed)? ' "$RUNNER_TEMP/founding.log")" = 1
+          grep -Fc DEPARTURE_FOLDER_WRONG_REFUSED_OK "$RUNNER_TEMP/founding.log"
+          grep -Fc DEPARTURE_APPLIED_AND_CLOSED_OK "$RUNNER_TEMP/founding.log"
+          grep '^NB45B_LIVE_TEXT' "$RUNNER_TEMP/founding.log"
+          test "$(grep -Fc PERMANENT_REMOVAL_FROM_BLOCKS_OK "$RUNNER_TEMP/founding.log")" = 1
+          test "$(grep -c "^REFUSED_OK " "$RUNNER_TEMP/founding.log")" = 11
+          echo AFTER_CLOSE_DEPARTURE_DONE
+      - name: Close disposable screen
+        if: always()
+        run: |
+          sudo sv-screen off
+          sudo sv-screen remove
