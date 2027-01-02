@@ -51,3 +51,26 @@ jobs:
         with:
           python-version: '3.14'
       - run: sudo env PYTHONPATH=link "$(which python)" -B link/way_test.py 300
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - shell: powershell
+        run: |
+          Copy-Item -Recurse (Split-Path (Get-Command python).Source) C:\Py
+          & .\link\win_link.ps1

@@ -16,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import observer_link as link
 
+REAL = link.command
 PROJECT = "prj_" + "0" * 25 + "1"
 PATH = f"/v1/projects/{PROJECT}/nodes"
 TOKEN = "Bearer SECRET-token_1.x"
@@ -220,7 +221,7 @@ class Settings(unittest.TestCase):
                     link.settings(home, reader)
 
     def test_the_ssh_command(self):
-        args = Base.command(Path("ssh"), Path("h"), "10.1.1.1", "none") if hasattr(Base, "command") else link.command(Path("ssh"), Path("h"), "10.1.1.1", "none")
+        args = REAL(Path("ssh"), Path("h"), "10.1.1.1", "none")
         self.assertEqual(args[-3:], ["-L", "127.0.0.1:18082:127.0.0.1:8080", "sv-screen@10.1.1.1"])
         self.assertEqual(args.count("-L"), 1)
         for must in ("StrictHostKeyChecking=yes", "ExitOnForwardFailure=yes", "BatchMode=yes", "IdentitiesOnly=yes"):

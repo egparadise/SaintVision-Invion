@@ -135,7 +135,7 @@ class Gate(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get_all("Host") != [f"{HOST}:{PORT}"]:
             return self.answer(403)
-        if self.path != self.server.path:
+        if self.requestline.split()[1] != self.server.path:      # as received: self.path has leading slashes folded
             return self.answer(404)
         if self.headers.get("Transfer-Encoding") is not None or self.headers.get("Content-Length", "0") != "0":
             return self.answer(400)
