@@ -21,13 +21,13 @@ user = env(box).get("POSTGRES_USER") or "postgres"
 def way(user): # 옛 DB는 포트와 소켓이 기본값이 아닐 수 있음. 그 컨테이너의 첫 프로그램이 남긴 기록에서 읽고, 답하는 DB가 그 기록의 주인인지 봄
     s = docker("exec", "-u", "postgres", name, "cat", "/proc/1/cwd/postmaster.pid").strip(); p = s.split("\n")
     if len(p) != 8 or p[0] != "1" or not re.fullmatch("[1-9][0-9]{1,4}", p[3]) or not re.fullmatch("/[A-Za-z0-9._/-]+", p[4]) or p[7] != "ready": stop("옛 DB가 쓰는 포트와 소켓을 읽지 못했습니다")
-    at = ["-h", p[4], "-p", p[3]]
-    if docker("exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", name, "psql", *at, "-XAtw", "-U", user, "-d", base, "-c", "SELECT pg_read_file('postmaster.pid')").strip() != s: stop("답하는 DB가 이 컨테이너의 DB가 아닙니다")
-    return at
-at = way(user) if use == "old" else []
+    route = ["-h", p[4], "-p", p[3]]
+    if docker("exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", name, "psql", *route, "-XAtw", "-U", user, "-d", base, "-c", "SELECT pg_read_file('postmaster.pid')").strip() != s: stop("답하는 DB가 이 컨테이너의 DB가 아닙니다")
+    return route
+route = way(user) if use == "old" else []
 def sql(text, db):
     return docker("exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on -c lock_timeout=2s -c statement_timeout=60s", name,
-                  "psql", *at, "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", db, "-c", text, limit=90)
+                  "psql", *route, "-XAtq", "-v", "ON_ERROR_STOP=1", "-U", user, "-d", db, "-c", text, limit=90)
 live = json.loads(sql("""SELECT json_build_object('server', current_setting('server_version'), 'system', (SELECT system_identifier::text FROM pg_control_system()),
  'folder', current_setting('data_directory'), 'databases', (SELECT json_object_agg(datname, json_build_array(oid::bigint, pg_encoding_to_char(encoding), datlocprovider,
  datcollate, datctype, datcollversion, pg_database_collation_actual_version(oid))) FROM pg_database WHERE datallowconn))""", "postgres"))

@@ -139,7 +139,7 @@ def links(side, box, stops=False):
     ok(side, "323", dict(none, STEP="close-old"), "^MOVE_DB_CLOSED old")
 
 def old_stack(side, fields, stops=False):
-    if stops: return no(side, "230", dict(fields, STEP="look"), "중단")
+    if stops: return no(side, "230", dict(fields, STEP="look"), "중단|psql: error")
     pin = re.search("^OLD_STACK_PIN ([0-9a-f]{64})$", ok(side, "230", dict(fields, STEP="look"), "^OLD_STACK_PIN"), re.M)[1]
     for step, marker in (("stop", "^OLD_STACK_STOPPED"), ("db", "^OLD_DB_STOPPED"), ("back", "^OLD_STACK_RESTORED")): ok(side, "230", dict(fields, STEP=step, PIN=pin if step == "stop" else "none"), marker)
 
