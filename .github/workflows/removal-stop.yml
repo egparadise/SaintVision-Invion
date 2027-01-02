@@ -1,0 +1,18 @@
+name: Onsite stop of a lost PC
+on:
+  push:
+    branches: [ci/claude/permanent-removal]
+permissions:
+  contents: read
+jobs:
+  stop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT python3 -B tests/stop_trial.py | tee "$RUNNER_TEMP/stop.log"
+          test "$(grep -c '^REFUSED_OK ' "$RUNNER_TEMP/stop.log")" = 5
+          test "$(grep -Fxc ONSITE_STOP_FROM_BLOCK_OK "$RUNNER_TEMP/stop.log")" = 1
