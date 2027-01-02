@@ -76,7 +76,7 @@ def fields(raw, wanted):
 def old_runs(pin):
     here = Path(__file__).resolve().parent
     t0 = protected(here/"NB-T0.bash", "4a4ddeb737e6fe3e617aba7573f936932b5dcad3e5838b330410f941992fd4d6")
-    block = protected(here/"NB-158.bash", "eabe2b1cd69fec0f63ef397ae7e9f32f0794e847fae05efc834c5a810cef397d")
+    block = protected(here/"NB-158.bash", "41f981d6d11544f55ddb9e14b772ff3fb063e12cdac0a304f4922a5cb8a6f4f1")
     when = "stop"
     answers = dict(STEP="check", WHEN=when, PG="saintvision-postgres", DB="saintvision")
     text, count = re.subn(r"(?m)^(STEP|WHEN|PG|DB)='<[^'\n]+>'$",

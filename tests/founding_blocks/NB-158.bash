@@ -89,7 +89,9 @@ if step == "show":
             page += [f"  {k}: {plain(x)}" for k, x in v.items() if x is not None and not re.search(r"(^(tenant|run|project)_id$)|hash|digest|nonce|epoch", k)] + [""]
     with open("/dev/tty", "r+b", buffering=0) as tty:
         keep = {k: os.environ[k] for k in ("PATH", "TERM") if k in os.environ}
-        r = subprocess.run(["less", "-~", "-P아래로 가려면 Space, 다 보셨으면 q"], input="\n".join(page).encode(), stdout=tty, stderr=tty, env=dict(keep, LESSSECURE="1", LESSHISTFILE="-", LC_ALL="C.UTF-8"))
+        try: r = subprocess.run(["less", "-~", "-P아래로 가려면 Space, 다 보셨으면 q"], input="\n".join(page).encode(), stdout=tty, stderr=tty, env=dict(keep, LESSSECURE="1", LESSHISTFILE="-", LC_ALL="C.UTF-8"))
+        finally: # 본체 콘솔처럼 따로 쓰는 화면이 없으면 닫아도 글이 남으므로 지움
+            if not subprocess.run(["tput", "smcup"], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=keep).stdout: tty.write(b"\x1b[H\x1b[2J\x1b[3J")
         if r.returncode: stop("내용을 화면에 보여 주지 못했습니다. 답을 적지 않았습니다")
         tty.write("네 건이 취소되어도 괜찮으면 CANCEL_OK, 아직 아니면 HOLD 를 적으세요: ".encode()); answer = tty.readline().decode().strip()
     if answer not in ("CANCEL_OK", "HOLD"): stop("답을 적지 않았습니다. 다시 붙여 처음부터 봅니다")
