@@ -1,0 +1,20 @@
+{
+ "manager": {
+  "archive": "113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6",
+  "imageId": "sha256:ddc634dda84b19d7f945b16643894a08925f548b627a71bda9c5e45d083fca54",
+  "manifest": "sha256:31d0bd7b872b72db26a8da14a1e02dffd0f1ac8dff2faf6fbbafa50941c925a3",
+  "platform": "linux/amd64",
+  "revision": "825de23c349467ee959921bf426ded0194bdb7a8",
+  "tag": "sv-pc5-manager:825de23c"
+ },
+ "node": {
+  "archive": "519abae540669fec059a707c9c8777c157b38ee14f60ea33806451bc0f43c0f9",
+  "imageId": "sha256:942ac125d978ecdc059846770f4aa938a822bacc00988b19478d6f729e57da24",
+  "manifest": "sha256:d5c8091c68557c102431a649c1ec8565f37bad741f4e832ab4f61c1829fbec74",
+  "platform": "linux/amd64",
+  "revision": "825de23c349467ee959921bf426ded0194bdb7a8",
+  "tag": "localhost/sv-node-candidate:825de23c349467ee959921bf426ded0194bdb7a8"
+ },
+ "revision": "825de23c349467ee959921bf426ded0194bdb7a8",
+ "tree": "74f674f16e04755f0efb6d9ed4965bee320fd149"
+}
