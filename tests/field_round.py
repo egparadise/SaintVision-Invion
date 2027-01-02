@@ -26,7 +26,7 @@ def step(linux,action,batch="-",secret=None):
                 child.sendline(secret.decode())
         child.expect(pexpect.EOF)
     except (pexpect.EOF,pexpect.TIMEOUT):
-        raise RuntimeError("NB174 prompt",action,re.findall(r"node[1-5] [a-z]+|[A-Za-z]+Error|[가-힣 ]{5,}",child.before)[-8:]) from None
+        raise RuntimeError("NB174 prompt",action) from None
     finally:
         child.close(force=True)
     out=child.before
@@ -39,8 +39,11 @@ def step(linux,action,batch="-",secret=None):
             if reason in out:
                 print("ROUND_REFUSAL", reason, flush=True)
         if action == "observe":
-            diagnose_source(linux)
-        raise RuntimeError("NB174",action,re.findall(r"node[1-5] [a-z]+|[A-Za-z]+Error|[가-힣 ]{5,}",out)[-10:])
+            try:
+                diagnose_source(linux)
+            except Exception:
+                print("SOURCE_DIAGNOSTIC_UNAVAILABLE",flush=True)
+        raise RuntimeError("NB174",action) from None
     print("FIELD_174",action,flush=True)
     if action=="observe":
         assert "OBSERVED 5" in out
