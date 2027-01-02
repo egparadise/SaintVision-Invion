@@ -339,10 +339,10 @@ def main():
         # Each of the two fits alone on that disk, both together do not.
         filler = fill(db, int(together["DB + 기준 백업 디스크"] * (1 << 30)) - (100 << 20))
         t.no("the database and the base backups fit alone and not together", "NB-214", at("S1"), "DB + 기준 백업 디스크가", 3)
+        filler.unlink()  # a disk this full would raise an alarm about the archive before its room is judged
         CONFIG.write_text(json.dumps({**config, "archive": str(db / "wal"), "backups": str(db / "bases")}))
         out = t.no("all three on one disk", "NB-214", at("S1"), "DB + WAL 보관 + 기준 백업 디스크가", 3)
         assert len(ROOM.findall(out)) == 2, out[-800:]
-        filler.unlink()
         CONFIG.write_text(json.dumps(config))
         with broken_du():
             t.no("du fails after it printed a number", "NB-214", at("S1"), "중단", 3)

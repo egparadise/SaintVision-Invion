@@ -1,8 +1,8 @@
-name: Field checks i c19
+name: Field checks j c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [.github/workflows/bundle-i-c19.yml]
+    paths: [.github/workflows/bundle-j-c19.yml]
 permissions:
   contents: read
 jobs:
