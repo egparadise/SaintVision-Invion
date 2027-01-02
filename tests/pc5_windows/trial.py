@@ -63,6 +63,7 @@ def tools():
     v = {"$Sha": git("rev-parse", "HEAD"), "$Tree": git("rev-parse", "HEAD^{tree}"), "$Source": CLEAN, "$Wheels": wheels, "$ListSha": sha(listed)}
     bad("NB-194.2", "no protected folder yet", "입력 또는 기존 설치", v)
     ROOT.mkdir(); me = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+    sp.run(["icacls", str(ROOT), "/reset"], check=True, capture_output=True)   # the folder a PC5 owner already has is for that owner alone
     sp.run(["icacls", str(ROOT), "/inheritance:r", "/grant:r", f"*{me}:(OI)(CI)F"], check=True, capture_output=True)
     bad("NB-194.2", "another list", "목록", v | {"$ListSha": "0" * 64}); bad("NB-194.2", "another commit", "checkout", v | {"$Sha": "0" * 40})
     extra = CLEAN / "left-behind.txt"; extra.write_text("x"); bad("NB-194.2", "a changed checkout", "checkout", v); extra.unlink()
@@ -70,8 +71,22 @@ def tools():
     assert not VENV.exists() and not (ROOT / "product").exists()
     good("NB-194.2", f"{len(names)} wheels offline, folder names with a space are in use below", "(?m)^PC5_TOOLS_READY", v, limit=900)
     bad("NB-194.2", "already installed", "입력 또는 기존 설치", v)
+def cause():
+    """A new folder under a parent with and without the mark that its permissions are inherited (AI). Synthetic folders only."""
+    say("SEEN profile", seen(HOME)[:200]); say("SEEN local", seen(LOCAL)[:200]); marks = {}
+    for mark in ("", "AI"):
+        p = TEMP / ("parent" + mark); p.mkdir(); me = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+        sddl = f"D:P{mark}(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})"
+        ps(f"$a=New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm('{sddl}','Access'); [IO.Directory]::SetAccessControl('{p}',$a); New-Item -ItemType Directory '{p}\\child' | Out-Null")
+        before = seen(p / "child"); sp.run(["icacls", str(p / "child"), "/inheritance:r", "/grant:r", f"*{me}:(OI)(CI)F"], check=True, capture_output=True); after = seen(p / "child")
+        marks[mark] = after.count("(A;"); say("CAUSE parent", seen(p)[seen(p).index("D:"):][:8], "| child", before[before.index("D:"):], "| after the block's icacls", after[after.index("D:"):])
 def screen():
+    cause()
     kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit); changed = TEMP / "changed"; shutil.copytree(kit, changed); (changed / "portal_pc5.py").write_bytes(b"#\n")
+    line = "& icacls.exe $H /inheritance:r"; text = B["NB-199a"]["text"]; assert text.count(line) == 1
+    code, out = paste("NB-199a", {"$Src": kit}); say("AS WRITTEN NB-199a", B["NB-199a"]["sha256"][:8], "code", code, "stops at the folder check" if "보호 폴더 확인" in out else "", seen(SCREEN))
+    if code: assert "보호 폴더 확인" in out and [p.name for p in SCREEN.iterdir()] == []; FAILED.append("NB-199a as written")   # stays a failure of the block
+    shutil.rmtree(SCREEN); text = text.replace(line, "& icacls.exe $H /reset\nif ($LASTEXITCODE -ne 0) {throw 'ACL'}\n" + line); B["NB-199a"] = dict(text=text, sha256=hashlib.sha256(text.encode()).hexdigest()); say("PROPOSED NB-199a with one /reset before it", B["NB-199a"]["sha256"])
     bad("NB-199a", "a changed file", "portal_pc5.py", {"$Src": changed}); shutil.rmtree(SCREEN)
     out = good("NB-199a", "keys and certificate made", "LOCAL LEAF [0-9a-f]{64}", {"$Src": kit})
     assert {"screen.identity", "screen.identity.pub", "localhost.key", "localhost.cer", "ca.pem", "localhost.pem"} <= {p.name for p in SCREEN.iterdir()}
@@ -174,7 +189,7 @@ def blanks():
 def main():
     own_files(); os.environ.pop("PSModulePath", None)   # the job shell is PowerShell 7; its module path hides 5.1's own
     say("WINDOWS", ps("$PSVersionTable.PSVersion.ToString()"), sp.run(["py", "-0"], capture_output=True, text=True).stdout.replace("\n", " ")[:300])
-    for f in (tools, screen, unused, names, before_install, memory, renewal, blanks): t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
+    for f in dict(folders=(tools, screen, unused), others=(tools, names, before_install, memory, renewal, blanks))[sys.argv[1]]: t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
     assert not FAILED, FAILED
-    say("PC5_WINDOWS_PASS")
+    say("PC5_WINDOWS_PASS", sys.argv[1])
 if __name__ == "__main__": main()

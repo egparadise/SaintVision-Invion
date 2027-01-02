@@ -7,6 +7,10 @@ permissions:
 jobs:
   windows:
     runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [folders, others]
     timeout-minutes: 45
     env:
       PYTHONUTF8: '1'
@@ -36,4 +40,4 @@ jobs:
           python -m pip -q install pywinpty==2.0.15
       - name: Paste the blocks
         shell: powershell
-        run: python -u -B tests/pc5_windows/trial.py
+        run: python -u -B tests/pc5_windows/trial.py ${{ matrix.part }}
