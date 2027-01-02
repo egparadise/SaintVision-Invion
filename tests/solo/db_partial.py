@@ -19,7 +19,7 @@ def shell(body,answer='',sure=False):
     assert n==int(sure or bool(answer))
     if rc:
         hints=re.findall(r'(?:MOVE_STOP [\w ]+|STOP [a-zA-Z0-9_ ]+|event not found|line [0-9]+|[A-Za-z]+Error|not found|중단: [가-힣 ]+|Permission denied|No such file|Traceback|refused|FATAL)',out)
-        log('REFUSAL',rc,[h[:55] for h in hints[-5:]])
+        log('REFUSAL',rc,[h[:55] for h in hints[-5:]],re.findall(r'(?m)^(?:중단: [가-힣 A-Za-z]{1,48}|종료 코드 [0-9]+|[A-Za-z0-9_]+_OK|[a-zA-Z]+Error)',out)[-6:])
     return rc,out
 def copy(src,f,dst,g,sha):
     assert src=='pc3' and dst=='pc4' and not g.exists() and pin(f)==sha
@@ -102,7 +102,7 @@ def main():
     manifest=Path('/root/c19-inputs/candidate/candidate.json')
     manifest.parent.mkdir(parents=True)
     write(manifest,json.dumps(dict(schemaVersion='role-release-inspection:1',sourceSha=c['product'],composeProject=project,alembicVersion='0091_single_operator_approval',controlEpoch=c['epoch'],services=entries,configFiles={'compose':dict(path=str(repo/'docker-compose.prod.yml'),sha256=pin(repo/'docker-compose.prod.yml'))})))
-    write(p/'installer',c['installer']());write(p/'audit',c['installer']())
+    write(p/'installer',env['INV_MIGRATION_DSN']);write(p/'audit',env['INV_MIGRATION_DSN'])
     c['candidate_fields']=dict(**ids,MANIFEST_SHA256=pin(manifest),CANDIDATE=manifest,ORIGIN=c['origin'],ISSUER=c['issuer'],MIGRATION_FILE=p/'installer',AUDIT_FILE=p/'audit')
     frozen=p/'frozen'
     tool=[sys.executable,'-B','tools/pc3_restore.py']
@@ -119,7 +119,11 @@ def main():
     row.update(kid=uuid4().hex,alg='RS256',use='sig');row.pop('key_ops',None)
     write(p/'jwks.json',json.dumps(dict(issuer=c['issuer'],expiresAt=int(time.time())+20000,keys=[row])))
     s3=p/'s3'
-    c['config_inputs']=dict(IMAGE=ids['CONTROL_PLANE_ID'],POLICY='trial-1',PROFILE=json.loads((repo/'deploy/release/training-profile.example.json').read_bytes())['version'],STORE='local',STORE_KEY='none',CA=s3/'public/chain.pem',KEY=s3/'CP/control-key.pem',PRODUCT=p/'product.pem',JWKS=p/'jwks.json')
+    from cryptography import x509
+    issuer,root=x509.load_pem_x509_certificates((s3/'public/chain.pem').read_bytes())
+    issuer.verify_directly_issued_by(root)
+    write(p/'root.pem',root.public_bytes(Encoding.PEM).decode())
+    c['config_inputs']=dict(IMAGE=ids['CONTROL_PLANE_ID'],POLICY='trial-1',PROFILE=json.loads((repo/'deploy/release/training-profile.example.json').read_bytes())['version'],STORE='local',STORE_KEY='none',CA=p/'root.pem',KEY=s3/'CP/control-key.pem',PRODUCT=p/'product.pem',JWKS=p/'jwks.json')
     def record():
         with c['connect']['new']() as db:
             rows=guard.checked(db,p/'space.json',c['space_pin'])
@@ -136,4 +140,6 @@ if __name__=='__main__':
     try:main()
     except BaseException as e:
         log('FAIL',type(e).__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(e.__traceback__)[-7:]])
+        if isinstance(e,sp.CalledProcessError):
+            log('COMMAND_EXIT',e.returncode,Path(str(e.cmd[0])).name,re.findall(r'[A-Za-z.]+(?:Error|Exception)|FATAL|permission denied|not found|unknown option|refused|already exists|not set|No such file',str(e.stderr))[-5:])
         raise

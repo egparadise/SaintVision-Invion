@@ -78,7 +78,7 @@ def prepare68(c):
     image=c['source_image']
     require(re.fullmatch('postgres@sha256:[a-f0-9]{64}',image),'pinned source')
     docker('volume','create','fixture_source_data')
-    box=docker('run','-d','--pull=never','--network','host','--restart','unless-stopped','--name','fixture-old-db','-v','fixture_source_data:/sample','-e','PGDATA=/sample/sub','-e','POSTGRES_DB=sample','-e','POSTGRES_PASSWORD',image,'postgres','-c','listen_addresses=127.0.0.1','-p','25434',env=env)
+    box=docker('run','-d','--pull=never','--network','host','--restart','unless-stopped','--name','fixture-old-db','-v','fixture_source_data:/sample','-e','PGDATA=/sample/sub','-e','PGPORT=25434','-e','POSTGRES_DB=sample','-e','POSTGRES_PASSWORD',image,'postgres','-c','listen_addresses=127.0.0.1','-p','25434',env=env)
     target(c,'old',25434,'sample',pw)
     old=c['targets']['old']
     env=dict(os.environ,PGSERVICE='move',PGSERVICEFILE=str(old['service']),PGPASSFILE=str(old['pass']),PYTHONPATH=str(c['legacy_repo']/'tools'),INV_MIGRATION_DSN='postgresql+psycopg:///?service=move')
@@ -196,6 +196,7 @@ def upgrade(c):
     manifest=c['frozen_manifest']
     require(c['targets']['new']['space_pin']==c['space_pin']==pin(c['targets']['new']['space_record']),'new approval')
     fields=dict(c['candidate_fields'])
+    require(set(s)==set("MOVE_TENANT TEMP_OPERATION INSTALL_PIN TEMP_PIN HISTORY_FILE HISTORY_PIN CP_FILE CP_PIN CP_SECONDS INSTALL_SECONDS CP_COUNT".split()),'S3 approval fields')
     fields.update(s)
     fields.update(NEW_ENV=c['env_file'],DIR=c['config_dir'],RECEIPT=c['receipt'],REPO=c['repo'],PYTHON_BIN=c['python'],APPROVED_SHA=c['product'],SPACE='replace',FROZEN_DIR=manifest.parent,FROZEN_PIN=c['frozen_pin'],OLD_API=c['old_api'],OLD_API_PIN=c['old_api_pin'],OLD_FOLDERS_SHA=c['old_folders'],NEW_FOLDERS_SHA=c['new_folders'],SPACE_RECORD=c['targets']['new']['space_record'],SPACE_PIN=c['space_pin'],MOVE_SYSTEM=live[0],MOVE_OID=live[2])
     saved=dict(system=live[0],database=live[1],oid=live[2],statsReset=live[3].isoformat(),volume=live[5],epoch=c['epoch'],tenant=c['tenant'],installation=s['INSTALL_PIN'],temporary=s['TEMP_PIN'],history=s['HISTORY_PIN'],cp=s['CP_PIN'],frozen=c['frozen_pin'])
