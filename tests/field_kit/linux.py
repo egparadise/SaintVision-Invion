@@ -53,14 +53,31 @@ place("rest"); tar = LIST["renewal/normal.tar"]
 go("NB-250", 0, "RENEWAL_PACKAGE_READY " + tar, values={"옮겨 온 정기 갱신 묶음 tar의 절대 경로": FROM / "renewal/normal.tar"}, put={"{{C19_RENEWAL_BUNDLE_SHA256}}": tar})
 I = Path("/root/sv-images")
 if N == "1": go("NB-375-2", 0, "PC1_IMAGES_READY", values={"별도 승인된 PC1 approval.json SHA-256": LIST["images/approval.json"]}, put={"'<PC1_INPUTS_OK 절대 경로>/images'": f"'{FROM}/images'"})
-else:   # no block puts these here; it is done by hand
+else:
     if N == "3":
         rec = json.loads((FROM / "verdict/images.json").read_text("utf-8")); six = lambda r: {x: r[x] for x in ("revision", "tag", "platform", "archive", "imageId", "manifest")}; server = json.loads((FROM / "verdict/approved-backend/evidence.json").read_text("utf-8"))
         (FROM / "images/approval.json").write_text(json.dumps(dict(revision=SHA, tree=TREE, node=six(rec["reviewed-node-linux-amd64"]), backend=six(server), project="sv-field-trial"))); say("MADE approval.json with a synthetic project name")
-    for p in (FROM / "images").iterdir(): run("install", "-m", "600", p, I / p.name)
+    approval = digest(FROM / "images/approval.json"); wrong = lambda folder, pin, *marks: go("NB-440", 1, *marks, values={"PC2, PC3, PC4 중 이 PC": PC, "받은 폴더 안의 images 절대 경로": folder, "별도 승인된 이 PC의 approval.json SHA-256": pin})
+    put440 = lambda *marks: go("NB-440", 0, *marks, values={"PC2, PC3, PC4 중 이 PC": PC, "받은 폴더 안의 images 절대 경로": FROM / "images", "별도 승인된 이 PC의 approval.json SHA-256": approval}); only = lambda: sorted(p.name for p in I.iterdir()); before = only()
+    wrong(FROM / "images", "0" * 64, "STOP"); assert only() == before
+    alt = Path("/root/alt"); alt.mkdir(); shutil.copyfile(FROM / "images/approval.json", alt / "approval.json"); (alt / "node-image.tar").symlink_to(FROM / "images/node-image.tar"); wrong(alt, approval, "OSError"); assert only() == before
+    (I / "stranger").write_bytes(b"x"); wrong(FROM / "images", approval, "STOP NB-313 first"); (I / "stranger").unlink(); assert only() == before
+    names = ["approval.json", "node-image.tar"] + (["backend.tar"] if N == "3" else []); put440(f"IMAGE_FILES_READY {PC} " + " ".join(names)); assert only() == sorted(before + names) and all(digest(I / n) == digest(FROM / "images" / n) for n in names)
+    (I / "node-image.tar").unlink(); put440(f"IMAGE_FILES_READY {PC} node-image.tar"); out = put440(f"IMAGE_FILES_READY {PC}"); assert ".tar" not in out.split("IMAGE_FILES_READY")[-1]   # goes on after a stop, then changes nothing
+    (I / "node-image.tar").rename("/root/kept-node"); (I / "node-image.tar").write_bytes(b"another"); (I / "node-image.tar").chmod(0o600); wrong(FROM / "images", approval, "STOP"); assert (I / "node-image.tar").read_bytes() == b"another"; Path("/root/kept-node").replace(I / "node-image.tar"); say("OK NB-440 refuses a wrong pin, a link, a stranger and another file, and changes none of them")
 approval = digest(I / "approval.json"); assert N == "3" or approval == LIST["images/approval.json"]
 out = go("NB-255", 0, f"IMAGES_READY {PC} {SHA} {approval}", values={"PC1, PC2, PC3, PC4 중 하나": PC, "제품 승인 커밋 40자": SHA, "제품 승인 트리 40자": TREE, "별도 승인한 이 PC의 approval.json SHA-256": approval}, limit=1500)
 say("  images", len(re.findall("^APPROVED_IMAGE", out, re.M)), "official", len(re.findall("^OFFICIAL_IMAGE", out, re.M)))
+tag = "localhost/sv-workload-candidate:" + SHA; kind = {"overlay2": "imageId", "overlayfs": "manifest"}[sp.check_output(["docker", "info", "-f", "{{.Driver}}"], text=True).strip()]
+ask = lambda *a: sp.run(["docker", *a], capture_output=True, text=True).stdout.strip(); tags = lambda: dict(l.split() for l in ask("image", "ls", "--no-trunc", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}").splitlines())
+load = lambda good, path, *marks: go("NB-441", good, *marks, values={"PC1, PC2, PC3, PC4 중 이 PC": PC, "받은 폴더 안의 images/workload-image.tar 절대 경로": path}); W = FROM / "images/workload-image.tar"; was = tags(); boxes = ask("ps", "-aq"); left = lambda: [p.name for p in Path("/root").glob("tmp*")]
+bad = Path("/root/bad.tar"); shutil.copyfile(W, bad)
+with bad.open("r+b") as f: f.seek(30_000_000); x = f.read(1); f.seek(30_000_000); f.write(bytes([x[0] ^ 1]))
+load(2, bad, "WORKLOAD_STOP"); bad.unlink(); bad.symlink_to(W); load(2, bad, "WORKLOAD_STOP OSError"); assert tags() == was and not left()
+other = ask("image", "inspect", "-f", "{{.Id}}", "localhost/sv-node-candidate:" + SHA); run("docker", "image", "tag", other, tag); load(2, W, "WORKLOAD_STOP ValueError unapproved ID or revision"); assert tags()[tag] == other; run("docker", "image", "rm", tag); assert tags() == was
+say("OK NB-441 refuses a changed file, a link and a taken name, and leaves every name as it was"); want = json.loads((HERE / "workload.json").read_text()); load(0, W, f"WORKLOAD_IMAGE LOADED {kind} {want[kind]}", f"WORKLOAD_READY {PC} {SHA}")
+now = tags(); assert now.pop(tag) == want[kind] and now == was and ask("ps", "-aq") == boxes and not left() and ask("image", "inspect", "-f", "{{.Id}}", want[kind]) == want[kind]; load(0, "/root/nothing-here", f"WORKLOAD_IMAGE KEPT {kind} {want[kind]}")
+assert ask("run", "--rm", "--network", "none", "--read-only", "--entrypoint", "/usr/local/bin/python3", want[kind], "-c", "print(6*7)") == "42"; say("OK the loaded image runs; kind", kind)
 if N in "23": go("NB-INSTALL-1", 0, "issuance_transfer.py: OK", cwd=FROM / "custody", helper=False); go("NB-INSTALL-2", 0, "TRANSFER_ENTRY_READY node" + N, values={"PC2는 node2, PC3은 node3": "node" + N}, helper=False)
 go("NB-252a", 0, f"FIELD_TOOLS_HIDDEN {PC}", values={"PC1, PC2, PC3, PC4 중 이 PC": PC, "최종 승인 SHA 40자": SHA})
 if N == "1":

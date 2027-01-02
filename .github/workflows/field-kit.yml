@@ -11,7 +11,7 @@ concurrency:
 env:
   PRODUCT: 825de23c349467ee959921bf426ded0194bdb7a8
   PRODUCT_TREE: 74f674f16e04755f0efb6d9ed4965bee320fd149
-  DELIVERY: d630cc4a49f0bf2ff8296a0771c15102075bbfa702e5b16472a38f7735e2ce2d
+  DELIVERY: f2473feb6cb12fca344341a420e5b9b4b9a4418848f7774b7f657ba2979bf592
 jobs:
   linux:
     runs-on: ubuntu-24.04
@@ -24,6 +24,7 @@ jobs:
           - {pc: '2', release: '26.04'}
           - {pc: '3', release: '26.04'}
           - {pc: '4', release: '24.04'}
+          - {pc: '2', release: '26.04', store: containerd}
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -33,7 +34,7 @@ jobs:
         run: |
           set -euo pipefail
           get() { mkdir -p "in/$2"; gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D "in/$2"; }
-          get 53341384878 wheels-${{ matrix.release }}; get 53341384878 renewal; get 53294722340 reviewed-node-linux-amd64
+          get 53341384878 wheels-${{ matrix.release }}; get 53341384878 renewal; get 53294722340 reviewed-node-linux-amd64; get 53296404540 reviewed-workload-linux-amd64
           if [ ${{ matrix.pc }} = 3 ]; then
             get 53341384878 database-client; get 53294696110 approved-backend
             curl -fsSL --proto =https -o compose https://github.com/docker/compose/releases/download/v5.7.0/docker-compose-linux-x86_64
@@ -47,10 +48,10 @@ jobs:
           cat >Dockerfile <<'END'
           FROM ubuntu:${{ matrix.release }}
           ENV container=docker DEBIAN_FRONTEND=noninteractive
-          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 openssh-server openssh-client sudo procps iproute2 git jq curl openssl ca-certificates tar gzip findutils util-linux python3 python3-venv age apt-utils ${{ matrix.pc == '4' && 'python3-pip-whl' || '' }} && apt-get -yqq upgrade && useradd -m -s /bin/bash owner1 && mkdir -p /etc/docker && echo '{"storage-driver":"overlay2","iptables":false,"bridge":"none"}' >/etc/docker/daemon.json && systemctl enable docker ssh && systemctl mask apt-daily.timer apt-daily-upgrade.timer sleep.target
+          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 openssh-server openssh-client sudo procps iproute2 git jq curl openssl ca-certificates tar gzip findutils util-linux python3 python3-venv age apt-utils ${{ matrix.pc == '4' && 'python3-pip-whl' || '' }} && apt-get -yqq upgrade && useradd -m -s /bin/bash owner1 && mkdir -p /etc/docker && echo '{${{ matrix.store && '"features":{"containerd-snapshotter":true}' || '"storage-driver":"overlay2"' }},"iptables":false,"bridge":"none"}' >/etc/docker/daemon.json && systemctl enable docker ssh && systemctl mask apt-daily.timer apt-daily-upgrade.timer sleep.target
           END
           docker build -q -t pc - <Dockerfile
-          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/docker pc /sbin/init
+          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/docker -v /var/lib/containerd pc /sbin/init
           docker exec pc mkdir -p /srv/made /srv/test
           docker cp tests/field_kit/. pc:/srv/test; docker cp in pc:/srv/in
           if [ -f compose ]; then docker exec pc mkdir -p /usr/local/lib/docker/cli-plugins; docker cp compose pc:/usr/local/lib/docker/cli-plugins/docker-compose; docker exec pc chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; fi
@@ -85,7 +86,7 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP"
           get() { mkdir -p "in/$2"; gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D "in/$2"; }
-          get 53341384878 windows; get 53341384878 wheels-26.04; get 53341384878 renewal; get 53294722340 reviewed-node-linux-amd64; get 53306850968 pc5-manager-test-only-until-both-loads-pass
+          get 53341384878 windows; get 53341384878 wheels-26.04; get 53341384878 renewal; get 53294722340 reviewed-node-linux-amd64; get 53296404540 reviewed-workload-linux-amd64; get 53306850968 pc5-manager-test-only-until-both-loads-pass
           gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18464188496/zip" > in/18464188496.zip
           curl -fsSL --proto =https -o nginx.zip https://nginx.org/download/nginx-1.30.9.zip
           echo "FIELD_BASE=$FIELD" >> "$GITHUB_ENV"

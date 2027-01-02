@@ -38,4 +38,18 @@ go("NB-314", "PC5_TOOLS_READY place", values=dict(v, **{"place 또는 check": "p
 I = ROOT / "sv-images"; [shutil.copyfile(p, I / p.name) for p in (PC5 / "images").iterdir()]
 code = "import json,sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); import receive_images as r; d=Path(sys.argv[1]); a=json.loads((d/'approval.json').read_bytes()); assert r.archive(d/'node-image.tar',a['node']['tag'],a['revision'])==a['node'] and r.archive(d/'pc5-manager.tar',r.MANAGER['tag'],a['revision'])==a['manager']==r.MANAGER; print('IMAGE_FILES_AS_APPROVED 2, NOT LOADED')"
 say(sp.run([python, "-B", "-c", code, str(I)], check=True, capture_output=True, text=True).stdout.strip())
+# NB-442 as written; the engine behind it is a stand-in
+home = Path(os.environ["ProgramFiles"]) / "Docker/Docker/resources/bin"; assert not (home / "docker.exe").exists(); home.mkdir(parents=True); want = json.loads((HERE / "workload.json").read_text())
+sp.run(["powershell", "-NoProfile", "-Command", f"Add-Type -TypeDefinition (Get-Content -Raw -LiteralPath '{HERE / 'engine.cs'}') -OutputType ConsoleApplication -OutputAssembly '{home / 'docker.exe'}'"], check=True)
+state = TOP / "engine.txt"; os.environ.update(STUB_STATE=str(state), STUB_ID=want["manifest"]); tag = "localhost/sv-workload-candidate:" + SHA; first = "other:1 sha256:" + "1" * 64 + "\n"; v442 = {"NB-255에 쓴 인수 폴더의 절대 경로": I, "가상 디스크, 저장 드라이브와 인수 드라이브의 여유 바이트 중 최솟값": "500000000000"}
+def refuse(*marks, **more):
+    text = B["NB-442"]["text"]
+    for k, x in dict(v442, **more).items(): assert text.count(f"'<{k}>'") == 1; text = text.replace(f"'<{k}>'", f"'{x}'")
+    code, out = typed(text.rstrip("\n"), (), "", 300); flat = out.replace("\r", "").replace("\n", "")
+    if code != 1 or not all(m in flat for m in marks): say("FAIL NB-442 was to refuse", marks, code, out[-1500:]); raise SystemExit(1)
+    say("OK NB-442 refuses", *marks)
+state.write_text(first + f"{tag} sha256:{'2' * 64}\n", newline="\n"); kept = state.read_bytes(); refuse("WORKLOAD_STOP ValueError unapproved ID or revision"); assert state.read_bytes() == kept
+state.write_text(first, newline="\n"); tar = I / "workload-image.tar"; raw = bytearray(tar.read_bytes()); raw[30_000_000] ^= 1; good = tar.read_bytes(); tar.write_bytes(raw); refuse("WORKLOAD_STOP"); assert state.read_text() == first; tar.write_bytes(good)
+sp.run(["icacls", str(tar), "/grant", "*S-1-1-0:R"], check=True, capture_output=True); refuse("소유자 외 접근 권한이 있습니다"); sp.run(["icacls", str(tar), "/remove:g", "*S-1-1-0"], check=True, capture_output=True); assert state.read_text() == first
+go("NB-442", f"WORKLOAD_IMAGE LOADED manifest {want['manifest']}", f"WORKLOAD_READY PC5 {SHA}", values=v442); assert state.read_text() == first + f"{tag} {want['manifest']}\n"; go("NB-442", f"WORKLOAD_IMAGE KEPT manifest {want['manifest']}", values=v442); assert state.read_text().count(tag) == 1; say("NB-442 PASSED WITH A STAND-IN ENGINE")
 say("FIELD_FOLDER_PASSED PC5 list", pin)
