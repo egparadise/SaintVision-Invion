@@ -23,7 +23,7 @@ def allowed(c,a,x,b,y):
             return (x.parent,y.parent) in c.get("release_transfers",set()) and x.parent.parent==P(c["middle"]["dirs"]["pc3"]) and bool(re.fullmatch(r"release\.[A-Za-z0-9]{8}",x.parent.name))
         if n=="space.json":
             return x==P("/root/continuous/space.json") and y==P("/root/continuous/move/pc4/space.json")
-        return n in ("manifest.json","snapshot.dump") and x.parent==P("/root/continuous/move/old") and y.parent==P("/root/continuous/move/pc4")
+        return n in ("manifest.json","snapshot.dump") and x.parent==P("/root/continuous/move/old/bundle") and y.parent==P("/root/continuous/move/pc4/bundle")
     f=c["middle"]
     if (a,b)==("pc3","pc4-user"):
         return n in ("verify.tar","pc4_restore.py") and x.parent==P(f["export"]) and bool(

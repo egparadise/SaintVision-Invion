@@ -414,7 +414,7 @@ class Later(Middle):
         if relay:
             self.checkfile("pc5",l["boot_round"],"81c1ac89112c1382b75a69547ae802b15eb1563ea74a29204798c59e5b007d07")
             for i in range(1,5):
-                self.checkfile("pc"+str(i),"/usr/local/sbin/sv-round","6a24639d3f9d64f96fdde6b1620b667607eaedfbd8dee4ba7284cc92f4a5f17e")
+                self.checkfile("pc"+str(i),"/usr/local/sbin/sv-round","6ea2d91d48a2f7f34328576929593967e38efe19ca579831d1a5320f2312eff3")
                 self.checkfile("pc"+str(i),l["relay_gate"],"00073a4c4eb17d6021fe37ec12fadf20a7261ecfa2d9fc689dd1559c9b2828aa")
         self.checkfile("pc5",l["boot_sign"],"8a4e33962ebdf5bde7bff60dc683cbcfd13e57bff0e2927635fb7fefd7a7d2e6")
         self.call("pc5",cmd(PY,"-I","-c",STOP5,self.doc["members"]["node5"]["id"]),"PC5_NODE_OFF")

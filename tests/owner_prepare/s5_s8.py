@@ -326,7 +326,7 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
         c=self.c
         text=self.block("158","pc3",STEP="check",WHEN=when,PG=c["db_container"],DB=c["database"])
         if when=="after":
-            return one(r"^OLD_RUNS_CANCELLED 4 ([0-9a-f]{12})$",text)
+            return one(r"^OLD_RUNS_CANCELLED 4 ([0-9a-f]{12}) 증거 4 전달 8$",text)
         ident,digest=one(r"^OLD_RUNS_SAME "+when+r" ([0-9a-f]{12}) ("+HEX+")$",text)
         need(digest==c["old_runs_pin"],"old archive changed")
         return ident

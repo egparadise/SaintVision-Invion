@@ -24,16 +24,25 @@ def main():
         text=fx.dockerfile(p)
         if p=="pc5":text+="RUN apt-get update -qq && apt-get install -yqq --no-install-recommends python3-cryptography\n"
         fx.docker("build","-q","-t","trial-"+p,"-",data=text)
+        if p=="pc2":text+="RUN apt-get update -qq && apt-get install -yqq --no-install-recommends libpam-systemd python3-venv && useradd -m -s /bin/bash trialuser\n"
         more=["-v","five:/etc/saintvision","-v","five:"+str(FIVE)] if p=="pc5" else []
-        m.ids[p]=fx.docker("run","-d","--name",p,"--network","trial-private","--tmpfs","/run","--tmpfs","/tmp",*more,"trial-"+p,"sleep","3600")
+        m.ids[p]=fx.docker("run","-d","--name",p,"--network","trial-private","--tmpfs","/run","--tmpfs","/tmp",*more,*(["--cgroupns=private","--privileged",*sum((["-v",v] for v in ("/etc","/srv","/opt","/root","/var/lib/docker")),[])] if p=="pc2" else []),"trial-"+p,*(["/sbin/init"] if p=="pc2" else ["sleep","3600"]))
+    for _ in range(90):
+        if sp.run(["docker","exec",m.ids["pc2"],"docker","info"],capture_output=True,timeout=20).returncode==0:break
+        time.sleep(1)
+    else:raise TimeoutError("pc2 engine")
     print("MACHINES",round(time.monotonic()-start),flush=True)
     user=dict(pc1="trialuser",pc4="trialrestore")
     for p,u in user.items():m.sh(p,"useradd -m -s /bin/bash "+u)
     m.sh("pc4","apt-get --version >/dev/null")
-    for p in ("pc2","pc5"):
-        fx.docker("cp",str(REPO),m.ids[p]+":/root/product"); m.sh(p,"chown -R root:root /root/product; chmod -R go-w /root/product")
-    local=Path("/root/product"); sp.run(["cp","-r",str(REPO),str(local)],check=True); sp.run("chown -R root:root /root/product; chmod -R go-w /root/product",shell=True,check=True)
-    for p in ("pc1","pc2","pc4","pc5"):m.sh(p,"mkdir -p /opt/saintvision/venv/bin; ln -s /usr/bin/python3 /opt/saintvision/venv/bin/python")
+    fx.docker("cp",str(REPO),m.ids["pc5"]+":/root/product"); m.sh("pc5","chown -R root:root /root/product; chmod -R go-w /root/product")
+    # What NB-194 leaves on PC2 and PC3: the checkout, its two tool folders beside it, and on PC2 the real environment.
+    m.sh("pc2","install -d -m 755 /opt/saintvision; chmod 755 /opt; mkdir -m 700 /root/key-code /root/private")
+    fx.docker("cp",str(REPO),m.ids["pc2"]+":/opt/saintvision/repo")
+    beside="chown -R root:root repo; chmod -R go-w repo; mkdir -p deploy; cp -R repo/tools tools; cp -R repo/deploy/lan deploy/lan"
+    m.sh("pc2","cd /opt/saintvision; "+beside+"; python3 -IB -m venv venv; venv/bin/python -Im pip -q install cryptography==50.0.1")
+    for n in ("sv-keytime.sh","pc2_code_check.py"):m.sh("pc2","umask 077; cat >/root/key-code/"+n,data=(HERE/n).read_text("utf8"))
+    for p in ("pc1","pc4","pc5"):m.sh(p,"mkdir -p /opt/saintvision/venv/bin; ln -s /usr/bin/python3 /opt/saintvision/venv/bin/python")
     for d in ("/opt","/etc"):os.chmod(d,0o755)
     probe=os.umask(0); os.umask(probe)
     Path("/opt/saintvision/venv/bin").mkdir(parents=True)
@@ -41,15 +50,18 @@ def main():
     # The field folder is root-owned and not writable by others; the block itself refuses anything else.
     for d in ("/opt/saintvision","/opt/saintvision/venv","/opt/saintvision/venv/bin"):os.chmod(d,0o755)
     Path("/opt/saintvision/venv/bin/python").symlink_to("/usr/bin/python3")
+    sp.run(["cp","-r",str(REPO),"/opt/saintvision/repo"],check=True)
+    sp.run("umask 022; cd /opt/saintvision; "+beside,shell=True,check=True)
     sp.run("/usr/bin/python3 -c 'import cryptography' || { apt-get -qq update; apt-get install -yqq python3-cryptography; }",shell=True,check=True)
     os.umask(0o077); TRUST.mkdir(parents=True); os.chmod("/etc/saintvision",0o755)
     m.sh("pc2","umask 077; mkdir -p "+str(TRUST))
     key=lambda path:"mkdir -p "+str(path.parent)+"; openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -v2 aes-256-cbc -passout pass:"+secrets.token_hex(16)+" -out "+str(path)+"; "
     m.sh("pc2","umask 077; "+"".join(key(Path("/var/lib/saintvision-issuance")/n/"encrypted.key") for n in ("root","issuer")))
     m.sh("pc5","umask 077; "+"".join(key(FIVE/n) for n in ("bootstrap/encrypted.key","transfer/encrypted.key","writer-operator/operator.pk8","approval-mode/writer-operator/operator.pk8")))
-    c=dict(users=user,tenant=TENANT,epoch=EPOCH,trust=TRUST,middle=dict(repos={p:"/root/product" for p in ("pc2","pc3","pc5")}),middle_blocks={},
-           later=dict(home5=FIVE),later_blocks={},owner_sources=o.collect(HERE/"kit",HERE/"sv-access"),
-           address={**{p:m.address(p) for p in m.ids},"pc3":fx.docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private")})
+    c=dict(users=user,tenant=TENANT,epoch=EPOCH,trust=TRUST,middle=dict(repos=dict(pc2="/opt/saintvision/repo",pc3="/opt/saintvision/repo",pc5="/root/product"),dirs=dict(pc2="/root/private"),access="/root/key-code"),middle_blocks={},
+           later=dict(home5=FIVE),later_blocks={(n,1):t for n,t in json.loads((HERE/"blocks.json").read_bytes()).items()},owner_sources=o.collect(HERE/"kit",HERE/"sv-access"),
+           pc5_seen={p:m.address("pc5") for p in ("pc1","pc2","pc3","pc4")},
+           address={**{p:m.address(p) for p in ("pc1","pc2","pc4")},"pc3":fx.docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private")})
     job_channels.attach(c,m.ids)
     seen=[]
     for name in ("channels",):
@@ -64,11 +76,40 @@ def main():
         rc,text=paste(pc,script,steps); seen.append((pc,rc,text))
         return rc,text
     c["paste"]=typed
-    try:assert o.run(c) is True
+    def shown():
+        text=m.sh("pc2","/usr/bin/python3 -ISB /root/key-code/pc2_code_check.py inventory trialuser")
+        return re.fullmatch("INVENTORY_ONLY ([0-9a-f]{64})",text)[1]
+    timers=lambda:set(m.sh("pc2","systemctl list-units --type=timer,socket,service --state=active --no-legend --plain | awk '{print $1}' | grep -E '^(apt-|cron|unattended|snapd|dpkg|fwupd|.*timer$)' || true").split())
+    free=lambda:m.sh("pc2","test ! -e /var/lib/sv-keytime/held && echo FREE")=="FREE"
+    def stopped(why):
+        try:o.run(c)
+        except RuntimeError as e:assert why in str(e),str(e)
+        else:raise AssertionError("went on")
+        assert free() and timers()==before_units and "owner_custody" not in c
+        assert not m.sh("pc2","ls /etc/saintvision/node-transition-approval/issuance/sealed")
+    try:
+        bare=shown()
+        assert o.place(c,FIVE) is True
+        check=shown(); assert check!=bare        # so the list has to be taken after the kit
+        c["middle"]["code_check"]=dict(T="/root/key-code/pc2_code_check.py",CHECK="0"*64,OPERATOR="trialuser")
+        before_units=timers(); assert before_units
+        stopped("NB-227"); print("RESULT other-code: nothing sealed, lock taken back, timers",len(before_units),flush=True)
+        c["middle"]["code_check"]["CHECK"]=check
+        fx.docker("exec","-d",m.ids["pc2"],"python3","-c","import time;open('/proc/self/comm','w').write('atd');time.sleep(3000)")
+        m.sh("pc2","for i in 1 2 3 4 5; do ! pgrep -x atd >/dev/null || exit 0; sleep 1; done; exit 1")
+        stopped("not clear"); print("RESULT not-clear: nothing sealed, lock taken back",flush=True)
+        m.sh("pc2","pkill -x atd")
+        assert o.run(c) is True
+        assert free() and timers()==before_units and shown()==check
+        print("RESULT sealed inside the key use; the code list is unchanged",flush=True)
     except BaseException:
         hide=lambda t:re.sub(r"(?:\d{1,3}\.){3}\d{1,3}|AAAA[A-Za-z0-9+/=]+","#",t)
         for pc,rc,text in seen[-3:]:print("SEEN",pc,rc,hide(text),flush=True)
         raise
+    # The same program started as written in the procedure, in a shell that did not get NB-T1.
+    m.sh("pc2","env -u PYTHONDONTWRITEBYTECODE python3 /opt/saintvision/owner_custody.py nothing >/dev/null 2>&1 || true")
+    made_by=m.sh("pc2","find /opt/saintvision/tools /opt/saintvision/deploy -name __pycache__ | wc -l")
+    print("RESULT without-NB-T1: list changed",shown()!=check,"cache folders",made_by,flush=True)
     made=c["owner_custody"]
     assert len(set(made.values()))==3
     print("RESULT prepared",round(time.monotonic()-start),flush=True)
@@ -96,5 +137,5 @@ def main():
     print("RESULT login-limited",flush=True)
     log=sp.run(["bash","-c","cat /etc/saintvision/node-transition-approval/issuance/recovery/*/origin.json"],capture_output=True,text=True).stdout
     assert json.loads(log)==dict(tenant=TENANT,epoch=EPOCH,pc2=made["pc2"],pc5=made["pc5"])
-    print("RESULT origin; OWNER_TRIAL_DONE 5",round(time.monotonic()-start),flush=True)
+    print("RESULT origin; OWNER_TRIAL_DONE 9",round(time.monotonic()-start),flush=True)
 main()
