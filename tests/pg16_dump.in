@@ -1,0 +1,96 @@
+#!/usr/bin/python3 -ISB
+"""Root-only, review before installation. No program or connection string from the caller."""
+import os, re, secrets, stat, subprocess, sys, time
+from pathlib import Path
+
+PIN = "@@PIN@@"
+EXTRACT = "/usr/lib/postgresql/16/bin/pg_dump"
+BACKUP = "/usr/bin/pg_dump"
+DOCKER = ["/usr/bin/docker","--host=unix:///var/run/docker.sock"]
+ENV = {"PATH":"/usr/bin:/bin","HOME":"/nonexistent","DOCKER_CONFIG":"/nonexistent"}
+OPT = "-c default_transaction_read_only=on -c lock_timeout=2s -c statement_timeout=30s"
+
+def need(test):
+    if not test: raise ValueError()
+
+def source(path):
+    p=Path(path)
+    need(str(p)==path and p.is_absolute() and p==p.resolve(strict=True)
+         and re.fullmatch(r"/[A-Za-z0-9_./-]+",path))
+    for x in p.parents:
+        s=x.lstat()
+        need(stat.S_ISDIR(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022)
+    s=p.lstat()
+    need(s.st_uid==0 and s.st_nlink==1 and s.st_mode==stat.S_IFREG|0o600)
+    return path
+
+def monitor(pipe,name):
+    os.setsid()
+    null=os.open("/dev/null",os.O_RDWR)
+    for n in (0,1,2): os.dup2(null,n)
+    if os.read(pipe,1)==b"1": os._exit(0)
+    # The caller disappeared. Only target our own randomly named, labelled run.
+    for _ in range(20):
+        try:
+            label=subprocess.check_output([*DOCKER,"inspect","--format",
+                '{{index .Config.Labels "sv.dump"}}',name],env=ENV,timeout=2).strip()
+            if label==name.encode():
+                subprocess.run([*DOCKER,"kill",name],env=ENV,check=True,timeout=3)
+                break
+        except (subprocess.SubprocessError,OSError): pass
+        time.sleep(.2)
+    os._exit(0)
+
+def main():
+    path,*args=sys.argv
+    need(os.getuid()==0 and path in (EXTRACT,BACKUP) and re.fullmatch("sha256:[0-9a-f]{64}",PIN))
+    name="sv-dump-"+secrets.token_hex(20)
+    image="postgres@"+PIN
+    cmd=[*DOCKER,"run","--rm","--pull=never","--name",name,"--label","sv.dump="+name,
+         "--read-only","--user=0:0","--cap-drop=ALL","--security-opt=no-new-privileges",
+         "--log-driver=none","--pids-limit=32","--entrypoint=/bin/busybox"]
+    seconds=30 if path==EXTRACT else 1800
+    if args==["--version"]:
+        cmd+=["--network=none"]
+        seconds=4
+    else:
+        pg={k:v for k,v in os.environ.items() if k.startswith("PG")}
+        if path==EXTRACT:
+            need(len(args)==5 and args[:4]==["-w","-Fc","--lock-wait-timeout=2s","--snapshot"])
+            snap=args[4]
+            svc=pg.pop("PGSERVICE")
+            need(re.fullmatch("[A-Za-z0-9_.-]{1,64}",svc) and pg.pop("PGCONNECT_TIMEOUT")=="5"
+                 and pg.pop("PGOPTIONS")==OPT)
+            cmd+=["-e","PGSERVICE="+svc,"-e","PGCONNECT_TIMEOUT=5","-e","PGOPTIONS="+OPT]
+            service=source(pg.pop("PGSERVICEFILE"))
+            password=source(pg.pop("PGPASSFILE"))
+        else:
+            need(len(args)==4 and args[:2]==["--no-password","-Fc"]
+                 and args[2].startswith("--snapshot=") and re.fullmatch("--dbname=service=[a-zA-Z0-9_-]+",args[3]))
+            snap=args[2].split("=",1)[1]
+            service=source("/root/.pg_service.conf")
+            password=source("/root/.pgpass")
+        need(not pg and re.fullmatch("[0-9A-F]{8}-[0-9A-F]{8}-[0-9]+",snap))
+        cmd+=["--network=host"]
+        for key,host,guest in (("PGSERVICEFILE",service,"/run/service"),("PGPASSFILE",password,"/run/pass")):
+            cmd+=["--mount","type=bind,src="+host+",dst="+guest+",readonly","-e",key+"="+guest]
+    cmd+=[image,"timeout","-s","KILL",str(seconds),"/usr/local/bin/pg_dump",*args]
+    r,w=os.pipe()
+    child=os.fork()
+    if not child:
+        os.close(w)
+        try: monitor(r,name)
+        finally: os._exit(1)
+    os.close(r)
+    try:
+        rc=subprocess.run(cmd,stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL,env=ENV,timeout=seconds+3).returncode
+        if rc==0: os.write(w,b"1")
+    finally:
+        os.close(w)
+    if rc==0:
+        need(os.waitpid(child,0)[1]==0)
+    return rc if rc>=0 else 128-rc
+
+if __name__=="__main__":
+    try: sys.exit(main())
+    except Exception: sys.exit(2)
