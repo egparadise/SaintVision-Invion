@@ -122,7 +122,6 @@ def inventory():
 
 NEW='quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165'
 import re
-PG='postgres@sha256:'+re.search(r'"postgres:16-alpine": "([a-f0-9]{64})"',(repo/'tools/ci_images.py').read_text())[1]
 def backup(c):
     # Time loss of service with fresh TLS requests to both published ports.
     stop_event=threading.Event()
@@ -170,7 +169,7 @@ def check(c,phase):
                 if field=='attributes':log('ATTR_DIFF',*[k for k in old[field] if old[field][k]!=new[field][k]])
                 if field=='mappers':log('MAPPER_DIFF',len(old[field]),len(new[field]),[a[:2] for a in old[field]]==[a[:2] for a in new[field]])
     if diff:
-        assert os.environ['TRIAL_ROUTE']=='pg' and phase in ('stage','final')
+        raise ValueError('inventory')
         c['changed']=True
     browser_flow(c)
     log('CHECK_DIFF' if diff else 'CHECK_OK',phase)
@@ -193,11 +192,35 @@ def main():
     log('SOURCE_PAIR')
     values,a,_,_=s.login(repo,addr,start_idp=lambda *args:h.start(c,*args))
     assert '26.4.7' in docker('exec','sv-idp','/opt/keycloak/bin/kc.sh','--version')
-    register(c,a)
-    c['before']=inventory()
-    browser_flow(c)
+    fresh=os.environ.get('TRIAL_CASE')=='fresh'
+    if not fresh:
+        register(c,a)
+        c['before']=inventory()
+        browser_flow(c)
+    else:admin();close()
+    # Replace only the disposable bootstrap wrapper. Keep its H2 and predecessor.
+    hosted()
+    assert docker('inspect','-f','{{.Id}}','sv-idp')==a['IDP_ID']
+    docker('stop','-t','60',a['IDP_ID'])
+    docker('rm',a['IDP_ID'])
+    a['IDP_ID']=values['IDP_ID']=values['S0_LOGIN_ID']=docker('run','-d','--restart','unless-stopped','--name','sv-idp',
+       '-p',addr+':443:8443','-p','127.0.0.1:8443:8443','-v',h.VOL+':/opt/keycloak/data',
+       '-v',str(HOME/'cert')+':/run/certs:ro','-e','KC_DB=dev-file','-e','KC_HEALTH_ENABLED=true',h.IMAGE,
+       'start','--hostname=https://'+s.HOST,'--hostname-strict=true','--http-enabled=false','--cache=local',
+       '--https-certificate-file=/run/certs/server-chain.pem','--https-certificate-key-file=/run/certs/server-key.pem')
+    for _ in range(100):
+        try:
+            if jwks():break
+        except Exception:time.sleep(1)
+    else:raise TimeoutError()
+    log('OLD_TLS_ONLY')
+    base=Path('/opt/saintvision')
+    base.mkdir(mode=0o700,exist_ok=True)
+    assert base.resolve()==base and base.stat().st_uid==0
+    base.chmod(0o700)
     api=ThreadingHTTPServer(('127.0.0.1',8080),Api)
     threading.Thread(target=api.serve_forever,daemon=True).start()
+    baseline=jwks()
     keys=ROOT/'jwks.json'
     keys.write_text(json.dumps(fetch(s.ISSUER+'/protocol/openid-connect/certs')))
     keys.chmod(0o644)
@@ -212,6 +235,7 @@ def main():
     import cold_field as cf,shlex,re,shutil,field
     base=field.BASE
     shutil.copyfile(D/'field.py',base/'h2-transition.py')
+    (base/'h2-transition.py').chmod(0o600)
     job=c['cold_records']['S1']['job']
     params={k:str(v) for k,v in values.items() if k.startswith('S0_') or k=='IDP_ID'}
     params.update(H2_R7_SHA=cf.sha((base/'r7.sha256').read_bytes()),H2_JOB=str(job),H2_CIPHER=(job/'cipher.sha256').read_text().split()[0],
@@ -238,25 +262,97 @@ def main():
         raw=docker('exec','-i',cid,'/opt/keycloak/bin/kcadm.sh',op,path,'-r','saintvision',*opts,data=json.dumps(body).encode() if body else b'')
         return json.loads(raw) if raw else None
     globals().update(admin=https_admin,close=https_close,kc=https_kc)
+    def portal():
+        import pexpect
+        subrepo=D.parent/'newproduct'
+        folder=ROOT/'s2client'
+        record=ROOT/'s2record'
+        for f in folder,record:f.mkdir(mode=0o700)
+        for fn in ('s0_login.py','s2_loopback.py'):
+            (values['S2_KIT']/fn).write_bytes((D/'modern'/fn).read_bytes())
+        env={k:str(v) for k,v in values.items()}
+        env.update(a)
+        env.update(IDP_ID=cid,S0_LOGIN_ID=cid,PRIVATE=str(folder),S2_RECORD=str(record),REPO=str(subrepo),PYTHON_BIN=sys.executable,ORIGIN=ORIGIN,IMPACT_ACCEPTED='yes')
+        def cmd(tag):
+            raw=(D/'modern'/(tag+'.1')).read_text()
+            for k,v in env.items():raw=re.sub("(?m)^export "+k+"='<[^']+>'","export "+k+"="+shlex.quote(v),raw)
+            return raw
+        def execute(tag):
+            log('FIELD_ADMIN',tag)
+            shell=pexpect.spawn('/bin/bash',['--norc','--noprofile','-i'],env=dict(os.environ,**env,HISTFILE='/dev/null',PS1='RUN> '),encoding='utf8',timeout=130,echo=False,dimensions=(65,260))
+            shell.delaybeforesend=.1
+            try:
+                shell.expect_exact('RUN> ')
+                shell.sendline("bind 'set enable-bracketed-paste on'")
+                shell.expect_exact('RUN> ')
+                script=(D/'T0.1').read_text()+'\n'+cmd('200s')+'\n'+(cmd(tag) if tag!='200s' else '')+'\nprintf "CHECK_RC_%s\\n" "$?"'
+                shell.send('\x1b[200~'+script+'\x1b[201~')
+                shell.sendline()
+                shell.expect(r'REVIEW_REQUIRED ([0-9a-f]{64})')
+                pin=shell.match[1]
+                assert pin==env.setdefault('S0_REVIEWED_SHA256',pin)
+                if tag=='200t':
+                    for k in ['IDP_ID','REALM','REALM_ID','OWNER_ID','ADMIN']:
+                        shell.expect_exact(': ')
+                        shell.sendline(env[k])
+                    shell.expect(r'(?i)password:\s*')
+                    shell.sendline((HOME/'env').read_text().split('SV_IDP_ADMIN_PASSWORD=')[1].splitlines()[0])
+                    shell.expect_exact('OK S0_LOGIN')
+                if tag in ('200b','200c'):
+                    shell.expect(r'번호 ([0-9]{4}):')
+                    shell.sendline('sv-portal '+shell.match[1])
+                shell.expect(r'CHECK_RC_([0-9]+)')
+                assert shell.match[1]=='0'
+            finally:shell.close(force=True)
+        execute('200s')
+        execute('200t')
+        https_close()
+        execute('200t')
+        execute('200a')
+        tls=ROOT/'tls'
+        tls.mkdir(mode=0o700)
+        trial_tls.prepare(tls,ca)
+        users=dict(l.split('=',1) for l in (HOME/'env-users').read_text().splitlines())
+        c['actor']=trial_realm.TrialLogin(s.ISSUER,users['SV_USER1_PASSWORD'],lambda *args:None)
+        for step in ['inspect','open','assign','close','flow','password','otp','client','enable']:
+            log('PRODUCT',step)
+            if step=='enable':execute('200b')
+            s.cmd('bash','deploy/intranet/idp-approval-client.sh',step,cwd=subrepo,env=dict(os.environ,**env))
+            if step=='assign':
+                with sync_playwright() as pw,trial_tls.receiver(tls):
+                    browser=pw.chromium.launch(headless=True,args=[*trial_tls.ARGS,'--no-proxy-server'])
+                    try:assert c['actor'].enroll(browser)
+                    finally:browser.close()
+        config=(tls/'enroll.conf').read_text().replace('127.0.0.1:443 ssl','127.0.0.1:18443 ssl').replace('server_name portal.sv.lan','server_name 127.0.0.1').replace('location / { return 404; }','location = /approval-callback { default_type text/html; return 200 "ok"; } location / { return 404; }').replace('enroll.pid','receiver.pid')
+        (tls/'receiver.conf').write_text(config)
+        run('nginx','-c',tls/'receiver.conf')
+        browser_flow(c)
+        execute('200c')
+        https_close()
+        log('FIELD_ADMIN_OK')
     tick=clock()
     for role in ('trial','live'):
         cid=block(role,'H2_'+role.upper()+' ([a-f0-9]{64}) 26.8.4')
         log('TLS_RESTORED',role,round(clock()-tick,2))
-        check(c,role)
+        if not fresh:check(c,role)
+        else:https_admin();https_close()
         params['H2_LOGIN_VERIFIED']=cid
         tick=clock()
     assert block('confirm','LOGIN_CONTAINER ([a-f0-9]{64}) KEYCLOAK_26.8.4')==cid
     os.environ['H2_R8_SHA']=block('package','H2_NEW_BACKUP_REVIEW ([a-f0-9]{64})')
     c['login_id']=c['old_args']['LOGIN']=cid
     for tag in 'abc':c['login_blocks']['156'+tag]=(D/('r8'+tag+'.1')).read_text()
+    os.environ['IDP_ID']=cid
     cf.cold(c,'S2')
     restore(c,'test-new-restore')
     docker('run','--rm','--network','none','-v','test-new-restore:/opt/keycloak/data','-e','KC_DB=dev-file',field.NEW,'export','--realm','saintvision','--dir','/tmp/verify','--users','realm_file')
     log('NEW_RESTORE_OK')
-    check(c,'after-backup')
+    if fresh:portal()
+    else:check(c,'after-backup')
     block('rollback','H2_ORIGINAL_RESTORED')
     globals().update(admin=old_admin,close=old_close,kc=old_kc)
-    check(c,'rollback')
+    assert jwks()==baseline
+    if not fresh:browser_flow(c)
     log('FIELD_END_OK')
 if __name__=='__main__':
     try:main()

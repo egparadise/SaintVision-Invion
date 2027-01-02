@@ -16,15 +16,22 @@ def run(*args,data=b'',limit=90):
     return p.stdout.strip()
 def d(*args,**kw):return run('docker',*args,**kw).decode()
 def sha(raw):return hashlib.sha256(raw).hexdigest()
-def safe(p,folder=False):
+def safe(p,folder=False,metadata=False):
     st=p.lstat()
     need(p.is_absolute() and p.resolve(strict=True)==p and st.st_uid==0 and not st.st_mode&0o022)
     need(stat.S_ISDIR(st.st_mode) if folder else stat.S_ISREG(st.st_mode) and st.st_nlink==1)
-    if not folder:return p.read_bytes()
+    if not folder and not metadata:return p.read_bytes()
 def write(p,content):
-    with p.open('xb') as f:
+    tmp=p.with_name('.partial-'+os.urandom(12).hex())
+    with tmp.open('xb') as f:
         f.write(content);f.flush();os.fsync(f.fileno())
-    os.fsync(lock)
+    os.link(tmp,p)
+    tmp.unlink()
+    flushdir(p.parent)
+def flushdir(folder):
+    fd=os.open(folder,os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
 def save(tag,data):
     write(W/tag,json.dumps(data,sort_keys=True).encode())
 def read(tag):return json.loads(safe(W/tag))
@@ -65,6 +72,23 @@ def original():
     need(vm['Type']=='volume' and vm['Name']==site['volume'] and vm['RW'] and Path(vm['Source'])==volume(site['volume']))
     bind,=[m for m in mounts(src) if m['Destination']==site['tls_mount']]
     need(bind['Type']=='bind' and not bind['RW'])
+    need(len(mounts(src))==2 and info(src,'HostConfig.NetworkMode') in ('default','bridge'))
+    need(json.loads(info(src,'Config.Entrypoint | json'))==['/opt/keycloak/bin/kc.sh'])
+    cmd=json.loads(info(src,'Config.Cmd | json'))
+    options=['--hostname=https://'+host,'--hostname-strict=true','--http-enabled=false','--https-port=8443',
+             '--https-certificate-file='+site['tls_mount']+'/'+site['cert_file'],
+             '--https-certificate-key-file='+site['tls_mount']+'/'+site['key_file']]
+    need(cmd[0]=='start' and len(set(cmd))==len(cmd) and set(options[4:])<=set(cmd[1:])<=set(options+['--cache=local','--db=dev-file','--health-enabled=true']))
+    defaults=json.loads(d('image','inspect','-f','{{json .Config.Env}}',OLD))
+    env=json.loads(info(src,'Config.Env | json'))
+    allowed={'KC_DB':'dev-file','KC_HEALTH_ENABLED':'true','KC_HTTP_ENABLED':'false','KC_HOSTNAME':'https://'+host,
+             'KC_HOSTNAME_STRICT':'true','KC_CACHE':'local','KC_HTTPS_PORT':'8443'}
+    for v in env:
+        key,sep,val=v.partition('=')
+        need(sep and (v in defaults or key in ('KC_BOOTSTRAP_ADMIN_USERNAME','KC_BOOTSTRAP_ADMIN_PASSWORD') or allowed.get(key)==val))
+    need(options[0] in cmd or 'KC_HOSTNAME=https://'+host in env)
+    diff=d('diff',src)
+    need(not any(line.split(' ',1)[-1].startswith(('/opt/keycloak/providers','/opt/keycloak/themes','/opt/keycloak/conf')) for line in diff.splitlines()))
     return bind['Source']
 def health(cid):
     need(info(cid,'State.Running')=='true')
@@ -93,16 +117,18 @@ def wait(cid):
         return
     raise TimeoutError()
 def verifybackup():
-    need(sha(safe(job/'data.tar.gpg'))==safe(job/'cipher.sha256').decode().split()[0]==os.environ['H2_CIPHER'])
+    safe(job/'data.tar.gpg',metadata=True)
+    need(digest(job/'data.tar.gpg')==safe(job/'cipher.sha256').decode().split()[0]==os.environ['H2_CIPHER'])
     need(safe(job/'plain.sha256').decode().split()[0]==os.environ['H2_RESTORE_PLAIN'])
     need(os.environ['H2_RESTORED']=='ISOLATED_OK' and os.environ['H2_FROZEN']=='YES')
 def prepare():
-    need(not (W/'plan').exists())
+    need(not (W/'plan').exists() and not (W/'public.jks').exists())
     verifybackup()
     need(refs(site['volume'])=={src})
     tls=original()
     need(Path(tls).resolve()==Path(tls) and ',' not in tls)
     need(sha(safe(ca))==os.environ['S0_CA_SHA256'])
+    d('exec',src,'bash','-ec','shopt -s nullglob dotglob; for i in /opt/keycloak/providers/*; do [[ "$i" == /opt/keycloak/providers/README.md ]] || exit 1; done')
     before=health(src)
     need(before[0]==os.environ['S0_LEAF_SHA256'])
     need(src==os.environ['IDP_ID'])
@@ -133,22 +159,33 @@ def halt(role):
         if info(cid,'HostConfig.RestartPolicy.Name')!='no':d('update','--restart=no',cid)
         if info(cid,'State.Running')=='true':d('stop','-t','60',cid)
         need(info(cid,'State.Status') in ('created','exited'))
+def inventory(path):
+    rows={'.':(path.stat().st_uid,path.stat().st_gid,path.stat().st_mode,None)}
+    for base,dirs,files in os.walk(path,onerror=lambda e:need(False)):
+        for child in dirs+files:
+            item=Path(base)/child
+            st=item.lstat()
+            need(not child.endswith('.lock.db') and st.st_dev==path.stat().st_dev)
+            need(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode) and st.st_nlink==1)
+            rows[str(item.relative_to(path))]=(st.st_uid,st.st_gid,st.st_mode,None if item.is_dir() else digest(item))
+    return rows
+def source_stamp():
+    stopped(src)
+    need(not refs(site['volume']) and generation(src)==plan['started'])
+    stamp=sha(json.dumps(inventory(volume(site['volume'])),sort_keys=True).encode())
+    stopped(src)
+    need(not refs(site['volume']) and generation(src)==plan['started'])
+    return dict(sha=stamp,finish=info(src,'State.FinishedAt'),plan=os.environ['H2_PLAN'])
+def unchanged():
+    need(read('frozen')==source_stamp())
 def copy_data(root,dest):
     need(not any(dest.iterdir()) and (root/site['database_file']).stat().st_size>0)
-    def inventory(path):
-        rows={}
-        for base,dirs,files in os.walk(path,onerror=lambda e:need(False)):
-            for child in dirs+files:
-                item=Path(base)/child
-                st=item.lstat()
-                need(not child.endswith('.lock.db') and st.st_dev==path.stat().st_dev)
-                need(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode) and st.st_nlink==1)
-                rows[str(item.relative_to(path))]=(st.st_uid,st.st_gid,st.st_mode,None if item.is_dir() else digest(item))
-        return rows
+    unchanged()
     before=inventory(root)
     run('cp','-a','--',str(root)+'/.',dest,limit=300)
     need(before==inventory(dest)==inventory(root))
     run('sync','-f',dest)
+    unchanged()
 def digest(path):
     with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def launch(role):
@@ -180,7 +217,7 @@ def active(role):
     return cid
 def package():
     cid=active('live')
-    stopped(src)
+    unchanged()
     need(info(cid,'HostConfig.RestartPolicy.Name')=='unless-stopped')
     newsite=dict(site,container=name('live'),id=cid,volume=name('live'),old=site['container'])
     new=dict(files)
@@ -190,9 +227,16 @@ def package():
     new['backup.py']=new['backup.py'].replace(pattern,('require(set(refs)=={SITE["container"]} and inspect(ID,"{{.Image}}")=="'+plan['new']+'" and inspect(OLD,"{{.Id}}")=="'+src+'")').encode())
     manifest=''.join(sha(v)+'  '+k+'\n' for k,v in sorted(new.items())).encode()
     if not R8.exists():
-        R8.mkdir(mode=0o700)
-        for k,v in new.items():write(R8/k,v)
-        write(BASE/'r8.sha256',manifest)
+        import tempfile
+        tmp=Path(tempfile.mkdtemp(prefix='.r8-',dir=BASE))
+        for k,v in new.items():write(tmp/k,v)
+        flushdir(tmp)
+        need(not R8.exists())
+        tmp.rename(R8)
+        flushdir(BASE)
+    safe(R8,True)
+    need({f.name for f in R8.iterdir()}==set(new) and all(safe(R8/k)==v for k,v in new.items()))
+    if not (BASE/'r8.sha256').exists():write(BASE/'r8.sha256',manifest)
     need(checkkit(R8,BASE/'r8.sha256',sha(manifest))==new)
     print('H2_NEW_BACKUP_REVIEW',sha(manifest),cid)
 def main(action):
@@ -218,11 +262,19 @@ def main(action):
     plan=read('plan')
     need(plan['old']==src and original()==plan['tls'] and plan['ca']==sha(safe(ca)) and plan['job']==str(job))
     if action=='rollback':
+        if info(src,'State.Running')=='true':
+            print('H2_SOURCE_ALREADY_RUNNING_REVIEW')
+            sys.exit(3)
+        stopped(src)
+        need(generation(src)==plan['started'])
+        if not (W/'frozen').exists():
+            need(not known('trial') and not known('live'))
+            save('frozen',source_stamp())
+        unchanged()
+        for role in ('live','trial'):known(role)
         for role in ('live','trial'):halt(role)
-        if info(src,'State.Running')!='true':
-            stopped(src)
-            need(not refs(site['volume']))
-            d('start',src)
+        unchanged()
+        d('start',src)
         wait(src)
         print('H2_ORIGINAL_RESTORED')
         return
@@ -232,9 +284,11 @@ def main(action):
     if action=='trial':
         need(health(src)==plan['health'] and not known('trial') and not known('live'))
         d('stop','-t','60',src)
+        save('frozen',source_stamp())
         launch('trial')
     elif action=='live':
         need(active('trial')==os.environ['H2_LOGIN_VERIFIED'])
+        unchanged()
         halt('trial')
         launch('live')
     elif action=='confirm':

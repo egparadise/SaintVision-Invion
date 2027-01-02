@@ -6,6 +6,12 @@ permissions:
   contents: read
 jobs:
   trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [existing, fresh]
+    env:
+      TRIAL_CASE: ${{ matrix.scenario }}
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     steps:
@@ -16,6 +22,11 @@ jobs:
         with:
           ref: 80fd561f9e2d33ee4403a7ddead01c40c2893c9c
           path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cc675b53969c1e9b11f78b12464c0cad2dd44f29
+          path: newproduct
           persist-credentials: false
       - shell: bash
         run: |
@@ -28,4 +39,4 @@ jobs:
           "$RUNNER_TEMP/browsers/bin/pip" -q install playwright pexpect cryptography
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
           "$RUNNER_TEMP/browsers/bin/python" -m playwright install --with-deps chromium
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,PLAYWRIGHT_BROWSERS_PATH env HOME=/root "$RUNNER_TEMP/browsers/bin/python" -B kit/field_trial.py
+          sudo --preserve-env=TRIAL_CASE,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,PLAYWRIGHT_BROWSERS_PATH env HOME=/root "$RUNNER_TEMP/browsers/bin/python" -B kit/field_trial.py

@@ -1,0 +1,5 @@
+( start || exit
+[[ ${S0_LOGIN_ID-} == "$IDP_ID" && ${S0_LOGIN_PORT-} == 8443 && -n ${S0_LOGIN_HOST-} ]] || exit 2
+export S0_LOGIN_ID S0_LOGIN_HOST S0_LOGIN_PORT IDP_ID
+sure "PC5 화면 복귀 주소 회수" "sv-portal" "기록한 변경 전 값으로 복구하고 다시 읽어 확인합니다" s2_checked rollback
+)
