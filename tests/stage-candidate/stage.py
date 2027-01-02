@@ -295,22 +295,24 @@ def package(root,pin):
         import subprocess
         cmd=r"""
 $ErrorActionPreference='Stop'
+$ProgressPreference='SilentlyContinue'
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 foreach($p in @((Get-Item -LiteralPath .)) + @(Get-ChildItem -Force -LiteralPath .)){
  $acl=Get-Acl -LiteralPath $p.FullName
- if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) {throw 'owner'}
+ if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value) {exit 31}
  $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
- if (-not $rules.Count) {throw 'empty'}
+ if (-not $rules.Count) {exit 32}
  foreach ($a in $rules) {
-  if ($a.AccessControlType -eq 'Allow' -and $a.IdentityReference -ne $sid -and
-      ([int]$a.FileSystemRights -band 0xD0156)) {throw 'write'}
+  if ($a.AccessControlType -eq 'Allow' -and $a.IdentityReference.Value -ne $sid.Value -and
+      ([int]$a.FileSystemRights -band 0xD0156)) {exit 33}
  }
 }
 'ACL_OK'
 """
         shell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
         r=subprocess.run([str(shell),'-NoProfile','-NonInteractive','-Command',cmd],cwd=root,capture_output=True,timeout=20)
-        require(r.returncode==0 and not r.stderr and r.stdout.strip()==b'ACL_OK')
+        if r.returncode or r.stderr or r.stdout.strip()!=b'ACL_OK':
+            raise ValueError('ACL check '+str(r.returncode)+' stderr='+str(bool(r.stderr)))
     elif os.name=='posix':
         for p in [root,*root.iterdir()]:
             require(p.stat().st_uid==0 and stat.S_IMODE(p.stat().st_mode)==(0o700 if p==root else 0o600))

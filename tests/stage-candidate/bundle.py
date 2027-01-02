@@ -25,10 +25,11 @@ $ErrorActionPreference='Stop'
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 foreach($p in @((Get-Item -LiteralPath .)) + @(Get-ChildItem -Force -LiteralPath .)){
  $acl=Get-Acl -LiteralPath $p.FullName
- $acl.SetOwner($sid)
- $acl.SetAccessRuleProtection($true,$false)
- $acl.SetAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','Allow'))
+ $acl.SetSecurityDescriptorSddlForm(('O:'+ $sid.Value + 'D:P(A;;FA;;;'+$sid.Value+')'),[Security.AccessControl.AccessControlSections]'Owner, Access')
  Set-Acl -LiteralPath $p.FullName -AclObject $acl
+ $after=Get-Acl -LiteralPath $p.FullName
+ if($after.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid.Value){throw 'fixture owner'}
+ if($after.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier]).Count -ne 1){throw 'fixture access'}
 }
 """
             subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',cmd],cwd=dest,check=True)
