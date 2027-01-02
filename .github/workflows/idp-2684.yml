@@ -1,0 +1,29 @@
+name: Disposable PostgreSQL login upgrade checks
+on:
+  push:
+    branches: [ci/codex/idp-2684]
+permissions:
+  contents: read
+jobs:
+  login:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      PYTHONPATH: src:services/control-plane/src:tools:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Prepare isolated Chromium and digest-pinned database
+        run: |
+          python -m pip install -q -r requirements-test.txt playwright==1.62.0
+          python -m playwright install --with-deps chromium
+          sudo apt-get install -y -qq libnss3-tools
+          echo '127.0.0.1 portal.test idp.test' | sudo tee -a /etc/hosts
+          python tools/ci_images.py postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+          docker pull quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
+      - name: Exercise the two clients and refresh trust
+        run: python -u tests/integration/isolated_idp_trial.py
