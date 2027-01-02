@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import sys
 
 import pexpect
@@ -90,13 +91,16 @@ def resume(linux, cycle, slot, step, more=()):
     node, batch = linux.ids[slot], digest((cycle.bundle / "batch.json").read_bytes())
     if step == "finalize":
         permit_files(batch, more)
-    terminal, before = node_terminal(node, cycle.workers[node]), caches()
+    terminal = node_terminal(node, cycle.workers[node])
+    for path in NORMAL.rglob("__pycache__"):        # the package as NB-250 places it: the one copied here was used before
+        shutil.rmtree(path)
+    assert not caches()
     for name, value in (("another renewal", "0" * 64),):
         code, text = paste([*terminal, filled(TEXT["237a"], STEP=step, BATCH=value)])
         assert code == 2 and "묶음이 다릅니다" in text and "RESUMED" not in text, (name, code, text[-600:])
     code, text = paste([*terminal, filled(TEXT["237a"], STEP=step, BATCH=batch)])
     assert code == 0 and re.search("(?m)^RESUMED " + step + "$", text), (code, text[-900:])
-    say("BLOCK NB-237a", step, slot, "exit", code, "new cache folders", len(set(caches()) - set(before)))
+    say("BLOCK NB-237a", step, slot, "exit", code, "cache folders it left", *caches())
 
 
 def resume_refused(linux, cycle, slot, why, more):
