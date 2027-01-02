@@ -11,11 +11,16 @@ def step(linux,action,batch="-",secret=None):
     raw=re.sub(r"(?m)^\$(\w+) = '<.*>'$",lambda m:"$"+m[1]+" = '"+data[m[1]]+"'",shell)
     path=linux.r.tmp/("round-"+action+".ps1")
     linux.r.put(path,raw.encode())
-    if action=="first":
-        import subprocess
-        return subprocess.Popen(["pwsh","-NoLogo","-NoProfile","-File",str(path)],stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,stderr=subprocess.STDOUT,env=clean(),start_new_session=True)
     child=pexpect.spawn("pwsh",["-NoLogo","-NoProfile","-File",str(path)],timeout=240,encoding="utf8",env=clean(),echo=False)
+    if action=="first":
+        # Keep a live terminal, just as for the other sv_round.py commands.
+        # Do not start the node installation until first-have has succeeded.
+        try:
+            child.expect_exact("첫 갱신의 공개 파일을 나릅니다.")
+        except (pexpect.EOF,pexpect.TIMEOUT):
+            child.close(force=True)
+            raise RuntimeError("NB174 first startup") from None
+        return child
     try:
         if action in ("seal","round"):
             word="BACKUP DONE" if action=="seal" else "PLACE"

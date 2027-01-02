@@ -3,14 +3,23 @@ import json
 import os
 from pathlib import Path
 import re
-import signal
+import pexpect
+import time
 import subprocess as sp
 import sys
 from five_fleet_regular_cycle import checked_json, retain_control_certificate
-from four_live import LAB, wait_for
+from four_live import LAB
 from handover_second import SITE, SLOTS
 from field_round import distribute, step
 from pg_founding_handover import clean, sha, BLOCKS
+
+
+def wait_for(path, relay, timeout):
+    end = time.monotonic() + timeout
+    while not path.is_file():
+        if not relay.isalive() or time.monotonic() >= end:
+            raise RuntimeError("NB174 first publication",path.parent.name,path.suffix)
+        time.sleep(0.1)
 
 
 def complete(linux,cycle,doc,authorize):
@@ -77,13 +86,18 @@ def complete(linux,cycle,doc,authorize):
                 print("NB142C_OK",slot,"original" if slot=="node3" else "carried",flush=True)
             assert (linux.workers[slot]/"first-fixed-finalized.json").is_file()
             print("FIRST_FINALIZED",slot,flush=True)
-        output,_=relay.communicate(timeout=120)
-        assert relay.returncode==0 and b"FIRST FILES DONE." in output and b"ROUND_STEP_OK first" in output
+        try:
+            relay.expect_exact("FIRST FILES DONE.",timeout=120)
+            relay.expect_exact("ROUND_STEP_OK first",timeout=30)
+            relay.expect(pexpect.EOF,timeout=30)
+        except (pexpect.EOF,pexpect.TIMEOUT):
+            raise RuntimeError("NB174 first completion") from None
+        relay.close()
+        assert relay.exitstatus == 0
         for slot in SLOTS:
             assert json.loads((central/"proofs"/(slot+".json")).read_bytes())["nodeId"]==linux.ids[slot]
         print("FIELD_174 first",flush=True)
         linux.svc.block(144,**args,PROOFS=central/"proofs")
     finally:
-        if relay.poll() is None:
-            os.killpg(relay.pid,signal.SIGTERM)
-            relay.wait(timeout=10)
+        if not relay.closed:
+            relay.close(force=True)
