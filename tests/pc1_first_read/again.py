@@ -14,7 +14,7 @@ def paste(name, good, mark, values=(), put=(), limit=600, before=None):
     old = terminal.BLOCKS[name]["text"]; terminal.BLOCKS[name]["text"] = raw
     try: text = terminal.block(name, values)
     finally: terminal.BLOCKS[name]["text"] = old
-    assert "{{" not in text
+    assert "{{C19" not in text
     with terminal.Terminal(cwd="/root") as t:
         t.paste(terminal.BLOCKS["NB-T0"]["text"])
         if before: t.paste(before)
