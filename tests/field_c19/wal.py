@@ -401,13 +401,11 @@ def main():
         assert len(files) > 1, files
         when = files[0].stat()
         copy = away / "wal" / (files[0].name + ".gz.age")
-        assert not copy.exists()
-        copy.touch(0o600)  # only its name counts here: without it the older time would first raise an alarm about the copy
+        assert copy.stat().st_size > 0  # sent by the product itself: an old file without its copy would raise an alarm first
         os.utime(files[0], (when.st_atime, when.st_mtime - 2 * 86400))
         out = t.no("about to open, a day in the archive and less than a day of statistics", "NB-214", at("open", since), "시간 더 기다려야 합니다", 3)
         assert "(archived)" in out, out[-800:]
         os.utime(files[0], (when.st_atime, when.st_mtime))
-        copy.unlink()
         source.write_text(shorter, encoding="utf-8")
         filler = fill(wal, 300 << 20)
         out = t.no("about to open, the archive disk almost full", "NB-214", at("open", since), "경보가 있습니다: ARCHIVE_DISK_LOW", 3)  # the alarm speaks before the room does
