@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import select
+import shutil
 import subprocess
 import threading
 import time
@@ -202,6 +203,11 @@ def host(t, folder):
 def access(state, bundle, commits, batch):
     original = LIST.read_bytes()
     hidden = []
+    kept, commits = commits, Path("/etc/saintvision/s14-files") / batch / "commits"  # where the round puts them
+    commits.parent.parent.mkdir(mode=0o700, exist_ok=True)
+    commits.parent.mkdir(mode=0o700)
+    shutil.copytree(kept, commits)
+    shutil.copytree(commits.parent, commits.parent.parent / ("0" * 64))
     note("FACT the runner image's own sudo files:", subprocess.run("visudo -c 2>&1 | grep -v 'parsed OK'", shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout.strip())
     for p in Path("/etc/sudoers.d").iterdir():  # the image's, not ours: a mode visudo accepts
         p.chmod(0o440)
@@ -229,7 +235,7 @@ def access(state, bundle, commits, batch):
         names = {"PC3에 이미 있는 중계 계정. 예: sv-relay": USER, "PC4의 고정 IPv4 주소": PC4,
                  "옮겨 온 release-cp.identity.pub의 절대 경로": TRUST / "release-cp.identity.pub", "PC4 화면을 보고 적은 지문. SHA256:으로 시작": pin,
                  BATCH: batch, "만료 시각. 예: 2027-01-31T05:00:00Z": stamp(3600), "창설 상태 폴더의 절대 경로": state,
-                 "이번 묶음 폴더의 절대 경로": bundle, "NB-141의 COMMITS 폴더": commits, "root 소유의 배포 사본 폴더": TREE, "승인된 Python의 절대 경로": PY}
+                 "이번 묶음 폴더의 절대 경로": bundle, "root 소유의 배포 사본 폴더": TREE, "승인된 Python의 절대 경로": PY}
         account, address, key, expiry = list(names)[:3] + [list(names)[5]]
         yes = dict(answer=lambda number: f"{USER} {number}")
         t.no("no such account", "NB-175c", {**names, account: "nobody-here"}, "새로 만들지 않습니다", 2)

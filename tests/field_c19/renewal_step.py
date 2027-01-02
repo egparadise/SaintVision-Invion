@@ -267,7 +267,10 @@ def worker_result(role,d,p,q,part,step):
         require(HEX.fullmatch(nonce),"wrong nonce")
         raw=run([*cmd,"observe-floor","--worker-root",root,"--nonce",nonce])
     elif step=="finalize":
-        raw=run([*cmd,"attest-finalized","--worker-root",root,"--bundle",part])
+        # A new attestation includes a new floor nonce. Replay the signed
+        # receipt for this completed attempt, never the live verify challenge.
+        cache=d/"attested.json"
+        raw=read(cache) if os.path.lexists(cache) else run([*cmd,"attest-finalized","--worker-root",root,"--bundle",part])
     else:
         name=read(d/"delivering").decode("ascii")
         require(re.fullmatch("tmp[a-z0-9_]{8}",name),"wrong folder")
@@ -276,6 +279,7 @@ def worker_result(role,d,p,q,part,step):
     if role=="receipt":
         raw=result(raw,"install" if step=="install" else "attest-finalized",
                    {k:read(part/k) for k in ({"rotation.json","node-cert.pem"} if step=="install" else PROPOSAL|{"rotation.json"})},None)
+        if step=="finalize":write(cache,raw)
     else:
         import peer_policy_phase as phase
         phase.verify_floor(relay.decode(raw),read(part/"node-cert.pem"),relay.decode(read(part/"rotation.json")),nonce=nonce)
@@ -346,7 +350,10 @@ def received(home,cmds,tail):
         return call(cmds,slot,"receipt",tail)
     name="export-install" if step=="install" else "attest-finalized"
     try:
-        if step=="finalize":manager(["renew","export-finalize",h])
+        if step=="finalize":
+            manager(["renew","export-finalize",h])
+            cache=home/"renewal-node5"/h/"results"/"attest-finalized.json"
+            if os.path.lexists(cache):return read(cache)
         manager(["renew",name,h])
     except subprocess.CalledProcessError:
         return b"pending"

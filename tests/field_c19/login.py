@@ -253,12 +253,17 @@ def first_record(admin, dsn, service, passwords, secret):
             t.no("another session", "NB-131", full, "다른 접속이 있습니다", 2)
         with busy(admin):
             t.no("automatic maintenance is running", "NB-131", full, "자동 정리가 아직 돌고", limit=240)
+        t.no("the founding login has its own right to connect", "NB-131", full, "접속 권한을 따로 받은 다른 로그인", target="saintvision", limit=240)
+        with psycopg.connect(admin, autocommit=True) as c:  # the rest of the kept blocks without that login
+            c.execute(sql.SQL("ALTER ROLE {} NOLOGIN").format(sql.Identifier(OWNER)))
         for turn in ("first", "second"):
             out = t.ok("NB-131", full, "FIRST_RECORD_LOGIN_ISSUED", target="saintvision", limit=240)
             assert out.index("DB_SETTLED") < out.index("FIRST_RECORD_LOGIN_ISSUED")
             t.ok("NB-132", values, "FIRST_RECORD_LOGIN_WITHDRAWN")
             note("OK a", turn, "round starts from the preparation")
         t.ok("NB-133", values, "DATABASE_ACCESS_RESTORED", target="saintvision")
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(sql.SQL("ALTER ROLE {} LOGIN").format(sql.Identifier(OWNER)))
 
 
 def main():

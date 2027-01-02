@@ -262,6 +262,10 @@ def renewed(self, home, path):
             return "\n".join((f'( start || exit\ncd "${{REPO:?}}"; TENANT={r.tenant} GATE={kind}\n{part}', *more, "echo FLEET $EXPECT\n)"))
         fleet = gate("closed")
         code, out, _ = t.paste(fleet)
+        assert code == 2 and "saintvision-control-plane가 켜져 있습니다" in out and "FLEET" not in out, out[-500:]
+        note("REFUSED", "NB-155", "a server still running")
+        docker("stop", "saintvision-control-plane")
+        code, out, _ = t.paste(fleet)
         assert code == 0 and "FLEET 5" in out, out[-500:]
         drained(self, t, gate, rows, batch, record)
         with psycopg.connect(self.site) as c:

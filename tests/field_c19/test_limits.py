@@ -50,7 +50,7 @@ def test_three_jobs_and_no_fourth(one, fleet):  # noqa: F811
         answers.append("started")
         return got
     a.client.long_start = long_start
-    jobs = []
+    jobs, asked = [], []
     for number in range(4):
         b = SimpleNamespace(**{**vars(a), "e": node.e, "node": node.node})
         b.run = a.e.runs.create(a.e.tenant, a.e.project)
@@ -64,6 +64,7 @@ def test_three_jobs_and_no_fourth(one, fleet):  # noqa: F811
         b.proofs = {lease["leaseId"]: lease["fencingToken"] for lease in leases}
         assert not claim(b, queue_signing_key=a.key).may_start
         cid = b.command["commandId"]
+        asked.append(cid)
         said = a.worker.once(a.e.tenant, command_id=cid)
         if number < 3:
             assert said == "progress"
@@ -75,7 +76,9 @@ def test_three_jobs_and_no_fourth(one, fleet):  # noqa: F811
             wait_until(started)
             jobs.append(cid)
     running = command("docker", "ps", "--format", '{{.Label "ai.saintvision.command"}}').splitlines()
-    assert answers == ["started"] * 3 + ["NODE-0073"] and sorted(running) == sorted(jobs), (one, answers, len(running))
+    # The worker repeats the same request for a few seconds while a node is full; every repeat must be refused as well.
+    running = [cid for cid in running if cid in asked]  # the engine is shared with the node of the case before
+    assert answers[:3] == ["started"] * 3 and answers[3:] and set(answers[3:]) == {"NODE-0073"} and sorted(running) == sorted(jobs), (one, answers, len(running))
     print("LIMIT", one, "three running, the fourth refused by the node", answers[-1], flush=True)
 
 

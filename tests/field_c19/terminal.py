@@ -37,6 +37,9 @@ def block(name, values=(), *, bare=()):
         assert "'" not in str(value)
         return f"'{value}'"
     text = SLOT.sub(put, text)
+    for label in used & set(re.findall(r"/<([^'<>\n]+)>/", text)):  # the same blank once more, inside a path
+        assert re.fullmatch(r"[A-Za-z0-9._-]+", str(values[label])), (name, label)
+        text = text.replace("/<" + label + ">/", "/" + str(values[label]) + "/")
     for old, new in dict(bare).items():
         assert text.count(old) == 1, (name, old)
         assert re.fullmatch(r"[A-Za-z0-9/._-]+", str(new)), old

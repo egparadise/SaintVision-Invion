@@ -304,7 +304,7 @@ def unlogged(image):
         run("docker", "rm", "log-" + name)
     assert held == dict(held=(True, True, True), quiet=(True, False, False)), held
     blocks = json.loads((Path(__file__).parent / "blocks.json").read_text("utf-8"))["blocks"]
-    for name in ("NB-184", "NB-185a", "NB-154"):
+    for name in ("NB-184", "NB-185a", "NB-155"):  # every block that reads a whole configuration
         text = blocks[name]["text"]
         reads = [text[m.start():m.start() + 420] for m in re.finditer(r'docker(?:\(| )"?run', text)]
         reads = [r for r in reads if "readonly,volume-nocopy" in r and "/bin/grep" not in r]
