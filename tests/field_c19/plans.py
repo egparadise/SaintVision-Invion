@@ -487,7 +487,9 @@ def old_runs():
         turn(t, "only one cancelled", "check", "after", 3, "모두 취소되고")
         os.environ["CANCEL_TIMES"] = "8"
         cancel()
+        assert not (home / "s7-checked").exists()
         turn(t, "the worker cancelled them", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
+        assert (home / "s7-checked").stat().st_mode & 0o777 == 0o600
         subprocess.run(["docker", "run", "-d", "--name", "saintvision-observer", "--entrypoint", "sleep", "postgres:16", "600"], check=True, capture_output=True)
         turn(t, "the observer came too early", "check", "after", 3, "observer가 먼저")
         subprocess.run(["docker", "rm", "-f", "saintvision-observer"], check=True, capture_output=True)
