@@ -1,12 +1,14 @@
 """Puts violations in on purpose and requires the guard to name each of them, and nothing else."""
 from pathlib import Path
-import ctypes, io, json, os, re, socket, subprocess, sys, threading, time
+import ctypes, faulthandler, io, json, os, re, signal, socket, subprocess, sys, threading, time
 here = Path(__file__).resolve().parent
 sys.path[:0] = [str(here.parent), str(here.parents[2] / "linkage/tests/continuous")]
 import footprint as fp
 import job_channels
 job_channels.hosted = lambda: fp.need(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" and os.geteuid() == 0, "hosted runner only")
 
+# The workflow asks for this when a mode takes too long. A child that has not become its program yet answers too.
+faulthandler.register(signal.SIGUSR1, all_threads=True)
 mode = sys.argv[1]
 WORK = Path(os.environ["RUNNER_TEMP"])
 DOC = here / "trial-blocks.md"
