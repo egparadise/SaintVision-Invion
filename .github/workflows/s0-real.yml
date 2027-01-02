@@ -1,0 +1,40 @@
+name: Preparation day and S0 on a disposable machine
+on:
+  push:
+    branches: [ci/claude/s0-real]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [prep, s0]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 2402cb031e076f8f1cdc21ba8532cfa478646402
+          path: clean
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: clean/services/node-agent/go.mod
+          cache: false
+      - name: Paste the blocks
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0
+          sudo env PATH="$PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REF="$GITHUB_REF" CLEAN="$PWD/clean" LEGACY="$PWD/legacy" \
+            "$RUNNER_TEMP/tty/bin/python" -B tests/s0_real/trial.py ${{ matrix.mode }}
