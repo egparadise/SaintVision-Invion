@@ -29,6 +29,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python -m pip -q install cryptography==50.0.1
       - name: Question order and tables in Windows PowerShell 5.1
         shell: cmd
         run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests\owner_prepare\tables.ps1 -Script "%GITHUB_WORKSPACE%\tests\owner_prepare\Test-NewLogin.ps1"

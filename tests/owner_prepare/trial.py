@@ -46,7 +46,7 @@ printf 'from="%s",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ssh-e
 chown "$U:$U" "$H/.ssh/authorized_keys"; chmod 600 "$H/.ssh/authorized_keys"
 """)
     for name,slots in (("issuance-transfer.json",("node2","node3")),("recovery-owners.json",("node1","node4"))):
-        call("pc5","umask 077; cat >"+str(FIVE/name),json.dumps({n:sites[n] for n in slots},separators=(",",":"))+"\n")
+        call("pc5","umask 077; cat >"+str(FIVE/name),json.dumps({n:sites[n] for n in slots},sort_keys=True,separators=(",",":")))
 
 def main():
     hosted()

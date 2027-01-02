@@ -66,7 +66,7 @@ function Get-Table($slots, $user, $key) {
     if ($line -cnotmatch "^$s ssh-ed25519 (\S+)$") { throw "중단: $s 의 접속 지문을 아직 확인하지 않았습니다. -Start $s 로 다시 하세요" }
     # 이어서 할 때 목록의 주소가 바뀌었으면 확인한 그 PC가 아니다
     if (@(Get-Content -LiteralPath $known) -cnotcontains "$($hosts[$s].host) ssh-ed25519 $($Matches[1])") { throw "중단: $s 의 주소가 접속 지문을 확인한 주소와 다릅니다" }
-    $table[$s] = [ordered]@{ host = $hosts[$s].host; user = $(if ($user) { $user } else { $hosts[$s].user }); port = 22; alias = $s; knownHosts = $pin; identity = "$keys\$key" }
+    $table[$s] = [ordered]@{ alias = $s; host = $hosts[$s].host; identity = "$keys\$key"; knownHosts = $pin; port = 22; user = $(if ($user) { $user } else { $hosts[$s].user }) }
   }
   $table
 }
@@ -75,8 +75,9 @@ $tables = [ordered]@{ 'relay-hosts.json' = [ordered]@{ hosts = $relay }; 'hosts.
 # 키 보관본을 맡는 두 PC의 표. 사용자 열쇠를 넣은 경우에만 만든다
 if ($hosts['node1'].owner -and $hosts['node4'].owner) { $tables['recovery-owners.json'] = Get-Table ('node1', 'node4') '' 'owner' }
 else { Write-Host '키 보관용 접속표는 만들지 않았습니다. PC1과 PC4에 사용자 열쇠를 넣어야 합니다' }
+# 보관 도구는 이름이 알파벳순이고 끝에 줄바꿈이 없는 JSON만 받는다
 foreach ($name in $tables.Keys) {
-  $path = "$trust\$name"; $text = (ConvertTo-Json $tables[$name] -Compress -Depth 4) + "`n"
+  $path = "$trust\$name"; $text = ConvertTo-Json $tables[$name] -Compress -Depth 4
   if (Test-Path -LiteralPath $path) { if ([IO.File]::ReadAllText($path) -cne $text) { throw "중단: $path 에 다른 내용이 있습니다. 지우지 말고 알려 주세요" } }
   else { $new = "$path.new"; [IO.File]::WriteAllText($new, $text); [IO.File]::Move($new, $path) }
 }

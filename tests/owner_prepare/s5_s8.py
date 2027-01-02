@@ -204,7 +204,8 @@ class Middle:
                 terminal_end(child)
         finally:
             self.block("167","pc2","RELEASED",STEP="release",ACCESS=f["access"])
-        self.call("pc5",cmd(PY,f["round"],"carry"),"CARRIED")
+        from relay_prepare import round_command
+        self.call("pc5",round_command(self.c,"carry"),"CARRIED")
         incoming=Path("/etc/saintvision/handover/closure/closure.json")
         digest=pin(incoming)
         c["copy"]("pc3",incoming,"pc3",home/"closure.json",digest)
@@ -271,9 +272,14 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
         self.screen_prepare()
         self.block("157","pc3","APPROVALS_OPEN 0",TENANT=c["tenant"])
         need(set(f["idp_fields"])=={"REALM","ORIGIN","OWNER_ID","PRIVATE","IDP_ID","REALM_ID"} and f["idp_fields"]["ORIGIN"]==ORIGIN and f["idp_fields"]["IDP_ID"]==f["idp_id"],"S2 identity")
-        c["admin_login"]()
+        if "login_step" in c:
+            need(c["login_admin"](c) is True,"S2 administrator")
+        else:c["admin_login"]()
         try:
-            self.call("pc3","set -eu\ncd "+shlex.quote(str(c["repo"]))+"\n"+cmd("env",*[k+"="+str(v) for k,v in f["idp_fields"].items()],"bash","deploy/intranet/idp-approval-client.sh","enable"),"OK enable")
+            if "login_step" in c:
+                need(c["login_step"](c,"enable").splitlines().count("OK enable")==1,"S2 enable")
+            else:
+                self.call("pc3","set -eu\ncd "+shlex.quote(str(c["repo"]))+"\n"+cmd("env",*[k+"="+str(v) for k,v in f["idp_fields"].items()],"bash","deploy/intranet/idp-approval-client.sh","enable"),"OK enable")
         finally:
             self.block("166","pc3","ADMIN_SESSION_CLEARED",IDP_ID=f["idp_id"],ADMIN=f["admin"])
         with self.screen():
@@ -531,7 +537,10 @@ def run(ctx):
     need(ctx["trust"]==Path("/etc/saintvision/node-transition-approval") and
          pin(ctx["repo"]/"tools/pc3_restore.py")==RESTORE,"product tree")
     need(ctx["cp_cert"]==ctx["bound_files"][3] and pin(ctx["bound_files"][0])==ctx["installation_pin"],"S3 binding")
-    m=Middle(ctx)
+    if "screen_container" in ctx:
+        from trial_screen import LinuxScreen
+        m=LinuxScreen(ctx)
+    else:m=Middle(ctx)
     for action in (m.api_only,m.seal,m.api_only,m.login,m.stop,m.limits,m.backup,m.inventory):
         try:
             action()

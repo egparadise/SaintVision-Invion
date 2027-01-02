@@ -95,7 +95,8 @@ class Later(Middle):
         return "cd "+shlex.quote(str(self.repo5))+" && "+cmd(PY,"-B",*args)
 
     def carry(self):
-        self.call("pc5",cmd(PY,self.f["round"],"carry"),"CARRIED")
+        from relay_prepare import round_command
+        self.call("pc5",round_command(self.c,"carry"),"CARRIED")
 
     def authority(self,action,path):
         result=json.loads(self.call("pc3",cmd(PY,self.c["repo"]/"tools/node_authority.py",action,"--document",path,"--confirm",pin(path),"--dsn-file",self.c["dsn_file"])))
@@ -549,6 +550,8 @@ def local(path,owner_only=False):
     return path
 win.secure=local
 assert win.TRUST.samefile('/etc/saintvision')
+import node_offline_renewal as regular
+regular.TRUST=win.TRUST
 name=sys.argv[1]
 sys.argv=sys.argv[1:]
 if name=='layout':

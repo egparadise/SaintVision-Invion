@@ -35,4 +35,6 @@ $h = Get-Content -Raw "$r\SaintVisionIssuance\hosts.json" | ConvertFrom-Json; As
 $was = (Get-FileHash "$r\SaintVisionIssuance\*.json").Hash -join ','; Invoke-End 'node4' '' $true $r | Out-Null; Assert ($was -eq ((Get-FileHash "$r\SaintVisionIssuance\*.json").Hash -join ',')) 'again'
 [IO.File]::WriteAllText("$r\SaintVisionIssuance\recovery-owners.json", '{}'); $no = ''; try { Invoke-End 'node4' '' $true $r | Out-Null } catch { $no = "$_" }; Assert ($no -like '*recovery-owners.json*') 'other content'; 'RESULT again the same, other content refused'
 $r = New-Root; $out = Invoke-End 'node4' '' $false $r; Assert (-not (Test-Path "$r\SaintVisionIssuance\recovery-owners.json") -and ($out -join ' ') -like '*CONNECTION TABLES READY*' -and ($out -join ' ') -match 'PC1') 'no owner key'; 'RESULT without the owner key: said so, no recovery table'
-'TABLES_TRIAL_DONE 4'
+$r = New-Root; Invoke-End 'node4' '' $true $r | Out-Null
+& python -B "$PSScriptRoot\tables.py" "$r\SaintVisionIssuance"; if ($LASTEXITCODE) { throw 'FAILED product reader' }
+'TABLES_TRIAL_DONE 5'

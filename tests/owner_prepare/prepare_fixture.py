@@ -167,6 +167,8 @@ def preparation_inputs(m,repo,tree,branch):
     Path(tool).parent.mkdir(mode=0o700,exist_ok=True); Path(tool).write_bytes(raw.read_bytes()); os.chmod(tool,0o600)
     for pc in ("pc1","pc2","pc4"): m.sh(pc,"install -d -o root -g root -m 0755 /opt/saintvision; chmod 755 /opt /srv")
     Path("/opt/saintvision").mkdir(mode=0o755); os.chmod("/opt/saintvision",0o755)
+    # The person at PC1 is an administrator. Typing the password at the prompt is not rehearsed.
+    m.sh("pc1","echo '"+USERS["pc1"]+" ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/trialadmin; chmod 440 /etc/sudoers.d/trialadmin; visudo -c >/dev/null")
     return dict(sha=PRODUCT,tree=tree,branch=branch,tool={pc:tool for pc in ("pc1","pc2","pc3","pc4")},wheels=wheels(m,repo),transfer=transfer(m),
                 pc5=dict(repo="/root/issuance/product",python="/root/issuance/venv/bin/python",tool="/root/issuance/product/tools/founding_prepare.py"))
 

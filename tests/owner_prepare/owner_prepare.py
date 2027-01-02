@@ -79,7 +79,9 @@ TABLES="""import json,sys
 from pathlib import Path
 five,keys,users=Path(sys.argv[1]),Path.home()/'SvSsh',dict(node1=sys.argv[2],node4=sys.argv[3])
 for name,slots,key in (('issuance-transfer.json',('node2','node3'),'issue'),('recovery-owners.json',('node1','node4'),'owner')):
-    table=json.loads((five/name).read_bytes())
+    raw=(five/name).read_bytes()
+    table=json.loads(raw)
+    assert json.dumps(table,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()==raw        # the vault takes no other form
     assert tuple(sorted(table))==slots
     for slot,site in table.items():
         assert site['alias']==slot and site['knownHosts']==str(five/(slot+'.known')) and site['identity']==str(keys/key)
