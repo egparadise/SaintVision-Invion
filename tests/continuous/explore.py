@@ -229,7 +229,7 @@ def main(relay_only=False):
         phase("pc3-host")
         quiet(fx.host)
         quiet(fx.cmd,"systemctl","mask","--runtime","nginx.service")
-        quiet(fx.cmd,"apt-get","install","-yqq","--no-install-recommends","nginx","sshfs","less","lsof","gnupg","libnss3-tools","tmux","python3-cryptography","openssh-server")
+        quiet(fx.cmd,"apt-get","install","-yqq","--no-install-recommends","nginx","less","lsof","gnupg","libnss3-tools","tmux","python3-cryptography","openssh-server")
         phase("images")
         from concurrent.futures import ThreadPoolExecutor
         def build(pc):
@@ -238,6 +238,7 @@ def main(relay_only=False):
                 body+="\nRUN apt-get update && apt-get install -yqq --no-install-recommends python3-cryptography\n"
             if pc=="pc5":
                 body+="\nRUN apt-get update && apt-get install -y --no-install-recommends libicu74 libssl3t64 nginx iproute2 docker.io && (command -v docker || apt-get install -yqq --no-install-recommends docker-cli) && mkdir -p /opt/microsoft/powershell\n"
+            if pc=="pc5": body+='\nRUN apt-get update && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus && mkdir -p /etc/docker && echo \'{"storage-driver":"vfs","iptables":false,"ip6tables":false,"bip":"198.18.5.1/24","ip-forward":false,"ip-masq":false}\' >/etc/docker/daemon.json && systemctl enable docker.service && systemctl mask nginx.service\n'
             if pc=="pc2":
                 body+="\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y libpam-systemd sudo python3-cryptography && useradd -m -s /bin/bash trialuser\n"
             if pc=="ubuntu24":
@@ -258,11 +259,12 @@ def main(relay_only=False):
                 require(os.path.ismount("/srv/trial-wal-far"),"WAL trial filesystem")
                 args+=["--mount","type=bind,src=/srv/trial-wal-far,dst=/mnt/trial-wal-far"]
             if p=="pc5":
-                # dockerd is PID 1. Nothing auto-starts nginx. Keep the trial keys in this container across stops.
+                # Disposable PC5 uses systemd for cgroup delegation. nginx is masked. Keep the trial keys in this container across stops.
                 args+=["--privileged","--cgroupns=private","-v","/var/lib/docker","-v","trial-issuance:/etc/saintvision","-v","trial-issuance:/root/SaintVisionIssuance"]
             init=["/sbin/init"] if p in fx.ENGINES else ["sleep","10800"]
             if p=="pc5":
-                init=["dockerd","--storage-driver=vfs","--iptables=false","--ip6tables=false","--bridge=none","--ip-forward=false","--ip-masq=false"]
+                args+=["--tmpfs","/run","--tmpfs","/tmp"]
+                init=["/sbin/init"]
             ids[p]=docker("run","-d","--name",p,*net,*args,"trial-"+p,*init)
             if p!="pc1":docker("network","connect","bridge",ids[p])
         phase("pc1-init")
