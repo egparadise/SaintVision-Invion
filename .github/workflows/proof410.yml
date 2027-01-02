@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   proof:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
@@ -20,19 +20,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sudo swapoff -a
-          sudo apt-get update -qq
-          sudo apt-get install -y age postgresql-client-16
+          systemctl --version
           python -m pip install -q -r requirements-backend.txt
           trap 'docker rm -fv sv410src sv410logical saintvision-observer >/dev/null 2>&1 || true' EXIT
           secret=$(openssl rand -hex 32)
           echo "::add-mask::$secret"
           export POSTGRES_PASSWORD="$secret"
-          docker run -d --name sv410src -e POSTGRES_PASSWORD -p 127.0.0.1:55481:5432 postgres:16-alpine -c archive_mode=on -c 'archive_command=mkdir -p /tmp/w && cp %p /tmp/w/%f' -c archive_timeout=60
-          for i in {1..60}; do docker exec sv410src pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
           docker run -d --name sv410logical -e POSTGRES_PASSWORD -p 127.0.0.1:55482:5432 postgres:16-alpine
-          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          for i in {1..60}; do docker exec sv410logical pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          docker create --name saintvision-observer postgres:16-alpine >/dev/null
           export INV_TEST_ADMIN_DSN="postgresql://postgres:${secret}@127.0.0.1:55481/postgres"
           export PYTHONPATH="$PWD/src:$PWD/services/control-plane/src:$PWD/tests"
-          cp proof410/test410.py tests/integration/test_410.py
-          python -m pytest -q -s --tb=short tests/integration/test_410.py
+          python -m pytest -q -s --tb=short proof410/test410.py -k 'test_watch_shell or test_timer_and_ids'

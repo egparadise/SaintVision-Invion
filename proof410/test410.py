@@ -241,6 +241,13 @@ def test_watch_shell():
     assert 'STOP_OBSERVER_GUARD' in watch('pause',False) and running()
     print('ACTIVE_RUN_REFUSED')
     with psycopg.connect(dsn,autocommit=True) as c:c.execute("UPDATE inv.runs SET state='succeeded'")
+    def quiet(ok):
+        env='export PGSERVICEFILE=/run/sv-install-db/service.conf PGPASSFILE=/run/sv-install-db/pass INV_READINESS_DSN=service=sv_install\n'
+        args=[sys.executable,'-IB','/root/sv-tools/pitr410/watch410.py','quiet',cid,image,tenant,'none']
+        proc=sp.run(['sudo','bash'],input=(env+' '.join(args)).encode(),capture_output=True,timeout=70)
+        assert proc.returncode==(0 if ok else 2)
+        assert (b'OBSERVER_STOPPED_COUNTS_STABLE' in proc.stdout)==ok
+        print('QUIET_MAIN_OK' if ok else 'QUIET_MAIN_EARLY_REFUSED',flush=True)
     def timer():
         out=watch('pause')
         unit=out.split('PAUSE_GUARDED ')[1].split()[1]
@@ -248,6 +255,7 @@ def test_watch_shell():
         assert '2h' in run('systemctl','show',unit,'-p','TimersMonotonic')
         return unit
     unit=timer()
+    quiet(True)
     assert 'MANUAL_RESTART_VERIFIED' in watch('resume') and running()
     assert sp.run(['systemctl','is-active','--quiet',unit]).returncode!=0
     done=threading.Event()
@@ -267,5 +275,6 @@ def test_watch_shell():
     print('FOUR_REFUSED_FIVE_RETURNED')
     unit=timer()
     run('sudo','systemctl','start',unit.removesuffix('.timer')+'.service')
+    quiet(False)
     assert running() and 'MANUAL_RESTART_VERIFIED' not in watch('resume',False)
     print('REAL_TIMER_STARTED_SAME_ID_EARLY_REFUSED')
