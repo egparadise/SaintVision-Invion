@@ -78,7 +78,7 @@ def parents():
     good(HOME, "the account's own folder"); judge(HOME, "own folder"); refused(HOME, "a second time")
     plain = profile("pc5 marked"); good(plain, "a folder whose permissions are handed down, name with a space"); a = judge(plain, "marked")
     bare = profile("pc5 unmarked", True); good(bare, "a folder without that mark", owner=False); b = judge(bare, "unmarked"); say("SEEN SYSTEM and Administrators stay: marked", a, "unmarked", b)
-    assert not sp.run(["cmd", "/c", str(SSH / "ssh-keygen.exe") + ' -y -P "" -f "' + str(HOME / "SvSsh/relay") + '"'], capture_output=True).returncode
+    r = sp.run([str(SSH / "ssh-keygen.exe"), "-y", "-P", "", "-f", str(HOME / "SvSsh/relay")], capture_output=True, text=True); assert r.returncode == 0 and r.stdout.startswith("ssh-ed25519 "), (r.returncode, r.stderr[-200:])
     r = sp.run([str(SSH / "ssh-keygen.exe"), "-y", "-P", "", "-f", str(HOME / "SvSsh/owner")], capture_output=True); assert r.returncode; say("OK relay opens without a phrase, owner does not")
 def use():
     """A real SSH server on this machine. The options are those of Test-NewLogin.ps1."""
