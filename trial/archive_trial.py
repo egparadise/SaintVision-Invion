@@ -55,7 +55,8 @@ for what, spoil, mend in (("a docker group", ("usermod", "-aG", "docker", "sv-ar
                           ("another folder owner", ("chown", ME, TOP + "/wal/wal"), ("chown", "sv-archive", TOP + "/wal/wal")),
                           ("a second key", ("bash", "-c", f"echo '{pub} x' >>/var/lib/sv-archive-login/.ssh/authorized_keys"), ("sed", "-i", "2d", "/var/lib/sv-archive-login/.ssh/authorized_keys"))):
     root(*spoil); block(pc3, "90b refuses with " + what, connect, 2, "예상과 다릅니다")
-    got = sh("bash", "-c", f"echo pwd | sftp -q -o BatchMode=yes -b - sv-archive@{HOST}; ssh -n -o BatchMode=yes sv-archive@{HOST} list", ok=False); check("neither SFTP nor the list opens with " + what, got.stderr.count("ARCHIVE_REFUSED") == 2 and "Remote working" not in got.stdout, got.stdout + got.stderr); root(*mend)
+    got = sh("bash", "-c", f"echo pwd | sftp -q -o BatchMode=yes -b - sv-archive@{HOST}", ok=False); check("SFTP does not open with " + what, got.returncode and "Connection closed" in got.stderr and "Remote working" not in got.stdout, got.stdout + got.stderr)
+    got = sh("ssh", "-n", "-o", "BatchMode=yes", f"sv-archive@{HOST}", "list", ok=False); check("nor the list", got.returncode == 126 and "ARCHIVE_REFUSED" in got.stderr and not got.stdout, got.stdout + got.stderr); root(*mend)
 block(pc3, "90b refuses a folder outside /mnt", fill("90b", CONFIG=settings, FAR_HOST=f"sv-archive@{HOST}", FAR_WAL=TOP + "/wal", SEEN=wrong), 2, "offsite가 SEEN")
 tried = sh("sshfs", "-o", "BatchMode=yes", f"sv-archive@{HOST}:{TOP}/wal", wrong, ok=False); print("sshfs under /srv:", tried.returncode, tried.stderr.strip()[-200:]); sh("fusermount3", "-u", wrong, ok=False)
 print(root("bash", "-c", "dmesg | grep -i 'apparmor.*fusermount3' | tail -2", ok=False).stdout[-500:])
@@ -110,6 +111,19 @@ check("nothing stays connected or behind in the home", not list(Path.home().glob
 asarch(f"mv {where} {where}.x; ln -s /etc/shadow {where}"); block(pc4root, "the custodian does not follow a link", take, 1); asarch(f"rm {where}; mv {where}.x {where}; ln {where} {where}.y")
 block(pc4root, "nor take a file with a second name", take, 1, "보통 파일이 아닙니다"); asarch(f"rm {where}.y; cp {where} {where}.ok; echo x >>{where}")
 block(pc4root, "nor a changed file", take, 1, "해시가 다릅니다"); asarch(f"mv {where}.ok {where}")
+step = '            need(ctypes.CDLL(None, use_errno=True).renameat2('; assert take.count(step) == 1; die = "            os.kill(os.getpid(), 9)\n"; line = next(r for r in take.splitlines(True) if r.startswith(step)); names = lambda: root("ls", "-A", "/root/store").stdout.split()
+block(pc4root, "cut just before the kept copy gets its name", take.replace(line, die + line), 137); check("only a part is there, and the sent copy", len(names()) == 1 and names()[0].startswith("release.tar.age.part-") and root("sha256sum", where).stdout.startswith(pin), names())
+left = names()[0]; taken = f"/root/store/{left}"
+root("bash", "-c", "echo other >/root/store/release.tar.age; chmod 600 /root/store/release.tar.age"); block(pc4root, "never over another kept file", take, 1, "해시가 다릅니다"); check("the other file and the sent copy stay", root("cat", "/root/store/release.tar.age").stdout == "other\n" and root("sha256sum", where).stdout.startswith(pin)); root("rm", "/root/store/release.tar.age", taken)
+race = '            open("/root/store/release.tar.age", "xb").close()\n'; block(pc4root, "nor over one that appears meanwhile", take.replace(line, race + line), 1, "이름을 주지 못했습니다"); check("that one is untouched and no part is left", names() == ["release.tar.age"] and root("stat", "-c", "%s", "/root/store/release.tar.age").stdout == "0\n" and root("sha256sum", where).stdout.startswith(pin), names()); root("rm", "/root/store/release.tar.age")
+block(pc4root, "cut just after it", take.replace(line, line + die), 137); check("one kept copy with one name, and the sent copy", names() == ["release.tar.age"] and root("stat", "-c", "%h", "/root/store/release.tar.age").stdout == "1\n" and root("sha256sum", where).stdout.startswith(pin), names())
+flush = "    os.fsync(s)  # every time"; assert take.count(flush) == 1
+block(pc4root, "the folder cannot be flushed on the way back in", take.replace(flush, "    raise OSError(5, 'trial')  # every time"), 1); check("the sent copy and the kept one stay", names() == ["release.tar.age"] and root("sha256sum", where).stdout.startswith(pin), names())
+block(pc4root, "it goes on from there", take, 0, pin); check("and then clears the sent copy", root("ls", TOP + "/release").stdout == "")
+again = lambda what: (root("rm", "/root/store/release.tar.age"), block(pc3root, what, send, 0, "RELEASE_SENT"))
+again("259d sends it once more"); block(pc4root, "cut just before the name again", take.replace(line, die + line), 137); part = names()
+block(pc4root, "it goes on with that part still there", take, 0, pin); check("kept, cleared, and the part only named", len(part) == 1 and names() == ["release.tar.age", *part] and root("ls", TOP + "/release").stdout == "", names()); root("rm", "/root/store/" + part[0])
+again("259d sends it a third time")
 root("bash", "-c", "echo mine >/root/store/release.tar.age.part-old; cp -p /root/identity /root/identity.ok; age-keygen 2>/dev/null >/root/identity")
 block(pc4root, "the custodian cannot open it", take, 1); check("then the sent copy stays", root("sha256sum", where).stdout.startswith(pin)); root("cp", "-p", "/root/identity.ok", "/root/identity")
 asarch(f"mv {where} {where}.ok; echo other >{where}"); block(pc4root, "a kept copy and another sent one", take, 1, "지우지 않았습니다"); check("the other one stays", root("cat", where).stdout == "other\n"); asarch(f"mv {where}.ok {where}")

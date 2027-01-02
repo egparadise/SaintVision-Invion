@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: b302e8f65ab484eda216987b1d66775515c946d6
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
           path: product
           persist-credentials: false
       - uses: actions/setup-python@v5
