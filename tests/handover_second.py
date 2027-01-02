@@ -209,7 +209,7 @@ def trace(code,offset,exc):
             print(name,line,type(exc).__name__,file=log)
             if type(exc).__name__=="DomainError":
                 import re
-                if exc.detail=="Node observation capacity reached":print("capacity",file=log)
+                if (exc.code,exc.detail,exc.status,exc.retryable)==("NODE-0050","Node observation capacity reached",503,True):print("capacity",file=log)
                 if exc.detail=="Out-of-order heartbeat rejected":print("order",file=log)
                 if re.fullmatch(r"[A-Z]+-[0-9]{4}",exc.code):
                     print("domain",exc.code,exc.status,exc.retryable,file=log)
@@ -325,7 +325,14 @@ def journey(linux, cycle, doc):
                 receipt=PLANS/batch/action/slot/"issue/accepted.json"
                 trail=LAB/"trace-lines"
                 saved=None
-                which={"node4":"observe_and_hold","node5":"verify"}.get(slot) if action=="install" else None
+                which={"node4":"observe_and_hold","node5":"verify"}.get(slot) if action=="finalize" else None
+                if not which:
+                    before=step_state(linux,renewal,slot,receipt)
+                commits=PLANS/batch/"commits"
+                def retained():
+                    assert sha(cycle.bundle/"batch.json")==batch
+                    return sorted((x.name,sha(x)) for x in commits.glob("*.json")),[(sha(x),x.stat().st_mtime_ns) for x in receipts[1::2]]
+                prior=retained()
                 for entry in (1,2):
                     trail.write_bytes(b"")
                     if which and entry==1:
@@ -335,6 +342,8 @@ def journey(linux, cycle, doc):
                     if not proc.returncode:
                         assert (slot+" verified").encode() in proc.stdout and renewal.status()["phase"]=="verified"
                         if saved is not None:
+                            if action=="finalize":
+                                assert prior==retained() and len(prior[0])==5
                             after=step_state(linux,renewal,slot,receipt)
                             assert after[-1]=="verified" and len(after[3])==1 and after[4]
                             if saved[-1]=="restarting":
@@ -356,12 +365,13 @@ def journey(linux, cycle, doc):
                     svc.mark("refused-"+action+"-"+slot)
                     saved=step_state(linux,renewal,slot,receipt)
                     lines=trail.read_text().splitlines()
-                    if entry!=1 or not which or "capacity" not in lines or "domain NODE-0050 503 True" not in lines:
+                    if entry!=1 or "capacity" not in lines or "domain NODE-0050 503 True" not in lines:
                         raise RuntimeError("relay refused",action,slot)
-                    assert saved==before and any(x.startswith("sample ok ") for x in lines)
-                    if which=="observe_and_hold":
+                    assert saved==before and (not which or any(x.startswith("sample ok ") for x in lines))
+                    if which!="verify":
                         assert saved[-1] is None and not saved[3] and not saved[4] and b"published" not in proc.stdout
-                        worker=LAB/slot/"settings/renewal-relay"/batch/action/slot/"worker"
+                        if slot=="node5":raise RuntimeError("manager worker state not yet measured")
+                        worker=(PLANS if slot=="node3" else LAB/slot/"settings/renewal-relay")/batch/action/slot/"worker"
                         assert (worker/"scope.json").is_file()
                         assert all(not os.path.lexists(worker/k) for k in ("delivering","completed"))
                     else:
@@ -382,7 +392,12 @@ def journey(linux, cycle, doc):
                 retain_control_certificate(linux.state,r.tmp/"retired-control")
                 svc.block(141,NORMAL=cycle.pilot.parents[1],BUNDLE=cycle.bundle,COMMITS=PLANS/batch/"commits")
                 svc.boot(2)
+        final_pins=[sha(x) for x in receipts[1::2]]
+        assert all(x in linux.recovered_steps for x in (("finalize","node4"),("finalize","node5")))
         svc.finish(cycle,receipts)
+        assert final_pins==[sha(x) for x in receipts[1::2]]
+        assert sha(cycle.bundle/"batch.json")==batch
+        print("RELAY_HEALTH fixed overlap and five preserved receipts",flush=True)
         with psycopg.connect(r.handover.live.read_text().strip()) as db:
             rows = db.execute("SELECT channel_version,node_id FROM sv_transition.closed_node_steps WHERE operation=%s",
                               (doc["operation"],)).fetchall()
