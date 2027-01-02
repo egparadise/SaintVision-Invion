@@ -1,0 +1,18 @@
+name: Observation way held for hours
+on:
+  push:
+    branches: [ci/claude/observe-hold]
+permissions:
+  contents: read
+jobs:
+  hold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - run: sudo env PYTHONPATH=link "$(which python)" -B link/way_test.py 20400
