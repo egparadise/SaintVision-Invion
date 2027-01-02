@@ -103,8 +103,12 @@ def audit(path,ref,base):
                             findings[name]=sorted(labels)
     proofs=wheels(base,installed,flagged)
     proofs.update(debs(base,installed,flagged))
+    types=Counter()
     for name in set(flagged)-set(proofs):
+        ext=Path(name).suffix
+        types[ext if ext in (".pyc",".py",".pem",".zip",".gz",".so",".ini",".sh",".txt",".json",".cfg",".log") else "other"]+=1
         for category in findings[name]:counts["unverified-"+category]+=1
+    print("ORIGIN_COUNTS",len(known),len(proofs),dict(sorted(types.items())),flush=True)
     record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs))
     need(set(exempt)==set(allow),"public exceptions")
     record(path.parent/"public-blobs.json",exempt)
@@ -169,7 +173,12 @@ def verify(out,revision):
     scan(inventory.read_bytes())
     need(not set(inspect_bytes(inventory.read_bytes())),"inventory content")
     need(meta["kind"]=="rehearsal","release not yet enabled")
-    record(out/"verified.json",dict(archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
+    audit=json.loads((out/"audit.json").read_bytes())
+    need(audit["archive"]==meta["archive"] and audit["distributions"]==filehash(out/"distributions.json")
+         and audit["publicBlobs"]==filehash(out/"public-blobs.json")
+         and audit["allowlist"]==filehash(Path(__file__).with_name("allow.json")),"review binding")
+    need(bool(audit["findings"])==(out/"DO-NOT-PUBLISH").exists(),"unclear publication hold")
+    record(out/"verified.json",dict(publishable=False,audit=filehash(out/"audit.json"),archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
         packages=filehash(inventory),evidence=filehash(out/"evidence.json"),run=meta["run"],attempt=1,kind=meta["kind"]))
     print("BACKEND_RELOADED",meta["kind"],revision,meta["archive"],ident)
 if __name__=="__main__":
@@ -178,6 +187,9 @@ if __name__=="__main__":
         {"build":build,"verify":verify}[op](Path(out),rev)
     except Exception as err:
         import traceback
+        if isinstance(err,sp.CalledProcessError):
+            details=(err.stderr or b"").decode(errors="replace")
+            print("CAUSES",[x for x in ("no space left","permission denied","not found","failed to resolve","timeout","unavailable","temporary failure","could not resolve","failed to fetch","network is unreachable","too many requests","failed to solve","not permitted","Temporary failure resolving","Could not find a version","No matching distribution","failed to authorize","429","403","502","503") if x in details])
         print("BUILD_STOP",type(err).__name__,"blocked",
               [x.lineno for x in traceback.extract_tb(err.__traceback__) if Path(x.filename).name in ("export_backend.py","receive_images.py")])
         sys.exit(1)
