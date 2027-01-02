@@ -73,7 +73,7 @@ def statistics(c):
     assert rc==0 and 'WAL_STATS_OK' in out and first==identity()
     log('TRIAL_60S_OK')
 def main():
-    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/codex/solo-transition'
+    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/codex/short-snapshot'
     os.umask(0o077);p.mkdir()
     env=os.environ
     def image(tag):return docker('image','inspect','-f','{{.Id}}',tag)
@@ -106,94 +106,10 @@ def main():
         native=json.loads(c['ref'].read_bytes())['native']
         current=m.ref(db,True)
         log('REFERENCE_COMPARE',m.pin(native['schema'])==m.pin(current['schema']),[k for k,v in native['shape'].items() if m.pin(v)!=m.pin(current['shape'][k])])
+    import short_snapshot as short
+    short.attach(c,log)
     move(c)
-    env.update(dict(x.split('=',1) for x in c['env_file'].read_text().splitlines()))
-    env.update(PRIVATE=str(p),FIXTURE_TENANT=c['tenant'],INV_MIGRATION_DSN=c['installer']().replace('postgresql:','postgresql+psycopg:'),INV_RELEASE_BACKUP_RECEIPT=str(c['receipt']),INV_RELEASE_SOURCE_SHA=c['product'],INV_RELEASE_EXECUTE='1',INV_RELEASE_APPROVED_SHA=c['product'])
-    statistics(c)
-    sp.run([sys.executable,'-B',kit/'real_s3.py'],pass_fds=(3,),check=True)
-    cmd('docker','compose','--project-name',project,'-f','docker-compose.prod.yml','build','control-plane','worker','observer')
-    entries={};ids={}
-    for name in ('postgres','minio','control-plane','worker','observer'):
-        tag={'postgres':'postgres:16-alpine','minio':store}.get(name,project+'-'+name)
-        item=entries[name]=dict(container='saintvision-'+name,imageId=image(tag))
-        if name=='minio':item.update(external=True,repoDigest=store)
-        if name not in ('postgres','minio'):ids[name.upper().replace('-','_')+'_ID']=item['imageId']
-    manifest=Path('/root/c19-inputs/candidate/candidate.json')
-    manifest.parent.mkdir(parents=True)
-    write(manifest,json.dumps(dict(schemaVersion='role-release-inspection:1',sourceSha=c['product'],composeProject=project,alembicVersion='0091_single_operator_approval',controlEpoch=c['epoch'],services=entries,configFiles={'compose':dict(path=str(repo/'docker-compose.prod.yml'),sha256=pin(repo/'docker-compose.prod.yml'))})))
-    write(p/'installer',env['INV_MIGRATION_DSN']);write(p/'audit',c['installer']())  # libpq form, unlike the SQLAlchemy MIGRATION_FILE
-    c['candidate_fields']=dict(**ids,MANIFEST_SHA256=pin(manifest),CANDIDATE=manifest,ORIGIN=c['origin'],ISSUER=c['issuer'],MIGRATION_FILE=p/'installer',AUDIT_FILE=p/'audit')
-    frozen=p/'frozen'
-    tool=[sys.executable,'-B','tools/pc3_restore.py']
-    answer=json.loads(cmd(*tool,'backup','--directory',frozen,'--revision','0074_device_withdrawal',env=dict(env,PGSERVICE='move',PGSERVICEFILE=str(c['service_file']),PGPASSFILE=str(c['pass_file']))))
-    shutil.copytree(frozen,p/'proof')
-    c.update(frozen_manifest=frozen/'manifest.json',frozen_pin=answer['transferSha256'],pc4_result=p/'independent.json')
-    write(c['pc4_result'],cmd(*tool,'restore','--directory',p/'proof','--manifest-sha256',c['frozen_pin'],'--image',pg))
-    log('FROZEN_RESTORED')
-    upgrade(c)
-    if env['CASE']=='rollback':
-        rollback(c)
-        return
-    key=ed25519.Ed25519PrivateKey.generate()
-    (p/'product.pem').write_bytes(key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
-    test_signer=rsa.generate_private_key(public_exponent=65537,key_size=2048)
-    row=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(test_signer.public_key()))
-    row.update(kid=uuid4().hex,alg='RS256',use='sig');row.pop('key_ops',None)
-    write(p/'jwks.json',json.dumps(dict(issuer=c['issuer'],expiresAt=int(time.time())+20000,keys=[row])))
-    s3=p/'s3'
-    from cryptography import x509
-    issuer,root=x509.load_pem_x509_certificates((s3/'public/chain.pem').read_bytes())
-    issuer.verify_directly_issued_by(root)
-    write(p/'root.pem',root.public_bytes(Encoding.PEM).decode())
-    c['config_inputs']=dict(IMAGE=ids['CONTROL_PLANE_ID'],POLICY='trial-1',PROFILE=json.loads((repo/'deploy/release/training-profile.example.json').read_bytes())['version'],STORE='local',STORE_KEY='none',CA=p/'root.pem',KEY=s3/'CP/control-key.pem',PRODUCT=p/'product.pem',JWKS=p/'jwks.json')
-    def record():
-        with c['connect']['new']() as db:
-            from psycopg import sql
-            from collections import Counter
-            db.execute('set transaction isolation level repeatable read read only')
-            rows=guard.inspect(db)
-            snaps={};columns={}
-            runs={r['run_id']:r for r, in db.execute('select to_jsonb(r) from inv.runs r')}
-            reasons={i for i, in db.execute("select run_id from inv.evidence where envelope->>'actorId'='containment-reconciler:v1' and envelope->>'action'='before-execution.kill-switch' and envelope->>'result'='denied'")}
-            for ns,t in db.execute("select schemaname,tablename from pg_tables where schemaname not in ('pg_catalog','information_schema') order by 1,2").fetchall():
-                q=sql.SQL("select sha256(convert_to(row_to_json(x)::text,'UTF8')) from only {} x").format(sql.Identifier(ns,t))
-                snaps[ns+'.'+t]=Counter(h for h, in db.execute(q))
-                col=sql.SQL("select e.k,sha256(convert_to(e.v::text,'UTF8')) from only {} x cross join lateral jsonb_each(to_jsonb(x)) e(k,v)").format(sql.Identifier(ns,t))
-                columns[ns+'.'+t]=Counter(db.execute(col))
-            events=db.execute("select run_id,event_type,payload->>'reason' from inv.outbox").fetchall()
-            run=db.execute('select r.run_id,r.state,r.attempt,r.version from inv.runs r join inv.workspace_starts w using(tenant_id,project_id,run_id)').fetchall()
-            assert len(run)==1
-            ordered=db.execute("select run_id,sequence,event_type,payload->>'reason' from inv.outbox").fetchall()
-            return rows,run[0],snaps,events,columns,runs,reasons,ordered
-    def denied():
-        with c['connect']['new']() as db:
-            return dict(db.execute("select reason_code,count(*) from public.audit_events where outcome='deny' group by reason_code").fetchall())
-    def delta(prev,reasons):
-        cur=record()
-        for k,prior in prev[2].items():
-            seen=cur[2][k]
-            if seen!=prior:
-                assert k.startswith('public.audit_events_p') and not prior-seen
-        assert sum(sum((cur[2][k]-prev[2][k]).values()) for k in cur[2])==len(reasons)
-        for reason in reasons:counts[reason]=counts.get(reason,0)+1
-        assert denied()==counts
-        log('AUDIT_ONLY',*reasons)
-        return cur
-    counts=denied()
-    before=record()
-    start(c)
-    before=delta(before,['AUTH-0050'])
-    time.sleep(20)
-    assert before==record()
-    from access_trial import exercise
-    exercise(c,test_signer,row['kid'],log)
-    before=delta(before,['AUTH-0050','AUTH-0062'])
-    time.sleep(20)
-    assert before==record()
-    log('API_ONLY_QUIET_OK')
-    reopen(c,log)
-    delta(before,['AUTH-0050'])
-    log('API_REOPENED_SAME_DATABASE')
+    short.finish(c,log)
 if __name__=='__main__':
     try:main()
     except BaseException as e:
