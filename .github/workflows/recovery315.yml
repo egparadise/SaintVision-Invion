@@ -1,0 +1,21 @@
+name: Recovery identity synthetic
+on:
+  push:
+    branches: [ci/codex/recovery-315]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update -qq > /dev/null
+          sudo apt-get install -y age python3-psycopg python3-cryptography python3-pexpect postgresql-16 > /dev/null
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo -u postgres /usr/lib/postgresql/16/bin/initdb -D /var/lib/postgresql/recovery315 --auth-local=peer --auth-host=scram-sha-256 >/dev/null
+          sudo -u postgres /usr/lib/postgresql/16/bin/pg_ctl -D /var/lib/postgresql/recovery315 -l /var/lib/postgresql/recovery315/server.log -w start
+          sudo env GITHUB_ACTIONS=true /usr/bin/python3 -IB synthetic315/test.py
