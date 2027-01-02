@@ -1,12 +1,13 @@
-name: Field checks g c19
+name: Field departure closing c19
+# Test branch only. The departure test of another branch, its product files brought to this number, and NB-48 added.
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [.github/workflows/bundle-g-c19.yml]
+    paths: [tests/field_c19/loss48.py, .github/workflows/nb48-c19.yml]
 permissions:
   contents: read
 jobs:
-  nb48:
+  rehearsal:
     runs-on: ubuntu-24.04
     timeout-minutes: 85
     steps:

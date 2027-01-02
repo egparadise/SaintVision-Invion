@@ -1,0 +1,52 @@
+name: Field login c19
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [tests/field_c19/login.py, tests/field_c19/record.py, tests/field_c19/admin.py, .github/workflows/login-c19.yml]
+permissions:
+  contents: read
+jobs:
+  login:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [login, record]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Root-owned copy and Python, as on the site
+        run: |
+          set -euo pipefail
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+          command -v setfacl >/dev/null || sudo apt-get install -qq -y acl >/dev/null
+          sudo setfacl -b -k /opt /opt/saintvision  # the image sets default ACLs there, which override umask
+          sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
+          loose=$(sudo find /opt/saintvision/repo -perm /022 ! -type l -printf '%m %P\n' -quit); test -z "$loose" || { echo "LOOSE $loose"; exit 1; }
+          test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
+          sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv'
+          sudo sh -c 'umask 022; exec "$@"' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
+          /opt/saintvision/venv/bin/python -V
+      - name: A disposable database
+        run: |
+          set -euo pipefail
+          python3 tools/ci_images.py postgres:16
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name saintvision-postgres -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - name: Paste the blocks
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          cd /opt/saintvision/repo
+          case "$PART" in keys) file=keys.py want=3;; login) file=login.py want=1;; record) file=record.py want=1;; admin) file=admin.py want=1;; access) file=access.py want=1;; config) file=server_config.py want=1;; timer) file=timer.py want=1;; wal) file=wal.py want=2; export PG_IMAGE=$(python3 tools/ci_images.py --ref postgres:16-alpine);; *) file=hygiene.py want=1;; esac
+          sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_WORKSPACE,MINIO_IMAGE,PG_IMAGE env PYTHONPATH="$PWD/tests/field_c19" \
+            /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          sudo cat /var/tmp/field-steps
+          test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = "$want"
