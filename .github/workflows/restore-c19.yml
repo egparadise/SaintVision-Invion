@@ -2,7 +2,7 @@ name: Field restore c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/restore.py, .github/workflows/restore-c19.yml]
+    paths: [tests/field_c19/ALL, tests/field_c19/restore.py, .github/workflows/restore-c19.yml]
 permissions:
   contents: read
 jobs:
