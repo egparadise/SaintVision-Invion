@@ -13,12 +13,19 @@ def state(cid,image):
     item,=json.loads(run(*docker,'inspect','--type','container',cid))
     need(item['Id']==cid and item['Image']==image and item['Name']=='/saintvision-observer')
     return item['State']
+def idle(c):
+    need(c.execute("""SELECT NOT EXISTS (SELECT FROM inv.runs WHERE state NOT IN ('succeeded','failed','cancelled'))
+        AND NOT EXISTS (SELECT FROM inv.execution_deliveries WHERE phase IN ('queued','uncertain'))
+        AND NOT EXISTS (SELECT FROM inv.resource_leases WHERE released_at IS NULL)
+        AND NOT EXISTS (SELECT FROM inv.build_execution_intents WHERE status IN ('pending','claimed'))""").fetchone()==(True,))
+
 def quiet(cid,image,dsn):
     def check():
         st=state(cid,image)
         need(st['Status']=='exited' and not st['Running'] and st['ExitCode']==0 and not st['OOMKilled'])
         with psycopg.connect(dsn) as c:
             c.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
+            idle(c)
             tables=c.execute("SELECT schemaname,tablename FROM pg_tables WHERE schemaname IN ('inv','public') ORDER BY 1,2").fetchall()
             need(('inv','node_probes') in tables)
             counts=[(s,t,c.execute(psycopg.sql.SQL("SELECT count(*) FROM {}").format(psycopg.sql.Identifier(s,t))).fetchone()[0]) for s,t in tables]
@@ -53,7 +60,8 @@ def fresh(cid,image,dsn,tenant):
               JOIN inv.nodes n USING (tenant_id,node_id) JOIN inv.node_channels h USING (tenant_id,node_id)
               WHERE p.tenant_id=%s AND p.issued_at>%s AND p.consumed_at IS NOT NULL
               AND h.enabled AND n.status='online' AND n.heartbeat_at>%s AND h.recovery_epoch=n.recovery_epoch""",(tenant,at,at)).fetchone()[0]
-            if n==5 and state(cid,image)['Status']=='running':
+            st=state(cid,image)
+            if n==5 and st['Status']=='running' and st.get('Health',{}).get('Status','healthy')=='healthy':
                 print('FIVE_FRESH_PROBES_OK');return
             time.sleep(1)
     raise ValueError('live probes')
@@ -72,6 +80,9 @@ if __name__=='__main__':
             elif mode=='pause':
                 # Independent bounded outage, even if the operator shell disappears.
                 need(state(cid,image)['Status']=='running')
+                with psycopg.connect(dsn) as c:
+                    c.execute('SET TRANSACTION READ ONLY')
+                    idle(c)
                 run('systemd-run','--on-active=120min','--unit=sv410-'+cid,'/usr/bin/docker','--host','unix:///var/run/docker.sock','start',cid)
                 pause(cid,image,dsn)
             else:raise ValueError()

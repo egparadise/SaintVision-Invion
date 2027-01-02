@@ -15,4 +15,5 @@ stop=threading.Event()
 signal.signal(signal.SIGTERM,lambda *a:stop.set())
 while not stop.is_set():
     worker.once(os.environ['TRAINING'])
+    with open("/tmp/probe","w") as f:f.write("alive")
     stop.wait(0.02)

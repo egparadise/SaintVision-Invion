@@ -49,10 +49,10 @@ def test_pitr(postgres,tmp_path):
         with psycopg.connect(dsn) as c:return c.execute('SELECT count(*) FROM inv.node_probes').fetchone()[0]
     def grew(old):
         for _ in range(100):
-            if probes()>old:return
+            if probes()>old and guard.state(cid,oid)['Health']['Status']=='healthy':return
             time.sleep(.1)
         raise AssertionError('missing new probe')
-    cid=run('docker','run','-d','--name','saintvision-observer','--network','host','-v',str(Path.cwd())+':/work:ro','-w','/work','-v',sysconfig.get_paths()['purelib']+':/deps:ro','-e','PYTHONPATH=/work/src:/work/services/control-plane/src:/deps','-e','FIXTURE','-e','EPOCH','-e','TRAINING','-e','DATABASE','python:3.12-bookworm','python','-B','proof410/probe410.py',env=dict(os.environ,FIXTURE=dsn,EPOCH=epoch,TRAINING=tenant,DATABASE=db)).decode().strip()
+    cid=run('docker','run','-d','--name','saintvision-observer','--network','host','--health-cmd',"python -c 'import os,time;assert time.time()-os.stat(\"/tmp/probe\").st_mtime<3'",'--health-interval','1s','-v',str(Path.cwd())+':/work:ro','-w','/work','-v',sysconfig.get_paths()['purelib']+':/deps:ro','-e','PYTHONPATH=/work/src:/work/services/control-plane/src:/deps','-e','FIXTURE','-e','EPOCH','-e','TRAINING','-e','DATABASE','python:3.12-bookworm','python','-B','proof410/probe410.py',env=dict(os.environ,FIXTURE=dsn,EPOCH=epoch,TRAINING=tenant,DATABASE=db)).decode().strip()
     oid=run('docker','inspect','-f','{{.Image}}',cid).decode().strip()
     grew(0)
     try:guard.quiet(cid,oid,dsn)
@@ -162,10 +162,12 @@ def test_pitr(postgres,tmp_path):
     first=json.loads(run(*cmd,env=env))
     assert first['transitionRebound'] and first['acceptance']['passed'] and not first.get('drillId')
     print('DRILL_PREVIEW_OK',flush=True)
+    guard.quiet(cid,oid,dsn)
     r=json.loads(run(*cmd,'--tenant',tenant,'--user',user,env=env))
     assert r['acceptance']['passed'] and r['drillId']
     with psycopg.connect(dsn) as c:
         assert c.execute("SELECT outcome,met_targets FROM public.recovery_drills WHERE drill_id=%s",(r['drillId'],)).fetchone()==('passed',True)
     print('DRILL_RECORD_OK',flush=True)
     old=probes();guard.resume(cid,oid);grew(old)
+    print('HEALTHY_AFTER_RESTART',flush=True)
     print('SAME_CONTAINER_NEW_PROBE_OK',flush=True)
