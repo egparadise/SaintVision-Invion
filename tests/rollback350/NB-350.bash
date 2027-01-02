@@ -11,11 +11,12 @@ files "$FOUNDING" "$STATE/admin.dsn"; unset "${!PG@}"; cd -- "${REPO:?}"
 OP="$("${PYTHON_BIN:?}" -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["operation"])' "$FOUNDING")"
 [[ $OP =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo '중단: 작업 번호를 읽지 못했습니다' >&2; exit 2; }
 held() { [ -e "$LOCK" ] || [ -L "$LOCK" ]; }
-ours() { local rc=0
+ours() { local rc=0 n l h
   pgrep -f 'node_fleet_founding\.py' >/dev/null || rc=$?
   [ $rc = 1 ] || { echo '중단: 창설 명령이 돌고 있거나 확인하지 못했습니다. 그 명령이 끝날 때까지 기다립니다' >&2; return 3; }
   [ -f "$LOCK" ] && [ ! -L "$LOCK" ] && [ "$(stat -c %u -- "$LOCK")" = 0 ] || { echo '중단: 잠금이 root의 일반 파일이 아닙니다. 그대로 두고 알립니다' >&2; return 3; }
-  ! awk -v i=":$(stat -c %i -- "$LOCK")" '$2 == "FLOCK" && substr($6, length($6)-length(i)+1) == i {f=1} END {exit !f}' /proc/locks || { echo '중단: 이 잠금을 쥔 프로그램이 살아 있습니다. 끄지 말고 알립니다' >&2; return 3; }
+  n="$(stat -c %i -- "$LOCK")" && [[ $n =~ ^[0-9]+$ ]] && l="$(cat /proc/locks)" && h="$(awk -v i=":$n" '$2 == "FLOCK" && substr($6, length($6)-length(i)+1) == i {f=1} END {print f ? "held" : "free"}' <<<"$l")" || { echo '중단: 이 잠금을 쥔 프로그램이 있는지 읽지 못했습니다. 잠금은 그대로 두고 알립니다' >&2; return 3; }
+  [ "$h" = free ] || { echo '중단: 이 잠금을 쥔 프로그램이 살아 있습니다. 끄지 말고 알립니다' >&2; return 3; }
   [ "$(head -c 300 -- "$LOCK")" = "node-transition/v1 $OP/$PIN" ] || { echo '중단: 이 창설 원문의 잠금이 아닙니다. begin에 준 파일을 적었는지 봅니다. 잠금은 그대로 두고 알립니다' >&2; return 3; }; }
 phase() { local s; s="$("$PYTHON_BIN" -B "$TOOL" status --approval "$FOUNDING" --state "$STATE" --dsn-file "$STATE/admin.dsn" 2>/dev/null)" || { echo '중단: 제품의 status가 거절했습니다. 잠금은 그대로 두고 알립니다' >&2; return 3; }
   "$PYTHON_BIN" -I -B -c 'import json,sys; p=json.loads(sys.argv[1])["predecessor"]; print(p["phase"] if p else "none")' "$s"; }

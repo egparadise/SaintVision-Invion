@@ -46,16 +46,18 @@ PY
 part() { sed -n "s/^$1|//p" <<<"$F" | cut -d'|' -f"$2"; } # 1 번호, 2 상태, 3 끝난 값, 4 지금 이름, 5 볼륨
 still() { [[ $(part "$1" 2) =~ ^(none|created|exited)$ ]]; }
 W=/var/lib/sv-old-stack
-old() { local id want n=0 # 옛 서버가 적어 둔 그대로 켜져 있고, 보관할 것이 그 안에 없음
+old() { local id want on n=0 # 옛 서버가 적어 둔 그대로 켜져 있고, 보관할 것이 그 안에 없음
   [ ! -e "$W/record" ] || { echo '중단: 옛 서버로 아직 돌아가지 않았습니다. NB-230의 back에서 OLD_STACK_RESTORED를 먼저 봅니다' >&2; return 3; }
   R="$(find "$W" -maxdepth 1 -name 'record.back-*' | sort -V | tail -1)"; [ -n "$R" ] || { echo '중단: 옛 서버로 돌아간 기록이 없습니다' >&2; return 3; }; files "$R"
   while IFS='|' read -r id _ want _; do [[ $id =~ ^[0-9a-f]{64}$ && $want = true ]] || { echo '중단: 옛 서버의 기록을 읽지 못했습니다' >&2; return 2; }; n=$((n+1))
-    [ "$(docker inspect --type container --format '{{.State.Running}}' "$id")" = true ] || { echo '중단: 옛 서버 가운데 꺼진 것이 있습니다. 아무 이름도 바꾸지 않았습니다' >&2; return 3; }
-    [ "$id" != "$(part postgres 1)" ] && [ "$id" != "$(part minio 1)" ] || { echo '중단: 지금 쓰는 서버의 컨테이너입니다. 바꾸지 않습니다' >&2; return 3; }; done < <(head -7 "$R")
+    [ "$id" != "$(part postgres 1)" ] && [ "$id" != "$(part minio 1)" ] || { echo '중단: 지금 쓰는 서버의 컨테이너입니다. 바꾸지 않습니다' >&2; return 3; }
+    on="$(docker inspect --type container --format '{{.State.Running}}' "$id")" || { echo '중단: 옛 서버의 컨테이너를 읽지 못했습니다. 이름을 바꾸지 않습니다' >&2; return 3; }
+    [ "$on" = true ] || { echo '중단: 옛 서버 가운데 꺼진 것이 있습니다. 이름을 바꾸지 않습니다' >&2; return 3; }; done < <(head -7 "$R")
   [ "$n" = 7 ] || { echo '중단: 옛 서버의 기록이 일곱 줄이 아닙니다' >&2; return 2; }; }
 free() { local n v u; for n in postgres minio; do
     still "$n" || { echo "중단: 아직 켜져 있습니다: saintvision-$n. NB-352부터 봅니다" >&2; return 3; }
-    v="$(part "$n" 5)"; u="$(docker ps -q --filter "volume=$v")" && [ -z "$u" ] || { echo "중단: 켜진 다른 컨테이너가 이 볼륨을 쓰고 있습니다: $n" >&2; return 3; }; done; }
+    v="$(part "$n" 5)"; u="$(docker ps -q --filter "volume=$v")" || { echo "중단: 볼륨을 누가 쓰는지 읽지 못했습니다: $n" >&2; return 3; }
+    [ -z "$u" ] || { echo "중단: 켜진 다른 컨테이너가 이 볼륨을 쓰고 있습니다: $n" >&2; return 3; }; done; }
 pin() { { cut -d'|' -f1,2,6 <<<"$F"; echo "$OUT"; cat -- "$R"; } | sha256sum | cut -d' ' -f1; }
 aside() { [ "$(part "$1" 1)" = none ] || echo "saintvision-$1-kept-$(part "$1" 1 | cut -c1-12)"; }
 F="$(facts)"; free; old; SUM="$(pin)"
@@ -63,8 +65,9 @@ for n in postgres minio; do echo "  $(part "$n" 4) -> $(aside "$n")"; done
 [ "$STEP" = keep ] || { echo "KEEP_PIN $SUM"; exit 0; }
 [ "$SUM" = "$PIN" ] || { echo '중단: look 뒤에 달라졌습니다. look부터 다시 합니다' >&2; exit 3; }
 sure '멈춘 새 DB와 새 저장소를 다른 이름으로 보관합니다. 지우지 않고 볼륨도 그대로 둡니다' "$(hostname)" 'S1-나를 다시 시작하려고 이름을 비움' true
-F="$(facts)"; free; old; [ "$(pin)" = "$PIN" ] || { echo '중단: 그사이 달라졌습니다. 이름을 바꾸지 않았습니다' >&2; exit 3; }
-for n in postgres minio; do TO="$(aside "$n")"; [ -z "$TO" ] || [ "$(part "$n" 4)" = "$TO" ] || docker rename "$(part "$n" 1)" "$TO"; done
+for n in postgres minio; do # 이름을 하나 바꾸기 직전마다 모두 다시 봄
+  F="$(facts)"; free; old; [ "$(pin)" = "$PIN" ] || { echo "중단: 그사이 달라졌습니다. 이름을 바꾸지 않았습니다: $n" >&2; exit 3; }
+  TO="$(aside "$n")"; [ -z "$TO" ] || [ "$(part "$n" 4)" = "$TO" ] || docker rename "$(part "$n" 1)" "$TO"; done
 F="$(facts)"; free; old
 for n in postgres minio; do [ "$(part "$n" 1)" = none ] || [ "$(part "$n" 4)" = "$(aside "$n")" ] || { echo '중단: 이름이 바뀌지 않았습니다. 지우지 말고 알립니다' >&2; exit 3; }; done
 echo "NEW_DATA_KEPT $(date -u +%FT%TZ)"

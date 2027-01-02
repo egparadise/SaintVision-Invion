@@ -28,6 +28,8 @@ def begin_phase(cli, state, trust, path, db, runtime, snap, expected):
     expect("350 refuses another founding", block(other, "release"), 3, "^중단: 이 창설 원문의 잠금이 아닙니다"); other.unlink()
     holder = subprocess.Popen([sys.executable, "-c", "import fcntl,sys,time; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX); print(1,flush=True); time.sleep(600)", lock], stdout=subprocess.PIPE); holder.stdout.readline()
     expect("350 refuses a living holder", block(p, "release"), 3, "^중단: 이 잠금을 쥔 프로그램이"); holder.kill(); holder.wait()
+    shell = term[True]; shell.broken("cat", '[ "$*" != /proc/locks ] && command cat "$@"'); expect("350 stops when the locks cannot be read", block(p, "release"), 3, "^중단: 이 잠금을 쥔 프로그램이 있는지 읽지"); shell.mended("cat")
+    shell.broken("stat", '[ "$2" != %i ] && command stat "$@"'); expect("350 stops when the lock cannot be looked up", block(p, "release"), 3, "^중단: 이 잠금을 쥔 프로그램이 있는지 읽지"); shell.mended("stat"); assert lock.exists()
     from node_transition import transition_lock
     try:
         with transition_lock(lock, operation_id="another/" + "0" * 64): raise SystemExit("taken")

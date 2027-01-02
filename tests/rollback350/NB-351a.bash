@@ -1,12 +1,12 @@
 ( start || exit
 [ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
-WANT='<PC3이면 none. 나머지는 PC3 화면의 해시 64자. PC2와 PC4는 pc2, PC1은 pc5. PC3이 ORIGIN_NOT_YET이면 none>'
+WANT='<PC3이면 none. 나머지는 PC3 ORIGIN_DONE의 해시 64자. PC2와 PC4는 pc2, PC1은 pc5. PC3이 ORIGIN_NOT_YET이면 봉인할 때 종이에 적은 값 앞에 paper:를 붙이고, 적은 값이 없으면 none>'
 OWNER='<PC1과 PC4면 평소 쓰는 계정. PC2와 PC3이면 none>'
-[[ $WANT =~ ^(none|[0-9a-f]{64})$ && $OWNER =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo '중단: WANT나 OWNER를 고치세요' >&2; exit 2; }
+[[ $WANT =~ ^(none|(paper:)?[0-9a-f]{64})$ && $OWNER =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo '중단: WANT나 OWNER를 고치세요' >&2; exit 2; }
 /usr/bin/python3 -I -B - "$WANT" "$OWNER" <<'PY'
-import hashlib, json, os, pwd, re, stat, sys
+import base64, hashlib, json, os, pwd, re, stat, sys, uuid
 from pathlib import Path
-want, owner = sys.argv[1:]
+want, owner = sys.argv[1:]; paper = want.startswith("paper:"); want = want.removeprefix("paper:")
 TRUST, TOOLS, HEX = Path("/etc/saintvision/node-transition-approval"), Path("/opt/saintvision"), re.compile("[0-9a-f]{64}")
 def need(ok, why):
     if not ok: raise SystemExit("중단: " + why)
@@ -23,12 +23,15 @@ def boxes(folder, role, prefix="", uid=0):
         name, raw = path.name[len(prefix):-4], own(path, uid).read_bytes()
         need(HEX.fullmatch(name) and hashlib.sha256(raw).hexdigest() == name, "이름과 내용의 해시가 다른 보관본입니다. 지우지 말고 알립니다: " + str(path))
         doc = json.loads(raw); need((doc["format"], doc["role"]) == ("sv-recovery-1", role), "다른 키의 보관본입니다. 지우지 말고 알립니다: " + str(path))
+        need(set(doc) == {"format", "role", "tenant", "blob"} and str(uuid.UUID(doc["tenant"])) == doc["tenant"] and len(base64.b64decode(doc["blob"], validate=True)) == 16428, "봉인 도구가 만든 모양이 아닙니다. 지우지 말고 알립니다: " + str(path))
         found.append(name)
     return found
 def say(word, role, found):
-    need(want == "none" or want in found, "PC3의 기록에 적힌 보관본이 이 PC에 없습니다. 다시 만들지 말고 알립니다")
+    need(want == "none" or want in found, "적은 해시의 보관본이 이 PC에 없습니다. 다시 만들지 말고 알립니다")
     if not found: print(word + "_NOT_YET", role)
-    for name in found: print(word + "_DONE", role, name, "PC3의 기록과 같음" if name == want else "PC3의 기록과 대조하지 않음" if want == "none" else "PC3의 기록에 없는 것. 쓰지 않음")
+    sure = want != "none" and not (paper and len(found) > 1)
+    for name in found: print(word + ("_UNKNOWN" if not sure else "_DONE" if name == want else "_EXTRA"), role, name)
+    if found and not sure: print("  어느 것이 맞는지 정하지 못했습니다. 봉인, store, origin을 하지 않습니다")
 def main():
     slot = own(Path("/etc/saintvision/sv-approval/slot")).read_text().strip()
     need(slot in ("node1", "node2", "node3", "node4"), "이 PC의 자리를 읽지 못했습니다")
@@ -54,7 +57,7 @@ def main():
     for role, name in put.items():
         path = TOOLS / name; there = os.path.lexists(path)
         if there: own(path)
-        print("COMMAND_" + ("DONE" if there else "NOT_YET"), role)
+        print("COMMAND_" + ("THERE" if there else "NOT_YET"), role)
     if slot == "node3":
         path = TRUST / "layout-state"
         if os.path.lexists(path): need(own(path).read_text().strip() == "/etc/saintvision/founding-server", "고정된 창설 상태 폴더가 /etc/saintvision/founding-server가 아닙니다. 고치지 말고 알립니다"); print("STATE_FOLDER_FIXED")

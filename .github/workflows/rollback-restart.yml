@@ -20,6 +20,7 @@ jobs:
           sudo mkdir -m700 /root/private
           python3 tools/ci_images.py postgres:16-alpine
           minio=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          docker pull -q docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
           sudo python3 -m venv /opt/trial-venv; sudo /opt/trial-venv/bin/python -m pip install -q 'psycopg[binary]==3.3.5'
           sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SV_SHA=825de23c349467ee959921bf426ded0194bdb7a8 SV_REPO=/opt/trial-repo SV_MINIO="$minio" /opt/trial-venv/bin/python -B tests/rollback350/data_trial.py | tee "$RUNNER_TEMP/log"
           grep -x DATA_TRIAL_DONE "$RUNNER_TEMP/log"

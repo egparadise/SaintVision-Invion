@@ -45,8 +45,10 @@ PY
 part() { sed -n "s/^$1|//p" <<<"$F" | cut -d'|' -f"$2"; } # 1 번호, 2 상태, 3 끝난 값, 4 지금 이름, 5 볼륨
 still() { [[ $(part "$1" 2) =~ ^(none|created|exited)$ ]]; }
 show() { local n; for n in postgres minio; do echo "  saintvision-$n $(part "$n" 2)"; done; }
-quiet() { local a n
-  ! systemctl is-active --quiet sv-pitr-collect.timer || { echo '중단: 기록 보관의 타이머가 켜져 있습니다. NB-96을 RESTART=yes로 먼저 붙입니다' >&2; return 3; }
+ids() { cut -d'|' -f1,2,6 <<<"$F"; } # 번호와 볼륨
+quiet() { local a n s
+  s="$(systemctl show -p ActiveState --value sv-pitr-collect.timer)" && [[ $s =~ ^[a-z]+$ ]] || { echo '중단: 기록 보관의 타이머를 읽지 못했습니다. 멈추지 않았습니다' >&2; return 3; }
+  [[ $s =~ ^(inactive|failed)$ ]] || { echo '중단: 기록 보관의 타이머가 켜져 있습니다. NB-96을 RESTART=yes로 먼저 붙입니다' >&2; return 3; }
   [ "$(part postgres 2)" = running ] || return 0
   a="$(docker exec "$(part postgres 1)" psql -XAtw -U postgres -d saintvision -v ON_ERROR_STOP=1 -c 'SHOW archive_mode')" && n="$(docker exec "$(part postgres 1)" psql -XAtw -U postgres -d saintvision -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid()")" || { echo '중단: 새 DB가 답하지 않습니다. 멈추지 않았습니다' >&2; return 3; }
   [ "$a" = off ] || { echo '중단: 기록 보관이 켜져 있습니다. NB-96을 RESTART=yes로 먼저 붙입니다' >&2; return 3; }
@@ -54,11 +56,12 @@ quiet() { local a n
 F="$(facts)"; show; quiet
 if ! { still postgres && still minio; }; then
   [ "$STEP" = stop ] || { echo NEW_DATA_CAN_STOP; exit 0; }
+  WAS="$(ids)"
   sure '새 DB와 새 저장소를 멈춥니다. 컨테이너와 볼륨은 지우지 않습니다' "$(hostname)" '옛 서버로 돌아감' true
-  F="$(facts)"; quiet
+  F="$(facts)"; [ "$(ids)" = "$WAS" ] || { echo '중단: 답하는 동안 컨테이너나 볼륨이 바뀌었습니다. 멈추지 않았습니다' >&2; exit 3; }; quiet
   if ! still postgres; then docker stop -t 120 "$(part postgres 1)" >/dev/null; CLEAN=1; fi
   still minio || docker stop -t 60 "$(part minio 1)" >/dev/null
-  F="$(facts)"; show; still postgres && still minio || { echo '중단: 아직 멈추지 않았습니다. 지우지 말고 알립니다' >&2; exit 3; }
+  F="$(facts)"; show; [ "$(ids)" = "$WAS" ] && still postgres && still minio || { echo '중단: 아직 멈추지 않았습니다. 지우지 말고 알립니다' >&2; exit 3; }
   [ "${CLEAN-}" != 1 ] || [ "$(part postgres 3)" = 0 ] || { echo '중단: 둘 다 멈췄지만 새 DB가 깨끗이 꺼지지 않았습니다. 볼륨을 그대로 두고 알립니다' >&2; exit 3; }
 fi
 echo "NEW_DATA_STOPPED $(date -u +%FT%TZ)"

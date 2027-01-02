@@ -22,6 +22,9 @@ class Term:
                 if select.select([self.fd], [], [], 0)[0]: self.take()
                 sent = sent[os.write(self.fd, sent):]
     buf = b""
+    def broken(self, command, how="return 1"): self.paste(f"{command}() {{ {how}; }}\n")
+    def again(self): self.paste((HERE / "t0.bash").read_text())
+    def mended(self, command): self.paste(f"unset -f {command}\n")
     def take(self): self.buf += os.read(self.fd, 65536)
     def clean(self): return ANSI.sub(b"", self.buf).replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     def until(self, pattern, limit):
@@ -43,7 +46,7 @@ class Term:
             os.write(self.fd, (f"{target} {m[1].decode()}" if answer else "no").encode() + b"\r")
             m = self.until(done, limit)
         lines = self.clean().decode("utf8", "replace").split("\n")
-        said = [x for x in lines if re.match(r"(중단: |  아직 안 됨|[A-Z0-9]+_[A-Z0-9_]+\b|  (pc2|pc5|saintvision|/etc))", x)]
+        said = [x for x in lines if re.match(r"(중단: |  아직 안 됨|[A-Z0-9]+_[A-Z0-9_]+\b|  어느 것이|  (pc2|pc5|saintvision|/etc))", x)]
         return int(m[m.lastindex]), "\n".join(said)
 def expect(what, result, code, *words):
     rc, text = result
