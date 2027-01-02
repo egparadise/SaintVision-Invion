@@ -51,40 +51,40 @@ COUNT = {"PC1": (17, 7, 22), "PC2": (20, 7, 32), "PC3": (63, 8, 76), "PC4": (22,
 def tools(t, pc):
     first, rest, cut = COUNT[pc]; n = pc[2]
     with shell(USER) as u: expect(f"313 {pc} not root", go(u, pc, "first"), 2, "root 창에서")
-    expect(f"313 {pc} cut before anything", go(t, pc, "cut"), 2, "first를 먼저"); expect(f"313 {pc} rest before first", go(t, pc, "rest"), 2, "first를 먼저"); assert not state()
-    if pc == "PC3": expect("313 PC3 before NB-311", go(t, pc, "first"), 2, "NB-311을 먼저"); assert not state()
+    expect(f"313 {pc} cut before anything", go(t, pc, "cut"), 1, "first를 먼저"); expect(f"313 {pc} rest before first", go(t, pc, "rest"), 1, "first를 먼저"); assert not state()
+    if pc == "PC3": expect("313 PC3 before NB-311", go(t, pc, "first"), 1, "NB-311을 먼저"); assert not state()
     if pc != "PC1": V.mkdir(mode=0o755)
     one = next(r.split(" ") for r in ROWS if n in r.split(" ")[0] and r.split(" ")[1] == "F"); at = KIT / one[4]; keep = at.read_bytes()
-    at.write_bytes(keep + b"#"); expect(f"313 {pc} one file of the kit differs", go(t, pc, "first"), 2, "묶음의 내용이 승인본과 다름: " + one[4]); assert not state()
-    at.unlink(); expect(f"313 {pc} one file of the kit is missing", go(t, pc, "first"), 2, "묶음에 없거나 읽지 못함: " + one[4]); at.symlink_to("/etc/hostname"); expect(f"313 {pc} a link in the kit", go(t, pc, "first"), 2, "묶음에 없거나 읽지 못함: " + one[4]); at.unlink(); at.write_bytes(keep); assert not state()
-    listed = (KIT / "sv-tools.list").read_bytes(); (KIT / "sv-tools.list").write_bytes(listed + b"\n"); expect(f"313 {pc} another list", go(t, pc, "first"), 2, "묶음의 내용이 승인본과 다름: sv-tools.list"); (KIT / "sv-tools.list").write_bytes(listed); assert not state()
-    Path("/root/sv-tools").mkdir(mode=0o755); expect(f"313 {pc} a folder others may read", go(t, pc, "first"), 2, "root만 바꿀 수 있는 폴더가 아님: /root/sv-tools"); Path("/root/sv-tools").rmdir()
+    at.write_bytes(keep + b"#"); expect(f"313 {pc} one file of the kit differs", go(t, pc, "first"), 1, "묶음의 내용이 승인본과 다름: " + one[4]); assert not state()
+    at.unlink(); expect(f"313 {pc} one file of the kit is missing", go(t, pc, "first"), 1, "묶음에 없거나 읽지 못함: " + one[4]); at.symlink_to("/etc/hostname"); expect(f"313 {pc} a link in the kit", go(t, pc, "first"), 1, "묶음에 없거나 읽지 못함: " + one[4]); at.unlink(); at.write_bytes(keep); assert not state()
+    listed = (KIT / "sv-tools.list").read_bytes(); (KIT / "sv-tools.list").write_bytes(listed + b"\n"); expect(f"313 {pc} another list", go(t, pc, "first"), 1, "묶음의 내용이 승인본과 다름: sv-tools.list"); (KIT / "sv-tools.list").write_bytes(listed); assert not state()
+    Path("/root/sv-tools").mkdir(mode=0o755); expect(f"313 {pc} a folder others may read", go(t, pc, "first"), 1, "root만 바꿀 수 있는 폴더가 아님: /root/sv-tools"); Path("/root/sv-tools").rmdir()
     expect(f"313 {pc} first", go(t, pc, "first"), 0, f"놓음 {first}, 이미 같음 0", f"TOOLS_PLACED {pc} first {first}", "종료 코드 0", asked=0); done = state()
     if pc == "PC1": assert not V.exists(); note("ok   313 PC1 first writes nothing under /opt")
     expect(f"313 {pc} first again", go(t, pc, "first"), 0, f"놓음 0, 이미 같음 {first}"); assert state() == done
     for i, path in enumerate([p for p, v in done.items() if Path(p).is_file()]):
         if i % 2: os.unlink(path)   # a stop halfway leaves whole files only
     out = expect(f"313 {pc} after a stop halfway", go(t, pc, "first"), 0, f"TOOLS_PLACED {pc} first {first}"); assert state() == done and "놓음 0" not in out
-    expect(f"313 {pc} the name of another PC", go(t, "PC4" if pc != "PC4" else "PC2", "first"), 2, "이미 있는 내용이 승인본과 다름: /root/sv-tools/this-pc"); assert state() == done
+    expect(f"313 {pc} the name of another PC", go(t, "PC4" if pc != "PC4" else "PC2", "first"), 1, "이미 있는 내용이 승인본과 다름: /root/sv-tools/this-pc"); assert state() == done
     if pc == "PC1": V.mkdir(mode=0o755)
-    expect(f"313 {pc} rest before the repository", go(t, pc, "rest"), 2, "NB-194 뒤에"); checkout()
-    (V / "repo/fieldtrial").mkdir(mode=0o755); (V / "repo/fieldtrial/stray.py").write_text("x"); expect(f"313 {pc} a stranger among the field tools", go(t, pc, "rest"), 2, "승인되지 않은 것이 있음: /opt/saintvision/repo/fieldtrial/stray.py"); assert len(list((V / "repo/fieldtrial").iterdir())) == 1; shutil.rmtree(V / "repo/fieldtrial")
+    expect(f"313 {pc} rest before the repository", go(t, pc, "rest"), 1, "NB-194 뒤에"); checkout()
+    (V / "repo/fieldtrial").mkdir(mode=0o755); (V / "repo/fieldtrial/stray.py").write_text("x"); expect(f"313 {pc} a stranger among the field tools", go(t, pc, "rest"), 1, "승인되지 않은 것이 있음: /opt/saintvision/repo/fieldtrial/stray.py"); assert len(list((V / "repo/fieldtrial").iterdir())) == 1; shutil.rmtree(V / "repo/fieldtrial")
     expect(f"313 {pc} rest", go(t, pc, "rest"), 0, f"TOOLS_PLACED {pc} rest {rest}", "종료 코드 0")
     expect(f"252a {pc} takes the folder NB-313 made", t.paste(block("NB-252a", {PC: pc, "최종 승인 SHA 40자": SHA})), 0, f"FIELD_TOOLS_HIDDEN {pc}"); done = state()
     mine = {p: v for (pcs, p), v in OUTSIDE.items() if n in pcs}
     if mine:
-        out = expect(f"313 {pc} cut without the custody files", go(t, pc, "cut"), 2, "접속을 나누지 않습니다", *("없음: " + p for p in mine))
+        out = expect(f"313 {pc} cut without the custody files", go(t, pc, "cut"), 1, "접속을 나누지 않습니다", *("없음: " + p for p in mine))
         for p, (raw, mode) in mine.items(): Path(p).write_bytes(raw); os.chmod(p, mode)
     done = state(); expect(f"313 {pc} cut", go(t, pc, "cut"), 0, f"TOOLS_ALL_HERE {pc} cut {cut}", "종료 코드 0", asked=0); assert state() == done
     places = [p for p in done if Path(p).is_file()]; assert len(places) == cut, (len(places), cut)
     for p in places:   # every single one matters
-        away = HOME / "away"; shutil.move(p, away); code, out, _ = go(t, pc, "cut"); assert code == 2 and ("first를 먼저" if p.endswith("sv-tools.list") else "없음: " + p) in out and "TOOLS_ALL_HERE" not in out, (p, code, out[-600:]); shutil.move(away, p)
+        away = HOME / "away"; shutil.move(p, away); code, out, _ = go(t, pc, "cut"); assert code == 1 and ("first를 먼저" if p.endswith("sv-tools.list") else "없음: " + p) in out and "TOOLS_ALL_HERE" not in out, (p, code, out[-600:]); shutil.move(away, p)
     note(f"ok   313 {pc} cut refuses without any one of the {cut} files")
-    p = Path(one[5]); raw = p.read_bytes(); p.write_bytes(raw + b"#"); expect(f"313 {pc} cut with a changed file", go(t, pc, "cut"), 2, "이미 있는 내용이 승인본과 다름: " + str(p)); expect(f"313 {pc} first does not repair it", go(t, pc, "first"), 2, "이미 있는 내용이 승인본과 다름: " + str(p)); assert p.read_bytes() == raw + b"#"; p.write_bytes(raw)
-    p.chmod(0o666); expect(f"313 {pc} cut with a file others may change", go(t, pc, "cut"), 2, "소유자, 권한, 링크 수가 다름: " + str(p)); p.chmod(0o600); os.chown(p, WHO.pw_uid, 0); expect(f"313 {pc} cut with another owner", go(t, pc, "cut"), 2, "소유자, 권한, 링크 수가 다름: " + str(p)); os.chown(p, 0, 0)
-    os.link(p, "/root/second-name"); expect(f"313 {pc} cut with a second name", go(t, pc, "cut"), 2, "소유자, 권한, 링크 수가 다름: " + str(p)); os.unlink("/root/second-name"); raw = p.read_bytes(); p.unlink(); p.symlink_to("/etc/hostname"); expect(f"313 {pc} cut with a link", go(t, pc, "cut"), 2, "보통 파일이 아님: " + str(p)); p.unlink(); p.write_bytes(raw); p.chmod(0o600)
+    p = Path(one[5]); raw = p.read_bytes(); p.write_bytes(raw + b"#"); expect(f"313 {pc} cut with a changed file", go(t, pc, "cut"), 1, "이미 있는 내용이 승인본과 다름: " + str(p)); expect(f"313 {pc} first does not repair it", go(t, pc, "first"), 1, "이미 있는 내용이 승인본과 다름: " + str(p)); assert p.read_bytes() == raw + b"#"; p.write_bytes(raw)
+    p.chmod(0o666); expect(f"313 {pc} cut with a file others may change", go(t, pc, "cut"), 1, "소유자, 권한, 링크 수가 다름: " + str(p)); p.chmod(0o600); os.chown(p, WHO.pw_uid, 0); expect(f"313 {pc} cut with another owner", go(t, pc, "cut"), 1, "소유자, 권한, 링크 수가 다름: " + str(p)); os.chown(p, 0, 0)
+    os.link(p, "/root/second-name"); expect(f"313 {pc} cut with a second name", go(t, pc, "cut"), 1, "소유자, 권한, 링크 수가 다름: " + str(p)); os.unlink("/root/second-name"); raw = p.read_bytes(); p.unlink(); p.symlink_to("/etc/hostname"); expect(f"313 {pc} cut with a link", go(t, pc, "cut"), 1, "보통 파일이 아님: " + str(p)); p.unlink(); p.write_bytes(raw); p.chmod(0o600)
     if pc == "PC3":
-        for d in ("/root/sv-tools/s2-kit", V / "cold-backup-r7"): x = Path(d) / "more.py"; x.write_text("x"); expect("313 PC3 cut with a stranger in " + Path(d).name, go(t, pc, "cut"), 2, "승인되지 않은 것이 있음: " + str(x)); x.unlink()
+        for d in ("/root/sv-tools/s2-kit", V / "cold-backup-r7"): x = Path(d) / "more.py"; x.write_text("x"); expect("313 PC3 cut with a stranger in " + Path(d).name, go(t, pc, "cut"), 1, "승인되지 않은 것이 있음: " + str(x)); x.unlink()
     expect(f"313 {pc} cut at the end", go(t, pc, "cut"), 0, f"TOOLS_ALL_HERE {pc} cut {cut}"); assert state() == done
 
 def main():
