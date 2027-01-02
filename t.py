@@ -16,12 +16,14 @@ if sys.argv[1]=='linux':
     before=sh('systemctl list-timers --all --no-pager | wc -l; sha256sum /etc/systemd/logind.conf /etc/crontab').stdout
     cases=[('shutdown -r +200','shutdown -c','예약된 종료'),
      ('printf "0 3 * * * root /sbin/reboot\\n" > /etc/cron.d/zz','rm /etc/cron.d/zz','예약 작업에 종료'),
-     ('cp /bin/sleep /tmp/dpkg; setsid /tmp/dpkg 60 >/dev/null 2>&1 &','pkill -x dpkg','업데이트가 돌고'),
+     ('cp /bin/bash /tmp/dpkg; rm -f /tmp/ff; mkfifo /tmp/ff; setsid /tmp/dpkg -c "exec 3<>/tmp/ff; read -t 60 -u3; true" >/dev/null 2>&1 & sleep 1','pkill -x dpkg','업데이트가 돌고'),
      ('mkdir -p /etc/systemd/logind.conf.d; printf "[Login]\\nIdleAction=suspend\\n" > /etc/systemd/logind.conf.d/zz.conf; systemctl kill -s HUP systemd-logind; sleep 1','rm /etc/systemd/logind.conf.d/zz.conf; systemctl kill -s HUP systemd-logind; sleep 1','오래 쓰지'),
      ('mkdir -p /run/systemd/system/apt-daily-upgrade.timer.d; printf "[Timer]\\nOnCalendar=\\nOnCalendar=hourly\\nRandomizedDelaySec=0\\n" > /run/systemd/system/apt-daily-upgrade.timer.d/z.conf; systemctl daemon-reload; systemctl start apt-daily-upgrade.timer','systemctl stop apt-daily-upgrade.timer; rm -r /run/systemd/system/apt-daily-upgrade.timer.d; systemctl daemon-reload','자동 업데이트(apt-daily-upgrade.timer)'),
      ('printf "Unattended-Upgrade::Automatic-Reboot \\"true\\";\\n" > /etc/apt/apt.conf.d/99z; touch /run/reboot-required','rm /etc/apt/apt.conf.d/99z','자동 재시작이')]
     for on,off,text in cases:
+        sh('for i in $(seq 90); do pgrep -x "apt|apt-get|dpkg|unattended-upgr" >/dev/null || break; sleep 1; done')    # a restarted timer may run a missed update
         sh(on); o=go(); check(text,text in o and 'INSTALL_NOT_SAFE 1' in o and '종료 코드 3' in o,o); sh(off)
+    sh('for i in $(seq 90); do pgrep -x "apt|apt-get|dpkg|unattended-upgr" >/dev/null || break; sleep 1; done')
     sh('printf "@reboot root true\\n# reboot\\n" > /etc/cron.d/zz'); o=go(); check('@reboot is not a restart','INSTALL_WINDOW_OK' in o,o); sh('rm /etc/cron.d/zz')
     for state,text in (('b false\nb false','전원이 연결돼'),('b true\nb true','뚜껑이')):
         o=go(pre='busctl(){ printf \'(st) "" 0\\ns "ignore"\\n%s\\n\'; }'%state.replace('\n','\\n')); check(text,text in o,o)
