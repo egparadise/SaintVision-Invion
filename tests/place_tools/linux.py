@@ -9,10 +9,11 @@ USER = os.environ["SUDO_USER"]; WHO = pwd.getpwnam(USER); HOME = Path(WHO.pw_dir
 PC, STEP, FROM = "PC1, PC2, PC3, PC4 중 이 PC", "first, rest, cut 중 이번 차례", "옮겨 온 도구 묶음 폴더의 절대 경로. cut이면 -"
 KIT = HOME / "kit"; PIN, ROWS, OUTSIDE = kit(KIT); sp.run(["chown", "-R", USER, KIT], check=True)
 real = BLOCKS["NB-313"]["text"]; assert real.count(sha(REAL)) == 1; BLOCKS["NB-313"]["text"] = real.replace(sha(REAL), PIN); note("SWAPPED NB-313 only the pinned hash of the list")
+TOP = sorted({r.split(" ")[5][6:] for r in REAL.decode().splitlines() if re.fullmatch("/root/[^/]+", r.split(" ")[5])}); assert len(TOP) >= 2   # the files right under /root, from the list
 def shell(user=None):
     t = Terminal(user=user); t.helper("NB-T0"); return t
 def tree(*tops): return {str(p): (p.lstat().st_mode, p.lstat().st_uid, sha(p.read_bytes()) if p.is_file() and not p.is_symlink() else "") for top in tops if Path(top).exists() for p in sorted(Path(top).rglob("*"))}
-def state(): return tree("/root/sv-tools", "/root/sv-images", "/root/c19-inputs", V / "cold-backup-r7", V / "repo/fieldtrial") | {str(p): sha(p.read_bytes()) for p in (*V.glob("*"), *(Path("/root", n) for n in ("identity315.py", "place_public.py"))) if p.is_file()}
+def state(): return tree("/root/sv-tools", "/root/sv-images", "/root/c19-inputs", V / "cold-backup-r7", V / "repo/fieldtrial") | {str(p): sha(p.read_bytes()) for p in (*V.glob("*"), *(Path("/root", n) for n in TOP)) if p.is_file()}
 
 def folders(root):
     F, L = "평소 계정이 옮겨 온 휠 폴더의 절대 경로", "승인 기록에 적힌 이 PC의 SHA256SUMS 해시 64자"; src = HOME / "wheels"; src.mkdir(); W = Path("/root/sv-wheels")
@@ -44,7 +45,7 @@ def shares():
 def go(t, pc, step, src=None): return t.paste(block("NB-313", {PC: pc, STEP: step, FROM: src or ("-" if step == "cut" else KIT)}))
 def clean():
     for d in ("/root/sv-tools", "/root/sv-images", "/root/c19-inputs", V): shutil.rmtree(d, ignore_errors=True)
-    for n in ("identity315.py", "place_public.py"): Path("/root", n).unlink(missing_ok=True)
+    for n in TOP: Path("/root", n).unlink(missing_ok=True)
 def checkout():
     sp.run(["sh", "-c", f"umask 022; git -c safe.directory='*' clone -q --no-hardlinks '{os.environ['GITHUB_WORKSPACE']}' {V}/repo"], check=True)
 COUNT = {"PC1": (17, 7, 22), "PC2": (20, 7, 32), "PC3": (66, 8, 79), "PC4": (22, 7, 27)}   # as the document says
