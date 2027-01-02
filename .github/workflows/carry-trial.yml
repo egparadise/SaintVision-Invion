@@ -5,47 +5,14 @@ on:
 permissions:
   contents: read
 jobs:
-  timing:
-    strategy:
-      fail-fast: false
-      matrix:
-        sample: [1, 2, 3]
+  effective-config:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 825de23c349467ee959921bf426ded0194bdb7a8
-          path: product
-          persist-credentials: false
-      - name: Same test through the last post-cut check
+      - name: Read only local SSH service version and penalty settings
         run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          s=Path("test.sh").read_bytes()
-          marker="has '되풀이 cut 거절'".encode()
-          assert s.count(marker)==1
-          Path("short-cut.sh").write_bytes(s[:s.index(marker)]+s.splitlines(keepends=True)[-1])
-          PY
-          bash -n short-cut.sh
-          bash short-cut.sh node2
-      - name: Aggregate service events without user or address information
-        if: always()
-        run: |
-          sudo systemctl show ssh.service -p ActiveState -p NRestarts -p ActiveEnterTimestamp
-          sudo journalctl --sync
-          sudo journalctl -b -u ssh.service --no-pager -o short-iso | python3 -c '
-          import sys,collections
-          labels=("listening on","received sighup","maxstartups","persource","penalty","penalties","throttl","drop connection","refusing connection","exited","failed to start")
-          counts=collections.Counter()
-          for row in sys.stdin:
-              counts["rows"]+=1
-              for label in labels:
-                  if label in row.lower():
-                      counts[label]+=1
-                      if counts[label]<=4:print("SSH_EVENT",row.split()[0],label)
-          print("SSH_COUNTS",dict(counts))
-          '
+          . /etc/os-release
+          echo "$PRETTY_NAME"
+          sudo sshd -V
+          sudo mkdir -p /run/sshd
+          sudo sshd -T | grep -E '^(persourcepenalties|persourcepenaltyexemptlist|maxstartups|persourcemaxstartups) '
