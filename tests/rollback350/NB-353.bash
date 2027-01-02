@@ -68,7 +68,7 @@ sure '멈춘 새 DB와 새 저장소를 다른 이름으로 보관합니다. 지
 for n in postgres minio; do # 이름을 하나 바꾸기 직전마다 모두 다시 봄
   F="$(facts)"; free; old; [ "$(pin)" = "$PIN" ] || { echo "중단: 그사이 달라졌습니다. 이름을 바꾸지 않았습니다: $n" >&2; exit 3; }
   TO="$(aside "$n")"; [ -z "$TO" ] || [ "$(part "$n" 4)" = "$TO" ] || docker rename "$(part "$n" 1)" "$TO"; done
-F="$(facts)"; free; old
+F="$(facts)"; free; old; [ "$(pin)" = "$PIN" ] || { echo '중단: 이름을 바꾸는 동안 컨테이너나 옛 서버의 기록이 달라졌습니다. 보관했다고 보지 않습니다. 지우지 말고 알립니다' >&2; exit 3; }
 for n in postgres minio; do [ "$(part "$n" 1)" = none ] || [ "$(part "$n" 4)" = "$(aside "$n")" ] || { echo '중단: 이름이 바뀌지 않았습니다. 지우지 말고 알립니다' >&2; exit 3; }; done
 echo "NEW_DATA_KEPT $(date -u +%FT%TZ)"
 )

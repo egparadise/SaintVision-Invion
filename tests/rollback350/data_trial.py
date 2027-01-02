@@ -51,7 +51,7 @@ expect("352 stop", stop(), 0, "^NEW_DATA_STOPPED"); expect("352 again", stop(), 
 docker("start", store); expect("352 finishes a half stop", stop(), 0, "^NEW_DATA_STOPPED")
 assert ids() == made and docker("inspect", "-f", "{{.State.ExitCode}}", pg) == "0" and docker("volume", "ls", "-q").count("trialone") == 2; print("PASS volumes and containers still there")
 # 353
-keep = lambda step="keep", pin="none", term=t, **k: term.run("NB-353.bash", STEP=step, OUT=OUT, PIN=pin, **k)
+keep = lambda step="keep", pin="none", term=t, **k: term.run("NB-353.bash", STEP=step, **{"OUT": OUT, "PIN": pin, **k})
 expect("353 refuses before the old server is back", keep("look"), 3, "^중단: 옛 서버로 아직 돌아가지 않았습니다")
 back = W / "record.back-1000"; record.rename(back); t.broken("docker", '[ "$2 $3" != "--type container" ] && command docker "$@"'); stack(True); expect("353 stops when an old container cannot be read", keep("look"), 3, "^중단: 옛 서버의 컨테이너를 읽지"); t.mended("docker"); stack(False); expect("353 refuses while the old server is off", keep("look"), 3, "^중단: 옛 서버 가운데 꺼진 것이"); stack(True)
 docker("start", pg); ready(); expect("353 refuses a running one", keep("look"), 3, "^중단: 아직 켜져 있습니다: saintvision-postgres"); docker("stop", pg)
@@ -98,4 +98,11 @@ expect("NB-231 up again", t.run("NB-231.bash", STEP="up", **two), 0, "^NEW_DATA_
 expect("NB-256 state again", state(two["OUT"]), 0, "^ADMIN_DSN_PLACED")
 assert docker("inspect", "-f", "{{.State.Status}}", pg, store) == "exited\nexited" and docker("volume", "ls", "-q").count("trialone") == 2; print("PASS the kept DB and storage did not change")
 expect("NB-188a apply again", t.run("NB-188a.bash", STEP="apply", ENV_FILE=two["OUT"] + "/server.env"), 0, "^STORAGE_ACCOUNT_READY new")
+# an installation cut before NB-231 wrote data-services.json: nothing else names its containers
+new = ids(); T2 = two["OUT"]; expect("352 stop, second one", stop(OUT=T2), 0, "^NEW_DATA_STOPPED"); record.rename(back); stack(True); Path(T2, "data-services.json").rename("/root/data-services.aside")
+seen = keep("look", OUT=T2); expect("353 look without data-services.json", seen, 0, "^KEEP_PIN"); pin = seen[1].split("KEEP_PIN ")[1][:64]
+t.broken("docker", '[[ "$1 ${3-}" != "rename saintvision-minio-kept-"* ]] && command docker "$@"'); r = keep(pin=pin, OUT=T2); expect("353 cut at the second name", r, 1); assert "NEW_DATA_KEPT" not in r[1]; t.mended("docker")
+assert docker("inspect", "-f", "{{.Name}}", *new.values()) == f"/saintvision-postgres-kept-{new['postgres'][:12]}\n/saintvision-minio"; expect("353 finishes after that cut", keep(pin=pin, OUT=T2), 0, "^NEW_DATA_KEPT"); expect("353 once more", keep(pin=pin, OUT=T2), 0, "^NEW_DATA_KEPT")
+docker("rename", new["minio"], "saintvision-minio"); t.broken("docker", 'command docker "$@" || return; [[ "$1 ${3-}" != "rename saintvision-minio-kept-"* ]] || command docker rm "$3" >/dev/null'); r = keep(pin=pin, OUT=T2); t.mended("docker")
+expect("353 does not say kept when one is gone after the last name", r, 3, "^중단: 이름을 바꾸는 동안"); assert "NEW_DATA_KEPT" not in r[1] and new["minio"] not in docker("ps", "-aq", "--no-trunc")
 assert "POSTGRES_PASSWORD" not in str(seen); print("DATA_TRIAL_DONE")
