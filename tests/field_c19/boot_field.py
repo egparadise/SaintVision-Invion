@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import subprocess
@@ -225,8 +226,10 @@ def returned(linux, pc3):
                 out = pc3.ok("NB-379", seen, "NODE_SIGNALS_OK")
         finally:
             switch("true")
-        rows = [x.split() for x in out.splitlines() if x.startswith("NODE_SIGNAL nod_")]
-        assert sorted(x[1] for x in rows) == sorted(linux.ids.values()) and all(x[3] <= x[5] for x in rows), rows
+        rows = [x.split() for x in re.findall(r"NODE_SIGNAL nod_\S+ \S+ \S+ \S+ \S+", out)]
+        if sum(x.startswith("NODE_SIGNAL nod_") for x in out.splitlines()) != len(rows):
+            print("BOOT_FIELD SCREEN", repr(out[:400]), flush=True)
+        assert sorted(x[1] for x in rows) == sorted(linux.ids.values()) and all(x[3] <= x[5] for x in rows), (rows, out)
         assert f"NODE_SIGNALS_OK {len(rows)} PC " in out
 
 
