@@ -1,0 +1,19 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$public = '<정지 운영자 공개키 operator.pub의 절대 경로>'
+$pin = '<키를 만들 때 따로 적어 둔 공개키 지문 64자>'
+if (($python + $repo + $public) -match '[<>]' -or $pin -cnotmatch '^[0-9a-f]{64}$') { throw '중단: 빈칸을 확인하세요' }
+$source = Join-Path (Join-Path $env:USERPROFILE 'SaintVisionIssuance') 'operator-node5'
+if (Test-Path -LiteralPath $source) {
+  if ((@(Get-ChildItem -LiteralPath $source -Force | ForEach-Object Name) -join ' ') -cne 'operator.pub' -or (Get-FileHash -LiteralPath (Join-Path $source 'operator.pub')).Hash -ne (Get-FileHash -LiteralPath $public).Hash) { throw '중단: operator-node5 폴더에 다른 내용이 있습니다. 지우지 말고 확인하세요' }
+} else {
+  New-Item -ItemType Directory -Path $source | Out-Null
+  Copy-Item -LiteralPath $public -Destination (Join-Path $source 'operator.pub')
+}
+Push-Location $repo
+try { & $python -B tools/pc5_manager.py trust-operator --pin $pin } finally { Pop-Location }
+if ($LASTEXITCODE) { throw '중단: 공개키를 넣지 못했습니다. NB-152로 가지 않습니다' }
+'OPERATOR_KEY_READY node5'
+}

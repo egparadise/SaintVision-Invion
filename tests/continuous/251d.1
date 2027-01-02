@@ -1,0 +1,8 @@
+( start || exit
+set +x
+TOOL=/opt/saintvision/h2-transition.py
+files "$TOOL"
+test "$(stat -c '%u:%a:%h' "$TOOL")" = 0:600:1 || exit 2
+test "$(sha256sum <"$TOOL")" = '7265956ad1ce2cd5597c105bec986d620fccdcf8b3ca16bfc2161d01ff432bf2  -' || exit 2
+sure '새 백업 도구 생성과 별도 승인 요청' login-server 'S1 H2 26.8.4' python3 -IB "$TOOL" package
+)
