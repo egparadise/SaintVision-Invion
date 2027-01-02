@@ -105,7 +105,12 @@ class Trial(RealLogin):
         page.goto(OIDC+"auth?"+urlencode(values))
         if not silent:
             self.sign_in(page,"requester")
-        page.wait_for_url(lambda u:u.split("?")[0]==redirect)
+        try:
+            page.wait_for_url(redirect+"?*",timeout=15000)
+        except Exception:
+            print("CALLBACK_MISSING",urlsplit(page.url).hostname in ("idp.test","portal.test"),
+                  [sel for sel in ("#kc-info-message","#kc-error-message","#kc-form-totp","#input-error","#kc-login","#kc-accept","#kc-totp-settings-form","#kc-update-profile-form","#kc-otp-login-form","#kc-info","#backToApplication") if page.locator(sel).count()])
+            raise
         q=parse_qs(urlsplit(page.url).query)
         assert q["state"]==[state]
         if silent:
@@ -129,10 +134,24 @@ def main():
         mp.setenv("INV_LOGIN_SECRET_VALUES",str(Path(tmp)/"private"))
         trial=Trial(Path(tmp),18443,mp)
         browser=pw.chromium.launch(headless=True,env=dict(os.environ,HOME=str(trial.home)),args=["--no-proxy-server"])
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+        class Callback(BaseHTTPRequestHandler):
+            def log_message(self,*args):
+                pass
+            def do_GET(self):
+                self.send_response(200 if urlsplit(self.path).path in ("/callback","/approval-callback") else 404)
+                self.send_header("Cache-Control","no-store")
+                self.send_header("Content-Length","0")
+                self.end_headers()
+        receiver=ThreadingHTTPServer(("127.0.0.1",18443),Callback)
+        tls=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        directory=trial.tls["portal.test"]
+        tls.load_cert_chain(directory/"server-chain.pem",directory/"server-key.pem")
+        receiver.socket=tls.wrap_socket(receiver.socket,server_side=True)
+        Thread(target=receiver.serve_forever,daemon=True).start()
         def page():
-            p=browser.new_page()
-            p.route(trial.origin+"/**",lambda route:route.fulfill(status=200,body="callback"))
-            return p
+            return browser.new_page()
         for name in ("inspect","open","assign"):trial.stage(name)
         p=page()
         trial.authorize(p)
@@ -189,6 +208,8 @@ def main():
         trial.authorize(p,silent=True)
         trial.step("TOKEN_AND_SESSION_EXPIRED_OK")
         browser.close()
+        receiver.shutdown()
+        receiver.server_close()
 
 if __name__=="__main__":
     try:main()
