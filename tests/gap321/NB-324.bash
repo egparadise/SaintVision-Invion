@@ -50,7 +50,7 @@ def make(folder, names=None):
         sync(folder.parent)
     safe(folder, True)
     if names is not None:
-        more = {p.name for p in folder.iterdir()} - set(names) - {"." + n + ".part" for n in names}
+        more = {p.name for p in folder.iterdir()} - set(names)
         need(not more, "모르는 것이 있습니다. 지우지 말고 알립니다: " + str(folder / min(more, default="")))
 
 
@@ -60,27 +60,20 @@ def agree(files, mode=0o100600):
         if os.path.lexists(path):
             safe(path, mode=mode)
             need(path.read_bytes() == data, "내용이 다른 파일이 이미 있습니다. 지우지 말고 알립니다: " + str(path))
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            safe(part)
-            need(data.startswith(part.read_bytes()), "쓰다 만 파일의 내용이 이 블록의 것이 아닙니다. 지우지 말고 알립니다: " + str(part))
 
 
 def place(files, mode=0o100600):
-    """Whole or not at all; the same bytes again change nothing."""
+    """The file gets its name only when it is whole, and never over another one. A cut leaves nothing behind."""
     agree(files, mode)
     for path, data in files.items():
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            part.unlink()
         if not os.path.lexists(path):
-            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:
+            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
-                os.fchmod(f.fileno(), stat.S_IMODE(mode))
-                os.fsync(f.fileno())
-            subprocess.run(["mv", "-T", "-n", "--", part, path], check=True)
-            need(not os.path.lexists(part), "그사이 다른 파일이 생겼습니다: " + str(path))
+                os.fchmod(fd, stat.S_IMODE(mode))
+                os.fsync(fd)
+                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -109,26 +102,33 @@ def say(**values):
 import pwd
 
 who, top, recipient, floor = sys.argv[1:]
-TOP, MNT = Path(top), Path("/mnt")
+TOP, MNT, RECORD = Path(top), Path("/mnt"), Path("/root/sv-backup-folders.json")
 SEEN = {"SEEN_WAL": MNT / "sv-wal", "SEEN_BASE": MNT / "sv-base"}
 OWN = {n: TOP / n for n in ("wal", "base", "work")}
 
 
-def mounted(path):
-    return any(line.split()[4] == str(path) for line in Path("/proc/self/mountinfo").read_text().splitlines())
-
-
-def look(path, uid, empty):
-    """True when it has to be made. A folder that is there is never repaired."""
-    above(path)
-    if mounted(path):
-        print("ALREADY_CONNECTED", path)
+def connected(path, uid):
+    """Only the archive account's folder of PC4, connected by this very account. Any other mount is refused."""
+    rows = [line.split() for line in Path("/proc/self/mountinfo").read_text().splitlines() if line.split()[4] == str(path)]
+    if not rows:
         return False
+    kind, source, options = rows[-1][rows[-1].index("-") + 1:][:3]
+    need(len(rows) == 1 and kind == "fuse.sshfs" and re.fullmatch(r"sv-archive@[0-9.]+:/[A-Za-z0-9._/-]+/" + path.name[3:] + "/?", source)
+         and f"user_id={uid}" in options.split(","), "모르는 것이 연결돼 있습니다. 풀지 말고 알립니다: " + str(path))
+    return True
+
+
+def look(path, user, mode, begun, empty):
+    """What is still to be done: make, finish or nothing. Only a folder this block wrote down beforehand is finished."""
+    above(path)
     if not os.path.lexists(path):
-        return True
-    safe(path, True, uid=uid)
+        return "make"
+    s = path.lstat()
+    if str(path) in begun and (s.st_mode, s.st_uid) == (0o40700, 0) and (user, mode) != (0, 0o40700) and not any(path.iterdir()):
+        return "finish"
+    safe(path, True, mode=mode, uid=user)
     need(not empty or not any(path.iterdir()), "비어 있지 않습니다. 지우지 말고 알립니다: " + str(path))
-    return False
+    return None
 
 
 def main():
@@ -143,33 +143,40 @@ def main():
     where = [("control-server", OWN["base"]), ("restore-host", SEEN["SEEN_BASE"])]
     domains = dict(schemaVersion="inv-off-site-failure-domains:2", domains=[dict(id=i, mounts=[dict(locationPrefix=i + "/base/", readRoot=str(p))]) for i, p in where])
     files = {TOP / n: (json.dumps(d, indent=1) + "\n").encode() for n, d in (("pitr.json", pitr), ("failure-domains.json", domains))}
-    above(TOP)
-    new = not os.path.lexists(TOP)
-    if not new:
-        s = TOP.lstat()
-        if (s.st_mode, s.st_uid) == (0o40700, 0) and not any(TOP.iterdir()):  # cut off before its last mode was set
-            TOP.chmod(0o755)
-        safe(TOP, True, mode=0o40755)
-        known = {*OWN, *(p.name for p in files), *("." + p.name + ".part" for p in files)}
-        for p in TOP.iterdir():
-            if re.fullmatch(r"\.sv-[0-9a-f]{12}", p.name) and stat.S_ISDIR(p.lstat().st_mode) and not any(p.iterdir()):
-                p.rmdir()  # an empty one of this block that was cut off before it got its name
-        need({p.name for p in TOP.iterdir()} <= known, "TOP에 모르는 것이 있습니다. 다른 새 폴더를 적습니다: " + str(TOP))
+    want = {TOP: (0, 0o40755, False), **{p: (user.pw_uid, 0o40700, False) for p in OWN.values()}, **{p: (user.pw_uid, 0o40700, True) for p in SEEN.values()}}
+    plan, begun = dict(who=who, top=str(TOP)), []
+    if os.path.lexists(RECORD):
+        safe(RECORD)
+        kept = json.loads(RECORD.read_bytes())
+        begun = kept.pop("made")
+        need(kept == plan, "앞에서 다른 계정이나 폴더로 만들었습니다. 바꾸지 말고 알립니다: " + str(RECORD))
+    todo = {}
+    for path, (uid, mode, empty) in want.items():
+        if path in SEEN.values() and connected(path, uid):
+            need(os.path.lexists(RECORD), "만든 기록 없이 이미 연결돼 있습니다. 풀지 말고 알립니다: " + str(path))
+            print("ALREADY_CONNECTED", path)
+        elif path.parent == TOP and todo.get(TOP) == "make":
+            todo[path] = "make"
+        else:
+            todo[path] = look(path, uid, mode, begun, empty)
+    if todo[TOP] is None:
+        need({p.name for p in TOP.iterdir()} <= {*OWN, *(p.name for p in files)}, "TOP에 모르는 것이 있습니다. 지우지 말고 알립니다: " + str(TOP))
         agree(files, 0o100644)
-    missing = [p for p in OWN.values() if new or look(p, user.pw_uid, False)] + [p for p in SEEN.values() if look(p, user.pw_uid, True)]
-    if new:
-        TOP.mkdir(mode=0o700)
-        TOP.chmod(0o755)
-        sync(TOP.parent)
-    for path in missing:
-        # Made beside its place and then given its name, so that a cut never leaves one with the wrong owner.
-        draft = path.parent / f".sv-{os.urandom(6).hex()}"
-        draft.mkdir(mode=0o700)
-        os.chown(draft, user.pw_uid, user.pw_gid)
-        subprocess.run(["mv", "-T", "-n", "--", draft, path], check=True)
-        need(not os.path.lexists(draft), "그사이 다른 폴더가 생겼습니다: " + str(path))
-        safe(path, True, uid=user.pw_uid)
-        sync(path.parent)
+    # The two files come last. With one of them there, a folder that is missing was lost and is not replaced by an empty one.
+    lost = [str(p) for p, what in todo.items() if what and any(os.path.lexists(f) for f in files)]
+    need(not lost, "다 만든 뒤에 폴더가 없어졌습니다. 새로 만들지 않았습니다. 알립니다: " + " ".join(lost))
+    if not os.path.lexists(RECORD):
+        place({RECORD: (json.dumps(dict(plan, made=[str(p) for p, what in todo.items() if what == "make"]), indent=1) + "\n").encode()})
+    for path, what in todo.items():
+        uid, mode, _ = want[path]
+        if what == "make":
+            need(str(path) in json.loads(RECORD.read_bytes())["made"], "앞에서 있던 폴더가 없어졌습니다. 새로 만들지 않고 멈춥니다. 알립니다: " + str(path))
+            path.mkdir(mode=0o700)
+        if what:
+            os.chown(path, uid, user.pw_gid if uid else 0)
+            path.chmod(stat.S_IMODE(mode))
+            sync(path.parent)
+            safe(path, True, mode=mode, uid=uid)
     place(files, 0o100644)
     for path, data in files.items():
         print(f"--- {path} {sha(data)}")

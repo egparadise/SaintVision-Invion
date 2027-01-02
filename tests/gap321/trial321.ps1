@@ -42,8 +42,8 @@ Invoke-Case 'ok' 'PROOF_READY node5' { Copy-Made good "$down\proof.json" } $sign
 Invoke-Case 'again' 'PROOF_READY node5' { Copy-Made good "$down\proof.json" } $sign
 Invoke-Case 'numbered-among-others' 'PROOF_READY node5' { Copy-Made other "$down\proof.json"; Copy-Made expired "$down\proof (1).json"; Copy-Made good "$down\proof (2).json"; Copy-Made good "$down\proof(3).json" } $sign
 Invoke-Case 'already-placed' 'PROOF_READY node5' { Copy-Made good "$home5\proof.json" } $sign
-Invoke-Case 'cut-off-part' 'PROOF_READY node5' { Copy-Made good "$down\proof.json"; [IO.File]::WriteAllBytes("$home5\.proof.json.part", [IO.File]::ReadAllBytes("$top\made\good")[0..99]) } $sign
-Invoke-Case 'foreign-part' 'STOP an unfinished file' { Copy-Made good "$down\proof.json"; [IO.File]::WriteAllText("$home5\.proof.json.part", 'x') }
+Invoke-Case 'cut-off-part' 'PROOF_READY node5' { Copy-Made good "$down\proof.json"; [IO.File]::WriteAllBytes("$trust\handover\.proof.json.aaaaaaaaaaaa.part", [IO.File]::ReadAllBytes("$top\made\good")[0..99]) } { . $sign; if ((Get-Item -Force "$trust\handover\.proof.json.aaaaaaaaaaaa.part").Length -ne 100 -or @(Get-ChildItem -Force "$trust\handover").Count -ne 2) { throw 'part' } }
+Invoke-Case 'not-the-full-plan' 'STOP plan.json is not the full' { Copy-Made good "$down\proof.json"; [IO.File]::Copy("$top\made\temporary", "$home5\plan.json", $true); $pin = (Get-FileHash "$home5\plan.json").Hash.ToLowerInvariant() }
 Invoke-Case 'different-there' 'STOP two different proofs' { Copy-Made good "$down\proof.json"; Copy-Made second "$home5\proof.json" }
 Invoke-Case 'junk-there' 'STOP proof.json is already there but' { Copy-Made good "$down\proof.json"; Copy-Made other "$home5\proof.json" }
 Invoke-Case 'two-fit' 'STOP two different proofs' { Copy-Made good "$down\proof.json"; Copy-Made second "$down\proof (1).json" }
@@ -52,7 +52,7 @@ Invoke-Case 'expired' 'skipped: expired' { Copy-Made expired "$down\proof.json" 
 Invoke-Case 'early' 'skipped: used later than the clock' { Copy-Made early "$down\proof.json" }
 Invoke-Case 'forged' 'skipped: receipt or product signature' { Copy-Made forged "$down\proof.json" }
 Invoke-Case 'reformatted' 'skipped: noncanonical evidence' { Copy-Made spaced "$down\proof.json" }
-Invoke-Case 'big' 'skipped: invalid evidence size' { Copy-Made big "$down\proof.json" }
+Invoke-Case 'big' 'skipped: larger than the product reads' { Copy-Made big "$down\proof.json" }
 Invoke-Case 'none' 'STOP no download fits' { }
 Invoke-Case 'wrong-plan-hash' 'STOP plan.json differs' { Copy-Made good "$down\proof.json" } $null ('ab' * 32)
 Invoke-Case 'open-folder' 'STOP ValueError' { Copy-Made good "$down\proof.json"; & icacls.exe $home5 /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null }

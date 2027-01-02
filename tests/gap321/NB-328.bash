@@ -50,7 +50,7 @@ def make(folder, names=None):
         sync(folder.parent)
     safe(folder, True)
     if names is not None:
-        more = {p.name for p in folder.iterdir()} - set(names) - {"." + n + ".part" for n in names}
+        more = {p.name for p in folder.iterdir()} - set(names)
         need(not more, "모르는 것이 있습니다. 지우지 말고 알립니다: " + str(folder / min(more, default="")))
 
 
@@ -60,27 +60,20 @@ def agree(files, mode=0o100600):
         if os.path.lexists(path):
             safe(path, mode=mode)
             need(path.read_bytes() == data, "내용이 다른 파일이 이미 있습니다. 지우지 말고 알립니다: " + str(path))
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            safe(part)
-            need(data.startswith(part.read_bytes()), "쓰다 만 파일의 내용이 이 블록의 것이 아닙니다. 지우지 말고 알립니다: " + str(part))
 
 
 def place(files, mode=0o100600):
-    """Whole or not at all; the same bytes again change nothing."""
+    """The file gets its name only when it is whole, and never over another one. A cut leaves nothing behind."""
     agree(files, mode)
     for path, data in files.items():
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            part.unlink()
         if not os.path.lexists(path):
-            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:
+            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
-                os.fchmod(f.fileno(), stat.S_IMODE(mode))
-                os.fsync(f.fileno())
-            subprocess.run(["mv", "-T", "-n", "--", part, path], check=True)
-            need(not os.path.lexists(part), "그사이 다른 파일이 생겼습니다: " + str(path))
+                os.fchmod(fd, stat.S_IMODE(mode))
+                os.fsync(fd)
+                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -114,6 +107,7 @@ KIT = Path("/root/sv-tools/db-move")
 MOVE_SHA = "86abdcf9c87d2c1182d386a98c729cb40965a89320e3f0287bc36e8dedb63b95"
 HOME = Path("/root") / name
 SOCKET, LABEL = HOME / "socket", "saintvision.move-check"
+RECORD = Path("/root") / (name + ".json")
 DATA = "/var/lib/postgresql/data"
 INIT = f"""set -eu; umask 077
 [ -z "$(ls -A {DATA})" ]
@@ -170,6 +164,26 @@ def empty():
         raise SystemExit("중단: 새 DB에 접속하지 못했습니다 (" + type(error).__name__ + "). 지우지 말고 알립니다") from None
 
 
+def kept():
+    """Everything of this name that is on this PC now. Nothing of it is removed by this block."""
+    for what, there in (("CONTAINER", listed("container", "-a")), ("VOLUME", listed("volume"))):
+        for n in there:
+            print("KEPT", what, n, flush=True)
+    for path in (RECORD, *(HOME / n for n in ("pass", "service", "made", "socket"))):
+        if os.path.lexists(path):
+            print("KEPT FILE", path, flush=True)
+
+
+def socket_folder(fresh):
+    """A real folder before it is given to the container: empty and root's own, or as the container left it."""
+    above(SOCKET)
+    if fresh and not os.path.lexists(SOCKET):
+        SOCKET.mkdir(mode=0o700)
+        sync(HOME)
+    s = SOCKET.lstat()
+    need(stat.S_ISDIR(s.st_mode) and not os.path.ismount(SOCKET) and {p.name for p in SOCKET.iterdir()} <= (set() if fresh else {".s.PGSQL.5432", ".s.PGSQL.5432.lock"}) and (not fresh or (s.st_mode, s.st_uid) == (0o40700, 0)), "socket이 이 블록이 만든 빈 폴더가 아닙니다. 지우지 말고 알립니다: " + str(SOCKET))
+
+
 def main():
     os.umask(0o077)
     image = the_image()
@@ -180,22 +194,22 @@ def main():
         if ours(image)["State"]["Running"]:
             docker("stop", "--time", "50", name)
         need(ours(image)["State"]["Running"] is False, "멈추지 않았습니다")
-        print("VOLUME_KEPT", name, "DB 내용이 그대로 남아 있습니다. 지우지 않았습니다")
+        kept()
         print("PC4_MOVE_DB_STOPPED", name)
         return
     above(HOME)
-    if not os.path.lexists(HOME):
+    if not os.path.lexists(RECORD):
+        need(not os.path.lexists(HOME), "만든 기록이 없는 폴더가 이미 있습니다. 건드리지 않았습니다. 새 NAME을 적습니다")
         need(not boxes and not volumes, "같은 이름의 컨테이너나 볼륨이 이미 있습니다. 건드리지 않았습니다. 새 NAME을 적습니다")
     if not boxes:
         root = docker("info", "--format", "{{.DockerRootDir}}")
         need(shutil.disk_usage(root).free > int(size) * 2 + (1 << 30), f"Docker 디스크가 모자랍니다. {(int(size) * 2 >> 30) + 2} GiB가 필요합니다")
+    place({RECORD: (json.dumps(dict(container=name, volume=name, folder=str(HOME), image=image, package=package), indent=1) + "\n").encode()})
+    global begun
+    begun = True
     make(HOME, ("service", "pass", "made", "socket"))
     if not os.path.lexists(HOME / "pass"):
         need(not boxes and not volumes, "암호 파일 없이 같은 이름의 컨테이너나 볼륨이 있습니다. 새 NAME을 적습니다")
-        part = HOME / ".pass.part"
-        if os.path.lexists(part):  # cut off while writing; nothing was made with it yet
-            safe(part)
-            part.unlink()
         place({HOME / "pass": f"{SOCKET}:5432:saintvision:postgres:{secrets.token_hex(32)}\n".encode()})
     safe(HOME / "pass")
     held = re.fullmatch(re.escape(f"{SOCKET}:5432:saintvision:postgres:") + "([0-9a-f]{64})\n", (HOME / "pass").read_text())
@@ -214,10 +228,11 @@ def main():
     safe(HOME / "made")
     need((HOME / "made").read_text() == f"{name}\n{image}\n", "앞에서 만든 기록이 다릅니다. 새 NAME을 적습니다")
     if not boxes:
-        SOCKET.mkdir(mode=0o700, exist_ok=True)
+        socket_folder(True)
         docker("run", "-d", "--pull=never", "--name", name, "--label", f"{LABEL}={name}", "--network", "none", "--restart", "no", "--shm-size", "256m",
                "-v", f"{name}:{DATA}", "-v", f"{SOCKET}:/var/run/postgresql", image, "postgres", "-c", "listen_addresses=")
     elif not ours(image)["State"]["Running"]:
+        socket_folder(False)
         docker("start", name)
     need(ours(image)["State"]["Running"], "켜지지 않았습니다")
     empty()
@@ -226,8 +241,14 @@ def main():
     print("PC4_MOVE_DB_READY", name)
 
 
+begun = False
 try:
-    main()
+    try:
+        main()
+    except BaseException:
+        if begun:
+            kept()
+        raise
 except (OSError, ValueError, KeyError, TypeError, ImportError, subprocess.SubprocessError) as error:
     raise SystemExit("중단: 파일이나 Docker를 읽지 못했습니다 (" + type(error).__name__ + ")") from None
 PY

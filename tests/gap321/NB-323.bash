@@ -51,7 +51,7 @@ def make(folder, names=None):
         sync(folder.parent)
     safe(folder, True)
     if names is not None:
-        more = {p.name for p in folder.iterdir()} - set(names) - {"." + n + ".part" for n in names}
+        more = {p.name for p in folder.iterdir()} - set(names)
         need(not more, "모르는 것이 있습니다. 지우지 말고 알립니다: " + str(folder / min(more, default="")))
 
 
@@ -61,27 +61,20 @@ def agree(files, mode=0o100600):
         if os.path.lexists(path):
             safe(path, mode=mode)
             need(path.read_bytes() == data, "내용이 다른 파일이 이미 있습니다. 지우지 말고 알립니다: " + str(path))
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            safe(part)
-            need(data.startswith(part.read_bytes()), "쓰다 만 파일의 내용이 이 블록의 것이 아닙니다. 지우지 말고 알립니다: " + str(part))
 
 
 def place(files, mode=0o100600):
-    """Whole or not at all; the same bytes again change nothing."""
+    """The file gets its name only when it is whole, and never over another one. A cut leaves nothing behind."""
     agree(files, mode)
     for path, data in files.items():
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            part.unlink()
         if not os.path.lexists(path):
-            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:
+            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
-                os.fchmod(f.fileno(), stat.S_IMODE(mode))
-                os.fsync(f.fileno())
-            subprocess.run(["mv", "-T", "-n", "--", part, path], check=True)
-            need(not os.path.lexists(part), "그사이 다른 파일이 생겼습니다: " + str(path))
+                os.fchmod(fd, stat.S_IMODE(mode))
+                os.fsync(fd)
+                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -113,7 +106,7 @@ import psycopg
 step, box_id, name, out, pin = sys.argv[1:]
 which = step.removeprefix("close-")
 TOP = Path("/run/sv-move-db")
-HOME = TOP / which
+HOME, RECORD = TOP / which, TOP / (which + ".json")
 ASK = "SELECT system_identifier::text||':'||oid::text FROM pg_control_system(),pg_database WHERE datname=current_database()"
 
 
@@ -155,44 +148,61 @@ def same(box, port, db, word):
     need(docker("exec", box, "psql", "-XAtw", "-U", "postgres", "-d", db, "-c", ASK) == mine, "컨테이너 안의 DB와 접속한 DB가 다릅니다")
 
 
-def main():
-    os.umask(0o077)
-    names = ("service", "pass")
-    if step.startswith("close"):
+def expected(box, port, db, files):
+    """Written before the two files. Closing removes only what is exactly in here."""
+    return (json.dumps(dict(container=box, port=port, database=db, files={p.name: sha(d) for p, d in files.items()}), sort_keys=True) + "\n").encode()
+
+
+def close():
+    need(os.path.lexists(RECORD) or not os.path.lexists(HOME), "만든 기록이 없는 접속 폴더가 있습니다. 지우지 말고 알립니다: " + str(HOME))
+    if os.path.lexists(RECORD):
+        safe(RECORD)
+        want = json.loads(RECORD.read_bytes())["files"]
+        need(set(want) == {"service", "pass"}, "만든 기록의 모양이 다릅니다. 지우지 말고 알립니다: " + str(RECORD))
+        left = []
         if os.path.lexists(HOME):
-            make(HOME, names)
+            make(HOME, want)
             left = sorted(HOME.iterdir())
             for path in left:
                 safe(path)
-                shape = r"127\.0\.0\.1:\d+:\w+:postgres:.+\n" if "pass" in path.name else r"\[move\]\nhost=127\.0\.0\.1\nport=\d+\ndbname=\w+\nuser=postgres\n"
-                need(path.name.endswith(".part") or re.fullmatch(shape, path.read_text()), "이 블록이 놓은 내용이 아닙니다. 지우지 말고 알립니다: " + str(path))
+                need(sha(path.read_bytes()) == want[path.name], "이 블록이 놓은 내용이 아닙니다. 지우지 말고 알립니다: " + str(path))
             for path in left:
                 path.unlink()
             HOME.rmdir()
-            sync(TOP)
-        print("MOVE_DB_CLOSED", which)
-        return
+        RECORD.unlink()
+        sync(TOP)
+    print("MOVE_DB_CLOSED", which)
+
+
+def main():
+    os.umask(0o077)
+    if step.startswith("close"):
+        return close()
     box, port, db, word = target()
     above(TOP)
+    need(os.path.lexists(RECORD) or not os.path.lexists(HOME), "만든 기록이 없는 접속 폴더가 있습니다. 지우지 말고 알립니다: " + str(HOME))
+    if os.path.lexists(RECORD):
+        safe(RECORD)
+        known = json.loads(RECORD.read_bytes())
+        need([known["container"], known["port"], known["database"]] == [box, port, db], "다른 DB의 접속 파일이 이미 있습니다. close-" + which + "로 닫은 뒤 다시 붙입니다")
     if os.path.lexists(HOME / "pass"):
         safe(HOME / "pass")
-        kept = (HOME / "pass").read_text()
-        head = f"127.0.0.1:{port}:{db}:postgres:"
-        need(kept.startswith(head) and kept.endswith("\n"), "다른 DB의 접속 파일이 이미 있습니다. close-" + which + "로 닫은 뒤 다시 붙입니다")
-        held = re.sub(r"\\(.)", r"\1", kept[len(head):-1])
+        need(sha((HOME / "pass").read_bytes()) == known["files"]["pass"], "이 블록이 놓은 내용이 아닙니다. 지우지 말고 알립니다: " + str(HOME / "pass"))
+        held = re.sub(r"\\(.)", r"\1", (HOME / "pass").read_text()[len(f"127.0.0.1:{port}:{db}:postgres:"):-1])
         need(word is None or word == held, "접속 파일의 암호가 이 자료의 것이 아닙니다. 지우지 말고 알립니다")
         word = held
     if word is None:
         word = getpass.getpass("옛 DB의 postgres 암호(화면에 나오지 않음): ")
         need(word and "\n" not in word and "\0" not in word, "암호가 비었습니다")
     same(box, port, db, word)
-    make(TOP, ("old", "new"))
-    make(HOME, names)
-    place(texts(port, db, word))
+    files = texts(port, db, word)
+    make(TOP)
+    place({RECORD: expected(box, port, db, files)})
+    make(HOME, ("service", "pass"))
+    place(files)
     print(f"service='{HOME}/service'")
     print(f"pass='{HOME}/pass'")
     print("MOVE_DB_OPEN", which, db)
-
 
 try:
     main()

@@ -33,5 +33,6 @@ for name, data in dict(good=proof(mine, keys["product"]), second=proof(mine, key
                        early=proof(mine, keys["product"], 30), forged=proof(mine, keys["transfer"])).items():
     (out / name).write_bytes(data)
 (out / "spaced").write_bytes(json.dumps(json.loads((out / "good").read_bytes()), indent=1).encode())
+(out / "temporary").write_bytes(canonical(dict(mine, renewal=None)))
 (out / "big").write_bytes(b"x" * 70000)
 print(digest(canonical(mine)))

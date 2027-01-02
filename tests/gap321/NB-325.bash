@@ -51,7 +51,7 @@ def make(folder, names=None):
         sync(folder.parent)
     safe(folder, True)
     if names is not None:
-        more = {p.name for p in folder.iterdir()} - set(names) - {"." + n + ".part" for n in names}
+        more = {p.name for p in folder.iterdir()} - set(names)
         need(not more, "모르는 것이 있습니다. 지우지 말고 알립니다: " + str(folder / min(more, default="")))
 
 
@@ -61,27 +61,20 @@ def agree(files, mode=0o100600):
         if os.path.lexists(path):
             safe(path, mode=mode)
             need(path.read_bytes() == data, "내용이 다른 파일이 이미 있습니다. 지우지 말고 알립니다: " + str(path))
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            safe(part)
-            need(data.startswith(part.read_bytes()), "쓰다 만 파일의 내용이 이 블록의 것이 아닙니다. 지우지 말고 알립니다: " + str(part))
 
 
 def place(files, mode=0o100600):
-    """Whole or not at all; the same bytes again change nothing."""
+    """The file gets its name only when it is whole, and never over another one. A cut leaves nothing behind."""
     agree(files, mode)
     for path, data in files.items():
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            part.unlink()
         if not os.path.lexists(path):
-            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:
+            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
-                os.fchmod(f.fileno(), stat.S_IMODE(mode))
-                os.fsync(f.fileno())
-            subprocess.run(["mv", "-T", "-n", "--", part, path], check=True)
-            need(not os.path.lexists(part), "그사이 다른 파일이 생겼습니다: " + str(path))
+                os.fchmod(fd, stat.S_IMODE(mode))
+                os.fsync(fd)
+                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -112,6 +105,7 @@ TOOLS = Path("/root/c19-inputs")
 CARD, IMAGES = TOOLS / "candidate", TOOLS / "images"
 COMPOSE = Path("/opt/saintvision/repo/docker-compose.prod.yml")
 COMPOSE_SHA = "002c60194289dd81ef4a41737acfaae8ccdf174f5ce4cf540ebcd357bc0926d5"
+SITE_SHA = "b8936e91048dec9b3153b70a235e93ad6b71d808e3944357b24dc01599bef964"
 LABELS = ("reviewed-node-linux-amd64", "reviewed-workload-linux-amd64")
 
 
@@ -176,6 +170,7 @@ def main():
     need(os.path.lexists(TOOLS / "site_inputs.py"), "site_inputs.py가 없습니다. 먼저 NB-313을 붙입니다")
     safe(TOOLS, True)
     safe(TOOLS / "site_inputs.py")
+    need(sha((TOOLS / "site_inputs.py").read_bytes()) == SITE_SHA, "site_inputs.py가 승인한 것이 아닙니다")
     made = os.path.lexists(CARD / "candidate.json")
     data, used = card()
     files, workload = evidence()
@@ -184,11 +179,19 @@ def main():
             make(folder, names)
     files[CARD / "card.json"] = data
     agree(files)
-    need(not made or os.path.lexists(CARD / "card.json"), "card.json 없이 candidate.json만 있습니다. 지우지 말고 알립니다")
+    sys.path[:0] = [str(TOOLS), repo + "/tools"]
+    if made:  # only what the approved tool makes of this very card counts as NB-196's result
+        need(os.path.lexists(CARD / "card.json"), "card.json 없이 candidate.json만 있습니다. 지우지 말고 알립니다")
+        import site_inputs
+        safe(CARD / "candidate.json")
+        try:
+            right = site_inputs.render(parse(data), "candidate", site_inputs.rm.CANDIDATE, "0091_single_operator_approval")
+        except ValueError:
+            right = None
+        need((CARD / "candidate.json").read_bytes() == right, "candidate.json이 지금 카드의 결과가 아닙니다. NB-196을 마친 것으로 보지 않습니다. 지우지 말고 알립니다")
     for folder in (CARD, IMAGES, *(IMAGES / n for n in LABELS)):
         make(folder)
     place(files)
-    sys.path.insert(0, repo + "/tools")
     import founding_execution
     founding_execution.release(IMAGES, revision, index_pin)  # the same check NB-197 and NB-159 make
     print(f"--- {CARD / 'card.json'}")
@@ -198,7 +201,7 @@ def main():
     print("WORKLOAD imageId", workload["imageId"])
     print("WORKLOAD manifest", workload["manifest"])
     if made:
-        print("CANDIDATE_ALREADY_MADE NB-196은 다시 붙이지 않습니다")
+        print("CANDIDATE_ALREADY_MADE", sha((CARD / "candidate.json").read_bytes()), "이 카드의 결과와 같습니다. NB-196은 다시 붙이지 않습니다")
     print("RELEASE_INPUTS_READY", CARD, IMAGES)
 
 

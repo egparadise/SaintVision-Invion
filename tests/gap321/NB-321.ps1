@@ -9,7 +9,7 @@ if ($planSha -cnotmatch '^[0-9a-f]{64}$') { throw '중단: 해시는 소문자 1
 if ($from -ceq '내려받기') { $from = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path }
 if (-not (Test-Path -LiteralPath $from -PathType Container)) { throw "중단: 내려받은 폴더가 없습니다: $from" }
 $code = @'
-import os, re, stat, sys
+import os, re, secrets, stat, sys
 from datetime import datetime, timezone
 from pathlib import Path
 repo, source, pin = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
@@ -17,13 +17,14 @@ sys.path[:0] = [str(repo / 'tools'), str(repo / 'contracts/proposed/fleet5-node-
 import issuance_gate as gate
 from node_bootstrap_issuance import read
 from node_bootstrap_windows import TRUST, secure
-from node_issuance_authority import _product, parse, public_key
+from node_issuance_authority import PLAN, _product, parse, public_key
 from node_transition_approval import digest
 HOME = TRUST / 'handover' / 'plan-full'
 def need(ok, why):
     if not ok: raise SystemExit('STOP ' + why)
 def minutes(raw):
     # The same checks the transfer signature makes. Returns the whole minutes that are left.
+    if len(raw) > 65536: raise ValueError('larger than the product reads')
     try:
         proof = parse(raw)
         if set(proof) != {'receipt', 'productSignature'}: raise ValueError('not a product proof')
@@ -36,10 +37,7 @@ def minutes(raw):
     except (KeyError, TypeError, AttributeError, UnicodeError): raise ValueError('not a product proof') from None
     return int((until - now).total_seconds() // 60)
 def place(path, data):
-    part = path.with_name('.' + path.name + '.part')
-    if os.path.lexists(part):
-        need(data.startswith(secure(part).read_bytes()), 'an unfinished file is not from this block. do not delete it: ' + part.name)
-        part.unlink()
+    part = path.parent.parent / ('.proof.json.' + secrets.token_hex(6) + '.part')  # a new name every time, beside plan-full
     with open(part, 'xb') as f:
         f.write(data); f.flush(); os.fsync(f.fileno())
     try: fine = secure(part).read_bytes() == data
@@ -54,7 +52,10 @@ def main():
     need(secure(HOME).is_dir(), 'handover plan-full is not a folder')
     paper = read(HOME / 'plan.json')
     need(digest(paper) == pin, 'plan.json differs from the PC3 screen')
-    plan = gate.document(paper, gate.FIELDS)
+    plan = gate.document(paper, gate.FIELDS)  # canonical bytes and exactly these fields
+    need(plan['purpose'] == PLAN and plan['approvalMode'] == 'single-operator' and type(plan['approvalModeVersion']) is int and plan['approvalModeVersion'] > 0 and plan['renewal'] is not None, 'plan.json is not the full single-operator plan')
+    need(datetime.now(timezone.utc) < gate.utc(plan['expires']), 'the plan has expired')
+    for left in HOME.parent.glob('.proof.json.*.part'): print('LEFT_BY_A_CUT', left.name, 'not deleted')
     public_key(TRUST / 'issuance', 'product.pub', 'product.spki-sha256')
     final, good = HOME / 'proof.json', {}
     there = None

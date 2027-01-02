@@ -2,10 +2,10 @@
 [ "$(id -u)" = 0 ] || { echo '중단: PC4의 root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
 DISK='<PC4에서 영수증을 보관할 별도 디스크의 연결 폴더. 예: /srv>'
 USE='<이번에 쓸 새 이름. 예: S4-new-1, S4-api-1, S12-1>'
-SAME_DISK='no'  # 운영체제와 같은 디스크에 두는 것을 소유자가 승인한 때만 approved
-filled "$DISK" "$USE"; [[ $SAME_DISK =~ ^(no|approved)$ ]] || { echo '중단: SAME_DISK는 no 또는 approved입니다' >&2; exit 2; }
+ACCEPT='none'  # 소유자가 승인한 때만 화면에 나온 판정 same 또는 unknown을 적습니다
+filled "$DISK" "$USE"; [[ $ACCEPT =~ ^(none|same|unknown)$ ]] || { echo '중단: ACCEPT는 none, same, unknown 가운데 하나입니다' >&2; exit 2; }
 [[ $DISK =~ ^(/[A-Za-z0-9][A-Za-z0-9._-]*)+$ && $USE =~ ^(S4|S4-new|S4-api|S12)-[1-9][0-9]?$ ]] || { echo '중단: 폴더나 이름의 형식을 고치세요' >&2; exit 2; }
-env -i PATH=/usr/bin:/bin /usr/bin/python3 -IB - "$DISK" "$USE" "$SAME_DISK" <<'PY'
+env -i PATH=/usr/bin:/bin /usr/bin/python3 -IB - "$DISK" "$USE" "$ACCEPT" <<'PY'
 import hashlib, json, os, re, stat, subprocess, sys
 from pathlib import Path
 
@@ -49,7 +49,7 @@ def make(folder, names=None):
         sync(folder.parent)
     safe(folder, True)
     if names is not None:
-        more = {p.name for p in folder.iterdir()} - set(names) - {"." + n + ".part" for n in names}
+        more = {p.name for p in folder.iterdir()} - set(names)
         need(not more, "모르는 것이 있습니다. 지우지 말고 알립니다: " + str(folder / min(more, default="")))
 
 
@@ -59,27 +59,20 @@ def agree(files, mode=0o100600):
         if os.path.lexists(path):
             safe(path, mode=mode)
             need(path.read_bytes() == data, "내용이 다른 파일이 이미 있습니다. 지우지 말고 알립니다: " + str(path))
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            safe(part)
-            need(data.startswith(part.read_bytes()), "쓰다 만 파일의 내용이 이 블록의 것이 아닙니다. 지우지 말고 알립니다: " + str(part))
 
 
 def place(files, mode=0o100600):
-    """Whole or not at all; the same bytes again change nothing."""
+    """The file gets its name only when it is whole, and never over another one. A cut leaves nothing behind."""
     agree(files, mode)
     for path, data in files.items():
-        part = path.with_name("." + path.name + ".part")
-        if os.path.lexists(part):
-            part.unlink()
         if not os.path.lexists(path):
-            with os.fdopen(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as f:
+            fd = os.open(path.parent, os.O_TMPFILE | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
-                os.fchmod(f.fileno(), stat.S_IMODE(mode))
-                os.fsync(f.fileno())
-            subprocess.run(["mv", "-T", "-n", "--", part, path], check=True)
-            need(not os.path.lexists(part), "그사이 다른 파일이 생겼습니다: " + str(path))
+                os.fchmod(fd, stat.S_IMODE(mode))
+                os.fsync(fd)
+                os.link(f"/proc/self/fd/{fd}", path, follow_symlinks=True)
         agree({path: data}, mode)
         sync(path.parent)
 
@@ -110,11 +103,44 @@ HOME = disk / "sv-receipts"
 STORE = HOME / use
 
 
+def drives(path):
+    """The physical drives under a folder, through partitions, LVM, RAID, encryption and loop files. Empty means not known."""
+    seen, todo = set(), [os.stat(path).st_dev]
+    while todo:
+        dev = todo.pop()
+        node = Path(f"/sys/dev/block/{os.major(dev)}:{os.minor(dev)}")
+        if not node.exists():
+            return set()
+        node = node.resolve()
+        if (node / "partition").exists():
+            node = node.parent
+        under = list((node / "slaves").iterdir()) if (node / "slaves").is_dir() else []
+        if (node / "loop/backing_file").exists():
+            file = Path((node / "loop/backing_file").read_text().rstrip("\n"))
+            if not file.exists():
+                return set()
+            todo.append(file.stat().st_dev)
+        elif under:
+            todo += [os.makedev(*map(int, (d / "dev").read_text().split(":"))) for d in under]
+        elif node.name.startswith(("dm-", "md", "nbd", "zram")):
+            return set()
+        else:
+            seen.add(node.name)
+    return seen
+
+
+def judge(path):
+    here, system = drives(path), drives("/")
+    return "unknown" if not here or not system else "same" if here & system else "separate"
+
+
 def main():
     os.umask(0o077)
     above(STORE.parent)
-    same = disk.stat().st_dev == os.stat("/").st_dev
-    need(not same or sys.argv[3] == "approved", "운영체제와 같은 디스크입니다. 별도 디스크를 적습니다. 별도 디스크가 없으면 소유자의 승인을 받습니다")
+    first = next(p for p in (STORE, HOME, disk) if os.path.lexists(p))
+    verdict = judge(first)
+    print("DISK", verdict)
+    need(verdict in ("separate", sys.argv[3]), {"same": "운영체제와 같은 물리 디스크입니다.", "unknown": "물리 디스크를 알아낼 수 없습니다."}.get(verdict, "") + " 별도 디스크를 적습니다. 없으면 소유자의 승인을 받습니다")
     made = Path("/root/sv-archive/made")
     safe(made)
     top = Path(made.read_text().splitlines()[0])
@@ -123,7 +149,7 @@ def main():
     make(STORE)
     need(not any(STORE.iterdir()), "이미 쓴 폴더입니다. 지우지 말고 USE에 다음 번호를 적습니다: " + str(STORE))
     free = os.statvfs(STORE)
-    print("DISK", "same-as-system" if same else "separate")
+    need(judge(STORE) == verdict, "만든 폴더의 디스크가 앞의 판정과 다릅니다. 쓰지 말고 알립니다")
     print("FREE_GIB", free.f_bavail * free.f_frsize >> 30)
     say(STORE=STORE)
     print("RECEIPT_STORE_READY", use)
