@@ -623,9 +623,6 @@ def boot_check(kind, slot, raw):
 
 def boot_put(kind, slot, raw):
     top = folder(folder(BOOT) / slot)
-    for old in top.iterdir():       # only our own names, and only what has been useless for a month
-        if re.fullmatch(r"(request|grant)-[0-9a-f]{64}[.](json|sig)", old.name) and old.lstat().st_mtime < time.time() - 30 * 86400:
-            old.unlink()
     path = top / f"{kind}-{digest(raw)}.json"
     put(path, raw)
     os.utime(path)                  # a node that asks for the same once more is new again
