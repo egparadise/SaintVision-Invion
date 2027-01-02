@@ -278,7 +278,9 @@ def with_reason(module, cycle, linux):
             return answer
         tried.append(1)
         code, out = reason(args[1])
-        assert code == 0 and "지금은 같은 검사가 통과합니다" in out
+        assert code == 0 and "지금 한 재검사는 통과했습니다" in out
+        import time
+        time.sleep(61)  # the next observation must be a minute away from this one
         with busy(cycle.state, linux.ids["node2"]):
             try:
                 ask(*args)
@@ -288,7 +290,7 @@ def with_reason(module, cycle, linux):
                 raise AssertionError("a busy node was not noticed")
             say("ROUND_REFUSED_WHILE_BUSY")
             code, out = reason(args[1])
-            assert code == 0 and "다른 확인을 받고 있었습니다" in out
+            assert code == 0 and "다른 확인을 받고 있습니다" in out
         again = ask(*args)
         assert "ROUND READY 5" in again
         say("ROUND_READY_AGAIN 5")

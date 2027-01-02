@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: The reason of a refused fleet check
+      - name: The reason of a refused fleet check, every answer of the corrected text
         run: |
           set -euo pipefail
           sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv >/dev/null

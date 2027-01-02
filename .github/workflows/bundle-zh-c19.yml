@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1]  # to the end, with the login keys given their days again after the clock moved
+        try: [1]  # once more, with the corrected reason of a refused round
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
