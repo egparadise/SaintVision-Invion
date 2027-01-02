@@ -465,7 +465,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.ok("NB-03", {"검증한 upload-0084 스테이징 폴더": Path(__file__).with_name("upload-0084")}, "sv-upload", limit=240)
         on = box / "on.env"
         serve(on)
-        t.ok("NB-186", (), "UPLOADS_ON")
+        t.ok("NB-186", {"keys, on, off 가운데 하나": "on"}, "UPLOADS_ON")
         # 6. A real file in two parts, read back.
         at, body = f"/v1/projects/{project}/storage", os.urandom((16 << 20) + 4096)
 
@@ -573,13 +573,14 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         note("PROOF STOPPED: new upload", status, "earlier files listed and readable; the half sent upload: part", sent, "complete", ended, "then", state)
         assert (sent, state) == (200, "ready")
         run("systemctl", "start", "sv-upload-writer.timer", "sv-upload-writer.service")
-        t.ok("NB-186", (), "UPLOADS_ON")
+        t.ok("NB-186", {"keys, on, off 가운데 하나": "on"}, "UPLOADS_ON")
         # 8. Off, and back to how it was before the first block.
         t.ok("NB-185a", values("off", "off", on, box / "on"), "UPLOAD_CONFIG_READY off", limit=240)
         serve(box / "off.env")
         status, _ = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
         assert status >= 400, status
         assert listed() == 503 and call("GET", first, actors[0])[0] == 503
+        t.ok("NB-186", {"keys, on, off 가운데 하나": "off"}, "UPLOADS_OFF_AS_DECIDED")
         note("OFF: new upload", status, "list and download 503")
         kept_objects = stored()
         assert len(kept_objects) >= 4

@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import ssl
 import stat
 import subprocess
@@ -22,6 +23,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
 HOME, NAME, ROOT = Path("/etc/saintvision/login-keys"), "saintvision-control-plane", "/run/saintvision"
+WRITER = "sv-login-keys-put"
 SELF = Path(__file__).resolve()
 
 
@@ -57,7 +59,9 @@ def until(bundle):
 
 def left(bundle):
     need(set(bundle) == {"issuer", "expiresAt", "keys"} and type(bundle["expiresAt"]) is int, "공개키 묶음의 형식이 다릅니다")
-    return (bundle["expiresAt"] - time.time()) / 3600
+    rest = (bundle["expiresAt"] - time.time()) / 3600
+    need(rest <= 168, "공개키 묶음의 기한이 7일을 넘습니다. 쓰지 않습니다. 총괄에게 알립니다")
+    return rest
 
 
 def replace(path, raw, mode=0o600):
@@ -113,7 +117,7 @@ def receive(issuer, ca, repo):
 def pinned():
     row = json.loads(owned(HOME / "pin.json").read_bytes())
     ca = owned(HOME / "ca.pem")
-    need(set(row) == {"issuer", "caSHA256", "keysSHA256"} and hashlib.sha256(ca.read_bytes()).hexdigest() == row["caSHA256"], "고정한 인증서가 기록과 다릅니다")
+    need(set(row) == {"issuer", "caSHA256", "keysSHA256"} and hashlib.sha256(ca.read_bytes()).hexdigest() == row["caSHA256"], "고정한 인증서가 기록과 다릅니다. 고정하다가 끊겼으면 NB-198a를 처음부터 다시 붙입니다. 서버의 공개키는 바꾸지 않았습니다")
     return row, ca
 
 
@@ -130,6 +134,17 @@ def same_login(bundle, row):
     need(keyset(bundle) == row["keysSHA256"], "지금 묶음의 서명 공개키가 승인한 것과 다릅니다. 총괄에게 알립니다")
 
 
+def ended(mark):
+    """Only the container with this call's own random label, removed by its ID. A failed removal never counts as an end."""
+    for _ in range(5):
+        rows = docker("ps", "-aq", "--no-trunc", "--filter", f"label={WRITER}={mark}").decode().split()
+        if not rows:
+            return
+        subprocess.run(["docker", "rm", "-f", *rows], capture_output=True, timeout=60)
+        time.sleep(1)
+    raise Stop("쓰기가 끝나지 않았습니다")
+
+
 class Server:
     def __init__(self):
         self.read_state()
@@ -144,29 +159,47 @@ class Server:
         self.now = json.loads(docker("inspect", "--type", "container", NAME, why="서버 컨테이너가 없습니다"))[0]
         return self.now["State"]
 
-    def inside(self, code, *args, data=b"", write=False):
+    def inside(self, code, *args, data=b"", write=False, name=()):
         mount = f"type=volume,source={self.volume},target={ROOT}" + ("" if write else ",readonly")
-        return docker("run", "--rm", "-i", "--pull=never", "--network", "none", "--read-only", "--user", "65532:65532", "--mount", mount, "--entrypoint", "python", self.image, "-c", code, *args, data=data)
+        # No log driver: what a helper prints goes to this process only, never to the engine's own records.
+        return docker("run", "--rm", "-i", *name, "--log-driver=none", "--pull=never", "--network", "none", "--read-only", "--user", "65532:65532", "--mount", mount, "--entrypoint", "python", self.image, "-c", code, *args, data=data)
 
     def read(self, name):
         return self.inside("import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())", ROOT + "/" + name)
 
-    def put(self, raw):
-        """Written beside the old file and renamed: an interruption leaves the old one in place."""
-        self.inside("""import os, sys
+    def put(self, raw, mark):
+        """Written beside the old file, read by the server's own verifier, and only then renamed over the old one."""
+        self.inside("""import json, os, sys
+from inv.identity import AccessTokens
 raw, at = sys.stdin.buffer.read(), sys.argv[1]
 new = at + ".new"
 with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "wb") as out:
     out.write(raw); out.flush(); os.fsync(out.fileno())
-os.replace(new, at)
-fd = os.open(os.path.dirname(at), os.O_RDONLY); os.fsync(fd)""", ROOT + "/" + self.file, data=raw, write=True)
-
-    def accepts(self):
-        """The server's own verifier reads the file the way it does for every request."""
-        self.inside("""import json
-from inv.identity import AccessTokens
 i = json.load(open("/run/saintvision/api.json"))["identity"]
-AccessTokens(**{k: i[k] for k in ("tenant_id", "issuer", "audience", "client_ids", "jwks_file")})""")
+AccessTokens(jwks_file=new, **{k: i[k] for k in ("tenant_id", "issuer", "audience", "client_ids")})
+os.replace(new, at)
+fd = os.open(os.path.dirname(at), os.O_RDONLY); os.fsync(fd)""", ROOT + "/" + self.file, data=raw, write=True, name=("--label", WRITER + "=" + mark))
+
+    def publish(self, old, raw):
+        """After any failure this call's own writer is proved gone first, then the file itself says which bundle is in place."""
+        need(not docker("ps", "-q", "--filter", "label=" + WRITER), "앞에서 넣다가 끊긴 쓰기가 아직 돌고 있습니다. 1분 뒤 같은 블록을 다시 붙입니다")
+        mark = secrets.token_hex(16)
+        try:
+            self.put(raw, mark)
+            return
+        except (Stop, subprocess.TimeoutExpired):
+            try:
+                ended(mark)
+            except (Stop, subprocess.TimeoutExpired):
+                raise Stop("새 묶음을 넣다가 멈췄고 그 쓰기가 끝났는지 확인하지 못했습니다. 지금 어느 묶음인지 미확인입니다. 서버를 다시 켜지 말고 총괄에게 알립니다") from None
+        try:
+            now = self.read(self.file)
+        except (Stop, subprocess.TimeoutExpired):
+            raise Stop("새 묶음을 넣다가 멈췄고 지금 어느 묶음인지 읽지 못했습니다. 서버를 다시 켜지 말고 NB-198b를 check로 붙여 확인합니다") from None
+        if now == raw:
+            return
+        need(now == old, "지금 묶음이 앞의 것도 새것도 아닙니다. 서버를 다시 켜지 말고 총괄에게 알립니다")
+        raise Stop("새 묶음을 넣지 못했습니다. 앞의 묶음은 그대로입니다. 까닭을 고친 뒤 같은 블록을 다시 붙입니다")
 
 
 def running(hours, repo, *, change):
@@ -183,12 +216,7 @@ def running(hours, repo, *, change):
         return
     need(change, "로그인 공개키가 필요한 시간보다 먼저 끝납니다. 시작하지 않습니다. NB-198b로 새로 넣은 뒤 다시 확인합니다")
     _, raw = fresh(hours, repo)
-    server.put(raw)
-    try:
-        server.accepts()
-    except Stop:
-        server.put(old)
-        raise Stop("서버가 새 묶음을 받지 않아 앞의 묶음으로 되돌렸습니다") from None
+    server.publish(old, raw)
     after = server.read_state()
     word = "서버는 꺼져 있습니다" if not after["Running"] else "서버는 다시 켜지 않았습니다" if after["StartedAt"] == state["StartedAt"] else "서버가 그 사이에 다시 켜졌습니다"
     print("LOGIN_KEYS_RENEWED", until(json.loads(raw)), word)
