@@ -95,9 +95,9 @@ def screen():
     store = lambda: ps("(Get-ChildItem Cert:\\CurrentUser\\Root | Sort-Object Thumbprint | ForEach-Object Thumbprint) -join ','"); was = store()
     bad("NB-199a.2", "another certificate", "인증서 지문", {"$Leaf": "0" * 64}); assert store() == was
     say("FIELD NB-199a.2 the consent window of the current user's trust list needs a person at the desktop")
-    raw = urllib.request.urlopen("https://nginx.org/download/nginx-1.28.0.zip", timeout=60).read(); assert sha(raw) == "db8c7a529f84c819702bd1c50926b27d961a48b4f72fc7c46b30314fc2bbfd7c"
+    raw = urllib.request.urlopen("https://nginx.org/download/nginx-1.30.9.zip", timeout=60).read(); assert sha(raw) == "db2abd0f1a9fcee92a07ecaeb929a721fe40efe1171ea8cecb3317297791559a"
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        for n in ("nginx.exe", "conf/mime.types"): (SCREEN / Path(n).name).write_bytes(z.read("nginx-1.28.0/" + n))
+        for n in ("nginx.exe", "conf/mime.types"): (SCREEN / Path(n).name).write_bytes(z.read("nginx-1.30.9/" + n))
     for n in ("portal-gateway.conf.template", "nginx.conf"): shutil.copy(CLEAN / "deploy/release/nginx" / n, SCREEN / n)
     (SCREEN / "known_hosts").write_bytes(b"sv-screen-pc3 ssh-ed25519 AAAAsynthetic\n")
     files = {"index.html": b'<script src="/auth-config.js"></script><script src="/assets/a.js"></script>', "auth-config.js": b"1", "assets/a.js": b"1"}
