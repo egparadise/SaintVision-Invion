@@ -1,0 +1,97 @@
+name: Continuous exploration
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+env:
+  PACKAGE_KIND: rehearsal
+  REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
+jobs:
+  explore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: normal-base
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0409e2537187c3a7557dcfa56606cc3a4744bf14
+          path: producer
+          sparse-checkout: tests/backend_archive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - working-directory: product-source
+        run: python -B ../producer/tests/backend_archive/export_backend.py build "$RUNNER_TEMP/package" "$REVISION"
+      - name: Verify on a second isolated Docker engine without publication
+        working-directory: product-source
+        run: |
+          set -euo pipefail
+          D=$(mktemp -d)
+          echo '{"features":{"containerd-snapshotter":false}}' >"$D/daemon.json"
+          sudo unshare --mount --net --propagation private bash -ec '
+            ip link set lo up
+            for path in /run/docker /run/containerd; do
+              if test -d "$path"; then mount -t tmpfs -o mode=0700 tmpfs "$path"; fi
+            done
+            exec dockerd "$@"
+          ' isolated --config-file "$D/daemon.json" --data-root "$D/data" --exec-root "$D/run" --pidfile "$D/docker.pid" --host "unix://$D/docker.sock" --bridge=none --iptables=false --ip6tables=false --ip-masq=false --ip-forward=false --storage-driver=vfs >"$D/log" 2>&1 &
+          export DOCKER_HOST="unix://$D/docker.sock"
+          for i in {1..60}; do if docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          test "$(docker info -f '{{.DockerRootDir}}')" = "$D/data"
+          python -B ../producer/tests/backend_archive/export_backend.py verify "$RUNNER_TEMP/package" "$REVISION"
+          pid=$(sudo cat "$D/docker.pid")
+          test "$(sudo cat /proc/$pid/comm)" = dockerd
+          test "$(docker info -f '{{.DockerRootDir}}')" = "$D/data"
+          test "$(sudo readlink /proc/$pid/ns/net)" != "$(readlink /proc/self/ns/net)"
+          sudo kill -TERM "$pid"
+          wait "$!"
+          for i in {1..30}; do if ! docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          sudo mv "$RUNNER_TEMP/package" /root/trial-backend
+      - name: Build the trial portal from the pinned product
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/trial-source"
+          git -C product-source archive HEAD | tar -x -C "$RUNNER_TEMP/trial-source"
+          cd "$RUNNER_TEMP/trial-source/apps/web"
+          npm ci
+          npm run build
+          test -s dist/index.html
+          sudo test ! -e /root/trial-web
+          sudo cp -a dist /root/trial-web
+      - name: Run until first unmet condition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/ci/codex/field-linkage
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0 playwright
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/tty/bin/python" -m playwright install --with-deps chromium
+          cd tests/continuous
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash sparse_wal.sh
+          "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py

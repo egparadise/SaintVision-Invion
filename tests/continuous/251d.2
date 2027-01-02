@@ -1,0 +1,33 @@
+( start || exit
+[ "$(id -u)" = 0 ] && [ -n "${TMUX-}" ] || { echo '중단: root tmux 안에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+FORM='<이번 창의 승인 양식 JSON의 절대 경로>'
+LIST=/opt/saintvision/r8.sha256; TOOL=/opt/saintvision/cold-backup-r8
+files "$FORM" "$LIST" "$TOOL/backup.py" "$TOOL/site.json"; [ "$(stat -c '%u:%a' -- "$FORM")" = 0:600 ] || { echo '중단: 양식은 root 소유 0600이어야 합니다' >&2; exit 2; }
+[ "$(sha256sum <"$LIST")" = "${H2_R8_SHA:?}  -" ] || { echo '중단: 해시 목록이 승인본이 아닙니다' >&2; exit 2; }
+cd "$TOOL"; tr -d '\r' <"$LIST" | sha256sum -c --quiet -; [ "$(find . -type f | wc -l)" = "$(tr -d '\r' <"$LIST" | grep -c .)" ] || { echo '중단: 도구 폴더에 다른 파일이 있습니다' >&2; exit 2; }
+VALUES="$(python3 -I - "$FORM" site.json <<'PY'
+import datetime, json, re, sys
+c, s = (json.load(open(p)) for p in sys.argv[1:3])
+empty = [k for k, v in c.items() if v in ("", None) or "<" in str(v)]
+if empty: raise SystemExit("중단: 양식의 빈칸: " + ", ".join(empty))
+a, b = (datetime.datetime.fromisoformat(c[k]) for k in ("window_start", "window_end"))
+if any(x.utcoffset() != datetime.timedelta(hours=9) for x in (a, b)): raise SystemExit("중단: 시각 끝에 +09:00을 적으세요")
+now = datetime.datetime.now(a.tzinfo)
+if b - a < datetime.timedelta(minutes=30) or now > b - datetime.timedelta(minutes=5): raise SystemExit("중단: 창이 30분보다 짧거나 이미 끝나 갑니다")
+if c["cipher_medium"] == c["key_medium"]: raise SystemExit("중단: 암호문 매체와 키 매체가 같습니다")
+if not all(re.fullmatch("[0-9A-F]{40,64}", c[k]) for k in ("primary_fpr", "enc_fpr")): raise SystemExit("중단: 지문은 대문자 전체여야 합니다")
+ids = [v for v in s.values() if isinstance(v, str) and re.fullmatch("[0-9a-f]{64}", v)]
+if len(ids) != 1: raise SystemExit("중단: site.json에서 컨테이너 번호 하나를 찾지 못했습니다")
+if not re.fullmatch(r"http://127\.0\.0\.1:\d+/readyz", c["api_ready"]): raise SystemExit("중단: 준비 상태 주소가 다릅니다")
+print(ids[0], c["backup_dir"], c["api_ready"], c["api_container"])
+PY
+)"
+read -r ID DIR READY API <<<"$VALUES"
+[ "$(docker inspect --format '{{.Id}} {{.State.Status}}' "$ID")" = "$ID running" ] || { echo '중단: 승인된 로그인 서버 컨테이너가 돌고 있지 않습니다' >&2; exit 2; }
+[ "$(docker inspect --format '{{.State.Status}}' "$API")" = running ] || { echo '중단: 양식의 API 서버가 돌고 있지 않습니다' >&2; exit 2; }
+[ "$(stat -c '%u:%a' -- "$DIR")" = 0:700 ] || { echo '중단: 백업 폴더의 권한이 다릅니다' >&2; exit 2; }
+CODE="$(curl --noproxy '*' -sS -o /dev/null -w '%{http_code}' --max-time 5 "$READY")"; [ "$CODE" = 200 ] || { echo "중단: 준비 상태가 200이 아닙니다: $CODE" >&2; exit 2; }
+findmnt -T "$DIR" -o SOURCE,FSTYPE,TARGET; df -h "$DIR"
+D="$(mktemp -d)"; RC=0; TEXT="$(lsof -nP +D "$D" 2>&1)" || RC=$?; rmdir "$D"; [ -z "$TEXT" ] && [ "$RC" = 1 ] || { echo '중단: lsof가 경고를 내거나 종료 값이 다릅니다' >&2; exit 2; }
+echo "LOGIN_CONTAINER $ID"; echo "LOGIN_BACKUP_PRECHECK_OK $(date +%FT%T%z)"
+)
