@@ -190,6 +190,62 @@ def replay_checked(linux,renewal,slot,receipt,command):
     assert b"published" not in again.stdout and snapshot()==before
 
 
+def failure_telemetry():
+    # Disposable runner only. Emit no exception text, arguments, paths or identifiers.
+    assert os.getuid()==0 and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
+    path=BASE/"repo/sitecustomize.py"
+    with path.open("x") as out:
+        out.write("""import os,sys
+def trace(code,offset,exc):
+    if not code.co_filename.endswith(("renewal_step.py","renewal_relay.py","renewal_endpoint.py","node_renewal.py","observation.py","node_transport.py","pc5_manager.py","pc5_renewal.py")):return
+    name=os.path.basename(code.co_filename)
+    if name in {
+        "renewal_step.py","renewal_relay.py","renewal_endpoint.py","pc5_manager.py","pc5_renewal.py",
+        "node_renewal.py","observation.py","renewal_roster.py","node_transport.py"}:
+        line=next((n for a,b,n in code.co_lines() if a<=offset<b),None)
+        with open("/root/four/trace-lines","a") as log:
+            print(name,line,type(exc).__name__,file=log)
+            if type(exc).__name__=="DomainError":
+                import re
+                if exc.detail=="Out-of-order heartbeat rejected":print("order",file=log)
+                if re.fullmatch(r"[A-Z]+-[0-9]{4}",exc.code):
+                    print("domain",exc.code,exc.status,exc.retryable,file=log)
+            if type(exc).__name__=="CalledProcessError":
+                import re
+                args=exc.cmd if isinstance(exc.cmd,list) else [exc.cmd]
+                label=next((k for k in ("observe-floor","verify","begin","stage","check","roster","receipt","floor","get","put","worker","issue") if k in args),"other")
+                print("failed",label,exc.returncode,file=log)
+                stderr=exc.stderr or b""
+                if isinstance(stderr,bytes):
+                    stderr=stderr.decode("utf8","replace")
+                for message in stderr.splitlines()[-8:]:
+                    text=re.fullmatch(r"(?:STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception): .*)",message)
+                    if text:
+                        print("exit",exc.returncode,message.split(":")[0],file=log)
+                print("exit",exc.returncode,"bytes",len(stderr),file=log)
+if os.getuid()==0:
+    m=sys.monitoring
+    m.use_tool_id(3,"hosted-test")
+    for event in (m.events.PY_UNWIND,):
+        m.register_callback(3,event,trace)
+    m.set_events(3,m.events.PY_UNWIND)
+""")
+
+
+def step_state(linux,renewal,slot,receipt):
+    from second_live import info
+    node=info(linux.live[slot][0])
+    with psycopg.connect(linux.r.owner) as db:
+        stamp=db.execute("SELECT heartbeat_at,status FROM inv.nodes WHERE tenant_id=%s AND node_id=%s",
+                         (linux.r.tenant,linux.ids[slot])).fetchone()
+        events=db.execute("""SELECT nonce,expires_at FROM inv.renewal_stop_events
+                 WHERE attempt_id=%s AND kind='issued' ORDER BY nonce""",(renewal.key[0],)).fetchall()
+    raw=sha(receipt) if receipt.is_file() else None
+    print("RELAY_HEALTH",slot,node["State"]["StartedAt"],stamp[0].isoformat() if stamp[0] else None,
+          stamp[1],"accepted",bool(raw),"issued",len(events),"phase",renewal.status()["phase"],flush=True)
+    return node["Id"],node["State"]["StartedAt"],node["RestartCount"],events,raw
+
+
 def journey(linux, cycle, doc):
     r = linux.r
     batch = sha(cycle.bundle/"batch.json")
@@ -200,6 +256,8 @@ def journey(linux, cycle, doc):
         assert sha(exchange/"batch.json")==batch
         r.mark("SECOND_ROUND_READY")
         svc=linux.svc
+        failure_telemetry()
+        linux.recovered_steps=[]
         svc.drain("out")
         receipts = []
         for action in ("install","finalize"):
@@ -210,18 +268,31 @@ def journey(linux, cycle, doc):
             for slot in SLOTS:
                 renewal = authority(r.handover,batch,action,slot)
                 command=[sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot]
-                proc=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
-                if proc.returncode:
-                    print("RELAY_STOP",action,slot,proc.returncode,flush=True)
+                receipt=PLANS/batch/action/slot/"issue/accepted.json"
+                trail=LAB/"trace-lines"
+                saved=None
+                for entry in (1,2):
+                    trail.write_bytes(b"")
+                    proc=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
+                    if not proc.returncode:
+                        assert (slot+" verified").encode() in proc.stdout and renewal.status()["phase"]=="verified"
+                        if saved is not None:
+                            assert step_state(linux,renewal,slot,receipt)==saved
+                            svc.mark("resumed-"+action+"-"+slot)
+                        break
+                    print("RELAY_STOP",action,slot,entry,proc.returncode,b"published" in proc.stdout,flush=True)
                     for line in proc.stderr.splitlines():
                         if re.fullmatch(rb"NODE-0050: (?:Out-of-order heartbeat rejected|Authenticated observation required[.] If offline, use node recovery instead of regular renewal[.])|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]",line):
                             print("RELAY_STOP",line.decode("ascii"),flush=True)
-                phase=renewal.status()["phase"]
-                if proc.returncode:
-                    reason=re.findall(rb"STOP ([A-Za-z]+)\.",proc.stderr)
-                    print("RELAY_STOP",action,slot,phase,reason,b"published" in proc.stdout,flush=True)
-                    raise RuntimeError("relay refused",action,slot,phase)
-                assert (slot+" verified").encode() in proc.stdout and phase=="verified"
+                    for line in trail.read_text().splitlines()[-80:]:
+                        if re.fullmatch(r"(?:order|failed [a-z-]+ -?[0-9]+|[a-z_0-9]+[.]py [0-9]+ [a-zA-Z0-9_]+|domain [A-Z]+-[0-9]{4} [0-9]+ (?:True|False)|exit -?[0-9]+ (?:bytes [0-9]+|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception)))",line):
+                            print("RELAY_FRAME",line,flush=True)
+                    svc.mark("refused-"+action+"-"+slot)
+                    saved=step_state(linux,renewal,slot,receipt)
+                    if entry==2 or renewal.status()["phase"]!="restarting" or not saved[-1] or not saved[-2] or b"published" not in proc.stdout:
+                        raise RuntimeError("relay refused",action,slot)
+                    assert sha(receipt.parent/"scope.json")==pins[slot]
+                    linux.recovered_steps.append((action,slot))
                 svc.mark(action+"-"+slot)
                 receipt = PLANS/batch/action/slot/"issue/accepted.json"
                 assert receipt.is_file()
