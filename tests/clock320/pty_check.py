@@ -33,7 +33,7 @@ def load(p):
     global state
     state=json.loads((p/'db.json').read_text())
     return state
-def configured_nodes(s):return [{"nodeId":v,"credentialRevoked":v==s["gone"]} for v in [*s["live"],s["gone"]]
+def configured_nodes(s):return [{"nodeId":v,"credentialRevoked":v==s["gone"]} for v in [*s["live"],s["gone"]]]
 class psycopg:
     class connect:
         def __init__(self,*a,**kw):self.done=False
