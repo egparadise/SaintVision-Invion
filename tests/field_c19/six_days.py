@@ -95,7 +95,7 @@ def split(linux, cycle, csrs, number, secret):
         t.helper("NB-T2", {"대조한 정기갱신 패키지 폴더": cycle.pilot.parents[1], "state 폴더": cycle.state, "이번 묶음 폴더": cycle.state})
         ask = lambda step, job="-", seen=None, turn=turn: dict(zip(LABELS, (step, turn, *(("-", "-") if step == "place" else map(str, seen or floors())), job)))
         if number == 1:
-            no("nothing made yet", "NB-272", ask("place"), "만들어진 요청이 없습니다")
+            no("nothing made yet", "NB-272", ask("place"), "new를 시작한 기록이 없습니다")
             no("a step with a value left out", "NB-272", ask("import", seen=("/root", "0" * 64)), "STEP과 그 단계의 세 값")
             for label, harm in (("a changed certificate request", lambda raw: raw.replace(b"\n-----END", b"\n\n-----END", 1)), ("a missing certificate request", None)):
                 one = PUBLIC / "node4.csr"
@@ -104,6 +104,7 @@ def split(linux, cycle, csrs, number, secret):
                 no(label, "NB-272", ask("new"), "중단: ")
                 one.write_bytes(kept)
                 one.chmod(0o600)
+            no("a new that made nothing", "NB-272", ask("place"), "그 뒤에 만들어진 요청이 없습니다")
             state = TRUST / "layout-state"
             kept = state.read_bytes()
             state.write_bytes(kept + b"x")
@@ -111,6 +112,8 @@ def split(linux, cycle, csrs, number, secret):
             state.write_bytes(kept)
         else:
             no("six days left, far too early", "NB-272", ask("new"), "제품이 거절했습니다")
+            # The request of the first renewal is still here. It must not be shown as the one of this attempt.
+            no("only the request of the last renewal", "NB-272", ask("place"), "그 뒤에 만들어진 요청이 없습니다")
             was = time.time()
             time.clock_settime(time.CLOCK_REALTIME, was + AHEAD)
             say("CLOCK_FORWARD", AHEAD)
@@ -129,6 +132,10 @@ def split(linux, cycle, csrs, number, secret):
         # The power goes before the request reaches the exchange folder.
         shutil.rmtree(exchange / op)
         no("the earlier request never placed", "NB-272", ask("new"), "STEP=place를 먼저")
+        fake = "00000000-0000-4000-8000-00000000000a"
+        r.put(cycle.state / f"renewal-{fake}.request", renewal.canonical(dict(request=dict(body, operation=fake), source="")))
+        no("two requests since the start", "NB-272", ask("place"), "둘 이상입니다")
+        (cycle.state / f"renewal-{fake}.request").unlink()
         assert f"RENEWAL_REQUEST {op} " in ok("NB-272", ask("place"), "다시 놓은 요청 1")
         assert (exchange / op / "request.json").read_bytes() == raw
         # The site's recovery note makes the same folder itself; its copy must be the same bytes.

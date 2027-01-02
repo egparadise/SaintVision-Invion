@@ -52,6 +52,15 @@ def main():
         stand_in("timedatectl", "exit 1\n")
         t.no("a clock that cannot be read", "NB-276a", v("PC1"), "시각 맞춤 상태를 읽지 못했습니다", 2)
         (BIN / "timedatectl").unlink()
+        stand_in("du", "echo '123456789\t/x'; echo >>/root/before-bin/du.calls; exit 1\n")
+        t.no("a size that was printed and then failed", "NB-276a", v("PC3", db), "다섯 번 재도 읽지 못했습니다", 2)
+        calls = BIN / "du.calls"
+        assert len(calls.read_text()) == 5
+        stand_in("du", 'n=$(wc -l </root/before-bin/du.calls); echo >>/root/before-bin/du.calls; [ $n -ge 7 ] || { echo 123456789; exit 1; }; exec /usr/bin/du "$@"\n')
+        out = t.ok("NB-276a", v("PC3", db), "BEFORE_STOP_OK PC3 ")
+        assert len(calls.read_text()) == 8 and "OLD_DB_BYTES 123456789" not in out and abs(int(re.search(r"OLD_DB_BYTES (\d+)", out)[1]) - real) < 64 << 20
+        (BIN / "du").unlink()
+        calls.unlink()
         stand_in("docker", "exit 1\n")
         t.no("Docker not running", "NB-276a", v("PC2"), "Docker를 읽지 못했습니다", 2)
         (BIN / "docker").unlink()

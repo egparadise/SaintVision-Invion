@@ -81,8 +81,23 @@ def main():
         assert all(r.digest(x) in out for x in (paper, proof, answer))
         _, leaves = r.check_result(paper, answer, fleet.ca, r.now())
         assert len(leaves) == 6 and {round((c.not_valid_after_utc - c.not_valid_before_utc).total_seconds()) for c in leaves.values()} == {518400}
-        out = t.ok("NB-275", {JOB: last}, "이미 서명한 결과가 있습니다")
+        out = t.ok("NB-275", {JOB: last}, "이미 결과 파일이 있습니다")
         assert r.digest(answer) in out and (EX / last / "response.json").read_bytes() == answer
+        for label, data in (("an empty result", b""), ("half a result", answer[:len(answer) // 2]), ("another result", answer.replace(b'"requestHash":"', b'"requestHash":"0', 1)), ("a result with one byte more", answer + b"\n")):
+            (EX / last / "response.json").write_bytes(data)
+            no("NB-275", label, {JOB: last}, "서명 기록과 맞지 않습니다")
+        (EX / last / "response.json").write_bytes(answer)
+        for end in ("", ".result", ".done"):
+            one = home / ("issue-" + last + end)
+            one.rename(home / "aside")
+            no("NB-275", "a right result without the record" + end, {JOB: last}, "서명 기록과 맞지 않습니다")
+            (home / "aside").rename(one)
+        one = home / ("issue-" + last + ".result")
+        one.write_bytes(answer + b"\n")
+        no("NB-275", "a record that was changed", {JOB: last}, "서명 기록과 맞지 않습니다")
+        one.write_bytes(answer)
+        (EX / other / "response.json").write_bytes(answer)
+        no("NB-275", "the result of another request", {JOB: other}, "서명 기록과 맞지 않습니다")
         (EX / last / "response.json").unlink()  # the window closed before the result was placed: the product gives the same one again
         t.ok("NB-275", {JOB: last}, "RENEWAL_SIGNED " + last)
         assert (EX / last / "response.json").read_bytes() == answer

@@ -46,6 +46,9 @@ def main():
         (two[1] / "kept.box").write_text("x")
         no("a folder in use", "-", "비어 있지 않습니다", 3)
         (two[1] / "kept.box").unlink()
+        (two[1] / "\n").write_text("")
+        no("a name that is only a line end", "-", "비어 있지 않습니다", 3)
+        (two[1] / "\n").unlink()
         two[2].rmdir()
         two[1].chmod(0o750)
         no("open to a group, another one missing", "-", "소유자나 권한이 다릅니다", 3)
@@ -74,6 +77,12 @@ def main():
         (home / OTHER).mkdir(mode=0o700)
         no("the record of another tenant", TENANT, "비어 있지 않습니다", 3)
         (home / OTHER).rmdir()
+        (home / TENANT).mkdir(mode=0o700)
+        for name in ("\n", TENANT + "\n"):
+            (home / name).mkdir(mode=0o700)
+            no("this tenant and a name with a line end", TENANT, "비어 있지 않습니다", 3)
+            (home / name).rmdir()
+        (home / TENANT).rmdir()
         tools = Path("/opt/saintvision")
         for name in ("tools", "deploy"):
             (tools / name).symlink_to(REPO / name)
