@@ -143,6 +143,7 @@ acq(){ echo "$1" | own "bash $D/sv-access.sh ${*:2}"; }
 has '값을 확인하지 않으면 limit 안 함' "$(acq NO limit)" '바꾸지 않았습니다'; has '그동안 배치 명령은 그대로' "$(r relay sv-relay "$L")" ENTRY
 own "cp $D/ca.pem /tmp/ca.keep; echo '-----BEGIN PRIVATE KEY-----' >> $D/ca.pem" ; has '개인키가 섞이면 거절' "$(acq SAME limit)" '개인키가 들어 있습니다'; own "cp /tmp/ca.keep $D/ca.pem"
 has limit "$(acq SAME limit)" 'RENEWAL ONLY'; echo '== 갱신 창과 갱신 확인서'
+if [ $SLOT = node3 ]; then sudo install -d -m 700 /etc/saintvision/trial-state /etc/saintvision/node-transition-approval; echo /etc/saintvision/trial-state | sudo tee /etc/saintvision/node-transition-approval/layout-state >/dev/null; echo '{"nodes":[]}' | sudo tee /etc/saintvision/trial-state/private-state.json >/dev/null; fi   # 창설한 제어 서버에는 늘 있다
 P=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; AR=/var/lib/sv-renewal-archive; sudo install -d -m 700 $P
 N=nod_$(printf "${SLOT#node}%.0s" {1..26})
 hash(){ awk -v c="$1" '$1==c{print $2}' $FX/cases.txt; }

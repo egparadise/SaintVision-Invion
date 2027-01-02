@@ -27,7 +27,8 @@ jobs:
       - run: |
           stat -c '%n %U %a' / /opt /etc /usr /usr/local /usr/local/sbin /run
           sudo chown root:root / /opt /etc /usr /usr/local /usr/local/sbin /run
-          sudo chmod go-w / /opt /etc /usr /usr/local /usr/local/sbin /run
+          sudo chmod 0755 / /opt /etc /usr /usr/local /usr/local/sbin /run
+          stat -c 'now %n %U %a' / /opt /etc /usr /usr/local /usr/local/sbin /run
           sudo mkdir -p /opt/saintvision/repo/deploy /opt/saintvision/repo/fieldtrial /run/trial
           sudo cp -r product/tools /opt/saintvision/repo/ && sudo cp -r product/deploy/lan /opt/saintvision/repo/deploy/ && sudo cp step/*.py /opt/saintvision/repo/fieldtrial/
           sudo chown -R root:root /opt/saintvision && sudo chmod -R go-w /opt/saintvision
