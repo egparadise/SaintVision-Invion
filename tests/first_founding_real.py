@@ -143,6 +143,10 @@ def authorize(linux, doc, cycle, node, commits):
     @contextmanager
     def pipes(args, scope):
         from install_departure import local_login, refuses_measurement
+        if os.getenv("INV_WINDOW") and hasattr(cycle, "departure_login") and not hasattr(cycle, "window_measured"):
+            from window_times import measure_all
+            cycle.window_measured = True
+            measure_all(linux, cycle, commits, scope)
         refuses_measurement(cycle, name, commits, scope)
         command, extra, kept = local_login(cycle)
         with subprocess.Popen(

@@ -1,19 +1,19 @@
 name: Member stops during a renewal
 on:
   push:
-    branches: [ci/claude/live-departure]
+    branches: [ci/claude/live-window]
 permissions:
   contents: read
 jobs:
   stuck:
     name: ${{ matrix.case }} ${{ matrix.expect }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 75
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         expect: [done]
-        case: [prepared, recorded, placed, stopped, started, staged, switched, held, regular-install, regular-switched]
+        case: [switched]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,6 +26,8 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+          sudo "$(command -v python)" -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/pip -q install . ./services/control-plane
+          sudo /opt/saintvision/venv/bin/pip -q uninstall -y saintvision-inv saintvision-control-plane
       - name: Build deployment recipes and prepare isolated services
         run: |
           set -euo pipefail
@@ -64,6 +66,7 @@ jobs:
       - name: Found five nodes and run the case
         env:
           INV_STUCK: ${{ matrix.case }}
+          INV_WINDOW: '1'
           INV_EXPECT: ${{ matrix.expect }}
           INV_FOUNDING_CONTAINERS: '1'
           INV_FOUNDING_REAL_WAIT: '0'
@@ -83,7 +86,7 @@ jobs:
           fi
           mkdir -p dist
           trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
-          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_STUCK,INV_EXPECT,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_STUCK,INV_WINDOW,INV_EXPECT,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" 'tests/pg_founding_restricted.py' | tee "$RUNNER_TEMP/founding.log"
           grep -E "^DEPART DONE( refused)? ${{ matrix.case }}$" "$RUNNER_TEMP/founding.log"
