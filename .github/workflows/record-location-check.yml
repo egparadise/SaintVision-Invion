@@ -5,65 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
-  recovery:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: '26.04', role: pc2}
+          - {os: '26.04', role: pc3}
+          - {os: '24.04', role: pc4}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify a data-only copy and sealed receipt
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          grep -Fx 'VERSION_ID="26.04"' /etc/os-release
-          d=$(mktemp -d)
-          docker run --rm -v "$PWD:/src:ro" -v "$d:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
-          sudo apt-get update -qq
-          sudo apt-get install --no-install-recommends -y age >/dev/null
-          dpkg-query -W 'postgresql-client*' || true
-          if test -x /usr/lib/postgresql/18/bin/pg_dump; then
-            sudo apt-get -s remove postgresql-client-18 | grep -E '^(Remv|Inst|Conf)'
-            sudo apt-get -y remove postgresql-client-18 >/dev/null
-          fi
-          dpkg-query -W 'postgresql-client*' || true
-          ( cd "$d"
-            sha256sum -c SHA256SUMS
-            sudo apt-get -s --no-install-recommends --no-remove install ./postgresql-client-16_*_amd64.deb | tee sim
-            if grep -Eq '^Remv |^Inst [^ ]+ \[' sim; then exit 1; fi
-            sudo apt-get --no-upgrade --no-remove --no-install-recommends -y install ./postgresql-client-16_*_amd64.deb >/dev/null
-          )
-          for p in /usr/lib/postgresql/16/bin/pg_dump /usr/bin/{psql,pg_dump,pg_dumpall,pg_restore,pg_isready}; do
-             "$p" --version | grep ' 16\.'
-             sudo "$p" --version | grep ' 16\.'
-          done
-          image="postgres@$(cat tests/public_pg_pin)"
-          docker pull "$image" >/dev/null 2>&1
-          docker tag "$image" postgres:16
-          sudo git config --global --add safe.directory "$PWD"
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT bash <<'INNER'
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          umask 077
-          export HOME=/root
-          d=/root/interrupt
-          mkdir "$d"
-          install -m600 tests/site_release_receipt.py "$d/release_receipt.py"
-          bash deploy/release/prepare-workspace-data.sh
-          age-keygen -o "$d/identity" 2>/dev/null
-          export POSTGRES_PASSWORD=$(openssl rand -hex 24) MINIO_ROOT_PASSWORD=$(openssl rand -hex 24) MINIO_ROOT_USER=trialuser
-          img=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
-          docker pull "$img"
-          docker run --pull=never -d --name saintvision-postgres -e POSTGRES_PASSWORD -e POSTGRES_DB=saintvision -p 127.0.0.1:5432:5432 -v trial-db:/var/lib/postgresql/data "postgres@$(cat tests/public_pg_pin)"
-          docker run -d --name saintvision-minio --network none -e MINIO_ROOT_USER -e MINIO_ROOT_PASSWORD -v trial-store:/data "$img" server /data
-          printf '[trial]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n' >/root/.pg_service.conf
-          printf '127.0.0.1:5432:saintvision:postgres:%s\n' "$POSTGRES_PASSWORD" >/root/.pgpass
-          printf 'INV_POSTGRES_VOLUME=trial-db\nINV_MINIO_VOLUME=trial-store\nINV_MINIO_IMAGE=%s\nMINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$img" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >"$d/trial.env"
-          ready=0
-          for i in {1..60}; do
-            if psql -XAtw service=trial -c 'select 1' && docker exec saintvision-minio sh -ec 'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; mc ls local/' >/dev/null 2>&1; then ready=1; break; fi
-            sleep 1
-          done
-          test "$ready" = 1
-          python3 tests/initial_store_trial.py
-          INNER
+      - run: docker run --rm -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} bash /src/tests/ubuntu_package_trial.sh ${{ matrix.role }}

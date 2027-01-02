@@ -33,10 +33,43 @@ for section in re.split(r"\n\s*\n",source.read_text()):
          "not an approved Ubuntu source")
 need(not run("dpkg","--audit").strip(),"unconfigured packages")
 pkgs={"pc2":["age","python3-venv"],"pc3":["age","python3-venv","sshfs","tmux"],
-      "pc4":["age","postgresql-client-16"]}[role]
+      "pc4":["age","postgresql-client-16","python3-pip-whl"]}[role]
 def installed(name):
     return subprocess.run(["dpkg-query","-W","-f="+chr(36)+"{db:Status-Status}",name],
                           capture_output=True,text=True).stdout=="installed"
+def version(path,flag,pattern):
+    result=subprocess.run([path,flag],capture_output=True,text=True)
+    match=re.search(pattern,result.stdout+result.stderr)
+    need(result.returncode==0 and match,"executable version "+path)
+    print("TOOL_OK",path,match.group(0),flush=True)
+
+def check_tools():
+    version("/usr/bin/python3","--version",r"^Python "+(r"3\.12\.3\b" if role=="pc4" else r"3\.14\.4\b"))
+    if installed("age"):
+        for name in ("age","age-keygen"):
+            version("/usr/bin/"+name,"--version",r"^v?1\.\d+\.\d+\b")
+    if role=="pc3":
+        version("/usr/bin/fusermount3","--version",r"version:?\s+3\.\d+")
+        if installed("sshfs"): version("/usr/bin/sshfs","--version",r"SSHFS version 3\.\d+")
+        if installed("tmux"): version("/usr/bin/tmux","-V",r"^tmux 3\.\d+")
+    if role=="pc4" and installed("postgresql-client-16"):
+        for name in ("psql","pg_dump","pg_dumpall","pg_restore","pg_isready"):
+            version("/usr/bin/"+name,"--version",r"\(PostgreSQL\) 16\.\d+")
+    if role=="pc4" or installed("python3-venv"):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            py=tmp+"/bin/python"
+            run("/usr/bin/python3","-IB","-m","venv",*(["--without-pip"] if role=="pc4" else []),tmp)
+            print("VENV_CREATED",role,flush=True)
+            if role=="pc4":
+                if not installed("python3-pip-whl"): return
+                wheels=list(Path("/usr/share/python-wheels").glob("pip-*.whl"))
+                need(len(wheels)==1 and not wheels[0].is_symlink(),"pip wheel")
+                w=str(wheels[0])
+                run(py,"-IB","-c",'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("pip",run_name="__main__")',w,
+                    "--isolated","install","--no-index","--no-deps",w)
+            run(py,"-IB","-m","pip","check")
+            print("VENV_PIP_OK",role,run(py,"-IB","-m","pip","--version").split()[1],flush=True)
+check_tools()
 pkgs=[x for x in pkgs if not installed(x)]
 if not pkgs:
     print("NO_ADDITIONS",role)
@@ -101,4 +134,5 @@ for p in paths:
                    stdin=subprocess.DEVNULL,check=True)
     need(all(installed(n) and run("dpkg-query","-W","-f="+chr(36)+"{Version}",n)==v
              for n,v in additions.items()) and not run("dpkg","--audit").strip(),"post-check")
+    check_tools()
     print("ADDITIONS_INSTALLED",role,digest)
