@@ -54,7 +54,7 @@ class Official(unittest.TestCase):
             self.assertIsNone(self.b.read(bad), bad)
 
     def test_a_working_variable_is_not_a_blank(self):
-        text = "PLAN=''\n  CARD='' SHA=''\numask 077; SLOT=''\nSTATE=''\nfor i in 1; do STATE=x; done\nLINE=''\nIFS= read -r LINE </dev/tty\necho \"$PLAN\"\n"
+        text = "PLAN=''\n  CARD='' SHA=''\numask 077; SLOT=''\nSTATE=''\nfor i in 1; do STATE=x; done\nLINE=''\nIFS= read -r LINE </dev/tty\necho \"$PLAN\"\nfor p in repo \"$SHA\" ${CARD}; do :; done\nread -r x <\"$PLAN\"\nEACH=''\nfor EACH in 1; do :; done\n"
         self.assertEqual(empties(text), {"PLAN", "CARD", "SHA"})
         b = Blocks({sha(text): "d#1"})
         b.add("4.1", text)

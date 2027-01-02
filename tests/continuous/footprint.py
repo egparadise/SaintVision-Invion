@@ -169,12 +169,12 @@ def official(paths):
 
 
 def empties(text):
-    """Empty settings a person fills in: alone on their line and never set again. Any other NAME='' is the block's own working variable."""
+    """Empty settings a person fills in: alone on their line and never set again. Any other NAME='' is the block's own working variable. Using $NAME after read or for does not set it."""
     out = set()
     for line in text.split("\n"):
         if re.fullmatch(r"\s*(?:[A-Z][A-Z0-9_]*=''[; \t]*)+(?:#.*)?", line):
             for name in re.findall(r"\b([A-Z][A-Z0-9_]*)=''", line):
-                if len(re.findall(r"(?<![\w$])" + name + r"(?:\+?=|\()", text)) == 1 and not re.search(r"\b(?:read|mapfile|readarray|printf -v|for)\b[^\n;|&]*\b" + name + r"\b", text):
+                if len(re.findall(r"(?<![\w$])" + name + r"(?:\+?=|\()", text)) == 1 and not re.search(r"\b(?:read|mapfile|readarray|printf -v|for)\b[^\n;|&]*(?<![\w${#!])" + name + r"\b", text):
                     out.add(name)
     return out
 
