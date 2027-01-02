@@ -11236,6 +11236,66 @@
    "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
   },
   {
+   "test": "tests\\.test_departure_session::test_close_frame_deadline_releases_both_sessions\\[False\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_close_frame_deadline_releases_both_sessions\\[True\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_options\\[fields0\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_options\\[fields1\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_options\\[fields2\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_options\\[fields3\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_options\\[fields4\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_options\\[fields5\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[batch\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[closed\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[different\\-stop\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[phase\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[three\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[valid\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_publication_session\\[wrong\\-id\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
    "test": "tests\\.test_pc5_ready::test_settings\\[override0\\]",
    "reason": "PC5 창설 전에 사용자가 직접 한 재시작을 확인하고, 자동 업데이트, 기존 컨테이너, 포트나 소켓이 겹치면 멈춰야 합니다."
   },
