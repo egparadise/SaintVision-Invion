@@ -95,7 +95,7 @@ def node_image(m,repo,package_only=False):
         cmd("go","build","-mod=readonly","-trimpath","-buildvcs=false","-ldflags=-s -w -buildid=","-o",binary,"./cmd/inv-node",cwd=repo/"services/node-agent",env=env)
         need(pin(binary)=="59a1876f4354bfef90db04dca40f4144b922e84088027b56ffa83975a87c4872","node digest")
         dest=work/("package-"+n)
-        cmd("python3",repo/"tools/package_node_candidate.py",binary,PRODUCT,dest)
+        cmd("python3","-B",repo/"tools/package_node_candidate.py",binary,PRODUCT,dest)
         archives.append(dest/"node-image.tar")
     evidence=json.loads((work/"package-1/evidence.json").read_bytes())
     need(evidence["revision"]==PRODUCT and evidence["platform"]=="linux/amd64" and
