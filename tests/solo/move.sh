@@ -10,7 +10,7 @@ shift
 : "${REPO:?}" "${APPROVED_SHA:?}" "${PYTHON_BIN:?}" "${PGSERVICE:?}" "${PGSERVICEFILE:?}" "${PGPASSFILE:?}" "${BUNDLE:?}" "${REF_FILE:?}" "${REF_PIN:?}"
 test "$EUID" = 0
 test "$PGSERVICE" = move
-test "$(sha256sum "$here/move68.py" | cut -d' ' -f1)" = ddd4cd3438dba7c93d96b13705b7d56c4e02304c4019d56380a2064549e14df7
+test "$(sha256sum "$here/move68.py" | cut -d' ' -f1)" = 86abdcf9c87d2c1182d386a98c729cb40965a89320e3f0287bc36e8dedb63b95
 cd -P "$REPO"
 test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
 test -z "$(git status --porcelain --untracked-files=all)"

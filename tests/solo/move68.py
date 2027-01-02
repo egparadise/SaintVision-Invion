@@ -239,7 +239,8 @@ def run(a):
    restore_roles.prepare(c,r['68']['shape']['groups'])
   guarded_restore(arc,guard)
  if a.action=='apply':
-  engine=create_engine('postgresql+psycopg://',creator=connect)
+  from sqlalchemy.pool import NullPool
+  engine=create_engine('postgresql+psycopg://',creator=connect,poolclass=NullPool)
   with engine.begin() as conn:
    c=conn.connection.driver_connection
    settings(c);target_guard(c,a.target);forward(c,conn,r,m,a.confirm)
@@ -269,4 +270,4 @@ if __name__=='__main__':
  p.add_argument('--target');p.add_argument('--expect');p.add_argument('--manifest');p.add_argument('--confirm')
  try:run(p.parse_args())
  except Exception as e:
-  print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and str(e) in ('target pin','source structure','effective privileges','changed rows','confirmation','row or sequence mismatch','base structure','destination structure') else '',file=sys.stderr);sys.exit(1)
+  print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and str(e) in ('other sessions','target pin','source structure','effective privileges','changed rows','confirmation','row or sequence mismatch','base structure','destination structure') else '',file=sys.stderr);sys.exit(1)

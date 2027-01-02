@@ -17,6 +17,10 @@ for service in ('postgres','minio','control-plane','worker','observer'):
 manifest=Path('/root/c19-inputs/candidate/candidate.json')
 manifest.parent.mkdir(parents=True)
 manifest.write_text(json.dumps(dict(schemaVersion='role-release-inspection:1',sourceSha=env['PRODUCT'],composeProject=project,alembicVersion='0091_single_operator_approval',controlEpoch=epoch_id,services=services,configFiles={'compose':dict(path=str(Path.cwd()/'docker-compose.prod.yml'),sha256=sha(Path('docker-compose.prod.yml')))})))
+with psycopg.connect(owner_dsn) as db:
+ logins=db.execute("select u.rolname,g.rolname from pg_roles u join pg_auth_members a on u.oid=a.member join pg_roles g on g.oid=a.roleid where u.rolcanlogin and u.rolname<>'postgres'").fetchall()
+ assert sorted(logins)==[('fixture_business','inv_app'),('fixture_kernel','inv_kernel')]
+ print('SEPARATE_SERVICE_LOGINS',file=os.fdopen(3,'w',closefd=False),flush=True)
 newenv=tmp_path/'new.env'
 settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_RELEASE_','INV_MIGRATION','INV_AUDIT','INV_BOOTSTRAP'))}
 settings.update(GITHUB_ACTIONS='true',INV_RELEASE_COMPOSE_PROJECT=project)
@@ -30,7 +34,10 @@ card.write_text(render(fields))
 start='kit='+shlex.quote(str(kit))+'\n'+fill(8,card)
 prefix=start.removesuffix('candidate ready CHECK\n')
 answer='FROZEN_74_BACKUP_VERIFIED\n'
-paste('229d-missing',start,'REFUSED',bad=True)
+trace="""set -T
+trap 'case "$BASH_COMMAND" in "test "*FROZEN_74_BACKUP_VERIFIED) echo AT_FROZEN_TEST >&2;; esac' DEBUG
+"""
+paste('229d-missing',trace+start,'REFUSED','NO\n',bad=True)
 paste('229d-ready',start,'PRE_MIGRATION_LIST_CONFIRMED',answer)
 paste('229d-upgrade',prefix+fill(9),'BASE_PROFILE_OK',answer)
 command('bash','tests/pc3_frozen_copy.sh')

@@ -33,6 +33,9 @@ def trial():
  private=Path(os.environ['PRIVATE'])/'s3';private.mkdir()
  tenant=os.environ['FIXTURE_TENANT'];epoch=os.environ['INV_RECOVERY_EPOCH']
  dsn=os.environ['INV_MIGRATION_DSN'].replace('+psycopg','')
+ with psycopg.connect(dsn) as db:
+  assert db.execute("select rolname from pg_roles where rolcanlogin").fetchall()==[('postgres',)]
+ print('ONLY_INSTALLER_LOGIN',file=os.fdopen(3,'w',closefd=False),flush=True)
  dfile=private/'dsn';append(dfile,dsn.encode())
  public=private/'public';public.mkdir()
  TRUST.mkdir(parents=True)
@@ -93,17 +96,29 @@ def trial():
  append(cp,leaf.issue_checked(keys['issuer'],'CP',(public/'CP.csr').read_bytes(),chain,raw,(ph/'plan-signatures.json').read_bytes(),TRUST,now(),initial_01b=True))
  h=history('after')
  env=dict(os.environ,MOVE_TENANT=tenant,TEMP_OPERATION=op,INSTALL_PIN=digest(grant.read_bytes()),TEMP_PIN=digest(raw),HISTORY_FILE=str(h),HISTORY_PIN=digest(h.read_bytes()),CP_FILE=str(cp),CP_PIN=digest(cp.read_bytes()),CP_SECONDS='172800',INSTALL_SECONDS='0',CP_COUNT='1')
- def gate(ok=False,**changes):
+ def gate(ok=False,reason=None,**changes):
   r=sp.run([sys.executable,'-IB',str(Path(__file__).with_name('before91.py'))],env=dict(env,**changes),capture_output=True)
   if ok:assert r.returncode==0 and b'S3_BEFORE_91_OK' in r.stdout,r.stderr[-70:]
-  else:assert r.returncode!=0 and b'S3_BEFORE_91_STOP' in r.stderr
+  else:
+   assert r.returncode!=0 and b'S3_BEFORE_91_STOP' in r.stderr
+   if reason:assert ('S3_BEFORE_91_STOP '+reason).encode() in r.stderr
  gate(True)
  for path in (home/'installation.json',ph/'plan.json',h,cp):
   alt=path.with_suffix('.saved');path.rename(alt);gate();alt.rename(path)
- gate(CP_SECONDS='259200');gate(CP_COUNT='2');gate(HISTORY_FILE=str(prior),HISTORY_PIN=digest(prior.read_bytes()))
+ gate(CP_SECONDS='259200',reason='ValueError');gate(CP_COUNT='2',reason='ValueError');gate(HISTORY_FILE=str(prior),HISTORY_PIN=digest(prior.read_bytes()))
  with psycopg.connect(dsn,autocommit=True) as c:c.execute('create database othercopy template saintvision')
  from psycopg.conninfo import make_conninfo
- gate(INV_MIGRATION_DSN=make_conninfo(dsn,dbname='othercopy'))
+ other=make_conninfo(dsn,dbname='othercopy')
+ if os.environ.get('PGSERVICE')=='move':
+  auth=Path(os.environ['PGPASSFILE'])
+  record=auth.read_text()
+  assert record.count(':saintvision:')==1
+  auth.write_text(record+record.replace(':saintvision:',':othercopy:'))
+ with psycopg.connect(other) as c:
+  assert c.execute('select current_database(),version_num from public.alembic_version').fetchall()==[('othercopy','0074_device_withdrawal')]
+  assert c.execute('select epoch::text from inv.control_epoch where singleton').fetchall()==[(epoch,)]
+ gate(INV_MIGRATION_DSN=other,reason='ValueError')
+ print('OTHER_74_CONNECTED_AND_REFUSED',file=os.fdopen(3,'w',closefd=False),flush=True)
  gate(True)
  print('REAL_S3_OK',file=os.fdopen(3,'w',closefd=False),flush=True)
  (private/'approved').write_text(json.dumps({k:v for k,v in env.items() if k not in os.environ}))
