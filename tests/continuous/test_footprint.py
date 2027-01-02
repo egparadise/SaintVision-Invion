@@ -34,6 +34,14 @@ class Official(unittest.TestCase):
         for text in (GOOD, T + "\n" + GOOD, "set -e\n" + T + GOOD.rstrip("\n"), (T + GOOD).replace("\n", "\r\n")):
             self.assertEqual(self.b.read(text)[-1][0], "2.1")
 
+    def test_two_originals_in_one_shell(self):
+        """Some field blocks share variables, so both are pasted one after the other."""
+        second = "( start || exit\necho second\n)\n"
+        self.b.known[sha(second)] = "d#3"
+        self.b.add("3.1", second)
+        self.assertEqual([x for x, _ in self.b.read(T + "\n" + GOOD + second)], ["T0.1", "2.1", "3.1"])
+        self.assertIsNone(self.b.read(T + "\n" + GOOD + "export A=1\n" + second))
+
     def test_one_other_character_is_not(self):
         for bad in (GOOD.replace("0700", "0755"), GOOD + "chmod 600 /etc/x\n", "export A=1\n" + GOOD, "mkdir /srv/new\n" + T + GOOD,
                     GOOD.replace("/srv/new", "$(id)"), GOOD.replace("/srv/new", "/srv/new; id"), GOOD.replace("/srv/new", "'a'\"'\"'b'"),
