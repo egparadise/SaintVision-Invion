@@ -1,0 +1,23 @@
+& {
+$ErrorActionPreference = 'Stop'
+$image = '<승인된 노드 이미지의 sha256: ID>'
+$name = '<SaintVisionIssuance 아래에 새로 만들 폴더 이름>'
+if ($image -cnotmatch '^sha256:[0-9a-f]{64}$' -or $name -cnotmatch '^[A-Za-z0-9-]+$') { throw '중단: 빈칸을 확인하세요' }
+$out = Join-Path (Join-Path $env:USERPROFILE 'SaintVisionIssuance') $name
+if (Test-Path -LiteralPath $out) { throw '중단: 이미 있는 폴더입니다' }
+if ((docker image inspect --format '{{.Id}}' $image) -ne $image) { throw '중단: 이미지가 이 PC에 없습니다' }
+New-Item -ItemType Directory -Path $out | Out-Null
+$id = docker create --pull never --network none $image --serve --client-ca /config/client-ca.pem --tls-cert /config/node-cert.pem --tls-key /config/node-key.pem --peer-policy /state/peer-policy.json
+if ($LASTEXITCODE -or $id -cnotmatch '^[0-9a-f]{64}$') { throw '중단: 컨테이너를 만들지 못했습니다' }
+try {
+  if ((docker inspect --format '{{.State.Status}} {{.Path}}' $id) -ne 'created /inv-node') { throw '중단: 컨테이너가 다릅니다' }
+  $argv = docker inspect --format '{{json .Config.Cmd}}' $id
+  if ($LASTEXITCODE) { throw '중단: 실행 인자를 읽지 못했습니다' }
+  [IO.File]::WriteAllText((Join-Path $out 'argv.json'), $argv + "`n", (New-Object Text.UTF8Encoding $false))
+  docker cp "${id}:/inv-node" (Join-Path $out 'inv-node')
+  if ($LASTEXITCODE) { throw '중단: 실행 파일을 꺼내지 못했습니다' }
+} finally { docker rm $id | Out-Null; $left = $LASTEXITCODE; if ($left) { Write-Host "지우지 못한 임시 컨테이너: $id" } }
+if ($left) { throw '중단: 임시 컨테이너를 지우지 못했습니다. 위의 번호를 적고 알립니다' }
+Get-FileHash -Algorithm SHA256 (Join-Path $out 'argv.json'), (Join-Path $out 'inv-node') | Format-List Hash, Path
+'NODE_ARGV_READY'
+}

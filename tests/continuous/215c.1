@@ -1,0 +1,82 @@
+( start || exit; umask 077
+FOLDER='<NB-192에서 쓸 새 보관 폴더 절대 경로>'
+CHECK='<prepare 또는 첫 검사에서 받은 64자리 값>'
+test "$(id -u)" = 0; filled "$FOLDER" "$CHECK"
+python3 -I - "$FOLDER" "$CHECK" <<'PY'
+import hashlib, json, os, stat, sys, tempfile
+from pathlib import Path
+def need(ok):
+    if not ok: raise ValueError()
+def safe(p):
+    for part in (p,*p.parents):
+        st=part.lstat()
+        need(stat.S_ISDIR(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022)
+    return p.stat()
+def probe(parent):
+    with tempfile.TemporaryDirectory(prefix='.sv-backup-check-',dir=parent) as name:
+        p=Path(name)
+        need(safe(p).st_dev==parent.stat().st_dev)
+        d=os.open(p,os.O_DIRECTORY|os.O_RDONLY)
+        try:
+            for value in (b'first',b'other'):
+                fd=os.open('.',os.O_WRONLY|os.O_TMPFILE|os.O_CLOEXEC,0o600,dir_fd=d)
+                try:
+                    st=os.fstat(fd)
+                    need(st.st_nlink==0 and st.st_uid==0 and stat.S_IMODE(st.st_mode)==0o600)
+                    need(os.write(fd,value)==len(value))
+                    os.fsync(fd)
+                    try:
+                        os.link('/proc/self/fd/'+str(fd),'record',dst_dir_fd=d,follow_symlinks=True)
+                    except FileExistsError:
+                        need(value==b'other')
+                    else:
+                        need(value==b'first')
+                        os.fsync(d)
+                        original=st.st_ino
+                    seen=(p/'record').lstat()
+                    need(seen.st_ino==original and seen.st_nlink==1 and seen.st_uid==0 and
+                         stat.S_IMODE(seen.st_mode)==0o600 and (p/'record').read_bytes()==b'first')
+                finally:
+                    os.close(fd)
+        finally:
+            os.close(d)
+where='입력과 경로'
+try:
+    f,check=sys.argv[1:]
+    folder=Path(f)
+    need(f.startswith('/') and not f.startswith('//') and str(folder)==f and '..' not in folder.parts)
+    need(stat.S_IMODE(safe(folder.parent).st_mode)==0o700)
+    target=Path('/etc/saintvision/node-transition-approval')
+    inv=target/'first-release-inventories'
+    need(folder!=inv and inv not in folder.parents and folder not in inv.parents)
+    parent=target
+    if check=='prepare':
+        while not os.path.lexists(parent): parent=parent.parent
+    dev=safe(parent).st_dev
+    if os.path.lexists(inv):
+        st=safe(inv)
+        need(st.st_dev==dev and stat.S_IMODE(st.st_mode)==0o700)
+    if check=='prepare':
+        need(not os.path.lexists(folder))
+    else:
+        config=target/'founding-backup.json'
+        st=config.lstat()
+        need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and st.st_nlink==1 and stat.S_IMODE(st.st_mode)==0o600)
+        raw=config.read_bytes()
+        cfg=json.loads(raw)
+        need(json.dumps(cfg,sort_keys=True).encode()==raw and cfg['slot']=='node4' and cfg['folder']==f)
+        need(stat.S_IMODE(safe(folder).st_mode)==0o700 and not list(folder.iterdir()))
+        need(folder.stat().st_dev==folder.parent.stat().st_dev and safe(inv).st_dev==dev)
+    key=hashlib.sha256(os.fsencode(f)+b'\0'+str((folder.parent.stat().st_dev,dev)).encode()).hexdigest()
+    need(check in ('prepare',key))
+    where='보관 폴더 부모'
+    probe(folder.parent if check=='prepare' else folder)
+    where='확정 핀 부모'
+    if check!='prepare': parent=inv
+    probe(parent)
+except Exception:
+    raise SystemExit('중단 — '+where+' 검사 실패. 경로·장치·권한과 O_TMPFILE, linkat, 중복 거절, fsync 지원을 확인하세요. 백업 진행 금지.')
+print('확정 핀 시험 위치',parent)
+print('BACKUP_RECORD_PREPARED' if check=='prepare' else 'BACKUP_RECORD_READY',key)
+PY
+)
