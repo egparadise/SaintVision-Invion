@@ -31,7 +31,10 @@ def seal(_, ctx, ids, releases):
             seen[kind, machine] = seen.get((kind, machine), 0) + 1
         for key, n in sorted(seen.items()):
             print("REAL_OPEN", *key, n, flush=True, file=out)
-        unused = [r["id"] for r in guard.doc["allow"] if r["id"] not in guard.used]
+        # The old site's stand-in is built only in a run that begins at S0. Then finish() still requires every entry to be used.
+        later = [r["id"] for r in guard.doc["allow"] if r["id"] not in guard.used and r["id"].startswith("old-")]
+        unused = [r["id"] for r in guard.doc["allow"] if r["id"] not in guard.used and r["id"] not in later]
+        print("REAL_LATER", *later, flush=True, file=out)
         print("REAL_UNUSED", *unused, flush=True, file=out)
         guard.finish(complete=False)
         print("REAL_MACHINES", "open=" + str(len(guard.found)), "unused=" + str(len(unused)), flush=True, file=out)

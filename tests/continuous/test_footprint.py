@@ -1,5 +1,6 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
 import copy, json, unittest
+import footprint
 from footprint import Blocks, Refused, absent, blocks_in, carry, check_allow, compare, empties, excuses, managed, place, plain_hosts, read_all, settings, sha, shown
 
 DOC = """### NB-1
@@ -156,6 +157,23 @@ class Differences(unittest.TestCase):
 
 
 class Reading(unittest.TestCase):
+    def test_own_reading_is_marked(self):
+        """The guard's own reading threads are never taken for the trial's work. Once they were, and a run waited for itself."""
+        m, seen = footprint.Machine("pc3", [], []), []
+        m.walk = lambda job, limit=120: seen.append(getattr(footprint.LOCAL, "quiet", False)) or b""
+        m.files(only=[["a"], ["b"], ["c"]])
+        self.assertEqual(seen, [True] * 3)
+        self.assertFalse(getattr(footprint.LOCAL, "quiet", False))
+
+    def test_engine_files(self):
+        f = lambda size="5", kind="f", target="": (kind, "644", "root", "root", size, "1", "1", "1", "1", target, "")
+        ask = lambda what, entry, text="": footprint.engine_wrote(what, entry, text, "pc9", {"nameserver 192.0.2.53", "search lan"})
+        for what, entry, text in (("/.dockerenv", f("0"), ""), ("/etc/mtab", f(kind="l", target="/proc/mounts"), ""), ("/etc/hostname", f(), "pc9\n"),
+                                  ("/etc/resolv.conf", f(), "# x\nnameserver 127.0.0.11\noptions edns0\n"), ("/etc/resolv.conf", f(), "search lan\nnameserver 192.0.2.53\n")):
+            self.assertTrue(ask(what, entry, text), what)
+        for what, entry, text in (("/.dockerenv", f("1"), "x"), ("/etc/mtab", f(), ""), ("/etc/hostname", f(), "other\n"), ("/etc/resolv.conf", f(), "nameserver 192.0.2.99\n")):
+            self.assertFalse(ask(what, entry, text), what)
+
     def test_partial_walk(self):
         read_all("find: '/proc/9/fd': No such file or directory\n", "pc1")
         for bad in ("find: '/root': Permission denied\n", "find: '/a': No such file or directory\nfind: '/b': Input/output error\n", "find: unknown\n"):
