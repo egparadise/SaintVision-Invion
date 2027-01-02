@@ -192,11 +192,21 @@ def journey(linux, cycle, doc):
             assert pins == dict(re.findall(r"SCOPE (node[1-5]) ([0-9a-f]{64})",result))
             for slot in SLOTS:
                 renewal = authority(r.handover,batch,action,slot)
-                proc = sp.run([sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot],
-                              stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
-                if proc.returncode or (slot+" verified").encode() not in proc.stdout:
-                    raise RuntimeError("relay refused",action,slot,b"published" in proc.stdout,renewal.status()["phase"])
-                assert renewal.status()["phase"]=="verified"
+                command=[sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot]
+                for turn in (1,2):
+                    proc=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
+                    phase=renewal.status()["phase"]
+                    if not proc.returncode:
+                        assert (slot+" verified").encode() in proc.stdout and phase=="verified"
+                        break
+                    reason=re.findall(rb"STOP ([A-Za-z]+)\.",proc.stderr)
+                    print("RELAY_STOP",action,slot,turn,phase,reason,b"published" in proc.stdout,flush=True)
+                    if turn==2 or phase is not None or b"published" in proc.stdout or b"retry the same step only" not in proc.stderr:
+                        raise RuntimeError("relay refused",action,slot,phase)
+                    # The operator instruction allows repeating only this exact uncompleted step.
+                    assert sha(PLANS/batch/action/slot/"issue/scope.json")==pins[slot]
+                    print("RELAY_SAME_STEP_RETRY",action,slot,flush=True)
+                svc.mark(action+"-"+slot)
                 receipt = PLANS/batch/action/slot/"issue/accepted.json"
                 assert receipt.is_file()
                 if action=="finalize":
