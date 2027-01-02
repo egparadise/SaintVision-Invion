@@ -6,7 +6,7 @@ if not Path("/").is_absolute():
 import re, shlex
 
 BASE = "2402cb031e076f8f1cdc21ba8532cfa478646402"
-ORDER = "225a 225b @setup 224 238a 226b 238b 226a 226c 134 194 191a".split()
+ORDER = "225a 225b 242 @setup 224 238a 226b 238b 226a 226c 134 243 194 191a".split()
 LINUX = ("pc1","pc2","pc3","pc4")
 HOME = Path("/opt/saintvision")
 DEB = Path("/var/tmp/pg-client-proof/postgresql-client-16.deb")
@@ -58,7 +58,7 @@ def run(ctx):
     need(cfg["sha"]==BASE and re.fullmatch("[0-9a-f]{40}",cfg["tree"]),"revision")
     branch=cfg["branch"]
     need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]+",branch) and ".." not in branch,"branch")
-    def paste(pc,body,markers,steps=(),user=False,t0=True):
+    def paste(pc,body,markers,steps=(),user=False,t0=True,code=0):
         script=(src["T0",1]+"\n" if t0 else "")+body
         rc,txt=ctx["user_prompt" if user else "prompt"](pc,script,steps)
         # PTY has echo disabled. A read -p prompt need not end with a newline.
@@ -69,7 +69,7 @@ def run(ctx):
             offset=boundary+len(prompt)
             txt=txt[:offset]+"\n"+txt[offset:]
             offset+=1
-        need(rc==0 and all(m in txt.splitlines() for m in markers),pc+" terminal")
+        need(rc==code and all(m in txt.splitlines() for m in markers),pc+" terminal")
         return txt
     a=cfg["registration"]
     paste("pc1",render(src["225a",1],STEP="add",**a),["PC1_KEY_READY","종료 코드 0"],
@@ -78,6 +78,12 @@ def run(ctx):
         need(ctx["pc5_surrogate"](ctx,k,src[k,part]) is True,"Linux surrogate "+k)
         ctx.setdefault("surrogates",[]).append("pc5 Linux only NB-"+k)
     surrogate("225b",1)
+    # The administrator judges the rules. The shown hash alone is never an approval.
+    wall=dict(PC3=cfg["firewall"]["pc3"],PORTS=cfg["firewall"]["ports"])
+    seen=paste("pc1",render(src["242",1],PIN="read",**wall),["종료 코드 3"],user=True,t0=False,code=3)
+    shown=re.findall(r"(?m)^RULES_SHA256 ([0-9a-f]{64})$",seen)
+    need(len(shown)==1 and "PC1_FIREWALL_OK" not in seen and ctx["pc1_firewall_review"](ctx,seen) is True,"firewall review")
+    paste("pc1",render(src["242",1],PIN=shown[0],**wall),["PC1_FIREWALL_OK "+shown[0],"종료 코드 0"],user=True,t0=False)
     def proof(match):
         need(ctx["pc1_login_proof"](ctx) is True,"new login")
         return ""
@@ -122,6 +128,10 @@ def run(ctx):
     checkout=src["134",1].replace("{{C19_COMMIT}}",BASE).replace("{{C19_TREE}}",cfg["tree"]).replace("{{C19_RELEASE_BRANCH}}",branch)
     for pc in LINUX:
         paste(pc,render(checkout,SOURCE=HOME/"repo"),["승인 커밋 확인: "+BASE,"종료 코드 0"])
+    # No field block installs on PC1 yet. The OS owner's approved install is a stand-in here.
+    need(ctx["pc1_os_install"](ctx) is True,"PC1 packages")
+    ctx["surrogates"].append("pc1 package install by the OS owner")
+    paste("pc1",src["243",1],["PC1_TOOLS_READY","종료 코드 0"],user=True,t0=False)
     for pc in LINUX:
         wheels,pin=cfg["wheels"][pc]
         paste(pc,render(src["194",1],PC=pc.upper(),SHA=BASE,TREE=cfg["tree"],WHEELS=wheels,LIST_SHA=pin),

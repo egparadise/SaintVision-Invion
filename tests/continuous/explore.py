@@ -32,13 +32,31 @@ def main():
         docker("build","-q","-t","trial-prepare","-",data="""FROM ubuntu:24.04
 RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends openssh-server openssh-client procps python3-venv iproute2 git jq curl age sudo && useradd -m -s /bin/bash trialuser && mkdir -p /run/sshd
 """)
+        phase("pc1-image")
+        docker("build","-q","-t","trial-system","-",data="""FROM trial-prepare
+ENV container=docker
+RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 nftables && (command -v docker || DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker-cli) && usermod -aG docker trialuser && systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target ssh.socket ssh.service && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"bridge":"none","ip-forward":false,"ip-masq":false}' >/etc/docker/daemon.json && systemctl enable docker.service
+""")
         phase("network")
         docker("network","create","--internal","trial-private")
-        ids={p:docker("run","-d","--name",p,"--network","trial-private","trial-prepare","sleep","10800") for p in ("pc1","pc2","pc4","pc5","ubuntu24")}
+        ids={p:docker("run","-d","--name",p,"--network","trial-private","trial-prepare","sleep","10800") for p in ("pc2","pc4","pc5","ubuntu24")}
+        phase("pc1-init")
+        ids["pc1"]=docker("run","-d","--name","pc1","--network","trial-private",
+                          "--cgroupns=private","--privileged","--tmpfs","/run","--tmpfs","/tmp",
+                          "-v","/etc","-v","/srv","-v","/var/lib/docker","trial-system","/sbin/init")
+        for _ in range(60):
+            state=docker("inspect","-f","{{.State.Running}}",ids["pc1"])
+            require(state=="true","pc1 init")
+            if sp.run(["docker","exec",ids["pc1"],"docker","info"],capture_output=True,timeout=15).returncode==0:break
+            time.sleep(1)
+        else:raise TimeoutError("pc1 engine")
+        hostid=docker("info","-f","{{.ID}}")
+        guestid=docker("exec",ids["pc1"],"docker","info","-f","{{.ID}}")
+        require(hostid and guestid and hostid!=guestid,"engine isolation")
         phase("fixture-keys")
         def local(pc,*a,data=None):return docker("exec","-i",ids[pc],*a,data=data)
         def addr(pc):return docker("inspect","-f","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",ids[pc])
-        local("pc1","bash","-ec","/usr/sbin/sshd -h /etc/ssh/ssh_host_ed25519_key -o PasswordAuthentication=no -o PermitRootLogin=no")
+        local("pc1","bash","-ec","mkdir -p /run/sshd; ssh-keygen -q -t ed25519 -N '' -f /run/pc1-key; install -m 600 /run/pc1-key /etc/ssh/ssh_host_ed25519_key; install -m 644 /run/pc1-key.pub /etc/ssh/ssh_host_ed25519_key.pub; /usr/sbin/sshd -h /run/pc1-key -o PasswordAuthentication=no -o PermitRootLogin=no")
         local("pc5","ssh-keygen","-q","-t","ed25519","-N","","-f","/run/trial-login")
         def pub(src,stem,dst,out,prefix=""):
             key=local(src,"cat",stem+".pub")
