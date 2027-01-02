@@ -4,6 +4,7 @@
 check   같은 서버의 임시 DB에 복원하고 대조한 뒤 지운다. 운영 DB는 바꾸지 않는다.
 restore 같은 일을 하고 이름을 바꿔 교체한다. 지금의 DB는 지우지 않고 보관한다.
 swapback 교체 기록의 두 OID와 이름을 대조하고 두 DB를 모두 보존한다.
+discard 끊긴 점검이나 교체 전에 끊긴 되돌리기가 남긴 임시 DB만 지우고 그 기록을 치운다. 운영 DB는 바꾸지 않는다.
 DB 안의 값과 접속 정보는 출력하지 않는다.
 """
 import argparse
@@ -123,6 +124,10 @@ def load(admin, archive, manifest, args, service, keep, lock):
     tool.create_database(admin, manifest["properties"])
     keep["oid"], = one(admin, "SELECT oid FROM pg_database WHERE datname=%s", (STAGE,))
     keep["created"] = True
+    # A cut from here on leaves this copy. Its number is how discard knows it again.
+    exclusive(stage_path(args), (json.dumps(dict(stage=keep["oid"], source=manifest["sourceOid"],
+              manifest=args.manifest_sha256, system=manifest["operational"]["systemIdentifier"]), sort_keys=True) + "\n").encode())
+    keep["recorded"] = True
     with connect(STAGE) as conn:
         rebind.prepare_archive_roles(conn, manifest["sourceOid"])
     archive.seek(0)
@@ -282,6 +287,66 @@ def proof_path(args):
     return parent / ("begin-swap-" + args.manifest_sha256 + ".json")
 
 
+def stage_path(args):
+    return tool.private(args.directory.parent) / ("begin-stage-" + args.manifest_sha256 + ".json")
+
+
+def sync(folder):
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def forget(args):
+    stage_path(args).unlink()
+    sync(stage_path(args).parent)
+
+
+def discard(admin, manifest, args):
+    """What a cut left: the copy named pc3_verify, its roles and the records about it. Nothing else is dropped."""
+    system = manifest["operational"]["systemIdentifier"]
+    require(one(admin, "SELECT current_database(),system_identifier::text FROM pg_control_system()")
+            == ("postgres", system), "cluster mismatch")
+    require(admin.execute("SELECT oid FROM pg_database WHERE datname='saintvision'").fetchall()
+            == [(manifest["sourceOid"],)], "already exchanged or another database; nothing to discard")
+    records = []
+    for path in (stage_path(args), proof_path(args)):
+        if os.path.lexists(path):
+            checked(path, 0o100600)
+            raw = path.read_bytes()
+            # A record cut while it was written names nothing. It is put aside like the others.
+            value = json.loads(raw) if raw.endswith(b"}\n") else None
+            require(value is None or (value["source"], value["manifest"], value["system"]) ==
+                    (manifest["sourceOid"], args.manifest_sha256, system), "a record of another backup")
+            records.append((path, value))
+    for _, value in records:
+        if value and "preserved" in value:
+            require(one(admin, "SELECT count(*) FROM pg_database WHERE datname=ANY(%s)",
+                        ([value["preserved"], value["replaced"]],)) == (0,), "already exchanged; keep both databases")
+    numbers = {value["stage"] for _, value in records if value}
+    row = admin.execute("SELECT oid FROM pg_database WHERE datname=%s", (STAGE,)).fetchone()
+    require(row or records, "nothing was left")
+    require(len(numbers | ({row[0]} if row else set())) <= 1, "stage database is not the recorded one")
+    require(not row or numbers, "unrecorded stage database; preserve it and stop")
+    require(manifest["sourceOid"] not in numbers, "source is not a disposable stage")
+    if row:
+        idle(admin, STAGE)
+        drop_stage(admin, dict(oid=row[0]))
+    for number in numbers:
+        require(one(admin, "SELECT count(*) FROM pg_database WHERE oid=%s", (number,)) == (0,), "database still there")
+        for name in reversed(rebind.existing_roles(admin, rebind.role_names(number))):
+            admin.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(name)))
+    stamp = datetime.now(timezone.utc).strftime(".discarded-%Y%m%dT%H%M%S%f")
+    for path, _ in records:
+        target = path.with_name(path.name + stamp)
+        require(not os.path.lexists(target), "record name")
+        os.rename(path, target)
+        sync(path.parent)
+    return dict(action="discard", dropped=bool(row), recordsPutAside=len(records))
+
+
 def remember(admin, manifest, args, oid, name):
     limit, = one(admin, "SELECT datconnlimit FROM pg_database WHERE datname='saintvision'")
     proof = dict(source=manifest["sourceOid"], stage=oid, system=manifest["operational"]["systemIdentifier"],
@@ -326,6 +391,9 @@ def work(args, lock):
     if args.action == "swapback":
         with connect("postgres") as admin:
             return undo(admin, manifest, args)
+    if args.action == "discard":
+        with connect("postgres") as admin:
+            return discard(admin, manifest, args)
     phases = source_state(args.database, manifest, args)
     preserved = args.database + "_preserved_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     keep = dict(created=False, preserve=False, oid=None)
@@ -339,6 +407,8 @@ def work(args, lock):
             idle(admin, args.database)
             require(one(admin, "SELECT count(*) FROM pg_database WHERE datname=%s", (STAGE,)) == (0,),
                     "an earlier stage database remains")
+            require(not os.path.lexists(stage_path(args)) and not os.path.lexists(proof_path(args)),
+                    "prior records remain; inspect both database identities")
             try:
                 load(admin, archive, manifest, args, service, keep, lock)
                 result = dict(action=args.action, revision=REVISION, foundingBefore=phases or ["none"],
@@ -353,11 +423,14 @@ def work(args, lock):
                     exchange(admin, proof)
                     result.update(preserved=preserved, preservedConnectionLimit=proof["limit"],
                                   originalOid=proof["source"], restoredOid=proof["stage"])
+                    forget(args)
                 return result
             finally:
                 if not keep["preserve"] and keep["created"]:
                     signal.signal(signal.SIGTERM, signal.SIG_IGN)
                     drop_stage(admin, keep)
+                    if keep.get("recorded"):
+                        forget(args)
 
 
 def main():
@@ -371,7 +444,7 @@ def main():
             print("Stopped: stale access or active process; check both databases before continuing", file=sys.stderr)
             return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("check", "restore", "swapback"))
+    parser.add_argument("action", choices=("check", "restore", "swapback", "discard"))
     parser.add_argument("--directory", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--ledger-owner", required=True)

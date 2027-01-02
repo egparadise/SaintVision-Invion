@@ -81,6 +81,26 @@ with b.temporary_access() as fd:
         args.directory.mkdir()
         manifest=dict(sourceOid=orig,operational=dict(systemIdentifier=system,connectionLimit=7))
         kept='saintvision_preserved_20200101_000000'
+        # An empty database created before the interruption is not proof of origin.
+        before=names()
+        refuse(lambda:b.discard(admin,manifest,args))
+        assert names()==before
+        record=b.stage_path(args)
+        b.exclusive(record,b'{')
+        refuse(lambda:b.discard(admin,manifest,args))
+        assert names()==before and record.read_bytes()==b'{'
+        record.unlink()
+        same=dict(source=orig,manifest=args.manifest_sha256,system=system)
+        b.exclusive(record,(json.dumps(dict(same,stage=orig))+'\n').encode())
+        refuse(lambda:b.discard(admin,manifest,args))
+        assert names()==before and record.exists()
+        record.unlink()
+        b.exclusive(record,(json.dumps(dict(same,stage=stage))+'\n').encode())
+        assert b.discard(admin,manifest,args)["dropped"] and names()=={"saintvision":orig}
+        assert not record.exists()
+        admin.execute("CREATE DATABASE pc3_verify")
+        stage=oid("pc3_verify")
+        print("unrecorded, partial, mismatched, and recorded stage gates passed",flush=True)
         proof=b.remember(admin,manifest,args,stage,kept)
         (saved/'proof').write_text(json.dumps(proof))
         before=names()
@@ -108,6 +128,7 @@ def check(expected,allow_undo):
         with b.connect('postgres') as admin:
             assert names(admin)==expected
             if not allow_undo:refuse(lambda:b.undo(admin,manifest,args))
+            if 'pc3_verify' not in expected:refuse(lambda:b.discard(admin,manifest,args))
             assert names(admin)==expected
 for point in range(1,7):
     call('swap',point)
