@@ -33,13 +33,13 @@ def put(path, text):
     path.write_text(text)
 
 
-FILES = ("state, open, close 가운데 하나", "NB-231의 새 자료 폴더. close면 none", "NB-231의 data-services.json 승인 SHA256. close면 none", "state면 창설 상태 폴더의 절대 경로. 나머지는 none")
+FILES = ("state, open, close 가운데 하나", "NB-231의 새 자료 폴더. close면 none", "NB-231의 data-services.json 승인 SHA256. close면 none", "NB-138이 끝난 뒤 open을 다시 붙일 때만 NB-138의 창설 표 계정 이름. 나머지는 none")
 DATA = Path("/root/new-data")
 
 
-def placed(step, state="none", **change):
+def placed(step, ledger="none", **change):
     pin = digest(DATA / "data-services.json") if step != "close" else "none"
-    return {**dict(zip(FILES, (step, DATA if step != "close" else "none", pin, state))), **change}
+    return {**dict(zip(FILES, (step, DATA if step != "close" else "none", pin, ledger))), **change}
 
 
 def installer_files(dsn, secret, state):
@@ -56,16 +56,26 @@ def installer_files(dsn, secret, state):
 
     def nothing():
         assert not state.exists() and not home.exists()
+    state.parent.mkdir(mode=0o755, exist_ok=True)
     with Site(pc3=True, hide=[secret]) as t:
-        for label, values in (("an unknown step", placed("drop")), ("a folder when only opening", placed("open", state)), ("no folder", placed("state")), ("a list when closing", placed("close", **{FILES[1]: DATA}))):
+        for label, values in (("an unknown step", placed("drop")), ("an account for the folder", placed("state", OWNER)), ("not a name", placed("open", "A b")), ("a list when closing", placed("close", **{FILES[1]: DATA}))):
             t.no(label, nb, values, "STEP에 맞는 칸만", 2)
-        t.no("a login nobody decided on", nb, placed("state", state), "정하지 않은 로그인 계정")
+        for step in ("state", "open"):
+            t.no("a login nobody decided on, " + step, nb, placed(step), "정하지 않은 로그인 계정")
+        t.no("another account than the named one", nb, placed("open", OWNER), "정하지 않은 로그인 계정")
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute(f"ALTER ROLE {READER} CREATEROLE")
+            t.no("the named account can do too much", nb, placed("open", READER), "권한이 큽니다")
+            c.execute(f"ALTER ROLE {READER} NOCREATEROLE")
+        nothing()
+        t.ok(nb, placed("open", READER), "INSTALL_DB_OPEN")
+        t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         nothing()
         with psycopg.connect(dsn, autocommit=True) as c:
             c.execute(f"ALTER ROLE {READER} NOLOGIN")
-        t.no("another list than approved", nb, placed("state", state, **{FILES[2]: "0" * 64}), "승인한 것이 아닙니다")
+        t.no("another list than approved", nb, placed("state", "none", **{FILES[2]: "0" * 64}), "승인한 것이 아닙니다")
         put(DATA / "server.env", env.replace("sv-new", "sv-old"))
-        t.no("the settings of other data", nb, placed("state", state), "같은 자료의 것이 아닙니다")
+        t.no("the settings of other data", nb, placed("state", "none"), "같은 자료의 것이 아닙니다")
         put(DATA / "server.env", env.replace(secret, "0" * 64))
         t.no("a wrong password", nb, placed("open"), "접속하거나 읽지 못했습니다")
         put(DATA / "server.env", env)
@@ -76,6 +86,17 @@ def installer_files(dsn, secret, state):
         t.no("another container", nb, placed("open"), "승인한 새 DB가 아닙니다")
         put(DATA / "data-services.json", json.dumps(doc))
         nothing()
+        state.parent.chmod(0o777)
+        t.no("others can change the folder above", nb, placed("state"), "위의 폴더가 링크이거나")
+        nothing()
+        state.parent.chmod(0o755)
+        state.mkdir(mode=0o700)
+        for name, words in (("notes", "모르는 파일"), (".admin.dsn.part", "이 블록의 것이 아닙니다")):
+            put(state / name, "x")
+            t.no("something else is in the folder: " + name, nb, placed("state"), words)
+            assert [(p.name, p.read_text()) for p in state.iterdir()] == [(name, "x")]
+            (state / name).unlink()
+        state.rmdir()
         for at in (1, 2):
             t.cut(nb, placed("open"), at=at, path="/usr/bin:/bin")
             assert not (home / "service.conf").exists()
@@ -95,11 +116,11 @@ def installer_files(dsn, secret, state):
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         assert not home.exists()
-        t.cut(nb, placed("state", state), path="/usr/bin:/bin")
+        t.cut(nb, placed("state", "none"), path="/usr/bin:/bin")
         assert not live.exists()
-        out = t.ok(nb, placed("state", state), "ADMIN_DSN_PLACED")
+        out = t.ok(nb, placed("state", "none"), "ADMIN_DSN_PLACED")
         assert digest(live) in out and state.stat().st_mode & 0o777 == 0o700 and live.stat().st_mode & 0o777 == 0o600 and [p.name for p in state.iterdir()] == ["admin.dsn"]
-        t.ok(nb, placed("state", state), digest(live))
+        t.ok(nb, placed("state", "none"), digest(live))
         t.ok(nb, placed("open"), "INSTALL_DB_OPEN")
         # The read-only files of the backup cannot do this work, which is why the block exists.
         got = subprocess.run(["psql", "-XqAt", "-c", "CREATE ROLE never"], env={**os.environ, "PGSERVICE": opened[0], "PGSERVICEFILE": opened[1], "PGPASSFILE": opened[2], "PGOPTIONS": "-c default_transaction_read_only=on"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
@@ -372,7 +393,7 @@ def main():
         c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(READER), sql.Literal(reader_secret)))
         c.execute(f"GRANT USAGE ON SCHEMA inv TO {READER}")
         c.execute(f"GRANT SELECT ON inv.nodes,inv.control_epoch TO {READER}")
-    service, passwords, state = PRIVATE / "service", PRIVATE / "password", PRIVATE / "state"
+    service, passwords, state = PRIVATE / "service", PRIVATE / "password", Path("/etc/saintvision/founding-state")
     put(service, "[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n")
     put(passwords, f"127.0.0.1:5432:*:postgres:{secret}\n")
     live, new, old = (state / n for n in ("admin.dsn", "admin.dsn.new", "admin.dsn.before-founding"))
@@ -482,7 +503,7 @@ def main():
         t.no("the old login", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
         t.ok("NB-180", values("swap"), "FOUNDING_LOGIN_OK", target=OWNER)
         assert digest(live) == second
-        t.no("the founding login is there already", "NB-256", placed("state", state), "접속 파일을 바꾸는 일이 이미 시작됐습니다")
+        t.no("the founding login is there already", "NB-256", placed("state", "none"), "접속 파일을 바꾸는 일이 이미 시작됐습니다")
         t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
         assert not Path("/run/sv-install-db").exists() and digest(live) == second
     logs = subprocess.run(["docker", "logs", "saintvision-postgres"], capture_output=True, stdin=subprocess.DEVNULL)
