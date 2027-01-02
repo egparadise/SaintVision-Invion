@@ -59,9 +59,14 @@ def run():
     read(tool,PIN);read(d/'receipt.json',pin)
     values={k:env[k] for k in ('INV_POSTGRES_VOLUME','INV_MINIO_VOLUME','INV_MINIO_IMAGE','INV_RECOVERY_EPOCH')}
     values.update(PATH='/usr/bin:/bin',HOME='/root',API_CARD=str(card),API_CARD_SHA=card_sha,API_ENV_SHA=env_sha,API_CONTAINER=api['Id'],API_ENV=cfg['NEW_ENV'],APPROVED_SHA=cfg['APPROVED_SHA'],REPO=cfg['REPO'],PGSERVICEFILE='/root/sv-backup-db/service.conf',PGPASSFILE='/root/sv-backup-db/pass')
+    expected=json.loads(read(Path(cfg['SPACE_RECORD']),cfg['SPACE_PIN']))['nodeHistory']
     def baseline():
         with psycopg.connect('service=sv_backup',connect_timeout=5) as conn:
             conn.execute('set transaction isolation level repeatable read read only')
+            conn.execute("set local timezone='UTC'")
+            conn.execute("set local datestyle='ISO, YMD'")
+            nodes=conn.execute('select tenant_id::text,node_id,status,recovery_epoch::text,heartbeat_at::text from inv.nodes order by 1,2').fetchall()
+            need(expected==[len(nodes),sha(json.dumps(nodes).encode())] and len(nodes)==4)
             row,=conn.execute("select system_identifier::text,oid::text,(select epoch::text from inv.control_epoch where singleton),(select tenant_id::text from inv.tenant_controls),(select kill_switch from inv.tenant_controls) from pg_control_system(),pg_database where datname=current_database() and not pg_is_in_recovery()").fetchall()
             need(row[:4]==(old['system'],old['oid'],old['epoch'],cfg['MOVE_TENANT']) and type(row[4]) is bool)
             return (row,conn.execute("select to_jsonb(r) from inv.runs r where state not in ('succeeded','failed','cancelled') order by tenant_id,run_id").fetchall(),conn.execute("select to_jsonb(n) from inv.nodes n order by tenant_id,node_id").fetchall())
@@ -71,6 +76,7 @@ def run():
     before=baseline()
     need(all(x[0]['tenant_id']==cfg['MOVE_TENANT'] for x in before[1]))
     need(len(before[1])==4 and before[2] and all(n['status']=='offline' and n['recovery_epoch']==old['epoch'] for n, in before[2]))
+    need(len(before[2])==4)
     fresh=old.copy()
     screen=Path('/usr/local/sbin/sv-screen')
     need(stat.S_ISREG(screen.lstat().st_mode) and screen.stat().st_nlink==1)
@@ -94,7 +100,7 @@ def run():
         need(sha(json.dumps(outside,sort_keys=True).encode())==cfg['LISTEN_PIN'])
         a=box('control-plane')
         need(a['Id']==old['container'] and a['Image']==cfg['CONTROL_PLANE_ID'] and not a['State']['Paused'] and not a['State']['Restarting'])
-        if active:need(a['State']['Running'] and a['State']['StartedAt']==now['State']['StartedAt'] and a['State']['Health']['Status']=='healthy')
+        if active:need(a['RestartCount']==0 and a['State']['Running'] and a['State']['StartedAt']==now['State']['StartedAt'] and a['State']['Health']['Status']=='healthy')
         else:need(a['State']['Status']=='exited' and a['State']['StartedAt']==old['started'])
         ports=a['NetworkSettings']['Ports'] if active else a['HostConfig']['PortBindings']
         need({k:v for k,v in ports.items() if v}=={'8080/tcp':[dict(HostIp='127.0.0.1',HostPort='8080')]})
@@ -107,8 +113,11 @@ def run():
     isolation(False)
     durable(HOME/('attempt-'+prior_sha+'.json'),json.dumps(dict(old=prior_sha,card=card_sha,receipt=pin)).encode())
     command('docker','start',api['Id'])
+    initial=box('control-plane')
+    need(initial['Id']==api['Id'] and initial['RestartCount']==0 and initial['State']['StartedAt']!=old['started'])
     for _ in range(90):
         now=box('control-plane')
+        need(now['State']['StartedAt']==initial['State']['StartedAt'] and now['RestartCount']==initial['RestartCount'])
         need(now['Id']==api['Id'] and now['State']['Running'])
         if now['State']['Health']['Status']=='healthy':break
         time.sleep(1)

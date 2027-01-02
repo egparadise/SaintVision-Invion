@@ -82,7 +82,7 @@ def prepare68(c):
     target(c,'old',25434,'sample',pw)
     old=c['targets']['old']
     env=dict(os.environ,PGSERVICE='move',PGSERVICEFILE=str(old['service']),PGPASSFILE=str(old['pass']),PYTHONPATH=str(c['legacy_repo']/'tools'),INV_MIGRATION_DSN='postgresql+psycopg:///?service=move')
-    cmd(sys.executable,'-B','-m','alembic','upgrade','0068',cwd=c['legacy_repo'],env=env)
+    cmd(c['python'],'-B','-m','alembic','upgrade','0068',cwd=c['legacy_repo'],env=env)
     tid,epoch=c['tenant'],c['epoch']
     node='nod_'+'1'*26
     with c['connect']['old']() as db:
@@ -153,7 +153,10 @@ def move(c):
     import move68
     a=c['old_args'];p=c['private'];targets=c['targets']
     approved_old=approve(c,'old')
-    look=block(c,'230',dict(a,STEP='look',PIN='none'),'OLD_STACK_PIN')
+    from contextlib import nullcontext
+    around=c.get('around_old_stack',lambda ctx,step:nullcontext())
+    with around(c,'look'):
+        look=block(c,'230',dict(a,STEP='look',PIN='none'),'OLD_STACK_PIN')
     old_pin=one(look,'OLD_STACK_PIN')
     for role in ('pc4','new'):
         targets[role]={k:role+k for k in ('service','pass','bundle')}
@@ -166,8 +169,9 @@ def move(c):
     def transition(step,*args):
         if step=='stop-writers':
             c['db_started']=time.monotonic()
-            require(c['check_old_runs'](c) is True,'158 old mismatch')
-            s=block(c,'230',dict(a,STEP='stop',PIN=old_pin),'OLD_STACK_STOPPED',True)
+            with around(c,'stop'):
+                require(c['check_old_runs'](c) is True,'158 old mismatch')
+                s=block(c,'230',dict(a,STEP='stop',PIN=old_pin),'OLD_STACK_STOPPED',True)
             c['old_folders']=one(s,'OLD_FOLDERS_SHA')
         elif step=='copy-to-pc4':
             c['backup68']=args[0]

@@ -152,6 +152,9 @@ def pending(c,e,phase):
     if closed:need(c.execute('select approval_mode from inv.tenant_controls').fetchall()==[('single-operator',)])
     need(not c.execute("select 1 from inv.nodes where status is distinct from 'offline' or tenant_id::text<>%s or recovery_epoch::text is distinct from %s or heartbeat_at>=clock_timestamp()-interval '60 seconds'",(e['MOVE_TENANT'],e['INV_RECOVERY_EPOCH'])).fetchone())
     for table,condition in [('inv.resource_leases','released_at is null'),('inv.execution_sessions',"node_state is distinct from 'stopped'"),('inv.execution_deliveries',"phase<>'stopped'"),('inv.tool_claims','true'),('inv.run_attempts','true'),('public.workspace_edit_locks','released_at is null')]:
+        if table=='inv.execution_sessions' and phase in ('ready','upgrade'):
+            need(c.execute("select to_regclass('inv.execution_sessions') is null").fetchone()==(True,))
+            continue
         need(not c.execute('select 1 from '+table+' where '+condition+' limit 1').fetchone())
     home=Path('/var/lib/saintvision-old-runs')
     need(home.resolve()==home and home.stat().st_uid==0 and stat.S_IMODE(home.stat().st_mode)==0o700)

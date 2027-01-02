@@ -57,7 +57,7 @@ if [[ $SPACE = replace ]]; then
   readonly OLD_RUNS_PIN SCREEN_KEY_PIN LISTEN_PIN
   export OLD_RUNS_PIN SCREEN_KEY_PIN LISTEN_PIN
   export SPACE_RECORD SPACE_PIN OLD_API OLD_API_PIN OLD_FOLDERS_SHA NEW_FOLDERS_SHA MOVE_SYSTEM MOVE_OID
-  echo 'd4c2dd2c269c2f4d342296e900805a68f3231326abe5f65d4ffdc332d1cf9de6  '"$here/replace_guard.py" | sha256sum -c --status
+  echo 'b0b0813420a040d319ace2d0eae93eb5e96eaf2a5fb3e89a050a0b1722116e56  '"$here/replace_guard.py" | sha256sum -c --status
   "$PYTHON_BIN" -IB "$here/replace_guard.py" guard
 fi
 test "$CANDIDATE" = /root/c19-inputs/candidate/candidate.json
