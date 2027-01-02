@@ -1,0 +1,193 @@
+"""Ten blocks that read the old database, as they were (before) and as changed (after), on a disposable GitHub machine.
+argv: moved | direct | ask | plain | new"""
+import errno, hashlib, json, os, re, select, shutil, signal, subprocess, sys, time
+from pathlib import Path
+if os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid():
+    sys.exit("disposable hosted machine only")
+HERE, SHAPE = Path(__file__).resolve().parent, sys.argv[1]
+sys.path.insert(0, str(HERE))
+import old_db_shape as shape
+LEGACY, PY = Path("/opt/saintvision/legacy"), "/opt/saintvision/venv/bin/python"
+T0 = (HERE / "before/NB-T0.bash").read_bytes()
+TENANT, EPOCH = "11111111-2222-4333-8444-555555555555", "11111111-2222-4333-8444-555555555555"
+NODE, WORD = "nod_" + "1" * 26, os.urandom(16).hex()
+HOST = os.uname().nodename
+IMAGE, BASE = shape.IMAGE, "saintvision" if SHAPE == "new" else "sample"
+NAME = "saintvision-postgres" if SHAPE == "new" else "trial-old-db"
+PORT = 5432 if SHAPE == "new" else 25434
+passed = 0
+
+def sh(*a, **k):
+    done = subprocess.run([str(x) for x in a], capture_output=True, text=True, **k)
+    assert done.returncode == 0, (a[:4], done.stderr[-900:])
+    return done.stdout.strip()
+
+def paste(side, nb, fields, answer=None):
+    """The block as it is pasted: after NB-T0 in a terminal, every field filled, every question answered once."""
+    text = (HERE / side / f"NB-{nb}.bash").read_text("utf-8")
+    for k, v in fields.items():
+        text, n = re.subn(rf"(?m)(^|[ ;]){k}='<[^'\n]*>'", lambda m: f"{m[1]}{k}='{v}'", text)
+        assert n == 1, (nb, k, n)
+    script = HERE / ".run"
+    script.write_bytes(T0 + f"\nexport PYTHON_BIN={PY} PYTHONDONTWRITEBYTECODE=1 TERM=xterm\n".encode() + text.encode())
+    pid, fd = os.forkpty()
+    if not pid:
+        os.execl("/bin/bash", "bash", str(script))
+    out, told, end = b"", set(), time.time() + 300
+    while True:
+        if not select.select([fd], [], [], max(0, end - time.time()))[0]:
+            os.kill(pid, signal.SIGKILL); raise SystemExit("timeout " + out.decode(errors="replace"))
+        try: part = os.read(fd, 65536)
+        except OSError as e:
+            if e.errno == errno.EIO: break
+            raise
+        if not part: break
+        out += part
+        seen = out.decode("utf-8", "replace")
+        for mark, reply in ((r"화면에 나오지 않음\): ", lambda m: answer), (r"다 보셨으면 q", lambda m: "q"), (r"HOLD 를 적으세요: ", lambda m: "CANCEL_OK\n"), (r"번호 (\d{4}): ", lambda m: f"{HOST} {m[1]}\n")):
+            m = re.search(mark, seen)
+            if m and mark not in told:
+                told.add(mark); word = reply(m)
+                assert word is not None, "asked for a password: " + seen
+                os.write(fd, word.encode())
+    status = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]); os.close(fd)
+    out = out.decode("utf-8", "replace").replace("\r\n", "\n")
+    assert f"종료 코드 {status}" in out and "Traceback" not in out, out
+    assert not answer or answer.strip() not in out, "password shown"
+    return status, out
+
+def ok(side, nb, fields, marker, status=0, **k):
+    global passed
+    got, out = paste(side, nb, fields, **k)
+    assert got == status and re.search(marker, out, re.M), (side, nb, got, out)
+    passed += 1; print("PASS", side, "NB-" + nb, fields.get("STEP", ""), re.search(marker + ".*", out, re.M)[0][:60] if nb not in ("222",) else "", flush=True)
+    return out
+
+def no(side, nb, fields, why="", **k):
+    global passed
+    got, out = paste(side, nb, fields, **k)
+    said = [l for l in out.split("\n") if l.strip() and "종료 코드" not in l]
+    assert got != 0 and why in out, (side, nb, got, out)
+    passed += 1; print("STOPPED", side, "NB-" + nb, fields.get("STEP", ""), "exit", got, "|", " / ".join(said[-2:])[:260], flush=True)
+
+def build():
+    sh("docker", "pull", "-q", IMAGE)
+    if SHAPE in ("moved", "direct", "ask"):
+        box = shape.start(NAME, BASE, WORD, PORT, direct=SHAPE == "direct", ask=SHAPE == "ask")
+    else:  # as all trials did until now
+        sh("docker", "volume", "create", "trial-data")
+        sh("docker", "run", "-d", "--name", NAME, "--restart", "unless-stopped", "-p", f"127.0.0.1:{PORT}:5432", "-v", "trial-data:/var/lib/postgresql/data", "-e", "POSTGRES_PASSWORD", "-e", "POSTGRES_DB=" + BASE, IMAGE, env=dict(os.environ, POSTGRES_PASSWORD=WORD))
+        shape.wait(NAME, BASE, "-h", "127.0.0.1"); box = sh("docker", "inspect", "-f", "{{.Id}}", NAME)
+    dsn = f"postgresql+psycopg://postgres:{WORD}@127.0.0.1:{PORT}/{BASE}"
+    sh(PY, "-B", "-m", "alembic", "upgrade", "0068", cwd=LEGACY, env=dict(os.environ, INV_MIGRATION_DSN=dsn, PYTHONPATH=":".join(str(LEGACY / p) for p in ("tools", "src", "services/control-plane/src"))))
+    sh(PY, "-B", HERE / "rows.py", dsn.replace("+psycopg", ""), TENANT, EPOCH, NODE)
+    return box
+
+def shapes(box):
+    """What the blocks will meet, read back from Docker."""
+    d, = json.loads(sh("docker", "inspect", box))
+    print("SHAPE", SHAPE, "network", d["HostConfig"]["NetworkMode"], "published", sorted(d["NetworkSettings"]["Ports"] or {}), "mounts", sorted((m["Destination"], "named" if not re.fullmatch("[0-9a-f]{64}", m["Name"]) else "unnamed") for m in d["Mounts"]), "first", d["Path"], d["Args"][:3])
+
+def stack(box):
+    root = Path("/srv/former"); folders = [root / n for n in ("working", "objects", "restore")]
+    for f in folders: f.mkdir(parents=True)
+    idle = lambda n, *m: sh("docker", "run", "-d", "--name", "trial-" + n, "--network", "none", "--restart", "unless-stopped", "--stop-signal", "SIGKILL", *m, "--entrypoint", "sleep", IMAGE, "infinity")
+    return dict(API=idle("api", "-v", f"{root}:/old:ro"), OBSERVER=idle("observer"), SCREENS=" ".join(idle(f"screen{i}") for i in range(4)), DB=box, LOGIN=idle("login"), DB_NAME=BASE, DB_USER="postgres", FOLDERS=" ".join(map(str, folders)), PIN="none")
+
+def readers(box):
+    """Blocks that only read: fields, what the last line has to be, exit code."""
+    who = dict(DB=box, DB_NAME=BASE, DB_USER="postgres")
+    far = dict(ADDR="192.0.2.7", PORT="9009", **who)
+    return {"222": (dict(PG=NAME, DB=BASE, USE="new" if SHAPE == "new" else "old", EXPECTED="none", EXPECTED_SHA="none"), "^DB_BASE_READ", 0),
+            "213": (dict(CONTAINER=NAME), "^WAL_STATS_SHORT", 3),  # a fresh database has less than a day of numbers
+            "267a": (dict(CONTAINER=NAME, EVERY="7", FLOOR="1", WAL_AT="/srv", BASE_AT="/srv"), "^PREP_CAPACITY_UNMEASURED", 4),
+            "276a": (dict(PC="PC3", OLD=box, BYTES="-"), "^BEFORE_STOP_OK PC3", 0),
+            "228b": (dict(who, TENANT=TENANT, NODES=NODE), "^NODE_WORK_NONE", 0),
+            "239a": (dict(who, STEP="before", TENANT=TENANT, NODES=NODE), "^RETURN_ALLOWED", 0),
+            "253b": (far, "^STORE_USE no", 0)}
+
+def read_all(side, box, stops=False):
+    kept = {}
+    for nb, (fields, marker, status) in readers(box).items():
+        if nb == "222": fields = dict(fields, OUT=f"/root/base-{side}.json")
+        if stops: no(side, nb, fields, "중단"); continue
+        out = ok(side, nb, fields, marker, status)
+        kept[nb] = re.search(r"OLD_DB_BYTES \d+", out)[0] if nb == "276a" else ""
+    return kept
+
+def old_runs(side, stops=False):
+    f = lambda step, when="none": dict(STEP=step, WHEN=when, PG=NAME, DB=BASE)
+    if stops: return no(side, "158", f("show"), "중단")
+    for a, marker in ((f("show"), "OLD_RUNS_ANSWER CANCEL_OK"), (f("save"), "^OLD_RUNS_SAVED"), (f("check", "old"), "^OLD_RUNS_SAME old")): ok(side, "158", a, marker)
+
+def links(side, box, stops=False):
+    top = Path("/run/sv-move-db"); none = dict(DB="none", DB_NAME="none", OUT="none", PIN="none"); f = dict(none, STEP="old", DB=box, DB_NAME=BASE)
+    asks = SHAPE in ("ask", "plain")
+    if stops:
+        no(side, "323", f, "중단", answer=WORD + "\n"); assert not os.path.lexists(top / "old"); return
+    if side == "after":
+        no(side, "323", dict(f, DB_NAME="nowhere"), "DB에 접속하지 못했습니다", **(dict(answer=WORD + "\n") if asks else {}))
+        if asks: no(side, "323", f, "DB에 접속하지 못했습니다", answer="wrong\n")
+        assert not os.path.lexists(top / "old")
+    ok(side, "323", f, f"^MOVE_DB_OPEN old {BASE}", **(dict(answer=WORD + "\n") if asks else {}))
+    env = dict(os.environ, PGSERVICE="move", PGSERVICEFILE=str(top / "old/service"), PGPASSFILE=str(top / "old/pass"))
+    assert sh("psql", "-XAtw", "-c", "select current_user||current_setting('port')", env=env) == "postgres" + str(5432 if SHAPE == "plain" else PORT)
+    assert sh("pg_dump", "-s", "-w", env=env) if shutil.which("pg_dump") else True
+    ok(side, "323", f, f"^MOVE_DB_OPEN old {BASE}")
+    ok(side, "323", dict(none, STEP="close-old"), "^MOVE_DB_CLOSED old")
+
+def old_stack(side, fields, stops=False):
+    if stops: return no(side, "230", dict(fields, STEP="look"), "중단")
+    pin = re.search("^OLD_STACK_PIN ([0-9a-f]{64})$", ok(side, "230", dict(fields, STEP="look"), "^OLD_STACK_PIN"), re.M)[1]
+    for step, marker in (("stop", "^OLD_STACK_STOPPED"), ("db", "^OLD_DB_STOPPED"), ("back", "^OLD_STACK_RESTORED")): ok(side, "230", dict(fields, STEP=step, PIN=pin if step == "stop" else "none"), marker)
+
+def refusals(box):
+    """The comparison is still there: another container, another first process, another database that answers."""
+    bad = [("no database", sh("docker", "run", "-d", "--name", "x-idle", "--entrypoint", "sleep", IMAGE, "infinity"))]
+    sh("docker", "volume", "create", "x-socket"); more = ("-v", "x-socket:" + shape.SOCKET)
+    bad.append(("another first process", shape.start("x-init", BASE, WORD, 25441, more=("--init",))))
+    sh("docker", "run", "--rm", "-v", "x-socket:/s", "--entrypoint", "chmod", IMAGE, "1777", "/s")
+    shape.start("x-other", BASE, WORD, 25442, more=more); mine = shape.start("x-mine", BASE, WORD, 25443, more=more)
+    sh("docker", "exec", "x-mine", "sed", "-i", "s/^25443$/25442/", shape.DATA + "/postmaster.pid")  # the record leads to the other one
+    bad.append(("another database answers", mine))
+    for why, cid in bad:
+        print("REFUSAL", why, flush=True)
+        for nb, (fields, _, _) in readers(cid).items():
+            f = dict(fields)
+            for k in ("PG", "CONTAINER"): f.update({k: cid} if k in f else {})
+            if nb == "222": f["OUT"] = "/root/bad.json"
+            if nb == "276a" and why == "another database answers": continue  # asks no database: it compares the folder itself
+            no("after", nb, f, "중단")
+        no("after", "158", dict(STEP="save", WHEN="none", PG=cid, DB=BASE), "중단")
+        no("after", "323", dict(STEP="old", DB=cid, DB_NAME=BASE, OUT="none", PIN="none"), "중단")
+        assert not os.path.lexists("/root/bad.json") and not os.path.lexists("/run/sv-move-db/old")
+    for n in ("x-idle", "x-init", "x-other", "x-mine"): sh("docker", "rm", "-f", "-v", n)
+
+def store(box):
+    """NB-253b still sees an address beside the database's own folder, and does not read the folder itself."""
+    at = Path(sh("docker", "volume", "inspect", "-f", "{{.Mountpoint}}", NAME + "-keep")); fields, *_ = readers(box)["253b"]
+    inside, beside = at / "cluster/note.conf", at / "note.conf"
+    inside.write_text("x=192.0.2.7:9009\n"); ok("after", "253b", fields, "^STORE_USE no"); inside.unlink()
+    beside.write_text("x=192.0.2.7:9009\n"); assert "예: " + NAME in ok("after", "253b", fields, "^STORE_USE yes"); beside.unlink()
+
+for _ in range(60):
+    if sh("timedatectl", "show", "-p", "NTPSynchronized", "--value") == "yes": break
+    time.sleep(1)
+box = build(); shapes(box)
+if SHAPE == "new":
+    sh("docker", "exec", NAME, "psql", "-U", "postgres", "-d", BASE, "-c", "UPDATE public.alembic_version SET version_num='0074_device_withdrawal'")
+    for side in ("before", "after"):
+        for nb in ("253b", "276a"): pass  # these two are for the old database only
+        for nb in ("222", "213", "267a", "228b", "239a"):
+            f, marker, status = readers(box)[nb]; ok(side, nb, dict(f, OUT=f"/root/base-{side}.json") if nb == "222" else f, marker, status)
+        old_runs(side)
+    assert Path("/root/base-before.json").read_bytes() == Path("/root/base-after.json").read_bytes()
+else:
+    wrong = SHAPE != "plain"
+    read_all("before", box, wrong); old_runs("before", wrong); links("before", box, wrong)
+    read_all("after", box); old_runs("after"); links("after", box)
+    if wrong: refusals(box); store(box)
+    else: assert Path("/root/base-before.json").read_bytes() == Path("/root/base-after.json").read_bytes()
+    fields = stack(box)
+    old_stack("before", fields, wrong); old_stack("after", fields)
+print("OLD_DB_SHAPE_PASS", SHAPE, passed)

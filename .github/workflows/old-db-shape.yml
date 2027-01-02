@@ -1,0 +1,41 @@
+name: old database shape trial
+on:
+  push:
+    branches: [ci/claude/old-db-shape]
+permissions:
+  contents: read
+concurrency:
+  group: old-db-shape-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  blocks:
+    strategy:
+      fail-fast: false
+      matrix:
+        shape: [moved, direct, ask, plain, new]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - shell: bash
+        env:
+          SHAPE: ${{ matrix.shape }}
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          sudo chown root:root /opt && sudo chmod 755 /opt /srv && sudo chmod 700 /root
+          sudo mkdir -p /opt/saintvision && sudo cp -r legacy /opt/saintvision/legacy
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install -q -r requirements-backend.txt
+          sudo chown -R root:root /opt/saintvision && sudo chmod -R go-w /opt/saintvision
+          cd tests/old_db_shape
+          for f in before/*.bash after/*.bash; do bash -n "$f"; done
+          sha256sum after/*.bash old_db_shape.py
+          sudo GITHUB_ACTIONS=true python3 trial.py "$SHAPE"
