@@ -1,7 +1,7 @@
 name: TEST ONLY held port probe
 on:
   push:
-    branches: [ci/claude/held-port-probe-1]
+    branches: [ci/claude/held-port-probe-2]
 permissions:
   contents: read
 jobs:
@@ -12,5 +12,5 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: sudo apt-get install -y -q nginx-light openssh-server >/dev/null; python3 -m venv /tmp/v; /tmp/v/bin/pip -q install uvicorn uvloop
+      - run: sudo apt-get -q update >/dev/null; sudo apt-get install -y -q nginx-light openssh-server >/dev/null; python3 -m venv /tmp/v; /tmp/v/bin/pip -q install uvicorn uvloop
       - run: docker version --format '{{.Server.Version}}'; /tmp/v/bin/python held_port_probe.py
