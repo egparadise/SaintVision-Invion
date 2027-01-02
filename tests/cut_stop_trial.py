@@ -99,7 +99,8 @@ def stop(linux, cycle, slot, more, running):
     assert code and "not completely in place" in str(out) and running(slot), out
     say("CUT_STOP refused", *out)
     held = sp.Popen([sys.executable, "-c", "import fcntl,os,sys,time; fd=os.open(sys.argv[1],os.O_RDWR|os.O_CREAT,0o600); fcntl.flock(fd,fcntl.LOCK_EX); print(1,flush=True); time.sleep(60)",
-                     str(root / "leaf-rotation.lock")], stdout=sp.PIPE)
+                     str(root / "leaf-rotation.lock.v4")]      # the file the product itself locks; the plain name would stay behind as an old lock
+                    , stdout=sp.PIPE)
     held.stdout.readline()
     code, out = tool("node", slot, line, *args)
     held.kill(), held.wait()
