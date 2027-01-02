@@ -1,4 +1,4 @@
-"""S3 to first renewal on a fresh hosted PG16. The same admin.dsn crosses 01b."""
+"""Disposable PG16 from empty to 0091. Everything before close-bootstrap is fixture setup."""
 
 import hashlib
 import json
@@ -172,7 +172,8 @@ class Handover:
         return json.loads((target / (action + ".json")).read_bytes())
 
     def install(self):
-        upgrade(self.r.owner, HEAD)
+        with psycopg.connect(self.r.owner, autocommit=True) as current:
+            assert current.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(HEAD,)]
         self.block("install")
         with psycopg.connect(self.r.owner, autocommit=True) as db:
             for stmt in operator_rights(self.role):
@@ -252,9 +253,12 @@ class Handover:
                 raise RuntimeError((action, json.loads(p.stdout)["refused"]))
             return json.loads(p.stdout)
 
+        assert db.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(HEAD,)]
+        print("S5_0091_START_SYNTHETIC_LOGIN",flush=True)
         mode("close-bootstrap")
+        print("S5_BOOTSTRAP_CLOSED",flush=True)
         measurement, _ = auth.measure_login(db, r.tenant, actor)
-        key = Ed25519PrivateKey.generate()
+        key = r.enable_key = Ed25519PrivateKey.generate()
         folder = r.trust / "approval-mode"
         r.put(
             folder / "owner.pub",
@@ -441,18 +445,25 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     hosted()
     assert os.environ["INV_INITIAL_WINDOW"] == "1" and os.environ["INV_FOUNDING_CONTAINERS"] == "1"
     assert os.environ["INV_FOUNDING_REAL_WAIT"] == "1"
+    from first_founding_real import install_normal
+    install_normal(tmp_path)
     dsn = os.environ["INV_TEST_ADMIN_DSN"]
     d = conninfo_to_dict(dsn)
     assert d["host"] == "127.0.0.1" and d["dbname"] == "postgres"
-    name = "inv_test_" + uuid4().hex[:28]
+    name = "saintvision"  # NB-137a literal. CREATE below must succeed on a fresh runner.
     epoch = str(uuid4())
     role = "inv_lan_runtime"
     password = uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
         assert admin.info.server_version // 10000 == 16
-        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        assert sorted(admin.execute("SELECT datname FROM pg_database WHERE NOT datistemplate").fetchall()) == sorted([("postgres",),(name,)])
     installer = make_conninfo(dsn, dbname=name)
-    upgrade(installer, "0074_device_withdrawal")
+    with psycopg.connect(installer, autocommit=True) as empty:
+        assert empty.execute("SELECT to_regclass('public.alembic_version'),to_regnamespace('inv')").fetchone()==(None,None)
+    upgrade(installer, HEAD)
+    with psycopg.connect(installer, autocommit=True) as current:
+        assert current.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(HEAD,)]
+    print("EMPTY_TO_0091_VERIFIED",flush=True)
     with psycopg.connect(installer, autocommit=True) as db:
         db.execute("INSERT INTO inv.control_epoch(epoch) VALUES(%s)", (epoch,))
         db.execute(

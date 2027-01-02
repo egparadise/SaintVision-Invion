@@ -1,0 +1,132 @@
+name: Disposable field seams
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    if: github.ref == 'refs/heads/ci/codex/field-linkage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 931deccec9daa42f78f0bfc7224127d14bf183c7
+          path: clean-s9
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install disposable test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+          PYTHONPATH=tools python -m pytest -q tests/test_node_approval_server.py tests/test_node_approval_target.py
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 2c6edb9bf2434e58f0dd13b29ef34ae6fdba9473
+          path: access-trial
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 407b71f22507df8da5637df2356edcd8863da033
+          path: custody-trial
+      - name: Prepare isolated relay
+        run: |
+          echo 'eb58f986082584d02e682a8bde429f87f765aea22a6ba947eb53e94969306c26  tests/site_renewal_step.py' | sha256sum -c
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
+      - name: Build deployment recipes and prepare isolated services
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16-alpine postgres:16 python:3.12-slim
+          minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
+          sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
+          docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          mkdir "$RUNNER_TEMP/probe"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" sh -ec 'go build -buildvcs=false -trimpath -o /out/probe ./tests/probe && go build -buildvcs=false -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'
+          docker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial "$RUNNER_TEMP/probe"
+          docker build --pull=false --build-arg INV_RELEASE_SOURCE_SHA="$GITHUB_SHA" -f deploy/Dockerfile.backend -t founding-api:trial .
+          cid=$(docker create founding-node:trial)
+          sudo install -d -m 700 /root/founding-bin
+          sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
+          docker rm "$cid"
+          docker network create founding
+          export MINIO_ROOT_USER=storage_test MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+          echo "::add-mask::$MINIO_ROOT_PASSWORD"
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          export INV_CONFIG_VOLUME=prev-api INV_WORKER_CONFIG_VOLUME=prev-worker INV_POSTGRES_VOLUME=handover-db INV_MINIO_VOLUME=handover-store INV_MINIO_IMAGE="$minio"
+          export INV_WEB_AUTH_CONFIG=/root/unused SAINTVISION_DEV_CERT_DIR=/root INV_RUNTIME_DSN=unused INV_BUSINESS_DSN=unused INV_RECOVERY_EPOCH=unused
+          for name in handover-db handover-store; do docker volume create "$name"; done
+          for name in observer worker control-plane; do docker tag founding-api:trial "second-$name"; done
+          docker compose -p second -f docker-compose.prod.yml up -d --no-build postgres minio
+          docker network connect founding saintvision-postgres
+          sudo ip link add s4test type dummy
+          sudo ip link set s4test up
+          for n in {1..5}; do sudo ip addr add "10.235.246.$n/32" dev s4test; done
+          sudo git config --global --add safe.directory "$PWD"
+          (cd custody-trial && sha256sum --strict --check ../tests/founding_blocks/custody.sha256)
+          sudo install -m600 custody-trial/{owner_*.py,issuance_transfer.py} /opt/saintvision/
+          echo 'e1cf750b12b92b050f7c310fb3c0a5e4a0e309c595bf43a8aca3846f3ea18c3a  tests/founding_blocks/sv-drain' | sha256sum -c
+          sudo install -m755 tests/founding_blocks/sv-drain /usr/local/sbin/
+          sudo git clone --no-hardlinks --no-checkout -q "$PWD" /root/meta
+          sudo cp -r /opt/saintvision/repo /root/pc5copy
+          sudo cp -r /root/meta/.git /opt/saintvision/repo/
+          sudo git -C /opt/saintvision/repo update-ref --no-deref HEAD "$GITHUB_SHA"
+          sudo install -d -m700 /etc/saintvision/login-keys /root/c19-inputs
+          sudo install -Dm600 tests/founding_blocks/login_keys.py /etc/saintvision/login-keys/login_keys.py
+          sudo install -Dm600 tests/founding_blocks/site_inputs.py /root/c19-inputs/site_inputs.py
+          for n in {1..60}; do
+            if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+      - name: Verify real API and five agents
+        env:
+          INV_FOUNDING_REAL_WAIT: "1"
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          sudo install -d -m700 /root/s9
+          sudo install -m600 tests/plan47.py /root/s9/plan47.py
+          sudo cp -a clean-s9 /root/s9/product
+          sudo chown -R root:root /root/s9/product
+          sudo test -x /opt/saintvision/venv/bin/python
+          export S9_PRODUCT=931deccec9daa42f78f0bfc7224127d14bf183c7
+          export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_restore --version | grep -F ' 16.'
+          echo 'e887d461c2b0108b9d1cada989fc7777ecde7eff510abb5a4e2c4c1abece556c  tests/begin_rollback.py' | sha256sum -c
+          sudo git config --global --add safe.directory "$PWD/baseline"
+          sudo git config --global --add safe.directory "$PWD"
+          sudo git clone -q --no-hardlinks --no-checkout "$PWD" /root/approved-tools
+          sudo git -C /root/approved-tools checkout -q --detach "$GITHUB_SHA"
+          python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+          mkdir "$RUNNER_TEMP/n"
+          tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
+          docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
+          sudo --preserve-env=S9_PRODUCT,RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py | tee "$RUNNER_TEMP/founding.log"
+          for event in EMPTY_TO_0091_VERIFIED SYNTHETIC_PRE_S5_HISTORY S5_0091_START_SYNTHETIC_LOGIN S5_BOOTSTRAP_CLOSED S7_RUNTIME_KILL_OK S5_S6_INSTALLER_OK; do
+            grep -F "$event" "$RUNNER_TEMP/founding.log"
+          done
+          grep -F S9_ORIGINAL_AND_SIX_VERIFIED "$RUNNER_TEMP/founding.log"
+          grep -F S9_REGISTERED_AND_BOUND "$RUNNER_TEMP/founding.log"
+          grep -F FRESH_0091_S5_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
+          test "$(grep -Fc NB142C_OK "$RUNNER_TEMP/founding.log")" = 4
+          test "$(grep -Fc NB179_14400 "$RUNNER_TEMP/founding.log")" = 3
+          for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "FIVE_LIVE_LIMITS_MATCH" "OVER_LIMIT_REFUSED" "AT_LIMIT_V2_OK" "SIGNED_PROBE_OK" "FIELD_174 first" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
+            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
+          done
