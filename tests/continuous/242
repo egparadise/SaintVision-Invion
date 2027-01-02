@@ -1,0 +1,31 @@
+(
+set -euo pipefail; umask 077; export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+trap 'r=$?; echo "종료 코드 $r"' EXIT
+PC3='<PC3의 내부망 IPv4 주소>'
+PORTS='<NB-225b에 적은 포트. 쉼표로 나눔>'
+PIN='<read 또는 관리자가 승인한 64자>'
+die() { echo "중단: $*. 바꾸지 않았습니다" >&2; exit 2; }
+[[ $PC3 =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $PORTS =~ ^[0-9]{1,5}(,[0-9]{1,5})*$ ]] || die 'PC3의 주소와 포트를 확인하세요'
+[[ $PIN = read || $PIN =~ ^[0-9a-f]{64}$ ]] || die 'PIN은 read 또는 승인한 64자입니다'
+[ -z "${SSH_CONNECTION-}" ] || die 'SSH 창입니다. PC1 앞에서 하세요'
+sudo -v </dev/tty || die '관리자 확인이 되지 않았습니다'
+read_rules() {
+  local any=no
+  echo "FROM $PC3 PORTS $PORTS"
+  if command -v ufw >/dev/null; then echo '== ufw'; sudo -n ufw status verbose || return 1; fi
+  if command -v nft >/dev/null; then echo '== nft'; sudo -n nft -s list ruleset || return 1; any=yes; fi
+  for t in iptables-save iptables-legacy-save; do
+    command -v $t >/dev/null || continue
+    echo "== $t"; o="$(sudo -n $t)" || return 1
+    sed -e '/^#/d' -e 's/\[[0-9]*:[0-9]*\]//' <<<"$o"; any=yes
+  done
+  [ $any = yes ]
+}
+rules="$(read_rules)" || die '방화벽 규칙을 읽지 못했습니다'
+sum="$(sha256sum <<<"$rules" | cut -d' ' -f1)"
+if [ "$PIN" = read ]; then
+  printf '%s\n' "$rules"; echo "RULES_SHA256 $sum"; echo '아직 통과가 아닙니다. 관리자가 규칙을 보고 승인한 값을 PIN에 넣어 다시 붙이세요'; exit 3
+fi
+[ "$sum" = "$PIN" ] || die '규칙이 승인한 값과 다릅니다. read로 다시 읽고 관리자에게 알리세요'
+echo "PC1_FIREWALL_OK $sum"
+)
