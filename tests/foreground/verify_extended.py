@@ -45,5 +45,19 @@ def check():
         with tempfile.TemporaryDirectory() as td:
             p=Path(td)/'trial.json';p.write_text(json.dumps(sorted(done)),encoding='ascii')
             subprocess.run(['powershell.exe','-NoProfile','-Command',"$ErrorActionPreference='Stop'\nif ($PSVersionTable.PSVersion.ToString() -notlike '5.1.*'){throw 'version'}\nforeach($body in (Get-Content -Raw -LiteralPath $env:TEST_PLAN_JSON | ConvertFrom-Json)){ $null=[scriptblock]::Create($body) }"],env={**os.environ,'TEST_PLAN_JSON':str(p)},check=True)
+    for phase in {r['phase'] for r in rows if r['kind']=='code'}:
+        matches=[r for r in rows if r.get('phase')==phase]
+        assert len({(r['pc'],r['stage'],r['setup']) for r in matches})==1
+        assert z.lane([r for r in rows if r['kind']=='code'],matches[0]['pc'],phase)==matches
+        for r in rows:
+            if matches[0]['seq']<r['seq']<matches[-1]['seq']:
+                assert r['kind']!='pending'
+                assert r['kind']!='outside' or r['pc']!=matches[0]['pc']
+    for r in rows:
+        if r['kind']=='pending':assert r['id'] in ('272','187','51a','137a')
+        if r['id']=='174':assert reg[r['key']]['sha'].startswith('bbb64c07')
+    assert len([r for r in rows if r['id']=='!finish'])==4
+    assert len([r for r in rows if r['id']=='175f' and r['stage']=='S15'])==2
+    print('LANE_BOUNDARIES_OK')
     print('PREPARE_OK',counts['bash'],counts['powershell'],'PS51 unique',len(done))
 if __name__=='__main__':check()

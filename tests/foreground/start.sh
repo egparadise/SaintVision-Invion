@@ -11,7 +11,7 @@ for _sv_id in $_sv_ids; do
     if [[ $_sv_src != MANUAL ]]; then
         source <(printf '%s' "$_sv_src")
         _sv_rc=$?
-        if [[ $_sv_id == 68 && ( -z ${NORMAL-} || -z ${STATE-} || -z ${BUNDLE-} ) ]]; then
+        if [[ $_sv_src == 'export NORMAL='*'ready NORMAL STATE BUNDLE'* && ( -z ${NORMAL-} || -z ${STATE-} || -z ${BUNDLE-} ) ]]; then
             echo 'STOP NB-T2 ready'
             _sv_rc=1
         fi
