@@ -1,2 +1,0 @@
-# /etc/sudoers.d/sv-relay root:root 0440. 제어 서버를 겸한 장비에서 창설을 마칠 때까지 쓴다.
-sv-relay ALL=(root) NOPASSWD: /opt/saintvision/layout-endpoint "", /opt/saintvision/layout-gate "", /opt/saintvision/s12-observe "", /usr/local/sbin/sv-founding-backup, /opt/saintvision/s12-close "", /usr/local/sbin/sv-round facts, /usr/local/sbin/sv-round seal, /usr/local/sbin/sv-round public-send, /usr/local/sbin/sv-round handover-list, /usr/local/sbin/sv-round handover-send *, /usr/local/sbin/sv-round handover-store *, /usr/local/sbin/sv-round public-receive

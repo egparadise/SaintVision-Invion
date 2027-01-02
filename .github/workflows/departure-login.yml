@@ -1,0 +1,37 @@
+name: Departure blocks that read the installation login from its file
+on:
+  push:
+    branches: [ci/claude/departure-login]
+permissions:
+  contents: read
+jobs:
+  login:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - run: |
+          sudo chown root:root / /opt /etc /usr /usr/local /usr/local/sbin /run
+          sudo chmod 0755 / /opt /etc /usr /usr/local /usr/local/sbin /run
+          sudo setfacl -b -k /opt || true
+          R=/opt/saintvision/repo; sudo mkdir -p $R/deploy $R/services/control-plane $R/contracts/proposed $R/fieldtrial /opt/saintvision/normal/tools /opt/saintvision/normal/deploy/lan /run/trial
+          sudo cp -r product/tools product/src $R/; sudo cp -r product/deploy/lan $R/deploy/; sudo cp -r product/services/control-plane/src $R/services/control-plane/; sudo cp -r product/contracts/proposed/fleet5-node-ca-r3 $R/contracts/proposed/
+          sudo cp trial/departure_note.py trial/cut_stop.py $R/fieldtrial/
+          sudo chown -R root:root /opt/saintvision; sudo chmod -R go-w /opt/saintvision
+          sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install -r product/requirements-core.txt pexpect
+          (cd product && PYTHONPATH=tools /opt/saintvision/venv/bin/python -B -c 'import pathlib, package_normal_renewal as p; p.package(pathlib.Path.cwd(), pathlib.Path("../normal.tar"))')
+          sudo mkdir /opt/saintvision/normal-real; sudo tar -xf normal.tar -C /opt/saintvision/normal-real --no-same-owner; sudo chmod -R go-w /opt/saintvision/normal-real
+          docker pull -q postgres:16-alpine
+          sudo env -u PYTHONPATH RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" PYTHONUTF8=1 LANG=C.UTF-8 /opt/saintvision/venv/bin/python -B trial/login_trial.py
