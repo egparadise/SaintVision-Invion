@@ -346,6 +346,10 @@ def names(place, args):
             inner = path.stem + ("/founding.json" if path.stem == "node5" else "/node.json")
             with tarfile.open(path, "r:") as tar:
                 need(json.loads(tar.extractfile(inner).read(1 << 20))["operation"] == args.operation, "a bundle is of another founding")
+    if os.path.lexists(HANDOVER / "limits"):  # it keeps its name: the next round must use the very limits the kept node had
+        mine = owned(HANDOVER / "limits", "directory") / (place.slot + ".json")
+        kept = place.keep / ("config" if place.pc5 else "node/config") / "limits.json"
+        need(os.path.lexists(mine) and read(owned(mine, "file")) == read(owned(kept, "file")), "the limits differ from the kept node")
     for folder in (old.parent, old):
         if not os.path.lexists(folder):
             folder.mkdir(mode=0o700)

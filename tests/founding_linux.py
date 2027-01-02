@@ -184,7 +184,7 @@ class Linux:
                 assert client.get("/healthz").json().get("version")
                 yield client
             return
-        path = self.r.tmp / (options["purpose"] + ".json")
+        path = self.r.tmp / (options["purpose"] + "-" + options["operation"] + ".json")
         args=("node_approval_server","target","--approval",self.input_approval,"--document",self.input_document,
               "--dsn-file",self.state/"admin.dsn","--out",path)
         assert tool(*args).startswith(b"APPROVAL_TARGET_READY ")

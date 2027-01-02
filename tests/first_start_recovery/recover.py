@@ -28,6 +28,8 @@ HERE = Path(__file__).parent
 TOOL = HERE / "first_start_recovery.py"
 TOP, VOLUME = Path("/srv/saintvision-node"), Path("/var/lib/docker/volumes/sv-pc5-fixed/_data")
 CUT, WIN = Path("/root/cut"), Path("/root/windows")
+HAND, PLANS = Path("/etc/saintvision/handover"), Path("/etc/saintvision/founding-plans")
+BLANKS_B = ("승인한 plan47.py의 절대 경로", "관리 DSN 파일의 절대 경로")
 SLOTS = ("node1", "node2", "node3", "node4", "node5")
 STEP = "stop, keep, names 중 하나. 다섯 자리가 모두 같은 단계를 마친 뒤 다음으로"
 OP, IMAGE = "NB-206이 낸 작업 번호 UUID", "승인된 노드 이미지의 sha256: ID"
@@ -270,27 +272,50 @@ def names(self, doc, number):
         for name, files in (("plan-full", [plan]), ("history-full", [plan]), ("bundles", sorted(bundles.glob("*.tar")))):
             for path in files:
                 self.r.put(hand / name / ("history.json" if name == "history-full" else path.name), path.read_bytes())
+        for path in sorted(self.limits.iterdir()):
+            self.r.put(hand / "limits" / path.name, path.read_bytes())
         for folder in (hand, *hand.iterdir()):
             folder.chmod(0o700)
     fill()
+    if number == 2:
+        with Site(pc3=True) as t:
+            t.no("the plan before is still in its place", "NB-220a", plan47(self, self.founding), "PLAN47_STOP", 1)
+        assert not PLANS.exists()
     with Site() as t:
         whole = (hand / "plan-full/plan.json").read_bytes()
         self.r.put(hand / "plan-full/plan.json", canonical({**json.loads(whole), "operation": "0" * 8 + doc["operation"][8:]}))
         t.no("a plan of another founding", "NB-207", linux(self, doc, "node3", "names"), "STOP the plan is of another founding", 3)
-        assert len(list(hand.iterdir())) == 3 and not win.exists()
+        assert len(list(hand.iterdir())) == 4 and not win.exists()
         self.r.put(hand / "plan-full/plan.json", whole)
+        own = (hand / "limits/node3.json").read_bytes()
+        self.r.put(hand / "limits/node3.json", own + b" ")
+        t.no("other limits than the kept node had", "NB-207", linux(self, doc, "node3", "names"), "STOP the limits differ from the kept node", 3)
+        assert len(list(hand.iterdir())) == 4 and not win.exists()
+        self.r.put(hand / "limits/node3.json", own)
         cut(self, doc, "node3", "after", "names")
         t.ok("NB-207", linux(self, doc, "node3", "names"), "RECOVERY_NAMES_FREE node3")
         t.ok("NB-207", linux(self, doc, "node3", "names"), "RECOVERY_NAMES_FREE node3")
-        assert not list(hand.iterdir()) and len(list(win.iterdir())) == 3
+        assert [x.name for x in hand.iterdir()] == ['limits'] and len(list(win.iterdir())) == 3
         fill()
         t.no("both places", "NB-207", linux(self, doc, "node3", "names"), "STOP a hand-over folder is in both places", 3)
     shutil.rmtree(win)  # the same folders once more, now as PC5's
     shutil.rmtree(hand / "history-full")
+    own = (hand / "limits/node5.json").read_bytes()
+    self.r.put(hand / "limits/node5.json", own + b" ")
+    pwsh("NB-208", pc5(self, doc, "names"), "한도 파일이 보관한 노드의 것과 다릅니다", good=False)
+    assert len(list(hand.iterdir())) == 3 and not win.exists()
+    self.r.put(hand / "limits/node5.json", own)
     for _ in range(2):
         pwsh("NB-208", pc5(self, doc, "names"), "RECOVERY_NAMES_FREE node5")
-    assert not list(hand.iterdir()) and len(list(win.iterdir())) == 2
+    assert [x.name for x in hand.iterdir()] == ['limits'] and len(list(win.iterdir())) == 2
     note("OK the fixed hand-over names are free, nothing was deleted by the blocks")
+
+
+def plan47(self, previous):
+    path = REPO.parent / "plan47.py"
+    self.r.put(path, (HERE / "plan47.py").read_bytes())
+    return {"승인한 plan47.py의 절대 경로": path, "관리 DSN 파일의 절대 경로": self.dsn, "공개 자료 폴더의 절대 경로": self.public,
+            "근거 폴더의 절대 경로": self.evidence, "요청자 UUID": self.r.person, "최초이면 none, 승계이면 앞 founding.json의 절대 경로": previous}
 
 
 def succeed(self, doc, number):
@@ -312,7 +337,18 @@ def succeed(self, doc, number):
     shutil.copytree(self.public, public)
     common = ["--public", public, "--dsn-file", self.dsn, "--evidence", self.evidence, "--previous", previous]
     out = r.tmp / f"plan-{number}"
-    tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
+    if number == 1:
+        tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
+    else:
+        out = HAND / "plan-full"
+        with Site(pc3=True) as t:
+            stray = REPO / "tools/stray.txt"
+            stray.write_text("x")
+            t.no("another file in the product copy", "NB-220a", plan47(self, previous), "", 2)
+            stray.unlink()
+            assert not PLANS.exists() and not out.exists() and (REPO / "fieldtrial/s12.py").exists()
+            made = t.ok("NB-220a", plan47(self, previous), "PLAN47_READY")
+        self.plan47 = dict(re.findall(r"(?m)^(OPERATION|ORIGINAL_SHA256|PLAN_SHA256) (\S+?)\r?$", made))
     plan = json.loads((out / "plan.json").read_bytes())
     if number == 1:
         plan["expires"] = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=12)).isoformat()
@@ -322,7 +358,28 @@ def succeed(self, doc, number):
         for folder in (public, home):
             r.put(folder / name, (out / name).read_bytes())
     doc.update(operation=plan["operation"], planDigest=digest(canonical(plan)), predecessor=prior)
-    proof = r.review(cli, public / "plan.json", doc, "leaf-issuance")
+    asked = cli
+    if number == 2:
+        source = json.loads((PLANS / plan["operation"] / "original/plan.json").read_bytes())
+        end = datetime.fromisoformat(source["expires"])
+        was, now = source["renewal"], plan["renewal"]
+        times = [(w["controlExpiry"], *w["nodeExpiries"].values()) for w in (was, now)]
+        assert self.plan47 == dict(OPERATION=plan["operation"], PLAN_SHA256=digest(canonical(plan)), ORIGINAL_SHA256=digest(canonical(source)))
+        assert {datetime.fromisoformat(x) for x in times[0]} == {end + timedelta(hours=67)} and {datetime.fromisoformat(x) for x in times[1]} == {end + timedelta(hours=43)}
+        assert {**source, "renewal": now} == plan and timedelta(hours=3, minutes=50) < end - datetime.now(timezone.utc) < timedelta(hours=4)
+        self.original = {p.name: p.read_bytes() for p in (PLANS / plan["operation"] / "original").iterdir()}
+
+        def asked(action, *more):
+            if action != "register":
+                return cli(action, *more)
+            with Site(pc3=True) as t:
+                given = {k: v for k, v in plan47(self, previous).items() if k in BLANKS_B}
+                t.no("another digest", "NB-220b", {**given, "NB-220a의 OPERATION": plan["operation"], "대조한 PLAN_SHA256": "0" * 64}, "PLAN47_STOP")
+                shown = t.ok("NB-220b", {**given, "NB-220a의 OPERATION": plan["operation"], "대조한 PLAN_SHA256": digest(canonical(plan))}, "PLAN47_REGISTERED")
+            answer, = [json.loads(line) for line in shown.replace("\r", "").splitlines() if line.startswith("{") and "documentId" in line]
+            assert answer["sha256"] == digest(canonical(plan))
+            return answer
+    proof = r.review(asked, public / "plan.json", doc, "leaf-issuance")
     for folder in (public, home):
         r.put(folder / "plan-signatures.json", proof)
     for slot, csr in self.csrs.items():
@@ -448,6 +505,9 @@ def small_job(self):
     with psycopg.connect(self.r.owner) as c:
         rows = dict(c.execute("SELECT node_id,status FROM inv.nodes WHERE tenant_id=%s", (self.r.tenant,)).fetchall())
     assert {rows[i] for i in self.ids.values()} == {"online"}, rows
+    place = PLANS / self.plan47["OPERATION"]
+    assert {p.name: p.read_bytes() for p in (place / "original").iterdir()} == self.original and sorted(p.name for p in PLANS.iterdir()) == [place.name]
+    note("OK the second succession used the 47-hour plan with the product's own four hours; the original is as it was made")
     note("OK complete, channel version", self.channel_version, "; all five registered nodes answer the server and are online")
     note("recovery PASS")
 
