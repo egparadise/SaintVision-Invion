@@ -1,0 +1,81 @@
+name: Rollback and restart blocks
+on:
+  push:
+    branches: [ci/claude/rollback-restart]
+permissions:
+  contents: read
+jobs:
+  data:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: |
+          set -euo pipefail
+          sha256sum tests/rollback350/NB-35*
+          sudo git clone -q --filter=blob:none --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" /opt/trial-repo
+          sudo git -C /opt/trial-repo checkout -q 825de23c349467ee959921bf426ded0194bdb7a8
+          git diff --no-index --quiet tools /opt/trial-repo/tools
+          sudo mkdir -m700 /root/private
+          python3 tools/ci_images.py postgres:16-alpine
+          minio=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          sudo python3 -m venv /opt/trial-venv; sudo /opt/trial-venv/bin/python -m pip install -q 'psycopg[binary]==3.3.5'
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SV_SHA=825de23c349467ee959921bf426ded0194bdb7a8 SV_REPO=/opt/trial-repo SV_MINIO="$minio" /opt/trial-venv/bin/python -B tests/rollback350/data_trial.py | tee "$RUNNER_TEMP/log"
+          grep -x DATA_TRIAL_DONE "$RUNNER_TEMP/log"
+  once:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - run: |
+          set -euo pipefail
+          sha256sum tests/rollback350/NB-35*
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" python3 -B tests/rollback350/once_trial.py | tee "$RUNNER_TEMP/log"
+          grep -x ONCE_TRIAL_DONE "$RUNNER_TEMP/log"
+  window:
+    runs-on: windows-2022
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum tests/rollback350/NB-351b.ps1
+          python -m pip install -q pywinpty==2.0.15
+          mkdir -p "$RUNNER_TEMP/home"
+          python -X utf8 tests/rollback350/window.py "$RUNNER_TEMP/home" | tee "$RUNNER_TEMP/log"
+          grep -x WINDOW_TRIAL_DONE "$RUNNER_TEMP/log"
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
+        env:
+          POSTGRES_PASSWORD: fixture
+          POSTGRES_INITDB_ARGS: --auth-local=scram-sha-256 --auth-host=scram-sha-256
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: |
+          set -euo pipefail
+          sha256sum tests/rollback350/NB-350.bash
+          python -m pip install -q -r requirements-test.txt
+          sudo git clone -q --filter=blob:none --no-checkout "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" /opt/trial-repo
+          sudo git -C /opt/trial-repo checkout -q 825de23c349467ee959921bf426ded0194bdb7a8
+          git diff --no-index --quiet tools /opt/trial-repo/tools
+          python tests/rollback350/make_lock_test.py tests
+          sudo env PATH="$PATH" PGPASSWORD=fixture INV_TEST_ADMIN_DSN='host=127.0.0.1 dbname=postgres user=postgres' SV_REPO=/opt/trial-repo SV_SHA=825de23c349467ee959921bf426ded0194bdb7a8 \
+            PYTHONPATH=src:services/control-plane/src:tools:tests:deploy/lan:contracts/proposed/fleet5-node-ca-r3:.:tests/rollback350 \
+            "$(command -v python)" -B -m pytest -s -q --noconftest --tb=short -p no:cacheprovider --basetemp=/root/pt 'tests/pg_begin_lock.py::test_crash[False-False]' 'tests/pg_begin_lock.py::test_crash[True-False]' | tee "$RUNNER_TEMP/log"
+          for w in BEGIN_LOCK_DONE SWITCHED_LOCK_DONE COMPLETE_LOCK_DONE; do grep -x "$w" "$RUNNER_TEMP/log"; done
