@@ -434,6 +434,8 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
             return None
         order.remove(stuck)
     check_fleet(cycle)
+    if number > 1:  # nobody left in this renewal yet: the ordinary call with the stored login, as the gate makes it
+        assert roster(cycle, "install"), "the ordinary roster was refused"
 
     def stage(node, value):
         path = cycle.output / "installed" / (node + ".json")
@@ -465,6 +467,8 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
     product(cycle, cycle.pilot, "--state", cycle.state, "commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits, *flags(cycle))
     assert read(journal(cycle))["phase"] == "switched"
     say("SWITCHED", number, "minutes", round((time.time() - start) / 60, 1))
+    if number > 1 and not hasattr(cycle, "departure_login"):
+        assert roster(cycle, "finalize"), "the ordinary roster was refused"
     issuing = cli.issue
 
     def first_permit(node):
