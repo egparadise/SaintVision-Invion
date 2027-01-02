@@ -4,12 +4,12 @@ from pathlib import Path
 doc = json.loads((Path(__file__).resolve().parents[1] / "rehearsal-allow.json").read_bytes())
 e = lambda id, machine, kind, what, *change: dict(id=id, machine=machine, kind=kind, what=what, change=list(change), category="virtual-pc", reason="needed by the small trial of the guard")
 doc["standins"], doc["services"] = [], []
-doc["allow"] = [e("db", "pc3", "container", "trial-postgres", "made"), e("db-role", "pc3", "db-role", "trial-postgres/*", "made"), e("db-grant", "pc3", "db-grant", "trial-postgres/*", "made"),
-                e("volumes", "pc3", "volume", "trial-*", "made"), e("images", "pc3", "image", "trial-*", "made"), e("db-image", "pc3", "image", "postgres:16-alpine@*", "made"),
+doc["allow"] = [e("db", "pc3", "container", "trial-postgres", "made"), e("db-role", "pc3", "db-role", "trial-postgres/postgres", "made"), e("db-list", "pc3", "db-grant", "trial-postgres/database:*", "made"), e("db-public", "pc3", "db-grant", "trial-postgres/postgres:schema:public", "made"),
+                e("issuance-volume", "pc3", "volume", "trial-issuance", "made"), e("engine-volume", "pc3", "volume", "trial-engine", "made"), e("db-volume", "pc3", "volume", "trial-pg", "made"), e("image", "pc3", "image", "trial-plain:latest@*", "made"), e("image-more", "pc3", "image", "trial-more:latest@*", "made"), e("db-image", "pc3", "image", "postgres:16-alpine@*", "made"),
                 e("issuance", "pc5", "mount", "/etc/saintvision", "made"), e("engine-store", "pc2", "mount", "/var/lib/docker", "made"),
                 e("engine-pid", "pc2", "file", "/run/docker.pid", "made"), e("engine-sock", "pc2", "file", "/run/docker.sock", "made"), e("docker-config", "pc3", "env", "DOCKER_CONFIG", "made"), e("engine-folder", "pc2", "file", "/opt/containerd", "made"), e("engine-folders", "pc2", "file", "/opt/containerd/*", "made"),
                 e("engine-net-host", "pc2", "network", "host", "made"), e("engine-net-none", "pc2", "network", "none", "made"), e("engine-child", "pc2", "process", "containerd", "started")]
 doc["allow"] += [e("hosts-" + pc, pc, "file", "/etc/hosts", "size", "written", "inode") for pc in ("pc1", "pc2", "pc4", "pc5")]
-if sys.argv[2] != "mixed":
+if sys.argv[2] not in ("files", "machines", "blocks"):
     doc["allow"] += [e("out2", "pc2", "value", "901:OUT", "made"), e("out3", "pc3", "value", "901:OUT", "made"), e("key", "pc2", "file", "/srv/trial-key", "made")]
 Path(sys.argv[1]).write_text(json.dumps(doc))

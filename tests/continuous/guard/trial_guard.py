@@ -95,7 +95,7 @@ block("pc2", MAKE, OUT="/srv/one")
 block("pc3", MAKE, OUT="/srv/host-one")
 block("pc2", ASK, [("이어서 하려면 GO 를 적으세요: ", "GO")], OUT="/srv/one")
 block("pc3", DATA)
-expect("official blocks", ("value", "pc2", "901:OUT", "made"), ("value", "pc3", "901:OUT", "made")) if mode == "mixed" else expect("official blocks")
+expect("official blocks", ("value", "pc2", "901:OUT", "made"), ("value", "pc3", "901:OUT", "made")) if mode in ("files", "machines", "blocks") else expect("official blocks")
 
 if mode == "clean":
     inside("pc2", "echo key >/srv/trial-key")     # on the trial's list
@@ -103,6 +103,13 @@ if mode == "clean":
     raise SystemExit(0 if guard.finish() and not expect.bad else 1)
 
 if mode == "late":
+    # A database that stops answering is named, although nothing in it was seen to change.
+    sh("docker", "exec", "trial-postgres", "sh", "-c", "mv /usr/local/bin/psql /usr/local/bin/psql.away")
+    guard.stage("unreadable")
+    got = ("db-role", "pc3", "trial-postgres/unreadable", "unreadable") in guard.found
+    print("TRIAL_CAUGHT" if got else "TRIAL_MISS", "database does not answer", flush=True)
+    expect.bad += not got
+    sh("docker", "exec", "trial-postgres", "sh", "-c", "mv /usr/local/bin/psql.away /usr/local/bin/psql")
     # Large system folders are read only at the end.
     tool = Path("/usr/bin/tac")
     st = tool.stat()
@@ -118,29 +125,6 @@ if mode == "late":
         expect.bad += want not in late
     raise SystemExit(bool(expect.bad or good))
 
-fp.need(mode == "mixed", "mode")
-inside("pc2", "echo help >/srv/one/help")
-expect("file made", ("file", "pc2", "/srv/one/help", "made"))
-inside("pc2", "chmod 644 /srv/one/made")
-expect("permission changed", ("file", "pc2", "/srv/one/made", "mode"))
-inside("pc2", "chown 1:1 /srv/one/made")
-expect("owner changed", ("file", "pc2", "/srv/one/made", "owner+group"))
-inside("pc2", "t=$(stat -c %y /srv/one/made); printf MADE | dd of=/srv/one/made conv=notrunc status=none; touch -d \"$t\" /srv/one/made")
-expect("same size and date, other content", ("file", "pc2", "/srv/one/made", "touched"))
-inside("pc2", "rm /srv/one/help")
-expect("file removed", ("file", "pc2", "/srv/one/help", "removed"))
-inside("pc2", "mv /srv/one/again /srv/one/moved")
-expect("file renamed", ("file", "pc2", "/srv/one/again", "removed"), ("file", "pc2", "/srv/one/moved", "made"))
-inside("pc4", "mkdir -p /root/.ssh; echo k >/root/.ssh/authorized_keys")
-expect("login key placed", ("file", "pc4", "/root/.ssh", "made"), ("file", "pc4", "/root/.ssh/authorized_keys", "made"))
-inside("pc5", "echo x >/etc/saintvision/given")
-expect("field folder filled", ("file", "pc5", "/etc/saintvision/given", "made"))
-Path("/root/given").write_text("x")
-expect("file on the host", ("file", "pc3", "/root/given", "made"))
-Path("/usr/local/bin/given").write_text("x")
-expect("command on the host", ("file", "pc3", "/usr/local/bin/given", "made"))
-
-
 def includes(name, machine, *wanted):
     """These are named, and nothing is blamed on another machine."""
     block("pc2", LOOK)
@@ -151,80 +135,106 @@ def includes(name, machine, *wanted):
     print("TRIAL_CAUGHT" if good else "TRIAL_MISS", name, *([] if good else [got]), flush=True)
     expect.bad += not good
 
-inside("pc1", "useradd helper")
-includes("account made", "pc1", ("account", "passwd:helper"), ("account", "group:helper"), ("file", "/etc/shadow"))
-inside("pc4", "apt-get update -qq && apt-get install -yqq --no-install-recommends tree >/dev/null")
-includes("package installed", "pc4", ("package", "tree:amd64"), ("file", "/usr/bin/tree"))
-sh("docker", "run", "-d", "--name", "trial-help", "--network", "none", "trial-plain", "sleep", "900")
-includes("container started", "pc3", ("container", "trial-help"))
-sh("docker", "stop", "-t", "0", "trial-help")
-expect("container stopped", ("container", "pc3", "trial-help", "stopped"))
-sh("docker", "start", "trial-help")
-expect("container started again", ("container", "pc3", "trial-help", "started"))
-sh("docker", "restart", "-t", "0", "trial-help")
-expect("container restarted", ("container", "pc3", "trial-help", "started"))
-sh("docker", "volume", "create", "trial-help")
-expect("volume made", ("volume", "pc3", "trial-help", "made"))
-inside("pc2", "docker volume create inner-help >/dev/null")
-expect("volume in the inner engine", ("volume", "pc2", "inner-help", "made"))
-sh("systemctl", "stop", "cron.service")
-includes("service stopped", "pc3", ("unit", "cron.service"))
-def sql(text):
-    sh("docker", "exec", "trial-postgres", "psql", "-Xqw", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", text)
-sql("CREATE ROLE helper LOGIN")
-expect("database account", ("db-role", "pc3", "trial-postgres/helper", "made"))
-sql("ALTER ROLE helper PASSWORD 'x'")
-expect("database password", ("db-role", "pc3", "trial-postgres/helper", "changed"))
-sql("GRANT helper TO block_made")
-includes("database membership", "pc3")
-sql("GRANT SELECT ON kept TO helper")
-expect("database grant", ("db-grant", "pc3", "trial-postgres/postgres:public.kept", "changed"))
-sql("UPDATE kept SET n=2")
-expect("database row", ("db-rows", "pc3", "trial-postgres/postgres:public.kept", "changed"))
+def files():
+    inside("pc2", "echo help >/srv/one/help")
+    expect("file made", ("file", "pc2", "/srv/one/help", "made"))
+    inside("pc2", "chmod 644 /srv/one/made")
+    expect("permission changed", ("file", "pc2", "/srv/one/made", "mode"))
+    inside("pc2", "chown 1:1 /srv/one/made")
+    expect("owner changed", ("file", "pc2", "/srv/one/made", "owner+group"))
+    inside("pc2", "t=$(stat -c %y /srv/one/made); printf MADE | dd of=/srv/one/made conv=notrunc status=none; touch -d \"$t\" /srv/one/made")
+    expect("same size and date, other content", ("file", "pc2", "/srv/one/made", "touched"))
+    inside("pc2", "rm /srv/one/help")
+    expect("file removed", ("file", "pc2", "/srv/one/help", "removed"))
+    inside("pc2", "mv /srv/one/again /srv/one/moved")
+    expect("file renamed", ("file", "pc2", "/srv/one/again", "removed"), ("file", "pc2", "/srv/one/moved", "made"))
+    inside("pc4", "mkdir -p /root/.ssh; echo k >/root/.ssh/authorized_keys")
+    expect("login key placed", ("file", "pc4", "/root/.ssh", "made"), ("file", "pc4", "/root/.ssh/authorized_keys", "made"))
+    inside("pc5", "echo x >/etc/saintvision/given")
+    expect("field folder filled", ("file", "pc5", "/etc/saintvision/given", "made"))
+    Path("/root/given").write_text("x")
+    expect("file on the host", ("file", "pc3", "/root/given", "made"))
+    Path("/usr/local/bin/given").write_text("x")
+    expect("command on the host", ("file", "pc3", "/usr/local/bin/given", "made"))
 
-os.environ["INV_HELP"] = "1"
-expect("environment value", ("env", "pc3", "INV_HELP", "made"))
-block("pc2", MAKE, OUT="/srv/two")
-expect("a filled blank nobody showed", ("value", "pc2", "901:OUT", "made"))
+def machines():
+    inside("pc1", "useradd helper")
+    includes("account made", "pc1", ("account", "passwd:helper"), ("account", "group:helper"), ("file", "/etc/shadow"))
+    inside("pc4", "apt-get update -qq && apt-get install -yqq --no-install-recommends tree >/dev/null")
+    includes("package installed", "pc4", ("package", "tree:amd64"), ("file", "/usr/bin/tree"))
+    sh("docker", "run", "-d", "--name", "trial-help", "--network", "none", "trial-plain", "sleep", "900")
+    includes("container started", "pc3", ("container", "trial-help"))
+    sh("docker", "stop", "-t", "0", "trial-help")
+    expect("container stopped", ("container", "pc3", "trial-help", "stopped"))
+    sh("docker", "start", "trial-help")
+    expect("container started again", ("container", "pc3", "trial-help", "started"))
+    sh("docker", "restart", "-t", "0", "trial-help")
+    expect("container restarted", ("container", "pc3", "trial-help", "started"))
+    sh("docker", "volume", "create", "trial-help")
+    expect("volume made", ("volume", "pc3", "trial-help", "made"))
+    inside("pc2", "docker volume create inner-help >/dev/null")
+    expect("volume in the inner engine", ("volume", "pc2", "inner-help", "made"))
+    sh("systemctl", "stop", "cron.service")
+    includes("service stopped", "pc3", ("unit", "cron.service"))
+    def sql(text):
+        sh("docker", "exec", "trial-postgres", "psql", "-Xqw", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-c", text)
+    sql("CREATE ROLE helper LOGIN")
+    expect("database account", ("db-role", "pc3", "trial-postgres/helper", "made"))
+    sql("ALTER ROLE helper PASSWORD 'x'")
+    expect("database password", ("db-role", "pc3", "trial-postgres/helper", "changed"))
+    sql("GRANT helper TO block_made")
+    includes("database membership", "pc3")
+    sql("GRANT SELECT ON kept TO helper")
+    expect("database grant", ("db-grant", "pc3", "trial-postgres/postgres:public.kept", "changed"))
+    sql("UPDATE kept SET n=2")
+    expect("database row", ("db-rows", "pc3", "trial-postgres/postgres:public.kept", "changed"))
 
-# Text around or inside a block takes the block's protection away from everything it does.
-for name, script in (("help before the block", "export HELP=1\n" + T0 + "\n" + LOOK), ("help after the block", T0 + "\n" + LOOK + "touch /srv/after\n"),
-                     ("one changed character", T0 + "\n" + MAKE.replace("'<새 폴더의 절대 경로>'", "/srv/three").replace("0700", "0755")),
-                     ("a command in a blank", T0 + "\n" + MAKE.replace("'<새 폴더의 절대 경로>'", "$(touch /srv/four; echo /srv/five)"))):
-    windows = guard.windows
-    ctx["prompt"]("pc2", script)
-    print("TRIAL_CAUGHT" if guard.windows == windows else "TRIAL_MISS", name, "is not a block", flush=True)
-    expect.bad += guard.windows != windows
-wanted = ["/srv/after", "/srv/three", "/srv/three/made", "/srv/four", "/srv/five", "/srv/five/made"]
-expect("what those four left", *[("file", "pc2", p, "made") for p in wanted])
+def blocks():
+    os.environ["INV_HELP"] = "1"
+    expect("environment value", ("env", "pc3", "INV_HELP", "made"))
+    block("pc2", MAKE, OUT="/srv/two")
+    expect("a filled blank nobody showed", ("value", "pc2", "901:OUT", "made"))
 
-# Help given while a block waits for a person.
-def helped(_):
-    inside("pc2", "echo x >/srv/one/quiet")
-    return "GO"
-rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), helped)])
-fp.need(rc == 0, "asking block")
-expect("help while a block waits", ("action", "pc3", "trial_guard.py:subprocess.Popen", "made"))
+    # Text around or inside a block takes the block's protection away from everything it does.
+    for name, script in (("help before the block", "export HELP=1\n" + T0 + "\n" + LOOK), ("help after the block", T0 + "\n" + LOOK + "touch /srv/after\n"),
+                         ("one changed character", T0 + "\n" + MAKE.replace("'<새 폴더의 절대 경로>'", "/srv/three").replace("0700", "0755")),
+                         ("a command in a blank", T0 + "\n" + MAKE.replace("'<새 폴더의 절대 경로>'", "$(touch /srv/four; echo /srv/five)"))):
+        windows = guard.windows
+        ctx["prompt"]("pc2", script)
+        print("TRIAL_CAUGHT" if guard.windows == windows else "TRIAL_MISS", name, "is not a block", flush=True)
+        expect.bad += guard.windows != windows
+    wanted = ["/srv/after", "/srv/three", "/srv/three/made", "/srv/four", "/srv/five", "/srv/five/made"]
+    expect("what those four left", *[("file", "pc2", p, "made") for p in wanted])
 
-# Another machine is changed through the trial's own channel while a block waits.
-def elsewhere(_):
-    ctx["channels"]["pc4"]("touch /srv/meanwhile", "")
-    return "GO"
-rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), elsewhere)])
-fp.need(rc == 0, "asking block")
-includes("another machine changed while a block waits", None, ("file", "/srv/meanwhile"), ("action", "trial_guard.py:subprocess.Popen"))
-inside("pc2", "nohup sh -c 'sleep 4; echo x >/srv/one/later; sleep 60' >/dev/null 2>&1 &")
-includes("a helper left running", "pc2", ("process", "sh"))
-child = subprocess.Popen(["sleep", "200"])
-includes("a helper left running on the host", "pc3", ("process", "sleep"))
-child.kill()
-child.wait()
-try:
-    guard.blocks.add("905", LOOK.replace("/etc", "/srv"))
-    raise SystemExit("unofficial block registered")
-except fp.Refused:
-    print("TRIAL_CAUGHT unofficial block registered", flush=True)
-expect("a quiet step")
+    # Help given while a block waits for a person.
+    def helped(_):
+        inside("pc2", "echo x >/srv/one/quiet")
+        return "GO"
+    rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), helped)])
+    fp.need(rc == 0, "asking block")
+    expect("help while a block waits", ("action", "pc3", "trial_guard.py:subprocess.Popen", "made"))
+
+    # Another machine is changed through the trial's own channel while a block waits.
+    def elsewhere(_):
+        ctx["channels"]["pc4"]("touch /srv/meanwhile", "")
+        return "GO"
+    rc, _ = ctx["prompt"]("pc2", T0 + "\n" + ASK.replace("'<NB-901의 폴더>'", "/srv/two"), [(re.compile("GO 를 적으세요: "), elsewhere)])
+    fp.need(rc == 0, "asking block")
+    includes("another machine changed while a block waits", None, ("file", "/srv/meanwhile"), ("action", "trial_guard.py:subprocess.Popen"))
+    inside("pc2", "nohup sh -c 'sleep 4; echo x >/srv/one/later; sleep 60' >/dev/null 2>&1 &")
+    includes("a helper left running", "pc2", ("process", "sh"))
+    child = subprocess.Popen(["sleep", "200"])
+    includes("a helper left running on the host", "pc3", ("process", "sleep"))
+    child.kill()
+    child.wait()
+    try:
+        guard.blocks.add("905", LOOK.replace("/etc", "/srv"))
+        raise SystemExit("unofficial block registered")
+    except fp.Refused:
+        print("TRIAL_CAUGHT unofficial block registered", flush=True)
+    expect("a quiet step")
+
+{"files": files, "machines": machines, "blocks": blocks}[mode]()
 if guard.finish():
     print("TRIAL_MISS pass in spite of violations", flush=True)
     expect.bad += 1

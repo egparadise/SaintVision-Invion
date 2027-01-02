@@ -27,6 +27,8 @@ SAFE = r"[A-Za-z0-9_./:@%+,=-]+"
 FORMAT = r"%y\t%m\t%U\t%G\t%s\t%T@\t%C@\t%n\t%i\t%l\t%p\0"
 # The engine makes and drops these around every command sent into a machine.
 ENGINE = re.compile(r"/tmp/runc-process\d+")
+# The hosted runner's own programs, and the sudo this runs under.
+RUNNER = re.compile(r"provjobd\d*|Runner\.[A-Za-z]+|sudo")
 # Set anew by the hosted runner or by sudo for every step.
 STEP = ("GITHUB_", "RUNNER_", "ACTIONS_", "SUDO_", "INPUT_")
 FIELDS = ("type", "mode", "owner", "group", "size", "written", "touched", "links", "inode", "target")
@@ -79,7 +81,10 @@ def processes(ids):
     while pid in parents:
         above.add(pid)
         pid = parents[pid]
+    since = next((int(began) for pid, *_, began in rows if pid == str(os.getpid())), 0)
     for pid, group, argv, inner, began in rows:
+        if RUNNER.fullmatch(label(argv)) and int(began) <= since:
+            continue   # anything else they started is listed itself
         cid = re.search(r"docker[-/]([0-9a-f]{64})(?:\.scope)?(/init(?:\.scope)?)?$", group.strip())
         name = homes.get(cid.group(1)) if cid else "pc3" if group == mine and pid not in above else None
         if name and not (cid and inner == "1"):
@@ -218,7 +223,7 @@ q postgres "select 'role', rolname::text, md5(a::text) from pg_authid a where ro
  union all select 'role', 'setting:'||setdatabase||':'||setrole, md5(s::text) from pg_db_role_setting s
  union all select 'grant', 'database:'||datname::text, md5(coalesce(datacl::text,'')||datallowconn||datconnlimit) from pg_database" || exit 9
 for d in $(q postgres "select datname from pg_database where datallowconn and not datistemplate"); do
- q "$d" "select 'grant', current_database()||':'||n.nspname||'.'||c.relname, md5(coalesce(c.relacl::text,'')||c.relowner||c.relrowsecurity||c.relkind) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname !~ '^(pg_|information_schema)' and c.relkind in ('r','p','v','m','S')
+ q "$d" "select 'grant', current_database()||':'||n.nspname||'.'||c.relname, md5(coalesce(c.relacl::text,'')||c.relowner||c.relrowsecurity||c.relkind::text) from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname !~ '^(pg_|information_schema)' and c.relkind in ('r','p','v','m','S')
  union all select 'grant', current_database()||':'||p.oid::regprocedure::text, md5(coalesce(p.proacl::text,'')||p.proowner||p.prosecdef||md5(coalesce(p.prosrc,''))) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname !~ '^(pg_|information_schema)'
  union all select 'grant', current_database()||':schema:'||nspname, md5(coalesce(nspacl::text,'')||nspowner) from pg_namespace where nspname !~ '^(pg_|information_schema)'
  union all select 'rows', current_database()||':'||schemaname||'.'||relname, n_tup_ins||' '||n_tup_upd||' '||n_tup_del from pg_stat_user_tables" || exit 9
@@ -300,7 +305,7 @@ class Machine:
                 name, _, value = line.partition("\t")
                 out[kind, name] = value
         for name in running:
-            for attempt in range(3):
+            for attempt in range(30):
                 try:
                     raw = self.run("docker", "exec", "-i", name, "sh", "-s", data=READ_DB.encode(), limit=60)
                     break
@@ -450,6 +455,7 @@ class Guard:
         quiet, self.local.quiet = getattr(self.local, "quiet", False), True
         try:
             now = self.snapshot()
+            self.readable(now)
             for name, state in now.items():
                 for kind, what, change in compare(self.state[name], state):
                     self.changes += 1
@@ -461,6 +467,13 @@ class Guard:
             self.state = now
         finally:
             self.local.quiet = quiet
+
+    def readable(self, now):
+        """A database that gave no answer is never taken as unchanged, and no entry can allow it."""
+        for name, state in now.items():
+            for kind, what in state["rest"]:
+                if kind == "db-role" and what.endswith("/unreadable"):
+                    self.violation(kind, name, what, ("unreadable",))
 
     def begin(self, origin):
         """Before the trial builds anything. `origin` was written by the job's very first step."""
@@ -503,11 +516,12 @@ class Guard:
             self.state = self.snapshot()
         finally:
             self.local.quiet = False
+        self.readable(self.state)
         for name, state in self.state.items():
             start = self.origin if name == "pc3" else plain[bases[name]]
             if start is None:
                 continue
-            owned, mounts = self.packaged(name), set()
+            owned, mounts = self.packaged(name, start["rest"], state["rest"]), set()
             if name != "pc3":
                 self.local.quiet = True
                 try:
@@ -531,10 +545,14 @@ class Guard:
                     self.violation("file", name, p, ("made",))
         self.say("GUARD_SEALED machines=" + str(len(self.machines)), "violations=" + str(len(self.found)))
 
-    def packaged(self, name):
+    def packaged(self, name, before, after):
+        """Files of the packages that came or changed between two readings. A file of any other package has no excuse."""
+        changed = sorted(k[1] for k, v in after.items() if k[0] == "package" and before.get(k) != v)
+        if not changed:
+            return set()
         self.local.quiet = True
         try:
-            raw = self.machines[name].run("sh", "-c", "cat /var/lib/dpkg/info/*.list; ls -d /var/lib/dpkg/info/*").decode()
+            raw = self.machines[name].run("sh", "-c", 'cd /var/lib/dpkg/info; for p; do cat "$p.list" 2>/dev/null || cat "${p%:*}.list"; done', "sh", *changed).decode()
         finally:
             self.local.quiet = False
         rows = set(raw.splitlines())
@@ -638,9 +656,11 @@ class Guard:
             self.stage("finish")
             self.local.quiet = True
             try:
-                last, owned = self.machines["pc3"].files(True), self.packaged("pc3")
+                last = self.machines["pc3"].files(True)
             finally:
                 self.local.quiet = False
+            # Packages that came with the trial itself were judged at the seal.
+            owned = self.packaged("pc3", (self.origin or self.state["pc3"])["rest"], self.state["pc3"]["rest"])
             # Large system folders are read only twice, so a change there is matched to a package or a block's folder.
             for kind, what, change in compare(dict(files=self.slow0, rest={}), dict(files=last, rest={})):
                 if any(inside(what, p) for p in SLOW) and not any(inside(what, p) for p in FAST) and what not in owned and what + "/" not in owned \
