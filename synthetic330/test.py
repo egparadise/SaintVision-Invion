@@ -40,7 +40,10 @@ try:
         with urllib.request.urlopen(urllib.request.Request(base+'/admin/realms/sample',headers={'Authorization':'Bearer '+tok})) as r: rid=json.load(r)['id']
         quiet_gen('docker','exec',cid,'/opt/keycloak/bin/kcadm.sh','config','truststore','--trustpass','public-only','/run/public.jks')
         os.environ.update(IDP_ID=cid,S0_LOGIN_ID=cid,S0_LOGIN_PORT='8443',S0_LOGIN_HOST='idp.example.test')
-        s.run(['docker','exec','-i',cid,'/opt/keycloak/bin/kcadm.sh','config','credentials','--server','https://idp.example.test:8443','--realm','master','--user','synthetic'],input=(pw+'\n').encode(),stdout=s.DEVNULL,stderr=s.DEVNULL,check=True)
+        login=s.run(['docker','exec',cid,'/bin/bash','-c','exec /opt/keycloak/bin/kcadm.sh config credentials --server https://idp.example.test:8443 --realm master --user synthetic --password "$KC_BOOTSTRAP_ADMIN_PASSWORD"'],capture_output=True)
+        if login.returncode:
+            print('LOGIN_FAILED', [k for k in (b'PKIX',b'SSL',b'invalid_grant',b'refused',b'not found') if k in login.stderr])
+            raise SystemExit(2)
         totals=[','.join(map(str,expected[label].values())) for label in ('master','site')]
         with contextlib.redirect_stdout(io.StringIO()):
             counts.main('sample',rid,*totals)

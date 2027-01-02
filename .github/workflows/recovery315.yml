@@ -18,16 +18,11 @@ jobs:
           cd synthetic330
           sudo /usr/bin/python3 -IB test364.py
           sudo unshare --mount --propagation private /bin/sh -ec 'mount -t tmpfs -o mode=0755 tmpfs /opt; /usr/bin/python3 -IB input_test.py' || { echo INPUT_FAILURE; echo broken > broken; }
-          sed -i '/^func check(/,/^func main()/ { /need(\|must(/i\          fmt.Fprintln(os.Stderr,"STEP ", __LINE__)
-          /want := expected/a\          fmt.Fprintln(os.Stderr,"STEP ",label,want.Users,r.Users,want.Clients,r.Clients,want.Flows,r.Flows)
-          }' clone.go
-          awk '{gsub(/__LINE__/,NR); print}' clone.go > debug.go
-          mv debug.go clone.go
           CGO_ENABLED=0 go build -trimpath -o clone clone.go
           for ver in 26.4.7 26.8.4; do
             mkdir "$ver"
             cp clone "$ver/"
-            (cd "$ver" && python3 -IB ../test.py "$ver") || echo failed > broken
+            (cd "$ver" && python3 -IB ../test.py "$ver")
           done
           test ! -f broken
   media:

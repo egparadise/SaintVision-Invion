@@ -161,7 +161,10 @@ func exported(realm string) map[string]row {
 		Realm               string
 		Users               []struct{ ServiceAccountClientId string }
 		Clients             []json.RawMessage
-		AuthenticationFlows []struct{ TopLevel *bool }
+		AuthenticationFlows []struct {
+			TopLevel *bool
+			Alias    string
+		}
 	}
 	must(json.NewDecoder(f).Decode(&all))
 	must(f.Close())
@@ -176,8 +179,9 @@ func exported(realm string) map[string]row {
 		}
 		r := row{Clients: len(v.Clients)}
 		for _, flow := range v.AuthenticationFlows {
-			need(flow.TopLevel != nil)
-			if *flow.TopLevel {
+			// AuthenticationManagementResource.getFlows excludes SAML_ECP_FLOW.
+			need(flow.TopLevel != nil && flow.Alias != "")
+			if *flow.TopLevel && flow.Alias != "saml ecp" {
 				r.Flows++
 			}
 		}
