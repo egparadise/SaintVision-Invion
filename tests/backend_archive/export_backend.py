@@ -35,7 +35,13 @@ def inspect_bytes(data):
         if category=="address" and not any(s in folded for s in (b"192.",b"10.",b"172.",b".lan")):continue
         if re.search(rx,data,re.I):yield category
 
-def audit(path,ref):
+def audit(path,ref,base):
+    from distribution import base_layers,digest_layer,wheels,debs
+    known=base_layers(base)
+    flagged={}
+    installed={}
+    findings={}
+    need(known,"base layers")
     from hashlib import sha1
     from collections import Counter
     from receive_images import parse
@@ -45,6 +51,7 @@ def audit(path,ref):
     members=0
     def header(m):
         return json.dumps([m.name,m.linkname,m.uname,m.gname,m.pax_headers],ensure_ascii=False).encode()
+    def compressed(data):return data.startswith((b"\x1f\x8b",b"PK\x03\x04",b"BZh",b"\xfd7zXZ",b"\x28\xb5\x2f\xfd",b"7z\xbc\xaf")) or data[257:262]==b"ustar"
     exempt={}
     counts=Counter()
     def review(group,data):
@@ -57,18 +64,24 @@ def audit(path,ref):
             review("outer",header(member))
             if member.isfile() and member.name not in entry["Layers"]:
                 review("archive",t.extractfile(member).read())
-        for layer in entry["Layers"]:
+        need(len(entry["Layers"])>len(known),"base boundary")
+        for i,layer in enumerate(entry["Layers"]):
+            if i<len(known):
+                need(digest_layer(t.extractfile(layer))==known[i],"base layer mismatch")
+                continue
             with tarfile.open(fileobj=t.extractfile(layer),mode="r|*") as content:
                 for m in content:
                     parts=Path(m.name).parts
                     need(not Path(m.name).is_absolute() and not {"..",".git",".env",".work"}.intersection(parts),"unapproved path")
                     members+=1
                     review("name",header(m))
-                    if "private" in Path(m.name).name.lower():counts["restricted-name"]+=1
+                    restricted="private" in Path(m.name).name.lower()
+                    if restricted and (not m.isfile() or parts[0]=="app"):counts["restricted-name"]+=1
                     if parts and parts[0]=="app":
                         need(not m.issym() and not m.islnk(),"nonpublic application path")
                         if m.isfile():
                             data=content.extractfile(m).read()
+                            if compressed(data):counts["app-compressed"]+=1
                             source=Path(*parts[1:])
                             need(source.is_file() and source.read_bytes()==data,"untracked app data")
                             blob=run("git","rev-parse","HEAD:"+source.as_posix()).decode()
@@ -77,13 +90,26 @@ def audit(path,ref):
                             else:review("application",data)
                     elif m.isfile():
                         data=content.extractfile(m).read()
-                        review("distribution",data)
-                        if data.startswith((b"\x1f\x8b",b"PK\x03\x04",b"BZh",b"\xfd7zXZ",b"\x28\xb5\x2f\xfd",b"7z\xbc\xaf")) or data[257:262]==b"ustar":
-                            counts["unreviewed-compressed"]+=1
+                        name=str(Path(m.name))
+                        if name.endswith((".dist-info/RECORD",".dist-info/METADATA",".md5sums")) or name=="var/lib/dpkg/status":
+                            installed[name]=data
+                        labels=set(inspect_bytes(data))
+                        if restricted:labels.add("restricted-name")
+                        if compressed(data):
+                            labels.add("compressed")
+                        if labels:
+                            if name in flagged and flagged[name]!=sha(data):counts["overwritten-match"]+=1
+                            flagged[name]=sha(data)
+                            findings[name]=sorted(labels)
+    proofs=wheels(base,installed,flagged)
+    proofs.update(debs(base,installed,flagged))
+    for name in set(flagged)-set(proofs):
+        for category in findings[name]:counts["unverified-"+category]+=1
+    record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs))
     need(set(exempt)==set(allow),"public exceptions")
     record(path.parent/"public-blobs.json",exempt)
     record(path.parent/"audit.json",dict(archive=filehash(path),allowlist=sha(raw),members=members,
-        layers=len(entry["Layers"]),findings=dict(counts),publicBlobs=filehash(path.parent/"public-blobs.json")))
+        distributions=filehash(path.parent/"distributions.json"),layers=len(entry["Layers"]),findings=dict(counts),publicBlobs=filehash(path.parent/"public-blobs.json")))
     print("LAYER_REVIEW",dict(sorted(counts.items())),flush=True)
     if counts:
         need(os.environ["PACKAGE_KIND"]=="rehearsal","publication blocked")
@@ -116,7 +142,7 @@ def build(out,revision):
     result=archive(tar,tag,revision)
     result.update(tree=tree,base=base,services=["control-plane","worker","observer"],buildSpecSha256=sha(buildspec.encode()),run=os.environ["GITHUB_RUN_ID"],attempt=1,
                   dockerImageId=check(inspect(tag),result),kind=os.environ["PACKAGE_KIND"])
-    audit(tar,tag)
+    audit(tar,tag,base)
     record(out/"evidence.json",result)
     print("ARCHIVE_CHECKED",result["archive"],flush=True)
 def verify(out,revision):
@@ -142,10 +168,9 @@ def verify(out,revision):
     record(inventory,dict(archive=meta["archive"],python=packages,dpkg=sorted(deb)))
     scan(inventory.read_bytes())
     need(not set(inspect_bytes(inventory.read_bytes())),"inventory content")
+    need(meta["kind"]=="rehearsal","release not yet enabled")
     record(out/"verified.json",dict(archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
         packages=filehash(inventory),evidence=filehash(out/"evidence.json"),run=meta["run"],attempt=1,kind=meta["kind"]))
-    if os.environ["PACKAGE_KIND"]!="rehearsal":
-        raise RuntimeError("release not yet enabled")
     print("BACKEND_RELOADED",meta["kind"],revision,meta["archive"],ident)
 if __name__=="__main__":
     try:
