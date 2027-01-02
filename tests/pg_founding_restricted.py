@@ -79,7 +79,7 @@ class Recovery:
         if legacy:
             self.runtime = (tmp / "state/admin.dsn").read_text().strip()
             self.login = psycopg.conninfo.conninfo_to_dict(self.runtime)["user"]
-            assert self.login == "inv_lan_runtime"
+            assert self.login == "sv_runtime"
         else:
             self.login = "restricted_" + uuid4().hex[:12]
             password = uuid4().hex
