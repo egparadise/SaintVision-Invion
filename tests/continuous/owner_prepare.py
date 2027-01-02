@@ -160,9 +160,10 @@ class Kit:
         rc,_=self.c["channels"][pc](cmd(PY,"-I","-c",WRITE,path,digest(raw)),base64.b64encode(raw).decode())
         need(rc==0,"place "+pc)
 
-    def install(self):
+    def receive_media(self):
         for pc in ("pc2","pc3","pc5"):
             for name,raw in self.k["files"].items():self.place(pc,SOURCE/name,raw)
+    def install(self):
         for pc in ("pc2","pc3"):
             self.call(pc,variables(TOOL=TOOL,SYSTEM=SYSTEM)+TREES,"TREES_READY")
             text=self.call(pc,"cd "+shlex.quote(str(SOURCE))+"\n"+self.k["install"])

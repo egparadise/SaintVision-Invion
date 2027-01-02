@@ -105,7 +105,9 @@ def run(ctx):
     digest=cfg["deb_sha"]
     need(re.fullmatch("[a-f0-9]{64}",digest),"package pin")
     msg="SIGNED_LIST_MATCH "+cfg["deb_version"]+" "+digest
-    paste("ubuntu24",src["238a",1],[msg],t0=False)
+    shown=paste("ubuntu24",src["238a",1],[msg],t0=False)
+    digest,=re.findall(r"(?m)^SIGNED_LIST_MATCH "+re.escape(cfg["deb_version"])+r" ([0-9a-f]{64})$",shown)
+    need(digest==cfg["deb_sha"],"signed package display")
     paste("ubuntu24","mv -T -- "+str(DEB.parent)+"/postgresql-client-16_*_amd64.deb "+str(DEB),[],t0=False)
     need(ctx["copy"]("ubuntu24",DEB,"pc3",DEB,digest)==digest,"package copy")
     def place_wheels(pc):

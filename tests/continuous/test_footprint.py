@@ -201,6 +201,22 @@ class Differences(unittest.TestCase):
             self.assertFalse(excuses({}, choices(state) | {page: link(to)}, set(owned), set())(page, ("made",)), to)
 
 
+class Final(unittest.TestCase):
+    def test_every_final_value_counts_also_the_one_that_did_not_change(self):
+        row = next(r for r in json.loads((Path(__file__).resolve().parent / "rehearsal-allow.json").read_bytes())["allow"] if r["id"] == "opt-acl")
+        good = dict(dict.fromkeys(footprint.FIELDS, "0"), **row["final"])
+        def judge(change, **now):
+            g = object.__new__(footprint.Guard)
+            g.doc, g.used, g.stage_name, out = dict(allow=[row], services=[]), set(), "machines", []
+            g.violation = lambda *a: out.append(a)
+            files = {"/opt": tuple(dict(good, **now)[k] for k in footprint.FIELDS)}
+            return g.judge("file", "pc3", "/opt", change, files=files), len(out)
+        for change in (["mode"], ["xattr"], ["mode", "xattr"]):
+            self.assertEqual(judge(change), (True, 0))
+            self.assertEqual(judge(change, xattr="left"), (False, 1))
+            self.assertEqual(judge(change, mode="777"), (False, 1))
+
+
 class Lists(unittest.TestCase):
     def test_both_lists_hold_and_the_second_only_adds(self):
         here = Path(__file__).resolve().parent

@@ -397,7 +397,7 @@
    "block": "313.1",
    "template": "ea728b889170fcfcc3df105c3de2a383ddd13d31f85ec1933b6b9e1a3397d19f",
    "category": "human-stand-in",
-   "reason": "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일의 이름은 시험이 승인된 목록과 대조한다"
+   "reason": "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일 서른 개의 이름은 시험이 승인된 목록과 대조한다"
   },
   {
    "block": "225b.1",
@@ -3054,6 +3054,54 @@
    "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
   },
   {
+   "id": "old-db-image",
+   "machine": "pc3",
+   "kind": "image",
+   "what": "postgres:<none>@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
+  },
+  {
+   "id": "old-program-image",
+   "machine": "pc3",
+   "kind": "image",
+   "what": "ubuntu:26.04@base",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 옛 서버를 대신하는 것의 바탕 이미지. 봉인 전에만 받는다"
+  },
+  {
+   "id": "old-db-files",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/var/lib/docker/volumes/fixture-old-db-keep",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
+  },
+  {
+   "id": "old-db-files-in",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/var/lib/docker/volumes/fixture-old-db-keep/*",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
+  },
+  {
    "id": "old-db-db-role",
    "machine": "pc3",
    "kind": "db-role",
@@ -3319,10 +3367,22 @@
    "stage": "machines"
   },
   {
+   "id": "s04-old-db-empty",
+   "machine": "pc3",
+   "kind": "volume",
+   "what": "fixture-old-db-empty",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
    "id": "s04-before-0",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/continuous-h2",
+   "what": "/var/lib/docker/volumes/fixture-old-db-empty",
    "change": [
     "made"
    ],
@@ -3334,7 +3394,7 @@
    "id": "s04-before-0-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/continuous-h2/*",
+   "what": "/var/lib/docker/volumes/fixture-old-db-empty/*",
    "change": [
     "made"
    ],
@@ -3346,7 +3406,7 @@
    "id": "s04-before-1",
    "machine": "pc3",
    "kind": "file",
-   "what": "/srv/trial-idp",
+   "what": "/var/lib/docker/volumes/continuous-h2",
    "change": [
     "made"
    ],
@@ -3358,7 +3418,7 @@
    "id": "s04-before-1-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/srv/trial-idp/*",
+   "what": "/var/lib/docker/volumes/continuous-h2/*",
    "change": [
     "made"
    ],
@@ -3370,7 +3430,7 @@
    "id": "s04-before-2",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/continuous/former",
+   "what": "/srv/trial-idp",
    "change": [
     "made"
    ],
@@ -3382,7 +3442,7 @@
    "id": "s04-before-2-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/continuous/former/*",
+   "what": "/srv/trial-idp/*",
    "change": [
     "made"
    ],
@@ -3391,7 +3451,163 @@
    "stage": "machines"
   },
   {
-   "id": "s04-before-3",
+   "id": "s04-input-continuous-former",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-active-api.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/active-api.json",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-api.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/api.json",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-config",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/config",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-config-api.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/config/api.json",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-config-jwks.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/config/jwks.json",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-config-signer.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/config/signer.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-config-tls-key.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/config/tls-key.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-config-tls.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/config/tls.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-issuer.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/issuer.json",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-objects",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/objects",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-restore",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/restore",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-continuous-former-working",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/continuous/former/working",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "옛 서버가 쓰던 폴더와 설정을 대신하는 합성본. 현장에는 이미 있다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input",
    "machine": "pc3",
    "kind": "file",
    "what": "/root/s0-input",
@@ -3399,47 +3615,263 @@
     "made"
    ],
    "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
    "stage": "machines"
   },
   {
-   "id": "s04-before-3-in",
+   "id": "s04-input-s0-input-ca",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s0-input/*",
+   "what": "/root/s0-input/ca",
    "change": [
     "made"
    ],
    "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
    "stage": "machines"
   },
   {
-   "id": "s04-before-4",
+   "id": "s04-input-s0-input-ca-ca.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/ca/ca.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-ca-ca.srl",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/ca/ca.srl",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-ca-ext",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/ca/ext",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-ca-req",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/ca/req",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-legacy-public",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/legacy-public",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-legacy-public-ca.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/legacy-public/ca.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-legacy-public-devices.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/legacy-public/devices.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-legacy-public-signer.pub",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/legacy-public/signer.pub",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-login-ca.pem",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/login-ca.pem",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 로그인 서버의 공개 인증서와 옛 발급 기록의 공개 쪽을 대신하는 합성본. 앞 블록의 결과가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s0-input-legacy-search.md",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/legacy-search.md",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옛 발급 기록을 찾아보고 적는 글을 대신하는 합성본",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input",
    "machine": "pc3",
    "kind": "file",
    "what": "/root/s04-input",
    "change": [
     "made"
    ],
-   "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
    "stage": "machines"
   },
   {
-   "id": "s04-before-4-in",
+   "id": "s04-input-s04-input-audit.json",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s04-input/*",
+   "what": "/root/s04-input/audit.json",
    "change": [
     "made"
    ],
-   "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
    "stage": "machines"
   },
   {
-   "id": "s04-before-5",
+   "id": "s04-input-s04-input-backend.tar",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/backend.tar",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-distributions.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/distributions.json",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-evidence.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/evidence.json",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-node-image.tar",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/node-image.tar",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-packages.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/packages.json",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-pc5-manager.tar",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/pc5-manager.tar",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-public-blobs.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/public-blobs.json",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-s04-input-verified.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/verified.json",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 옮겨 오는 승인된 빌드 산출물. 시험이 GitHub에서 받아 승인된 해시와 대조한 뒤 놓는다. 옮기는 방법은 증명하지 않는다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web",
    "machine": "pc3",
    "kind": "file",
    "what": "/root/trial-web",
@@ -3447,19 +3879,187 @@
     "made"
    ],
    "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
    "stage": "machines"
   },
   {
-   "id": "s04-before-5-in",
+   "id": "s04-input-trial-web-assets",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/trial-web/*",
+   "what": "/root/trial-web/assets",
    "change": [
     "made"
    ],
    "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-icons-DVYUNEhE.js",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/icons-DVYUNEhE.js",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-icons-DVYUNEhE.js.map",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/icons-DVYUNEhE.js.map",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-index-C2I_ifUj.css",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/index-C2I_ifUj.css",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-index-sDAWpa2u.js",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/index-sDAWpa2u.js",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-index-sDAWpa2u.js.map",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/index-sDAWpa2u.js.map",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-query-DtERyQJL.js",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/query-DtERyQJL.js",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-query-DtERyQJL.js.map",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/query-DtERyQJL.js.map",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-vendor-CYSfZuHu.js",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/vendor-CYSfZuHu.js",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-assets-vendor-CYSfZuHu.js.map",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/assets/vendor-CYSfZuHu.js.map",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-auth-config.js",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/auth-config.js",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-favicon.svg",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/favicon.svg",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-index.html",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/index.html",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-manifest.json",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/manifest.json",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-input-trial-web-sw.js",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web/sw.js",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "S6의 화면 시험만 쓰는 화면 파일. 제품 커밋에서 빌드한다. S0~S4의 근거가 아니다",
    "stage": "machines"
   },
   {
@@ -3609,28 +4209,6 @@
    "reason": "일반 계정으로 들어갈 때 Ubuntu가 스스로 적는 안내문"
   },
   {
-   "id": "s04-kit",
-   "machine": "pc3",
-   "kind": "file",
-   "what": "/srv/received-kit",
-   "change": [
-    "made"
-   ],
-   "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
-  },
-  {
-   "id": "s04-kit-in",
-   "machine": "pc3",
-   "kind": "file",
-   "what": "/srv/received-kit/*",
-   "change": [
-    "made"
-   ],
-   "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
-  },
-  {
    "id": "s04-kit-pc1",
    "machine": "pc1",
    "kind": "file",
@@ -3639,7 +4217,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-in-pc1",
@@ -3650,7 +4229,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-pc2",
@@ -3661,7 +4241,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-in-pc2",
@@ -3672,7 +4253,32 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
+  },
+  {
+   "id": "s04-kit-pc3",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/srv/received-kit",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
+  },
+  {
+   "id": "s04-kit-in-pc3",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/srv/received-kit/*",
+   "change": [
+    "made"
+   ],
+   "category": "human-stand-in",
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-pc4",
@@ -3683,7 +4289,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-in-pc4",
@@ -3694,7 +4301,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-pc5",
@@ -3705,7 +4313,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   },
   {
    "id": "s04-kit-in-pc5",
@@ -3716,7 +4325,8 @@
     "made"
    ],
    "category": "human-stand-in",
-   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더"
+   "reason": "사람이 평소 계정으로 옮겨 놓은 도구 묶음을 대신하는 폴더. S0-kit 단계에서만 놓는다",
+   "stage": "S0-kit"
   }
  ]
 }

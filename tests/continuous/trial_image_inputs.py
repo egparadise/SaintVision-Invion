@@ -90,7 +90,7 @@ def receive(c,m,repo):
             v["evidence"]==file_pin(folder/"evidence.json") and v["packages"]==file_pin(folder/"packages.json")
             and v["image"] in (backend[0]["imageId"],backend[0]["manifest"]) and re.fullmatch("[0-9a-f]{64}",v["executable"]),"verification")
     require(v["publishable"] is True and backend[0]["imageId"]==authority["imageId"],"official")
-    built=s0_fixture.node_image(m,repo,package_only=True)
+    built=c["received_node_build"]
     node=(built[0],folder/"node-image.tar")
     require(file_pin(node[1])==file_pin(built[1]),"node mismatch")
     pins=stage(m,repo,node,backend)

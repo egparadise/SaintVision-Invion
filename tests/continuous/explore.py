@@ -318,6 +318,26 @@ def main(relay_only=False):
         m.initial_pc4_key=quiet(m.ssh_server,"pc4")
         quiet(m.sh,"ubuntu24","mkdir -m 700 /root/pg-client-proof")
         Path("/root/pg-client-proof").mkdir(mode=0o700)
+        import owner_prepare
+        owner=json.loads(Path("input-pins.json").read_bytes())["owner"]
+        def pinned(path,digest):
+            data=Path(path).read_bytes()
+            require(hashlib.sha256(data).hexdigest()==digest,"recovery kit pin")
+            return data
+        ctx["owner_sources"]=dict(files={n:pinned(Path("recovery")/n,h) for n,h in owner["files"].items()},
+            access={n:pinned(Path("sv-access")/n,h) for n,h in owner["access"].items()},
+            **{k:pinned("recovery/"+k+".bash",owner[k]).decode() for k in ("install","entry","folder")})
+        phase("fixture-media")
+        quiet(owner_prepare.Kit(ctx,Path("/root/SaintVisionIssuance")).receive_media)
+        ctx["build_source"]=repo
+        ctx["received_node_build"]=quiet(lambda:fixture.node_image(m,repo,package_only=True))
+        for root in (priv/"former",Path("/root/s0-input"),Path("/root/s04-input"),Path("/root/trial-web")):
+            require(root.is_dir() and not root.is_symlink(),"input root")
+            for leaf in sorted(root.rglob("*")):
+                require(not leaf.is_symlink(),"input link")
+                if leaf.is_file():
+                    with leaf.open("rb") as stream:
+                        print("S04_ORIGIN_INPUT",hashlib.file_digest(stream,"sha256").hexdigest(),str(leaf),file=report,flush=True)
         guard.seal(ids,{pc:"ubuntu:"+fx.RELEASE[pc] for pc in ids})
         def enters(c):
             if not c.get("s0_result"):phase("NB-225a-key-test" if step=="NB-242" else "NB-225a-revocation")
@@ -351,6 +371,9 @@ def main(relay_only=False):
             rc,output=c["prompt"]("pc5",body)
             require(rc==0 and "|DIFF|" not in output and "|UNREAD|" not in output,"PC1 read failure")
             lines=output.strip().splitlines()
+            if lines[-2:]==["END","exit"]:
+                print("PC1_READ_END_TTY_EXIT",file=report,flush=True)
+                lines.pop()
             require(lines[-1]=="END","incomplete")
             rows=[x.split("|",3) for x in lines if x.startswith("R|")]
             require(len(rows)==11 and sorted(int(x[1]) for x in rows)==list(range(11,22)),"row count")
@@ -502,15 +525,6 @@ def main(relay_only=False):
         phase("owner-placement")
         # Linux trial only. The operational PC5 uses the Windows issuance environment.
         local("pc5","chmod","0700","/root/SaintVisionIssuance")
-        import owner_prepare
-        owner=json.loads(Path("input-pins.json").read_bytes())["owner"]
-        def pinned(path,digest):
-            data=Path(path).read_bytes()
-            require(hashlib.sha256(data).hexdigest()==digest,"recovery kit pin")
-            return data
-        ctx["owner_sources"]=dict(files={n:pinned(Path("recovery")/n,h) for n,h in owner["files"].items()},
-            access={n:pinned(Path("sv-access")/n,h) for n,h in owner["access"].items()},
-            **{k:pinned("recovery/"+k+".bash",owner[k]).decode() for k in ("install","entry","folder")})
         ctx["address"]=dict(pc1=addr("pc1"),pc2=m.address("pc2"),pc3=cfg["firewall"]["pc3"],pc4=m.address("pc4"))
         ctx["pc5_seen"]={n:addr("pc5") if n=="pc1" else m.address("pc5") for n in ctx["address"]}
         require(quiet(owner_prepare.place,ctx,Path("/root/SaintVisionIssuance")) is True,"owner kit placement")

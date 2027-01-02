@@ -40,12 +40,12 @@ def stop_node(c,pc):
 
 def restore_tools(c):
     from db_stages import pin
-    checkout=c["private"]/"restore-repo"
+    checkout=c["build_source"]
     from db_stages import cmd
-    cmd("git","clone","--no-local","--no-checkout",c["repo"],checkout)
-    cmd("git","-C",checkout,"checkout","--detach",BASE)
     require(cmd("git","-C",checkout,"rev-parse","HEAD")==BASE and checkout.resolve()!=c["repo"].resolve(),"separate restore checkout")
-    c["restore_repo"]=checkout
+    restored=c["repo"].parent/"current"
+    require(restored.resolve(strict=True)==restored and cmd("git","-C",restored,"rev-parse","HEAD")==BASE,"194 separate checkout")
+    c["restore_repo"]=restored
     dest=c["private"]/"approved-restore"
     text=paste(c,"pc3","163a",dict(SOURCE=checkout,APPROVED_SHA=BASE,EXPORT=dest),"TOOLS sha256:")
     image,=re.findall(r"(?m)^TOOLS (sha256:[a-f0-9]{64})$",text)

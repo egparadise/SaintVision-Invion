@@ -61,9 +61,11 @@ def staged(c,m):
             item.size=len(b)
             item.mode=0o600
             tar.addfile(item,io.BytesIO(b))
+    c['phase']('S0-kit')
     for pc in (*SIZES,'pc5'):
         prefix=[] if pc=='pc3' else ['docker','exec','-i',m.ids[pc]]
         sp.run(prefix+['bash','-euc','umask 077; mkdir /srv/received-kit; tar -C /srv/received-kit -xf -'],check=True,input=stream.getvalue(),capture_output=True,timeout=60)
+    c['phase']('S0-kit-done')
 def place(c,pc,step):
     hosted()
     c['phase']('NB-313-'+step+'-'+pc)
