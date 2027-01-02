@@ -1,0 +1,16 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$copy = '<fieldtrial이 든 배포 사본 폴더의 절대 경로>'
+$manager = '<승인된 PC5 관리 이미지의 sha256: ID>'
+$nodeImage = '<승인된 노드 이미지의 sha256: ID>'
+$port = '<승인된 node5의 외부 포트>'
+if (($python + $repo + $copy) -match '[<>]' -or $manager -cnotmatch '^sha256:[0-9a-f]{64}$' -or $nodeImage -cnotmatch '^sha256:[0-9a-f]{64}$' -or $manager -eq $nodeImage -or $port -cnotmatch '^[1-9][0-9]{0,4}$' -or [int]$port -gt 65535) { throw '중단: 빈칸을 확인하세요' }
+if (Test-Path -LiteralPath (Join-Path $copy '.git')) { throw '중단: Git 저장소가 아니라 배포 사본 폴더를 적으세요' }
+$probe = Join-Path $copy 'fieldtrial\pc5_trial.py'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $probe).Hash -ne 'b70e13dd0c722f8de8b9d4c4185a030744b78ffae8f3d50f6b5ddb44a3598b3e') { throw '중단: pc5_trial.py가 검토된 파일과 다릅니다' }
+Push-Location $repo
+try { & $python -I -B $probe --image $manager --node-image $nodeImage --port $port } finally { Pop-Location }
+if ($LASTEXITCODE) { throw '중단: 통과하지 못했거나 확인하지 못했습니다. 창설하지 않습니다' }
+}

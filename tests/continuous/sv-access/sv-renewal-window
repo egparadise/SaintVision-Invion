@@ -1,0 +1,84 @@
+#!/bin/bash
+# 설치: /usr/local/sbin/sv-renewal-window root:root 0755. 중계 계정은 이 명령을 거쳐야만 갱신 중계를 부른다.
+# 사용자가 서명 장비에서 서명한 갱신 확인서가 이 묶음, 노드, 기한과 맞을 때만 제품 명령으로 넘긴다.
+#   worker|issue|begin|check <자리> <묶음> <install|finalize> <노드>
+#   roster <묶음> <install|finalize>   node3만. 승인된 명단과 마감된 이탈을 읽는다
+#   s14-check|s14-install <자리> <묶음> <노드>     첫 갱신의 설치. 같은 확인서를 확인한다
+#   step-get|step-put <자리> <묶음> <install|finalize> <노드>   설치 허가 또는 마감 기록 파일 하나. get은 node3만, put은 자기 자리만
+#   step-receipt|step-floor|step-stage|step-verify <같은 인자>   끝난 일의 영수증과 관측을 서버에 적는다. receipt와 floor는 자기 자리만, stage와 verify는 node3만
+#   first-release <fetch|return> <요청 해시>   node4의 첫 마감 허가를 나른다. 받는 쪽 제품이 운영자 서명을 확인하므로 확인서는 보지 않는다
+#   finish <묶음>   마감이 확인된 계획과 확인서를 보관 폴더로 옮기고 닫는다. 확인되지 않으면 아무것도 옮기지 않는다
+#   pause <묶음>    중단할 때 창을 닫고 계획과 확인서를 함께 치운다. 기한 안에는 sv-access.sh open으로 다시 놓을 수 있다
+set -euf; umask 077
+PATH=/usr/sbin:/usr/bin:/sbin:/bin; LC_ALL=C; export PATH LC_ALL
+R=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; AR=/var/lib/sv-renewal-archive; E=/opt/saintvision/renewal-endpoint; S=/etc/saintvision/s14
+no() { echo "refused${1:+: $1}" >&2; exit 64; }
+[ "$(id -u)" = 0 ] || no
+if [ "${1-}" = first-release ]; then
+  [ "$#" = 3 ] && [[ $2 =~ ^(fetch|return)$ && $3 =~ ^[0-9a-f]{64}$ ]] && [ "$(cat /etc/saintvision/sv-approval/slot)" = node4 ] || no
+  exec /opt/saintvision/first-release-endpoint "$2" "$3"
+fi
+if [[ ${1-} =~ ^(finish|pause)$ ]] && [ "$#" = 2 ]; then batch="$2"; elif [ "$#" = 3 ] && [ "$1" = roster ]; then batch="$2"; elif [ "$#" = 5 ] && [[ $1 =~ ^(worker|issue|begin|check|step-(get|put|receipt|floor|stage|verify))$ ]]; then batch="$3"; elif [ "$#" = 4 ] && [[ $1 =~ ^s14-(check|install)$ ]]; then batch="$3"; else no; fi
+[[ $batch =~ ^[0-9a-f]{64}$ ]] || no
+D="$R/$batch"
+# sv-round place, 본체의 open과 같은 잠금. 중단·마감 확인부터 창을 내거나 치울 때까지 하나씩만 한다
+if [[ $1 =~ ^(finish|pause|step-get|step-put|step-stage)$ ]]; then
+  exec 9>>/run/sv-round.lock; flock -w 20 9 || no "busy, $1 not done"
+fi
+if [ "$1" = finish ] && [ ! -e "$W" ] && [ ! -e "$D" ] && [ -d "$AR/$batch" ]; then echo archived; exit 0; fi
+# 마감 기록까지 남기고 끊겼으면 남은 옮기기만 이어서 한다
+if [ "$1" = finish ] && [ ! -e "$W" ] && [ -d "$D" ] && [ ! -L "$D" ] && [ ! -e "$AR/$batch" ] && grep -rqx -- "$batch" "$AR/finished" 2>/dev/null; then [ ! -d "$S/$batch" ] || mv -- "$S/$batch" "$D/first"; mv -- "$D" "$AR/$batch"; sync; echo archived; exit 0; fi
+[ -f "$W" ] && [ ! -L "$W" ] && [ "$(stat -c %u:%g:%a "$W")" = 0:0:400 ] || no 'closed'
+read -r open slot operation rest < "$W" || true
+[ "$open" = "$batch" ] && [[ $slot =~ ^node[1-4]$ && $operation =~ ^[0-9a-f-]{36}$ && -z ${rest-} ]] || no 'closed'
+approval() { /usr/bin/env -i PATH=/usr/bin:/bin PYTHONPATH=/opt/saintvision/repo/tools:/opt/saintvision/repo/deploy/lan \
+  /opt/saintvision/venv/bin/python -B /usr/local/sbin/sv-renewal-approval "$@" </dev/null; }
+if [ "$#" -ge 3 ]; then
+  case "$1" in
+    step-get) shift; approval issue "$@" || exit 64; exec /opt/saintvision/renewal-step get "$@" ;;
+    step-put) shift; approval worker "$@" || exit 64; exec /opt/saintvision/renewal-step put "$@" ;;
+    # 20초 넘게 기다리는 일이라 잠금은 쥐지 않는다. 중단과 마감은 아래 idle이 막는다
+    step-*) role="${1#step-}"; shift; approval "$role" "$@" || exit 64; exec /opt/saintvision/renewal-step "$role" "$@" ;;
+  esac
+  approval "$@" || exit 64
+  case "$1" in s14-*) entry="/opt/saintvision/$1"; shift; exec "$entry" "$@";; esac
+  # 시작은 앞 자리가 끝난 것을 확인하는 명령을 거친다. 같은 인자를 받고 확인 뒤 제품의 begin을 부른다
+  # Windows의 ssh는 빈 입력의 끝을 알리지 않을 수 있다. renewal-step은 입력이 비었는지 끝까지 읽으므로 여기서 닫아 준다
+  [ "$1" != begin ] || exec /opt/saintvision/renewal-step "$@" </dev/null
+  exec "$E" "$@"
+fi
+[ -d "$D" ] && [ ! -L "$D" ] || no 'missing plan'
+idle() { local action s role lock
+  for action in install finalize; do for s in node1 node2 node3 node4 node5; do for role in worker issue; do
+    for lock in "$D/$action/$s/$role/lock" "$D/$action/$s/$role/step.lock"; do [ ! -e "$lock" ] || flock -n "$lock" true || no 'busy'; done
+  done; done; done
+  for s in node1 node2 node3 node4 node5; do for role in check install; do
+    lock="$S/$batch/$s/$role/lock"; [ ! -e "$lock" ] || flock -n "$lock" true || no 'busy'
+  done; done; }
+# 첫 갱신의 계획은 다른 폴더에 있다. 치울 때 같은 묶음 안으로 모은다
+gather() { [ ! -d "$S/$batch" ] || { [ ! -e "$D/first" ] || no 'first copy exists'; mv -- "$S/$batch" "$D/first"; }; }
+install -d -o root -g root -m 0700 "$AR" "$AR/finished" "$AR/paused"
+if [ "$1" = pause ]; then
+  idle; [ ! -e "$AR/paused/$batch" ] || no 'paused copy exists'
+  rm -f -- "$W"; gather; mv -- "$D" "$AR/paused/$batch"; sync; echo paused; exit 0
+fi
+if [ -d "$S/$batch" ]; then
+  root="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["worker-root"])' "$S/$batch/$slot/install/plan.json")"
+  [ -s "$S/$batch/$slot/install/installed.json" ] && [ -s "$root/first-fixed-finalized.json" ] || no 'first finalize unconfirmed'
+else
+  # 이 갱신에서 승인된 자리만 본다. 정식으로 이탈한 노드는 기다리지 않는다
+  active="$(approval slots "$batch")" || no 'approval unreadable'
+  [[ $active =~ ^node[1-5](\ node[1-5]){1,4}$ ]] || no 'approval unreadable'
+  if [[ " $active " = *" $slot "* ]]; then for action in install finalize; do
+    [ -s "$D/$action/$slot/worker/completed" ] || no "node $action unconfirmed"
+  done; else [ "$slot" = node3 ] || no 'node left the fleet'; fi
+fi
+if [ "$slot" = node3 ] && [ ! -d "$S/$batch" ]; then
+  for s in $active; do
+    node="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["node"])' "$D/finalize/$s/issue/plan.json")"
+    [ "$("$E" check "$s" "$batch" finalize "$node")" = verified ] || no "$s unconfirmed"
+  done
+fi
+idle; [ ! -e "$AR/$batch" ] || no 'archive exists'
+# 끝난 갱신의 번호를 먼저 적는다. 같은 확인서로 다른 묶음을 다시 열지 못한다.
+echo "$batch" > "$AR/finished/$operation"; rm -f -- "$W"; gather; mv -- "$D" "$AR/$batch"; sync; echo archived

@@ -1,0 +1,92 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+OLD_API='<옛 API가 쓰던 api.json의 PC3 절대 경로>'
+ENV='<NB-231이 만든 server.env의 절대 경로>'
+IMAGE='<승인된 backend 이미지의 sha256: ID>'
+ORIGIN='<포털 주소. https:// 로 시작하고 끝에 /가 없음>'
+POLICY='<허가를 갱신할 승인된 정책 이름>'
+PROFILE='<허가를 갱신할 승인된 실행 프로필 이름>'
+STORE='<start. 파일 올리기를 켜지 않기로 정했을 때만 local>'
+STORE_KEY='<start이면 /etc/saintvision/upload/object-store.json. local이면 none>'
+CA='<S3의 루트 공개 인증서 파일>'
+CERT='<S3의 임시 서버 인증서 파일. 발급 CA 인증서가 이어져 있음>'
+CP_PIN='<발급할 때 PC2 화면에서 적은 CP.pem의 SHA-256 64자. NB-229d와 같은 값>'
+KEY='<S3에서 만든 서버 개인키 파일>'
+PRODUCT='<NB-145의 product.pem 절대 경로>'
+JWKS='<새로 받아 대조한 로그인 공개키 묶음 jwks.json>'
+DIR='<새로 만들 S4 설정 폴더의 절대 경로. 부모는 root 소유 0700>'
+files "$OLD_API" "$ENV" "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$(dirname -- "$ENV")/runtime.dsn"
+[[ $IMAGE =~ ^sha256:[0-9a-f]{64}$ && $ORIGIN =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ && $POLICY =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$ && $PROFILE =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$ ]] || { echo '중단: 값의 형식을 고치세요' >&2; exit 2; }
+[[ $CP_PIN =~ ^[0-9a-f]{64}$ ]] && [ "$(sha256sum <"$CERT")" = "$CP_PIN  -" ] || { echo '중단: 임시 서버 인증서가 승인하고 적어 둔 그 파일이 아닙니다' >&2; exit 2; }
+case "$STORE:$STORE_KEY" in start:/*) files "$STORE_KEY";; local:none) ;; *) echo '중단: STORE와 STORE_KEY가 맞지 않습니다' >&2; exit 2;; esac
+[[ $DIR = /* && ! -e $DIR && ! -L $DIR ]] && [ "$(stat -c '%u:%a' -- "$(dirname -- "$DIR")")" = 0:700 ] || { echo '중단: DIR은 아직 없어야 하고 부모는 root 소유 0700이어야 합니다' >&2; exit 2; }
+[ "$(git -C "${REPO:?}" rev-parse HEAD)" = "${APPROVED_SHA:?}" ] && git -C "$REPO" diff --quiet HEAD -- tools deploy/release || { echo '중단: 승인된 배포 파일이 아닙니다' >&2; exit 2; }
+DSN_FILE="$(dirname -- "$ENV")/runtime.dsn"; readenv "$ENV" OLD_API ENV IMAGE ORIGIN POLICY PROFILE STORE STORE_KEY CA CERT KEY PRODUCT JWKS DIR DSN_FILE
+for v in "$INV_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME" "$INV_WORKER_CONFIG_VOLUME-observer"; do [ -z "$(docker volume ls -q --filter "name=^$v\$")" ] || { echo "중단: 이미 있는 볼륨입니다: $v" >&2; exit 2; }; done
+for n in control-plane worker observer; do [ -z "$(docker ps -aq --filter "name=^/saintvision-$n\$")" ] || { echo '중단: 새 서버가 이미 있습니다. 이 블록은 첫 기동 전에만 씁니다' >&2; exit 3; }; done
+"$PYTHON_BIN" -I -B - "$OLD_API" "$DIR" "$ORIGIN" "$POLICY" "$PROFILE" "$STORE" "$STORE_KEY" "$CA" "$CERT" "$KEY" "$PRODUCT" "$JWKS" "$MINIO_ROOT_USER" "${REPO:?}" <<'PY'
+import base64, datetime, hashlib, json, os, sys, time
+from pathlib import Path
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+old, home, origin, policy, profile, store, store_key, ca, cert, key, product, jwks, admin, repo = sys.argv[1:]
+API, WORK, DATA = "/run/saintvision/", "/run/saintvision-worker/", "/var/lib/saintvision/"
+def stop(text):
+    raise SystemExit("중단: " + text)
+was = json.loads(Path(old).read_bytes())
+if set(was) != {"allowedOrigins", "business", "identity", "workspace"}:
+    stop("옛 api.json의 이름이 승인된 넷과 다릅니다: " + " ".join(sorted(was)))
+who = was["identity"]
+if set(who) != {"audience", "client_ids", "issuer", "jwks_file", "tenant_id"}:
+    stop("옛 로그인 연결의 이름이 승인된 다섯과 다릅니다: " + " ".join(sorted(who)))
+if who["client_ids"] != ["sv-portal"] or who["audience"] != "sv-api" or was["business"] is not True or not all(isinstance(o, str) for o in was["allowedOrigins"]):
+    stop("로그인 클라이언트, 대상, 업무 기능 가운데 하나가 새 서버가 받는 값과 다릅니다")
+if profile != json.loads((Path(repo) / "deploy/release/training-profile.example.json").read_bytes())["version"]:
+    stop("PROFILE이 후보의 실행 프로필 이름과 다릅니다")
+now = datetime.datetime.now(datetime.timezone.utc)
+chain, roots = (x509.load_pem_x509_certificates(Path(p).read_bytes()) for p in (cert, ca))
+if chain[0].public_key() != ser.load_pem_private_key(Path(key).read_bytes(), None).public_key():
+    stop("임시 서버 인증서와 개인키가 짝이 아닙니다")
+try:
+    for lower, upper in zip(chain, [*chain[1:], None]):
+        lower.verify_directly_issued_by(upper or next(r for r in roots if r.subject == lower.issuer))
+except Exception:
+    stop("임시 서버 인증서가 이 루트로 이어지지 않습니다")
+if not all(c.not_valid_before_utc <= now < c.not_valid_after_utc for c in (*chain, *roots)):
+    stop("기한이 지났거나 아직 시작하지 않은 인증서입니다")
+trust = json.loads(Path(jwks).read_bytes())
+if trust.get("issuer") != who["issuer"] or not time.time() + 3600 < trust.get("expiresAt", 0) <= time.time() + 7 * 86400:
+    stop("로그인 공개키 묶음의 발급자나 기한이 맞지 않습니다")
+fresh = Ed25519PrivateKey.generate()
+public = fresh.public_key()
+read = lambda p: Path(p).read_bytes()
+made = {"jwks.json": read(jwks), "product-receipt.pem": read(product), "server-ca.pem": read(ca), "server-cert.pem": read(cert), "server-key.pem": read(key),
+        "renewal-key.pem": fresh.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()),
+        "renewal-public.json": (json.dumps({"renewalPublicKeys": [{"state": "active", "publicKey": base64.b64encode(public.public_bytes_raw()).decode()}]}) + "\n").encode()}
+api = dict(identity=dict(who, jwks_file=API + "jwks.json"), business=True, allowedOrigins=list(dict.fromkeys([*was["allowedOrigins"], origin])),
+           approvalLogin=dict(portalOrigin=origin, receiptKeyFile=API + "product-receipt.pem"))
+worker = dict(tenantId=who["tenant_id"], tls=dict(ca_file=WORK + "server-ca.pem", certificate_file=WORK + "server-cert.pem", key_file=WORK + "server-key.pem"),
+              renewal=dict(keyFiles=[WORK + "renewal-key.pem"], policyVersions=[policy], profileVersions=[profile]))
+if store == "start":
+    access = json.loads(read(store_key))
+    if set(access) != {"accessKeyId", "secretAccessKey"} or access["accessKeyId"] == admin:
+        stop("저장소 접속 파일의 형식이 다르거나 관리자 계정입니다")
+    made["object-store.json"] = read(store_key)
+    api["configurationReadiness"] = dict(objectStore=dict(providerId="s3-compatible-v1", endpoint="http://minio:9000", bucket="saintvision-objects", region="us-east-1",
+                                                          credentialFile=API + "object-store.json", prefix="saintvision/product"))
+else:
+    worker["outputRoot"] = DATA + "objects"
+for name, body in (("api.json", api), ("worker.json", worker)):
+    made[name] = (json.dumps(body, ensure_ascii=False, indent=1) + "\n").encode()
+Path(home).mkdir(mode=0o700)
+for name, raw in made.items():
+    with os.fdopen(os.open(Path(home) / name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as out:
+        out.write(raw); out.flush(); os.fsync(out.fileno())
+print("NEW_CONFIG_FILES", len(made), "STORE", store, "WORKSPACE later")
+print("RENEWAL_KEY_ID", hashlib.sha256(public.public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()[:16])
+print("서버 인증서 끝:", chain[0].not_valid_after_utc.isoformat(), "로그인 공개키 끝:", datetime.datetime.fromtimestamp(trust["expiresAt"], datetime.timezone.utc).isoformat())
+PY
+run "$PYTHON_BIN" -B "$REPO/tools/prepare_server_config.py" --directory "$DIR" --volume "$INV_CONFIG_VOLUME" --worker-volume "$INV_WORKER_CONFIG_VOLUME" --image "$IMAGE" --observer-dsn-file "$DSN_FILE"
+echo "S4_CONFIG_READY $INV_CONFIG_VOLUME $INV_WORKER_CONFIG_VOLUME"
+)
