@@ -135,7 +135,7 @@ done
 for c in control-plane worker observer; do docker inspect --format '{{.Name}} {{.Image}} {{.RestartCount}}' "saintvision-$c"; done
 fleet after || { echo '중단: 켠 뒤 상태가 다릅니다. PC5에서 비상 정지를 누르고 서버를 멈춥니다' >&2; exit 3; }
 [ "$GATE" = closed ] || { kill -0 "${HOLD_PID:-0}" 2>/dev/null || { echo '중단: 켜는 동안 배정 잠금이 풀렸습니다. 비상 정지를 누르고 알립니다' >&2; exit 3; }; printf 'ROLLBACK;\n\\q\n' >&"${HOLD[1]}"; echo 'ASSIGNMENT_LOCK_RELEASED'; }
-KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' '44c177ebf4d4b3713b2ce9f013e75874f054cbbcd7fab58636a2d1e9e7d1c636' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
+KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' '14f7b602bc20c74ab819ccd55eca6650c9e98503df616f1f4fcea7dfb04724a2' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
 "$PYTHON_BIN" -I -B "$KEYS" "${REPO:?}" need 72 # 로그인 공개키
 echo "FOUNDED_SERVER_READY $(date -u +%FT%TZ)"
 )

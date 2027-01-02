@@ -17,7 +17,7 @@ for v in "$API_VOLUME" "$WORKER_VOLUME" "$WORKER_VOLUME-observer"; do
   [[ $v =~ ^[a-z][a-z0-9_-]{2,90}$ ]] || { echo '중단: 볼륨 이름을 고치세요' >&2; exit 2; }
   FOUND="$(docker volume ls -q --filter "name=^$v\$")"; [ -z "$FOUND" ] || { echo "중단: 이미 있는 볼륨입니다: $v" >&2; exit 2; }
 done
-KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' '44c177ebf4d4b3713b2ce9f013e75874f054cbbcd7fab58636a2d1e9e7d1c636' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
+KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' '14f7b602bc20c74ab819ccd55eca6650c9e98503df616f1f4fcea7dfb04724a2' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
 "$PYTHON_BIN" -I -B "$KEYS" "${REPO:?}" file 72 "$DIR/$("$PYTHON_BIN" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["identity"]["jwks_file"].rsplit("/",1)[1])' "$DIR/api.json")" # 로그인 공개키
 SCOPE="$("$PYTHON_BIN" -I -c 'import json,sys,uuid; d=json.load(open(sys.argv[1])); print(uuid.UUID(d["tenant"]),uuid.UUID(d["epoch"]))' "$APPROVAL")"; TENANT="${SCOPE% *}"; EPOCH="${SCOPE#* }"
 CHANNELS="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d S4DB -X -v ON_ERROR_STOP=1 -Atc "SELECT coalesce(json_object_agg(node_id,json_build_array(version,certificate_sha256)),'{}') FROM inv.node_channels WHERE tenant_id='$TENANT' AND recovery_epoch='$EPOCH' AND enabled")"

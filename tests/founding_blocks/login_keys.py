@@ -12,6 +12,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import secrets
 import ssl
 import stat
 import subprocess
@@ -133,6 +134,17 @@ def same_login(bundle, row):
     need(keyset(bundle) == row["keysSHA256"], "지금 묶음의 서명 공개키가 승인한 것과 다릅니다. 총괄에게 알립니다")
 
 
+def ended(mark):
+    """Only the container with this call's own random label, removed by its ID. A failed removal never counts as an end."""
+    for _ in range(5):
+        rows = docker("ps", "-aq", "--no-trunc", "--filter", f"label={WRITER}={mark}").decode().split()
+        if not rows:
+            return
+        subprocess.run(["docker", "rm", "-f", *rows], capture_output=True, timeout=60)
+        time.sleep(1)
+    raise Stop("쓰기가 끝나지 않았습니다")
+
+
 class Server:
     def __init__(self):
         self.read_state()
@@ -155,7 +167,7 @@ class Server:
     def read(self, name):
         return self.inside("import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())", ROOT + "/" + name)
 
-    def put(self, raw):
+    def put(self, raw, mark):
         """Written beside the old file, read by the server's own verifier, and only then renamed over the old one."""
         self.inside("""import json, os, sys
 from inv.identity import AccessTokens
@@ -166,15 +178,20 @@ with os.fdopen(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLO
 i = json.load(open("/run/saintvision/api.json"))["identity"]
 AccessTokens(jwks_file=new, **{k: i[k] for k in ("tenant_id", "issuer", "audience", "client_ids")})
 os.replace(new, at)
-fd = os.open(os.path.dirname(at), os.O_RDONLY); os.fsync(fd)""", ROOT + "/" + self.file, data=raw, write=True, name=("--name", WRITER))
+fd = os.open(os.path.dirname(at), os.O_RDONLY); os.fsync(fd)""", ROOT + "/" + self.file, data=raw, write=True, name=("--label", WRITER + "=" + mark))
 
     def publish(self, old, raw):
-        """After any failure the writer is ended first, then the file itself says which bundle is in place."""
+        """After any failure this call's own writer is proved gone first, then the file itself says which bundle is in place."""
+        need(not docker("ps", "-q", "--filter", "label=" + WRITER), "앞에서 넣다가 끊긴 쓰기가 아직 돌고 있습니다. 1분 뒤 같은 블록을 다시 붙입니다")
+        mark = secrets.token_hex(16)
         try:
-            self.put(raw)
+            self.put(raw, mark)
             return
         except (Stop, subprocess.TimeoutExpired):
-            subprocess.run(["docker", "rm", "-f", WRITER], capture_output=True, timeout=60)
+            try:
+                ended(mark)
+            except (Stop, subprocess.TimeoutExpired):
+                raise Stop("새 묶음을 넣다가 멈췄고 그 쓰기가 끝났는지 확인하지 못했습니다. 지금 어느 묶음인지 미확인입니다. 서버를 다시 켜지 말고 총괄에게 알립니다") from None
         try:
             now = self.read(self.file)
         except (Stop, subprocess.TimeoutExpired):
