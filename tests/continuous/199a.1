@@ -1,0 +1,27 @@
+& {
+$ErrorActionPreference='Stop'
+$H=Join-Path $env:LOCALAPPDATA SaintVisionScreen
+$Py=Join-Path $env:LOCALAPPDATA SaintVisionFieldVenv\Scripts\python.exe
+$Src=''
+if (!$Src -or (Test-Path -LiteralPath $H)) {throw '경로와 기존 설치 확인'}
+New-Item -ItemType Directory -Path $H | Out-Null
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+& icacls.exe $H /inheritance:r /grant:r ("*"+$sid+':(OI)(CI)F')
+$rc=$LASTEXITCODE
+if ($rc -ne 0) {throw 'ACL'}
+$acl=Get-Acl -LiteralPath $H
+if (!$acl.AreAccessRulesProtected -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid -or @($acl.Access).Count -ne 1 -or $acl.Access[0].IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -ne $sid -or ((Get-Item -LiteralPath $H).Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw '보호 폴더 확인'}
+$kit=@{
+ 'screen_setup.py'='e90ad26fd82e4e2559372b2f0ed57d39928ef38695111c178e80d0bf69454346'
+ 'screen.py'='dd000a45296dc7f83cd3988d95a1d65208970612f3941f3f10c316061096cdd2'
+ 'portal_bundle.py'='28ebd4c7dad1bcad2615c6efe249e0dd2b392d8d7826d379582502fc07209421'
+ 'portal_pc5.py'='81a849de4e44c6f2c0ff5d96694bf4a389e1c87c4f7ca4304d707a30c0fc7ebe'
+}
+foreach ($n in $kit.Keys) {
+ Copy-Item -LiteralPath (Join-Path $Src $n) -Destination $H
+ if ((Get-FileHash -LiteralPath (Join-Path $H $n)).Hash -ne $kit[$n]) {throw $n}
+}
+& $Py -IB "$H\screen_setup.py" init
+$rc=$LASTEXITCODE
+if ($rc -ne 0) {throw '중단. 부분 설치를 덮지 않습니다'}
+}

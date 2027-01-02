@@ -1,0 +1,7 @@
+( start || exit
+T='<검토한 check_field_additions.py 절대 경로>'
+CHECK='<preview 또는 외부 승인값>'
+filled "$T" "$CHECK"; files "$T"
+[[ $T = /* && $(id -u) = 0 && $(sha256sum <"$T") = "8956405c66bf501e36f60498fae7935545670132a3e9968d615a805536d48361  -" ]] || exit 2
+/usr/bin/python3 -ISB "$T" pc3 "$CHECK"
+)
