@@ -93,6 +93,28 @@ def product(cycle, program, *args):
     return json.loads(done.stdout)
 
 
+def kind_of(text):
+    """The type of the last exception and its SQLSTATE. Never its text."""
+    import psycopg.errors as known
+    name = (re.findall(rb"(?m)^(?:[A-Za-z_]+[.])*([A-Z][A-Za-z]+)(?:: |$)", text) or [b"unknown"])[-1].decode()
+    return name + " " + str(getattr(getattr(known, name, None), "sqlstate", None))
+
+
+def local_login(cycle):
+    """After a departure: the three local options, and the login in one more anonymous pipe that only this child gets."""
+    if not hasattr(cycle, "departure_login"):
+        return [], {}, lambda: None
+    get, give = os.pipe()
+    departure = read(cycle.departure_options[1] / "approval.json")["authorization"]
+
+    def hand_over():
+        os.close(get)
+        os.write(give, Path(cycle.departure_login[1]).read_bytes())
+        os.close(give)
+    return ["--installation-fd", str(get), "--stopped-node", cycle.departure_login[3], "--departure-id", departure], \
+        dict(pass_fds=(get,)), hand_over
+
+
 def roster(cycle, action, gone=None):
     """What the relay gate asks before every stop permit: the product's own list from the ledger."""
     from node_transition_approval import TRUST
@@ -114,11 +136,16 @@ def roster(cycle, action, gone=None):
         if not path.exists():
             path.write_text(str(value))
             path.chmod(0o600)
-    done = sp.run([sys.executable, str(Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py"), "roster",
-                   digest(batch), action], stdin=sp.DEVNULL, capture_output=True, timeout=90)
-    if done.returncode:
+    more, extra, hand_over = local_login(cycle)
+    with sp.Popen([sys.executable, str(Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py"), "roster",
+                   digest(batch), action, *more], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, **extra) as child:
+        hand_over()
+        out, err = child.communicate(timeout=90)
+    if child.returncode:
+        if gone:
+            say("ROSTER REFUSED", *[w for w in err.decode(errors="replace").split()[:2] if w.isidentifier()])
         return None
-    doc = json.loads(done.stdout)
+    doc = json.loads(out)
     assert doc["active"] == sorted(cycle.workers) and set(doc["closed"]) >= ({gone} if gone else set())
     say("ROSTER", action, "active", len(doc["active"]), "closed", len(doc["closed"]))
     return doc

@@ -142,8 +142,11 @@ def authorize(linux, doc, cycle, node, commits):
     # CP process and the real durable issuer, including its final locked sample.
     @contextmanager
     def pipes(args, scope):
+        from install_departure import local_login
+        command, extra, kept = local_login(cycle)
         with subprocess.Popen(
-            [
+            [sys.executable, str(name), "serve", "--state", cycle.state, "--batch", cycle.bundle, "--commits", commits, *command]
+            if command else [
                 sys.executable,
                 "-c",
                 "import sys;sys.path.insert(0,sys.argv.pop(1));import node_first_release_cli as c;"
@@ -154,11 +157,13 @@ def authorize(linux, doc, cycle, node, commits):
                 cycle.bundle,
                 commits,
             ],
+            **extra,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
         ) as proc:
             try:
+                kept()
                 cli.send_frame(proc.stdin, scope)
 
                 def sample(action="measure"):
@@ -174,8 +179,12 @@ def authorize(linux, doc, cycle, node, commits):
                     proc.terminate()
                 import re
 
+                trouble = proc.stderr.read()
+                if trouble:
+                    from install_departure import kind_of
+                    print("measure error", kind_of(trouble), flush=True)
                 for filename, line in re.findall(
-                    rb'File ".*?/([a-z_]+.py)", line ([0-9]+)', proc.stderr.read()
+                    rb'File ".*?/([a-z_]+.py)", line ([0-9]+)', trouble
                 ):
                     print("measure frame", filename, line, flush=True)
 
