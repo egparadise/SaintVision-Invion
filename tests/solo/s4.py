@@ -20,6 +20,7 @@ manifest.write_text(json.dumps(dict(schemaVersion='role-release-inspection:1',so
 with psycopg.connect(owner_dsn) as db:
  logins=db.execute("select u.rolname,g.rolname from pg_roles u join pg_auth_members a on u.oid=a.member join pg_roles g on g.oid=a.roleid where u.rolcanlogin and u.rolname<>'postgres'").fetchall()
  assert sorted(logins)==[('fixture_business','inv_app'),('fixture_kernel','inv_kernel')]
+ assert {x[0] for x in db.execute("select rolname from pg_roles where rolcanlogin")}=={'postgres','fixture_business','fixture_kernel'}
  print('SEPARATE_SERVICE_LOGINS',file=os.fdopen(3,'w',closefd=False),flush=True)
 newenv=tmp_path/'new.env'
 settings={k:v for k,v in env.items() if k.startswith(('INV_','MINIO_ROOT_','POSTGRES_PASSWORD','SAINTVISION_')) and not k.startswith(('INV_RELEASE_','INV_MIGRATION','INV_AUDIT','INV_BOOTSTRAP'))}
@@ -29,8 +30,19 @@ migration=tmp_path/'migrate.dsn';migration.write_text(owner_dsn.replace('postgre
 audit=tmp_path/'audit.dsn';audit.write_text(owner_dsn)
 card=tmp_path/'card'
 approval=json.loads((tmp_path/'s3/approved').read_bytes())
-fields=dict(**ids,**approval,SPACE='keep',APPROVED_SHA=env['PRODUCT'],MANIFEST_SHA256=sha(manifest),REPO=Path.cwd(),PYTHON_BIN=sys.executable,CANDIDATE=manifest,NEW_ENV=newenv,DIR=bundle,ORIGIN=origin,ISSUER=issuer,RECEIPT=env['INV_RELEASE_BACKUP_RECEIPT'],MIGRATION_FILE=migration,AUDIT_FILE=audit)
+fields=dict(**ids,**approval,SPACE='keep',APPROVED_SHA=env['PRODUCT'],MANIFEST_SHA256=sha(manifest),REPO=Path.cwd(),PYTHON_BIN='/v/bin/python',CANDIDATE=manifest,NEW_ENV=newenv,DIR=bundle,ORIGIN=origin,ISSUER=issuer,RECEIPT=env['INV_RELEASE_BACKUP_RECEIPT'],MIGRATION_FILE=migration,AUDIT_FILE=audit)
 card.write_text(render(fields))
+subprocess.run(['bash',kit/'native_s4.sh'],pass_fds=(3,),check=True)
+env['PASTE_IN_CONTAINER']='1'
+svc=tmp_path/'dst.ini';pas=tmp_path/'dst.pass'
+assert svc.is_file() and pas.is_file()
+backup=tmp_path/'final74'
+tool=[sys.executable,'-B','tools/pc3_restore.py']
+b=json.loads(subprocess.check_output(tool+['backup','--directory',backup,'--revision','0074_device_withdrawal'],env=dict(env,PGSERVICE='solo',PGSERVICEFILE=str(svc),PGPASSFILE=str(pas))))
+copy=tmp_path/'proof74';shutil.copytree(backup,copy)
+out=json.loads(subprocess.check_output(tool+['restore','--directory',copy,'--manifest-sha256',b['transferSha256'],'--image',image('postgres:16-alpine')]))
+assert out['pinConfirmed'] and out['contentMatched'] and out['databasePropertiesMatched'] and out['revision']=='0074_device_withdrawal'
+print('FROZEN_COPY_VERIFIED',file=os.fdopen(3,'w',closefd=False),flush=True)
 start='kit='+shlex.quote(str(kit))+'\n'+fill(8,card)
 prefix=start.removesuffix('candidate ready CHECK\n')
 answer='FROZEN_74_BACKUP_VERIFIED\n'

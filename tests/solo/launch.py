@@ -25,6 +25,9 @@ Path('/root/launch').write_text(s)
 t=Path('tests/release_journey.py').read_text().split('launch(first=True)')[0]
 t=t.split("command('python','tools/prepare_server_config.py'")[0]
 t+="""
+def report(t,e,tb):
+ print('FIELD_FAIL',t.__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(tb)[-5:]],file=os.fdopen(3,'w',closefd=False),flush=True)
+sys.excepthook=report
 s3=tmp_path/'s3'
 api=json.loads(api_config_path.read_bytes())
 api['identity'].update(audience='sv-api',client_ids=['sv-portal'])
@@ -37,7 +40,7 @@ jwks['expiresAt']=int(time.time())+14400
 for dest,src in [('ca.pem','public/chain.pem'),('client.pem','CP.pem'),('client.key','CP/control-key.pem')]:
  shutil.copyfile(s3/src,bundle/dest)
 command('python','tools/prepare_server_config.py','--image',os.environ['BACKEND'],'--directory',str(bundle),'--worker-volume',os.environ['INV_WORKER_CONFIG_VOLUME'],'--volume',os.environ['INV_CONFIG_VOLUME'],'--observer-dsn-file',str(dsn))
-exec((Path(os.environ['DRIVER'])/'s4.py').read_text())
+exec(compile((Path(os.environ['DRIVER'])/'s4.py').read_text(),'s4.py','exec'))
 
 assert httpx.get("http://127.0.0.1:8080/healthz").status_code==200
 assert httpx.get("http://127.0.0.1:8080/readyz").status_code==200
