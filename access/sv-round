@@ -13,11 +13,14 @@ place BATCH                 put the approved files and plans here, check them, o
 first-have BATCH            first renewal, node3: which files of first-store are already here
 first-send KIND SLOT BATCH  first renewal: receipt and proof from the node itself, commit from node3, permit from node4
 first-store KIND SLOT BATCH first renewal: receipt and proof on node3, commit and permit on the node itself
+boot-keep KIND SLOT         the owner's own shell: the request that this node has just printed, or node3's grant, from stdin
+boot-send KIND SLOT         the newest one that is still in time, or nothing
+boot-store KIND SLOT        request on node3, grant and signature on the node itself
 
 Only new files are made. A file that already exists must be identical. Private keys are refused.
 """
 from base64 import b64decode, b64encode
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -27,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import UUID
 
 REPO = "/opt/saintvision/repo"
@@ -589,6 +593,102 @@ def first_store(kind, slot, batch):
     give(dict(folder=str(top), sha256={name: digest(raw) for name, raw in files.items()}))
 
 
+BOOT, BOOT_PURPOSE = ETC / "boot-relay", "saintvision/node-host-boot/v1"
+BOOT_TARGET = {"tenant", "epoch", "node", "container", "previous", "layout", "host", "policy", "certificate"}
+BOOT_FRESH = 900        # seconds in which a request may still be sent. The product itself has no time in it
+
+
+def boot_check(kind, slot, raw):
+    """The exact public text that node_host_boot.py prints, for the signed node of this slot. Returns what it is about."""
+    scope = sealed()
+    require(slot in SLOTS[:-1], "no boot registration for this slot")
+    require(0 < len(raw) <= 32768, "input size")
+    doc = loads(raw)
+    require(canonical(doc).rstrip(b"\n") + b"\n" == raw, "not the product's own text")
+    target = doc
+    if kind == "grant":
+        require(set(doc) == {"purpose", "target", "observed", "expires"} and doc["purpose"] == BOOT_PURPOSE and type(doc["target"]) is dict,
+                "not a boot grant")
+        target = doc["target"]
+        observed, expires = (datetime.fromisoformat(doc[k]) for k in ("observed", "expires"))
+        now = datetime.now(timezone.utc)
+        require(observed.utcoffset() == expires.utcoffset() == timedelta(0) and timedelta(0) < expires - observed <= timedelta(seconds=315)
+                and observed <= now + timedelta(seconds=5), "grant times differ")
+        require(now < expires, "the grant has expired")
+    require(set(target) == BOOT_TARGET and all(type(target[k]) is str and HEX.fullmatch(target[k]) for k in ("container", "layout", "host", "policy", "certificate"))
+            and (target["previous"] is None or type(target["previous"]) is str and HEX.fullmatch(target["previous"])), "not a boot request")
+    require((target["node"], target["tenant"], target["epoch"]) == (scope["nodes"][slot], scope["tenant"], scope["epoch"]), "another node")
+    return target
+
+
+def boot_put(kind, slot, raw):
+    top = folder(folder(BOOT) / slot)
+    for old in top.iterdir():       # only our own names, and only what has been useless for a month
+        if re.fullmatch(r"(request|grant)-[0-9a-f]{64}[.](json|sig)", old.name) and old.lstat().st_mtime < time.time() - 30 * 86400:
+            old.unlink()
+    path = top / f"{kind}-{digest(raw)}.json"
+    put(path, raw)
+    os.utime(path)                  # a node that asks for the same once more is new again
+    return path
+
+
+def boot_keep(kind, slot):
+    require(here() == (slot if kind == "request" else "node3"), "not made here")
+    raw = sys.stdin.buffer.read(32769)
+    target = boot_check(kind, slot, raw)
+    if kind == "grant":
+        require(os.path.lexists(BOOT / slot / f"request-{digest(canonical(target).rstrip(bytes([10])) + bytes([10]))}.json"), "no such request here")
+    print("BOOT_KEPT", kind, slot, digest(read(boot_put(kind, slot, raw))))
+
+
+def boot_send(kind, slot):
+    require(here() == (slot if kind == "request" else "node3"), "not made here")
+    sealed()
+    top, found = BOOT / slot, []
+    for path in secure(top).iterdir() if os.path.lexists(top) else ():
+        if re.fullmatch(kind + "-[0-9a-f]{64}[.]json", path.name):
+            age = time.time() - path.lstat().st_mtime
+            if age <= (BOOT_FRESH if kind == "request" else 315):
+                found.append((age, path))
+    for _, path in sorted(found):
+        raw = read(path)
+        require(path.name == f"{kind}-{digest(raw)}.json", "a file here was changed")
+        try:
+            boot_check(kind, slot, raw)
+        except ValueError as error:
+            if str(error) == "the grant has expired":
+                continue
+            raise
+        give(dict(files={"file": b64encode(raw).decode("ascii")}))
+        return
+    give(dict(files={}))
+
+
+def boot_store(kind, slot):
+    require(here() == ("node3" if kind == "request" else slot), "not for this host")
+    if kind != "signature":
+        raw = b64decode(take("file")["file"], validate=True)
+        boot_check(kind, slot, raw)
+        give(dict(sha256=digest(read(boot_put(kind, slot, raw)))))
+        return
+    doc = take("grant", "signature")
+    sealed()
+    require(type(doc["grant"]) is str and HEX.fullmatch(doc["grant"]), "no such grant here")
+    path, signature = BOOT / slot / f"grant-{doc['grant']}.json", b64decode(doc["signature"], validate=True)
+    require(os.path.lexists(path) and len(signature) == 64, "no such grant here")
+    raw = read(path)
+    require(digest(raw) == doc["grant"], "a file here was changed")
+    boot_check("grant", slot, raw)
+    from cryptography.exceptions import InvalidSignature
+    from node_fixed_backup import signed_document
+    try:
+        signed_document(raw, signature, BOOT_PURPOSE, TRUST)
+    except InvalidSignature:
+        raise ValueError("wrong signature") from None
+    put(path.with_suffix(".sig"), signature)
+    give(dict(sha256=digest(read(path.with_suffix(".sig")))))
+
+
 def main(mode, *args):
     require(os.geteuid() == 0, "root only")
     os.umask(0o077)
@@ -608,6 +708,9 @@ def main(mode, *args):
             first_have(*args)
         elif mode in ("first-send", "first-store") and len(args) == 3 and args[0] in CARRY and args[1] in SLOTS and HEX.fullmatch(args[2]):
             {"first-send": first_send, "first-store": first_store}[mode](*args)
+        elif mode in ("boot-keep", "boot-send", "boot-store") and len(args) == 2 and args[1] in SLOTS[:-1] and args[0] in (
+                "request", "grant", *(["signature"] if mode == "boot-store" else [])):
+            {"boot-keep": boot_keep, "boot-send": boot_send, "boot-store": boot_store}[mode](*args)
         elif mode in ("observe", "proofs") and len(args) == {"source": 2, "install": 3}.get(args[0] if args else "") and all(
                 HEX.fullmatch(value) for value in args[1:]):
             {"observe": observe, "proofs": proofs}[mode](*args)
