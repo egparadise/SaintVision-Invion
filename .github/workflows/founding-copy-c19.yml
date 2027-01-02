@@ -5,6 +5,7 @@ name: Field founding copy c19
     - ci/claude/l6-founding-copy
     paths:
     - tests/field_c19/cut_backup.py
+    - tests/founding_linux.py
 permissions:
   contents: read
 jobs:
