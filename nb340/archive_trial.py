@@ -101,12 +101,14 @@ if not win:
     put(state/"admin.dsn",dsn.encode())
     with psycopg.connect(dsn) as db:
         db.execute("CREATE SCHEMA sv_transition")
-        db.execute("""CREATE FUNCTION sv_transition.approved_kill(text,text) RETURNS TABLE(gate_version int,approval_id text) LANGUAGE sql AS $ SELECT 1,'key'::text $""")
+        db.execute("CREATE SCHEMA inv")
+        db.execute("""CREATE FUNCTION inv.lock_approval_mode(text) RETURNS TABLE(mode text,version bigint) LANGUAGE sql AS $$ SELECT 'single-operator'::text,1::bigint $$""")
+        db.execute("""CREATE FUNCTION sv_transition.approved_kill(text,text) RETURNS TABLE(gate_version int,approval_id text,gate_mode text,gate_mode_version bigint) LANGUAGE sql AS $$ SELECT 1,'key'::text,'single-operator'::text,1::bigint $$""")
 put(root/"evidence/confirmed.json",{})
 pin=sha(old.read_bytes())
 if not win:
     put(TRUST/"founding"/op/"plan.json",plan.read_bytes())
-    put(TRUST/"founding"/op/"plan-signatures.json",{})
+    put(TRUST/"founding"/op/"plan-signatures.json",dict(receipt=dict(expires=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat())))
     put(root/"ledger",{"op":op,"done":False})
 if win:
     with tarfile.open(src/(slot+".tar"),"w") as t:
@@ -200,6 +202,12 @@ def change(i,v):
     return b+"."+sha(b.encode())
 archive("keep","late",want,"expired or invalid",change(5,str(int(time.time())-900)))
 archive("keep","wrong",want,"wrong gate",change(0,"node1" if win else "node5"))
+for prefix,message in [("kept-","ALREADY_KEPT"),(".keeping-","KEEP_PENDING")]:
+    saved=record.parent/(prefix+op+"-"+slot)
+    saved.mkdir()
+    archive("look","phase","none",message)
+    archive("keep","phase",want,message)
+    saved.rename(record.parent/("sample"+message))
 archive("keep","changed","x","changed since look")
 archive("keep","ticket",want,"wrong gate",ticket+"x")
 archive("keep","interrupt",want)

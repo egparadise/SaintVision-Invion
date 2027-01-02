@@ -3,7 +3,7 @@
 86번 NB-340에서 앞 창설 switched를 읽은 뒤, NB-220a 전이다. 총괄의 별도 지시와 사용자 고지 뒤에만 진행한다. 기존 컨테이너와 기동 기록이 있는 자리는 42번을 쓴다. 다섯 자리를 동시에 확인할 때도 carry와 노드 생성, 기동, 볼륨 변경, 다른 창의 보관 작업은 중지한다. 모든 화면 값은 비공개로 둔다.
 
 1. PC3에서 42번 NB-206을 통과하고 아래 만료 확인을 한다. 서버 정지·배정 차단과 실제 DB 시각을 읽는다. 다섯 GATE 줄은 사람이 PC3 화면에서 바로 옮긴다. 마지막 해시는 오타를 잡는다. 화면을 보지 않고 받은 값은 쓰지 않는다. 10분이 지나면 PC3에서 새로 읽는다.
-2. 네 Linux PC와 PC5에서 각각 아래 자기 블록을 look으로 먼저 붙여 다섯 결과를 한 표에 적는다. NB-347과 FILES_SHA256이 나오면 생성 전 자리다. use NB-207 또는 use NB-208이면 이 블록의 keep은 금지한다. 해당 자리의 42번 stop과 keep을 차례로 한다. 이미 보관했다면 RECOVERY_KEPT 줄과 kept-작업번호-자리 폴더를 확인한다. creation trace only는 컨테이너 없이 기록·임시 폴더·볼륨만 남은 경우다. 지금은 이 경우를 잇는 절차가 없다. 이 표시가 나오거나 다른 오류로 판단할 수 없으면 모두 멈추고 알린다. 이 검사로 이미 없어진 과거의 흔적까지 증명할 수 없으므로 작업 기록에도 생성 이력이 없어야 한다.
+2. PC5 Docker Desktop의 Linux 엔진을 사용할 수 있어야 한다. 네 Linux PC와 PC5에서 각각 아래 자기 블록을 look으로 먼저 붙여 다섯 결과를 한 표에 적는다. NB-347과 FILES_SHA256이 나오면 생성 전 자리다. use NB-207 또는 use NB-208이면 이 블록의 keep은 금지한다. 해당 자리의 42번 stop과 keep을 차례로 한다. ALREADY_KEPT이면 RECOVERY_KEPT 줄과 kept-작업번호-자리 폴더를 확인한 뒤 42번 names를 쓴다. KEEP_PENDING이면 기존 NB-207 또는 NB-208 keep을 같은 값으로 다시 한다. 이 두 표시는 NB-347 keep 대상이 아니다. creation trace only는 컨테이너 없이 기록·임시 폴더·볼륨만 남은 경우다. 지금은 이 경우를 잇는 절차가 없다. 이 표시가 나오거나 다른 오류로 판단할 수 없으면 모두 멈추고 알린다. 이 검사로 이미 없어진 과거의 흔적까지 증명할 수 없으므로 작업 기록에도 생성 이력이 없어야 한다.
 3. 생성된 자리 전부 RECOVERY_KEPT를 본 뒤 PC3에서 만료 확인을 다시 한다. 생성된 자리에는 NB-207 또는 NB-208 names, 생성 전 자리에는 새 GATE와 자기 look의 FILES_SHA256으로 아래 keep을 쓴다. plan-full, history-full, bundles 중 그 자리에 있는 것만 handover-kept/앞 작업 번호 아래로 옮긴다. limits는 옮기지 않는다. 중간에 창이 끊기면 PC3에서 재확인하고 처음 적은 FILES_SHA256으로 계속한다. 다른 해시를 대신 넣지 않는다.
 4. 다섯 RECOVERY_NAMES_FREE와 앞 작업 번호, 옮기기 전후 같은 해시를 확인한다. PC5 carry가 CARRIED 0이어야 한다. NB-340을 다시 읽어 앞 창설 switched와 새 계획 없음을 보고 45번으로 간다. 승계 후에 PC5가 생성 전 자리였다면 NB-209가 아니라 S12의 첫 PC5 생성 절차를 쓴다.
 
@@ -26,6 +26,7 @@ from uuid import UUID
 from datetime import datetime
 from node_transition_approval import secure, TRUST, require, unique
 from node_writer_evidence import evidence
+from node_authority import lock_mode,SINGLE
 from node_overlap_authorization import utc
 import psycopg
 def sha(b): return hashlib.sha256(b).hexdigest()
@@ -51,9 +52,11 @@ def gate():
         require(report["epoch"]==doc["epoch"],"epoch")
         with db.transaction(force_rollback=True):
             db.execute("SELECT set_config('inv.tenant_id',%s,true)",(doc["tenant"],))
-            (version,key,now),=db.execute("SELECT gate_version,approval_id::text,clock_timestamp() FROM sv_transition.approved_kill(%s,%s)",(doc["tenant"],doc["epoch"])).fetchall()
-            require([version,key]==doc["kill"],"changed approval")
-    end=min(utc(doc["expires"]),utc(load(plan)["expires"]))
+            mode=lock_mode(db,doc["tenant"])
+            (version,key,kind,num,now),=db.execute("SELECT gate_version,approval_id::text,gate_mode,gate_mode_version,clock_timestamp() FROM sv_transition.approved_kill(%s,%s)",(doc["tenant"],doc["epoch"])).fetchall()
+            require(mode==(kind,num) and kind==SINGLE and [version,key]==doc["kill"],"changed approval")
+    receipt=load(read(TRUST/"founding"/op/"plan-signatures.json"))["receipt"]
+    end=min(utc(doc["expires"]),utc(load(plan)["expires"]),utc(receipt["expires"]))
     print("DB_TIME",now.isoformat(),"EXPIRES",end.isoformat())
     if now<end: raise SystemExit("NOT_EXPIRED")
     require(read(old)==raw and abs(now.timestamp()-time.time())<=60,"time or document changed")
@@ -126,6 +129,15 @@ def clear():
             for path in [top.parent,top]:
                 m=path.lstat()
                 need(stat.S_ISDIR(m.st_mode) and m.st_uid==0 and not m.st_mode&0o022,"node directory")
+        kept=top/("kept-"+op+"-"+slot)
+        partial=top/(".keeping-"+op+"-"+slot)
+        need(not (have(kept) and have(partial)),"both archive paths exist, notify coordinator")
+        if have(kept):
+            check(kept,True)
+            raise SystemExit("ALREADY_KEPT check RECOVERY_KEPT then "+reason+" names")
+        if have(partial):
+            check(partial,True)
+            raise SystemExit("KEEP_PENDING repeat "+reason+" keep")
         trace=have(marker) or any(p.name.startswith(("node5.new-","kept-"+op+"-node5")) if win else
              p.name.startswith((".new.",".keeping-"+op+"-","kept-"+op+"-")) for p in top.iterdir())
     volumes=docker("volume","ls","--format","{{.Name}}").decode().splitlines()
@@ -142,7 +154,7 @@ def clear():
         need(not any(node in s for s in command) and node not in row["Name"] and
              (row["Config"].get("Labels") or {}).get("saintvision.founding")!=approval,reason+" / container")
         for m in row["Mounts"]:
-            need(m.get("Name")!=VOLUME and (win or not overlap(m["Source"],marker)),reason+" / mount")
+            need(m.get("Name")!=VOLUME and (win or not overlap(m.get("Source"),marker)),reason+" / mount")
     need(not trace,"creation trace only: stop and notify coordinator")
 def overlap(source,p):
     if not source or not Path(source).is_absolute(): return False
@@ -284,6 +296,15 @@ def clear():
             for path in [top.parent,top]:
                 m=path.lstat()
                 need(stat.S_ISDIR(m.st_mode) and m.st_uid==0 and not m.st_mode&0o022,"node directory")
+        kept=top/("kept-"+op+"-"+slot)
+        partial=top/(".keeping-"+op+"-"+slot)
+        need(not (have(kept) and have(partial)),"both archive paths exist, notify coordinator")
+        if have(kept):
+            check(kept,True)
+            raise SystemExit("ALREADY_KEPT check RECOVERY_KEPT then "+reason+" names")
+        if have(partial):
+            check(partial,True)
+            raise SystemExit("KEEP_PENDING repeat "+reason+" keep")
         trace=have(marker) or any(p.name.startswith(("node5.new-","kept-"+op+"-node5")) if win else
              p.name.startswith((".new.",".keeping-"+op+"-","kept-"+op+"-")) for p in top.iterdir())
     volumes=docker("volume","ls","--format","{{.Name}}").decode().splitlines()
@@ -300,7 +321,7 @@ def clear():
         need(not any(node in s for s in command) and node not in row["Name"] and
              (row["Config"].get("Labels") or {}).get("saintvision.founding")!=approval,reason+" / container")
         for m in row["Mounts"]:
-            need(m.get("Name")!=VOLUME and (win or not overlap(m["Source"],marker)),reason+" / mount")
+            need(m.get("Name")!=VOLUME and (win or not overlap(m.get("Source"),marker)),reason+" / mount")
     need(not trace,"creation trace only: stop and notify coordinator")
 def overlap(source,p):
     if not source or not Path(source).is_absolute(): return False
