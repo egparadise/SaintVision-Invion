@@ -466,6 +466,9 @@ def old_runs():
         mark = home / "s7-started"
         assert not mark.exists() and not list(home.glob("before-*"))
         turn(t, "not cancelled yet", "check", "after", 3, "모두 취소되고")
+        turn(t, "no recovery epoch to bind to", "check", "worker", 2, "복구 세대를 읽지 못했습니다")
+        assert not mark.exists()
+        change("INSERT INTO inv.control_epoch(epoch) VALUES(gen_random_uuid())")
         marks = []
         for _ in range(2):  # the step begins again: the mark stays as it is
             out = turn(t, "before the worker", "check", "worker", 0, "OLD_RUNS_SAME worker")
@@ -473,6 +476,12 @@ def old_runs():
             marks.append((mark.stat().st_mode & 0o777, mark.stat().st_mtime_ns))
         assert marks[0] == marks[1] and marks[0][0] == 0o600
         assert len(list(home.glob("before-*"))) == 2 and not any(secret in p.read_text("utf-8") for p in home.glob("before-*"))
+        bound = json.loads(mark.read_bytes())
+        assert set(bound) == {"archive", "system", "oid", "epoch"} and bound["archive"] == hashlib.sha256(kept.read_bytes()).hexdigest() and all(isinstance(v, str) and v for v in bound.values())
+        right = mark.read_bytes()
+        mark.write_text(json.dumps(dict(bound, oid="1"), sort_keys=True) + "\n")
+        turn(t, "a mark of another database", "check", "worker", 3, "이 DB의 것이 아닙니다")
+        mark.write_bytes(right)
         def cancel():  # the product's own worker step, as on the site: one unfinished run a call
             done = subprocess.run([sys.executable, "-B", "-c", CANCEL, dsn, tenant], capture_output=True, text=True, timeout=120)
             assert done.returncode == 0, done.stderr[-600:]
@@ -489,7 +498,7 @@ def old_runs():
         cancel()
         assert not (home / "s7-checked").exists()
         turn(t, "the worker cancelled them", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
-        assert (home / "s7-checked").stat().st_mode & 0o777 == 0o600
+        assert (home / "s7-checked").stat().st_mode & 0o777 == 0o600 and (home / "s7-checked").read_bytes() == right
         subprocess.run(["docker", "run", "-d", "--name", "saintvision-observer", "--entrypoint", "sleep", "postgres:16", "600"], check=True, capture_output=True)
         turn(t, "the observer came too early", "check", "after", 3, "observer가 먼저")
         subprocess.run(["docker", "rm", "-f", "saintvision-observer"], check=True, capture_output=True)
