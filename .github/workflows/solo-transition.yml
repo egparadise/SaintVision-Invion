@@ -34,6 +34,7 @@ jobs:
           set -eu
           test "$RUNNER_ENVIRONMENT" = github-hosted
           python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
+          python tools/ci_images.py pgvector/pgvector:pg16
           python tools/ci_images.py --github-env postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
           python - <<'PY'
           import sys,subprocess
@@ -59,5 +60,7 @@ jobs:
             export GITHUB_WORKSPACE=$PWD
             mkdir -p apps/web/dist
             python "$DRIVER/launch.py"
-            bash /root/launch full 3>&1 >/root/solo.log 2>&1
+            bash /root/launch full 3>/root/marks >/root/solo.log 2>&1 || { cat /root/marks; exit 1; }
+            cat /root/marks
+            if [[ $CASE = normal ]]; then grep -q "^READY_91 " /root/marks; else grep -q "^ORIGINAL_68_RESTARTED " /root/marks; fi
           '

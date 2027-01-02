@@ -56,10 +56,23 @@ def compose(*args):
 def trial():
  global r,manifest
  start('clean',25432,'sample')
- up(repo,'0067');r={'67':ref()}
+ up(repo,'0067')
+ base=ref()
+ d=p/'base.dump'
+ m.durable(d,m.command('pg_dump','-w','-Fc'))
+ start('basecopy',25436,'sample')
+ with m.connect() as c:m.restore_roles.prepare(c,base['shape']['groups'])
+ m.command('pg_restore','-w','-e','-1','-d','service=solo',str(d))
+ r={'67':ref()}
  up(repo,'0072');r['72']=ref()
  start('cleanold',25433,'sample')
- up(old,'0068');r['68']=ref()
+ up(old,'0068');r['native']=ref()
+ d=p/'original.dump'
+ m.durable(d,m.command('pg_dump','-w','-Fc'))
+ start('oldcopy',25437,'sample')
+ with m.connect() as c:m.restore_roles.prepare(c,r['native']['shape']['groups'])
+ m.command('pg_restore','-w','-e','-1','-d','service=solo',str(d))
+ r['68']=ref()
  m.durable(p/'ref.json',m.encode(r))
  log('REFERENCE_OK')
  start('former',25434,'sample',True)
@@ -69,6 +82,7 @@ def trial():
   docker('run','-d','--name','former-'+n,'--network','host','--restart','unless-stopped','--entrypoint','sleep','sample:source','infinity')
  for n in ('former-api','former-observer','former'):
   docker('update','--restart=no',n)
+ original={n:docker('inspect','-f','{{.Id}}',n) for n in ('former','former-api','former-observer')}
  t=time.monotonic()
  (p/'started').write_text(str(t))
  docker('stop','-t','2','former-api','former-observer')
@@ -89,16 +103,19 @@ def trial():
  with m.connect() as c:c.execute('drop table public.extra')
  assert action('check')==confirm
  action('apply','--confirm',confirm)
- action('verify')
+ action('verify','--expect',m.NEXT)
  log('FORWARD_OK')
  up(repo,'0074')
- action('verify')
+ action('verify','--expect',m.BASE)
  log('BASE_OK')
  if os.environ['CASE']=='rollback':
   up(repo,'0091')
-  action('verify')
+  action('verify','--expect',m.HEAD)
   compose('stop','postgres','minio')
   assert docker('inspect','-f','{{.State.Running}}','saintvision-postgres')=='false'
+  assert docker('inspect','-f','{{.State.Running}}','saintvision-minio')=='false'
+  assert not set(docker('ps','-a','--format','{{.Names}}').splitlines()).intersection({'saintvision-worker','saintvision-control-plane','saintvision-observer'})
+  for n,cid in original.items():assert docker('inspect','-f','{{.Id}} {{.State.Running}}',n)==cid+' false'
   docker('start','former')
   select('former',25434,'sample')
   with m.connect() as c:
@@ -106,7 +123,7 @@ def trial():
   docker('start','former-api','former-observer')
   for n in ('former-api','former-observer','former'):
    docker('update','--restart=unless-stopped',n)
-   assert docker('inspect','-f','{{.State.Running}}',n)=='true'
+   assert docker('inspect','-f','{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}}',n)==original[n]+' true unless-stopped'
   log('ORIGINAL_68_RESTARTED',round(time.monotonic()-t,2))
 if __name__=='__main__':
  try:trial()

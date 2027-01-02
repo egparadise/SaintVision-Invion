@@ -108,7 +108,8 @@ def ref(c,source=False):
  return {'shape':shape(c,source),'schema':schema(c)}
 def baseline(c,r,source=False):
  need(revision(c)==OLD,'source version')
- match(ref(c,source),r['68'],'source structure')
+ got=ref(c,source)
+ need(pin(got)==pin(r['68']) or (source and pin(got)==pin(r['native'])),'source structure')
  return data(c)
 def remove(c):
  for tab in 'projects users project_members workspaces workloads runs'.split():c.execute('drop policy first_workspace_writer_tenant on public.'+tab)
@@ -138,7 +139,7 @@ def forward(c,conn,r,m,confirm):
   runpy.run_path('migrations/versions/0072_slo_reader.py')['upgrade']()
  settings(c)
  match(shape(c),r['72']['shape'],'destination structure')
- match(data(c),m['data'],'changed rows')
+ match(data(c,m['data']['columns']),m['data'],'changed rows')
  need(c.execute('update public.alembic_version set version_num=%s where version_num=%s',(NEXT,OLD)).rowcount==1,'head write')
 def connect():
  return psycopg.connect('',autocommit=False)
@@ -183,7 +184,7 @@ def run(a):
    need(system(c)!=m['origin'] and one(c,"select current_database()='saintvision'") and not extras(c) and pc.inventory(c)==dict(tables=[],sequences=[]),'not fresh')
    print('EMPTY_TARGET',identity(c))
   elif a.action=='verify':
-   need(revision(c) in (NEXT,BASE,HEAD),'destination')
+   need(a.expect in (NEXT,BASE,HEAD) and revision(c)==a.expect and system(c)!=m['origin'],'destination')
    got=data(c,m['data']['columns']);match(got['rows'],m['data']['rows'],'row changes')
    need(all(s in got['sequences'] for s in m['data']['sequences']),'sequence changes')
    print('ORIGINAL_ROWS_OK',revision(c))
@@ -194,7 +195,7 @@ if __name__=='__main__':
  p.add_argument('directory',type=Path)
  p.add_argument('reference',type=Path)
  p.add_argument('refpin')
- p.add_argument('--manifest');p.add_argument('--confirm')
+ p.add_argument('--expect');p.add_argument('--manifest');p.add_argument('--confirm')
  try:run(p.parse_args())
  except Exception as e:
   print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and len(str(e))<40 else '',file=sys.stderr);sys.exit(1)
