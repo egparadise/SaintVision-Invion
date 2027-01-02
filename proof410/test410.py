@@ -171,3 +171,101 @@ def test_pitr(postgres,tmp_path):
     old=probes();guard.resume(cid,oid);grew(old)
     print('HEALTHY_AFTER_RESTART',flush=True)
     print('SAME_CONTAINER_NEW_PROBE_OK',flush=True)
+
+def test_timer_and_ids(tmp_path):
+    from unittest.mock import patch
+    import pytest
+    sys.path.insert(0,str(Path('proof410').resolve()))
+    import watch410 as g
+    ids=['nod_'+str(i)*26 for i in range(6)]
+    wanted=g.nodes(','.join(ids[:5]))
+    assert g.same_set(wanted,[(i,) for i in reversed(ids[:5])])
+    assert not g.same_set(wanted,[(i,) for i in ids[1:]])
+    with pytest.raises(ValueError):g.nodes(','.join([ids[0]]*5))
+    print('SUBSTITUTION_REFUSED')
+    waiting=['SubState=waiting','ActiveState=active','LastTriggerUSecMonotonic=0']
+    fired=waiting[:-1]+['LastTriggerUSecMonotonic=100']
+    for case,values in [('ok',[waiting,waiting]),('early',[fired]),('query',[OSError()]),('race',[waiting,fired])]:
+        d=tmp_path/case;d.mkdir()
+        (d/'pause').write_text(json.dumps(dict(unit='test.timer',end='stop')))
+        with patch.object(g,'timer',side_effect=values),patch.object(g,'state',return_value=dict(Status='exited',FinishedAt='stop',StartedAt='start')),patch.object(g,'resume') as resume,patch.object(g,'run',return_value='inactive'):
+            if case=='ok':g.restart('cid','image',d)
+            else:
+                with pytest.raises(ValueError):g.restart('cid','image',d)
+            resume.assert_called_once()
+            assert (d/'manual').exists()==(case=='ok')
+    print('TIMER_MOCK_OK 4')
+
+WATCH_SOURCE='( start || exit\nWATCH=\'<pause 또는 resume 또는 fresh>\' TENANT=\'<조직 UUID>\'\nNODES=\'<정지 전 독립 확인한 다섯 노드 ID를 쉼표로 붙인 한 줄>\'\nSERVICE=sv_install\nunset "${!PG@}"; export PGSERVICEFILE=/run/sv-install-db/service.conf PGPASSFILE=/run/sv-install-db/pass\nOBSERVER=\'<S7에서 대조한 saintvision-observer 컨테이너 ID 전체>\' OBS_IMAGE=\'<승인 observer 이미지 sha256: 전체>\'\nwatch410() {\n  echo \'SCRIPT_DIGEST  /root/sv-tools/pitr410/watch410.py\' | sha256sum -c || return 2\n  INV_READINESS_DSN="service=$SERVICE" "$PYTHON_BIN" -IB /root/sv-tools/pitr410/watch410.py "$1" "$OBSERVER" "$OBS_IMAGE" "$TENANT" "${NODES:-none}"\n}\ncase "$WATCH" in\n pause|resume|fresh) watch410 "$WATCH" || exit 2 ;;\n *) exit 2 ;;\nesac\n)\n'
+
+def test_watch_shell():
+    import re,threading
+    assert os.environ['GITHUB_ACTIONS']=='true'
+    def run(*args,inp=None):
+        return sp.run(args,input=inp,stdout=sp.PIPE,check=True,timeout=90).stdout.decode().strip()
+    admin=make_conninfo(os.environ['INV_TEST_ADMIN_DSN'],port=55482)
+    with psycopg.connect(admin,autocommit=True) as c:c.execute('CREATE DATABASE saintvision')
+    dsn=make_conninfo(admin,dbname='saintvision')
+    tenant=str(uuid.uuid4())
+    ids=['nod_'+str(i)*26 for i in range(5)]
+    with psycopg.connect(dsn,autocommit=True) as c:
+        c.execute("""CREATE SCHEMA inv;
+        CREATE TABLE inv.runs(state text); INSERT INTO inv.runs VALUES ('running');
+        CREATE TABLE inv.execution_deliveries(phase text);
+        CREATE TABLE inv.resource_leases(released_at timestamptz);
+        CREATE TABLE inv.build_execution_intents(status text);
+        CREATE TABLE inv.nodes(tenant_id uuid,node_id text,status text,heartbeat_at timestamptz,recovery_epoch int);
+        CREATE TABLE inv.node_channels(tenant_id uuid,node_id text,enabled boolean,recovery_epoch int);
+        CREATE TABLE inv.node_probes(tenant_id uuid,node_id text,issued_at timestamptz,consumed_at timestamptz)""")
+        for node in ids:
+            c.execute("INSERT INTO inv.nodes VALUES(%s,%s,'online',now(),1)",(tenant,node))
+            c.execute("INSERT INTO inv.node_channels VALUES(%s,%s,true,1)",(tenant,node))
+    run('sudo','install','-D','-m','600','proof410/watch410.py','/root/sv-tools/pitr410/watch410.py')
+    run('sudo','mkdir','-m','700','/run/sv-install-db')
+    for f,data in [('service.conf','[sv_install]\nhost=127.0.0.1\nport=55482\nuser=postgres\ndbname=saintvision\n'),('pass','127.0.0.1:55482:saintvision:postgres:'+os.environ['POSTGRES_PASSWORD']+'\n')]:
+        run('sudo','install','-m','600','/dev/stdin','/run/sv-install-db/'+f,inp=data.encode())
+    raw=WATCH_SOURCE.replace('SCRIPT_DIGEST',hashlib.sha256(Path('proof410/watch410.py').read_bytes()).hexdigest())
+    run('docker','rm','-f','saintvision-observer')
+    cid=run('docker','run','-d','--network','none','--name','saintvision-observer','python:3.12-bookworm','python','-c','import signal,sys,time;signal.signal(signal.SIGTERM,lambda *a:sys.exit(0));time.sleep(600)')
+    image=run('docker','inspect','-f','{{.Image}}',cid)
+    def watch(mode,ok=True):
+        values=iter([mode,tenant,','.join(ids),cid,image])
+        body=re.sub(r"'<[^']+>'",lambda m:"'"+next(values)+"'",raw)
+        body='start(){ set -euo pipefail; }\nPYTHON_BIN='+sys.executable+'\n'+body
+        r=sp.run(['sudo','bash'],input=body.encode(),capture_output=True,timeout=100)
+        out=r.stdout.decode()
+        print(mode,r.returncode,[x for x in out.split() if x.isupper() or x in ('ValueError','CalledProcessError','OperationalError','ModuleNotFoundError')],flush=True)
+        assert (r.returncode==0)==ok
+        return out
+    def running():return run('docker','inspect','-f','{{.State.Status}}',cid)=='running'
+    assert 'STOP_OBSERVER_GUARD' in watch('pause',False) and running()
+    print('ACTIVE_RUN_REFUSED')
+    with psycopg.connect(dsn,autocommit=True) as c:c.execute("UPDATE inv.runs SET state='succeeded'")
+    def timer():
+        out=watch('pause')
+        unit=out.split('PAUSE_GUARDED ')[1].split()[1]
+        assert not running() and run('systemctl','is-active',unit)=='active'
+        assert '2h' in run('systemctl','show',unit,'-p','TimersMonotonic')
+        return unit
+    unit=timer()
+    assert 'MANUAL_RESTART_VERIFIED' in watch('resume') and running()
+    assert sp.run(['systemctl','is-active','--quiet',unit]).returncode!=0
+    done=threading.Event()
+    def pulses():
+        with psycopg.connect(dsn,autocommit=True) as c:
+            while not done.is_set():
+                c.execute('UPDATE inv.nodes SET heartbeat_at=clock_timestamp()')
+                c.execute("INSERT INTO inv.node_probes SELECT tenant_id,node_id,now(),now() FROM inv.nodes ORDER BY node_id LIMIT %s",(limit,))
+                done.wait(.3)
+    limit=4
+    thread=threading.Thread(target=pulses,daemon=True);thread.start()
+    try:
+        assert 'STOP_OBSERVER_GUARD' in watch('fresh',False)
+        limit=5
+        assert 'OBSERVER_RETURNED' in watch('fresh')
+    finally:done.set();thread.join()
+    print('FOUR_REFUSED_FIVE_RETURNED')
+    unit=timer()
+    run('sudo','systemctl','start',unit.removesuffix('.timer')+'.service')
+    assert running() and 'MANUAL_RESTART_VERIFIED' not in watch('resume',False)
+    print('REAL_TIMER_STARTED_SAME_ID_EARLY_REFUSED')
