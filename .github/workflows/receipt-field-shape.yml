@@ -77,9 +77,17 @@ jobs:
           docker run --rm -v "$CLIENT:/src:ro" -v "$RUNNER_TEMP/native:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
           deb=$(find "$RUNNER_TEMP/native" -name 'postgresql-client-16_*_amd64.deb')
           echo "035f46ef7c74e717ee1136f6483640ddd7295b516086d5c1df9bf5f840044587  $deb" | sha256sum -c -
-          sudo dpkg-deb -x "$deb" /opt/test-client
-          sudo mkdir -p /usr/lib/postgresql/16/bin
-          sudo mount --bind /opt/test-client/usr/lib/postgresql/16/bin /usr/lib/postgresql/16/bin
+          if [ "$(. /etc/os-release; echo $VERSION_ID)" = 26.04 ]; then
+            # The machine gets the 16 client alone, installed from the same file; the hosted image brings 18.
+            sudo apt-get purge -y -qq 'postgresql*' >/dev/null
+            sudo apt-get install -y -qq --no-install-recommends "$deb" >/dev/null
+            test "$(ls /usr/lib/postgresql)" = 16
+          else
+            sudo dpkg-deb -x "$deb" /opt/test-client
+            sudo mkdir -p /usr/lib/postgresql/16/bin
+            sudo mount --bind /opt/test-client/usr/lib/postgresql/16/bin /usr/lib/postgresql/16/bin
+          fi
+          for p in psql pg_dump pg_restore; do /usr/bin/$p --version | grep ' 16\.'; done
           /usr/lib/postgresql/16/bin/pg_dump --version
           export GITHUB_WORKSPACE=$PWD
           export INV_PYTHON_NODE_IMAGE=sha256:$(printf '%064d' 1)
