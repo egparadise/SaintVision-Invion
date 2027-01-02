@@ -34,7 +34,7 @@ func (j *Journal) PinStoragePolicy(next StoragePolicyPin) error {
 	}
 	path := filepath.Join(j.root, ".storage-"+next.ContributionID)
 	var prior StoragePolicyPin
-	err := readPrivate(path, &prior)
+	err := j.readInitial(path, &prior)
 	if os.IsNotExist(err) {
 		return j.create(path, next)
 	}
