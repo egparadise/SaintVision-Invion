@@ -1,531 +1,161 @@
 {
- "format": "sv-rehearsal-allow/1",
+ "format": "sv-rehearsal-allow/2",
+ "channels": "2b4e5cd4e94a0565cc708ad4d18b0153516bda8c02f4885a1bea62e5f7fd9292",
  "noise": [
-  {
-   "path": "/var/log",
-   "reason": "system and container logs are written all the time"
-  },
-  {
-   "path": "/var/cache",
-   "reason": "package and font caches"
-  },
-  {
-   "path": "/var/lib/docker",
-   "reason": "read through the docker lists and the database reading"
-  },
-  {
-   "path": "/var/lib/containerd",
-   "reason": "the engine's own store"
-  },
-  {
-   "path": "/run/docker",
-   "reason": "the engine's sockets"
-  },
-  {
-   "path": "/run/containerd",
-   "reason": "the engine's sockets"
-  },
-  {
-   "path": "/var/lib/dpkg",
-   "reason": "read as the package list"
-  },
-  {
-   "path": "/var/lib/apt",
-   "reason": "downloaded package lists"
-  },
-  {
-   "path": "/var/lib/systemd",
-   "reason": "timers and random seed kept by the system"
-  },
-  {
-   "path": "/run/systemd",
-   "reason": "the system manager's own state"
-  },
-  {
-   "path": "/run/udev",
-   "reason": "device list kept by the system"
-  },
-  {
-   "path": "/run/user",
-   "reason": "login sessions"
-  },
-  {
-   "path": "/run/log",
-   "reason": "system log"
-  },
-  {
-   "path": "/run/sudo",
-   "reason": "remembered sudo sessions"
-  },
-  {
-   "path": "/home/runner/work",
-   "reason": "the trial's own source and temporary files. a block that reads here shows an unknown value"
-  },
-  {
-   "path": "/home/runner/actions-runner",
-   "reason": "the hosted runner program"
-  },
-  {
-   "path": "/var/lib/waagent",
-   "reason": "the hosted machine's agent"
-  },
-  {
-   "path": "/run/runc",
-   "reason": "the engine's own state of running containers"
-  },
-  {
-   "path": "/opt/hca/logs",
-   "reason": "the hosted machine's agent writes its own log here. no field PC has it"
-  },
-  {
-   "path": "/var/lib/snapd/state.json",
-   "reason": "the hosted image's snapd rewrites this one file by itself. nothing here uses snap"
-  }
+  {"path": "/var/log", "reason": "system and container logs are written all the time"},
+  {"path": "/var/cache", "reason": "package and font caches"},
+  {"path": "/var/lib/docker/overlay2", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/image", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/containers", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/network", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/buildkit", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/containerd", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/tmp", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/plugins", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/swarm", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/runtimes", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/vfs", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/rootfs", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/nuke", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/engine-id", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/volumes/metadata.db", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/docker/volumes/backingFsBlockDev", "reason": "the engine's own store. volumes, containers and images are read through their lists and files"},
+  {"path": "/var/lib/containerd", "reason": "the engine's own store"},
+  {"path": "/run/docker", "reason": "the engine's sockets"},
+  {"path": "/run/containerd", "reason": "the engine's sockets"},
+  {"path": "/var/lib/dpkg/info", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/status", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/status-old", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/lock", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/lock-frontend", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/triggers", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/updates", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/available", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/alternatives", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/dpkg/parts", "reason": "read as the package list. diversions and overrides beside it are read"},
+  {"path": "/var/lib/apt", "reason": "downloaded package lists"},
+  {"path": "/var/lib/systemd/timers", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/random-seed", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/timesync", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/catalog", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/coredump", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/deb-systemd-helper-enabled", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/deb-systemd-helper-masked", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/deb-systemd-user-helper-enabled", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/rfkill", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/backlight", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/network", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/pstore", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/var/lib/systemd/credential.secret", "reason": "times and seeds kept by the system. lingering users beside it are read"},
+  {"path": "/run/systemd/journal", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/units", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/sessions", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/users", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/seats", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/machines", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/shutdown", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/inaccessible", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/propagate", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/netif", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/resolve", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/timesync", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/notify", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/private", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/ask-password", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/ask-password-block", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/inhibit", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/incoming", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/userdb", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/unit-root", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/nspawn", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/dynamic-uid", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/sysext", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/show-status", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/fsck.progress", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/generator", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/generator.early", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/generator.late", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/oom", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/io.systemd.Manager", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/io.systemd.Login", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/io.systemd.Credentials", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/mount-rootfs", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/quotacheck", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/system-state", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/systemd/varlink", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/udev", "reason": "device list kept by the system"},
+  {"path": "/run/user", "reason": "login sessions"},
+  {"path": "/run/log", "reason": "system log"},
+  {"path": "/run/sudo", "reason": "remembered sudo sessions"},
+  {"path": "/home/runner/work/_temp", "reason": "the trial's own temporary files. a block that reads here shows an unknown value"},
+  {"path": "/home/runner/work/SaintVision-Invion/SaintVision-Invion", "reason": "the trial's own source. a block that reads here shows an unknown value"},
+  {"path": "/home/runner/work/_actions", "reason": "the hosted runner's own copies of its actions"},
+  {"path": "/home/runner/actions-runner", "reason": "the hosted runner program"},
+  {"path": "/var/lib/waagent", "reason": "the hosted machine's agent"},
+  {"path": "/run/runc", "reason": "the engine's own state of running containers"},
+  {"path": "/opt/hca/logs", "reason": "the hosted machine's agent writes its own log here. no field PC has it"},
+  {"path": "/var/lib/snapd/state.json", "reason": "the hosted image's snapd rewrites this one file by itself. nothing here uses snap"}
  ],
  "services": [],
  "standins": [],
+ "reaches": [],
+ "joined": [],
  "allow": [
-  {
-   "id": "image-pc1",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "trial-pc1:latest@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the system disk of the virtual pc1",
-   "stage": "machines"
-  },
-  {
-   "id": "image-pc2",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "trial-pc2:latest@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the system disk of the virtual pc2",
-   "stage": "machines"
-  },
-  {
-   "id": "image-pc4",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "trial-pc4:latest@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the system disk of the virtual pc4",
-   "stage": "machines"
-  },
-  {
-   "id": "image-pc5",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "trial-pc5:latest@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the system disk of the virtual pc5",
-   "stage": "machines"
-  },
-  {
-   "id": "image-ubuntu24",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "trial-ubuntu24:latest@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the system disk of the virtual ubuntu24",
-   "stage": "machines"
-  },
-  {
-   "id": "base-24.04",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "ubuntu:24.04@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the plain Ubuntu the virtual machines are built from",
-   "stage": "machines"
-  },
-  {
-   "id": "base-26.04",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "ubuntu:26.04@*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the plain Ubuntu the virtual machines are built from",
-   "stage": "machines"
-  },
-  {
-   "id": "network",
-   "machine": "pc3",
-   "kind": "network",
-   "what": "trial-private",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the network between the virtual machines",
-   "stage": "machines"
-  },
-  {
-   "id": "disks",
-   "machine": "pc3",
-   "kind": "volume",
-   "what": "[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "disks of the virtual machines. the engine names them",
-   "stage": "machines"
-  },
-  {
-   "id": "pc5-disk",
-   "machine": "pc3",
-   "kind": "volume",
-   "what": "trial-issuance",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the PC5 disk which Windows and the engine both see",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc1-etc",
-   "machine": "pc1",
-   "kind": "mount",
-   "what": "/etc",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc1-srv",
-   "machine": "pc1",
-   "kind": "mount",
-   "what": "/srv",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc1-opt",
-   "machine": "pc1",
-   "kind": "mount",
-   "what": "/opt",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc1-root",
-   "machine": "pc1",
-   "kind": "mount",
-   "what": "/root",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc1-var-lib-docker",
-   "machine": "pc1",
-   "kind": "mount",
-   "what": "/var/lib/docker",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc2-etc",
-   "machine": "pc2",
-   "kind": "mount",
-   "what": "/etc",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc2-srv",
-   "machine": "pc2",
-   "kind": "mount",
-   "what": "/srv",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc2-opt",
-   "machine": "pc2",
-   "kind": "mount",
-   "what": "/opt",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc2-root",
-   "machine": "pc2",
-   "kind": "mount",
-   "what": "/root",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc2-var-lib-docker",
-   "machine": "pc2",
-   "kind": "mount",
-   "what": "/var/lib/docker",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc4-etc",
-   "machine": "pc4",
-   "kind": "mount",
-   "what": "/etc",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc4-srv",
-   "machine": "pc4",
-   "kind": "mount",
-   "what": "/srv",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc4-opt",
-   "machine": "pc4",
-   "kind": "mount",
-   "what": "/opt",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc4-root",
-   "machine": "pc4",
-   "kind": "mount",
-   "what": "/root",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc4-var-lib-docker",
-   "machine": "pc4",
-   "kind": "mount",
-   "what": "/var/lib/docker",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual machine, so that it survives a restart",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc5-etc-saintvision",
-   "machine": "pc5",
-   "kind": "mount",
-   "what": "/etc/saintvision",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual PC5. it is empty when the run starts",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc5-root-SaintVisionIssuance",
-   "machine": "pc5",
-   "kind": "mount",
-   "what": "/root/SaintVisionIssuance",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual PC5. it is empty when the run starts",
-   "stage": "machines"
-  },
-  {
-   "id": "disk-pc5-var-lib-docker",
-   "machine": "pc5",
-   "kind": "mount",
-   "what": "/var/lib/docker",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "a disk of the virtual PC5. it is empty when the run starts",
-   "stage": "machines"
-  },
-  {
-   "id": "hosts-pc1",
-   "machine": "pc1",
-   "kind": "file",
-   "what": "/etc/hosts",
-   "change": [
-    "size",
-    "written",
-    "inode"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine writes the machine's own name here",
-   "stage": "machines"
-  },
-  {
-   "id": "hosts-pc2",
-   "machine": "pc2",
-   "kind": "file",
-   "what": "/etc/hosts",
-   "change": [
-    "size",
-    "written",
-    "inode"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine writes the machine's own name here",
-   "stage": "machines"
-  },
-  {
-   "id": "hosts-pc4",
-   "machine": "pc4",
-   "kind": "file",
-   "what": "/etc/hosts",
-   "change": [
-    "size",
-    "written",
-    "inode"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine writes the machine's own name here",
-   "stage": "machines"
-  },
-  {
-   "id": "hosts-pc5",
-   "machine": "pc5",
-   "kind": "file",
-   "what": "/etc/hosts",
-   "change": [
-    "size",
-    "written",
-    "inode"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine writes the machine's own name here",
-   "stage": "machines"
-  },
-  {
-   "id": "hosts-ubuntu24",
-   "machine": "ubuntu24",
-   "kind": "file",
-   "what": "/etc/hosts",
-   "change": [
-    "size",
-    "written",
-    "inode"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine writes the machine's own name here",
-   "stage": "machines"
-  },
-  {
-   "id": "pc5-engine",
-   "machine": "pc5",
-   "kind": "process",
-   "what": "containerd",
-   "change": [
-    "started"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine of the virtual PC5 runs without a service manager",
-   "stage": "machines"
-  },
-  {
-   "id": "pc5-net-host",
-   "machine": "pc5",
-   "kind": "network",
-   "what": "host",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine's built-in network",
-   "stage": "machines"
-  },
-  {
-   "id": "pc5-net-none",
-   "machine": "pc5",
-   "kind": "network",
-   "what": "none",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "the engine's built-in network",
-   "stage": "machines"
-  }
+  {"id": "image-pc1", "machine": "pc3", "kind": "image", "what": "trial-pc1:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual pc1", "stage": "machines"},
+  {"id": "image-pc2", "machine": "pc3", "kind": "image", "what": "trial-pc2:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual pc2", "stage": "machines"},
+  {"id": "image-pc4", "machine": "pc3", "kind": "image", "what": "trial-pc4:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual pc4", "stage": "machines"},
+  {"id": "image-pc5", "machine": "pc3", "kind": "image", "what": "trial-pc5:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual pc5", "stage": "machines"},
+  {"id": "image-ubuntu24", "machine": "pc3", "kind": "image", "what": "trial-ubuntu24:latest@machine", "change": ["made"], "category": "virtual-pc", "reason": "the system disk of the virtual ubuntu24", "stage": "machines"},
+  {"id": "base-24.04", "machine": "pc3", "kind": "image", "what": "ubuntu:24.04@base", "change": ["made"], "category": "virtual-pc", "reason": "the plain Ubuntu the virtual machines are built from", "stage": "machines"},
+  {"id": "base-26.04", "machine": "pc3", "kind": "image", "what": "ubuntu:26.04@base", "change": ["made"], "category": "virtual-pc", "reason": "the plain Ubuntu the virtual machines are built from", "stage": "machines"},
+  {"id": "network", "machine": "pc3", "kind": "network", "what": "trial-private", "change": ["made"], "category": "virtual-pc", "reason": "the network between the virtual machines", "stage": "machines"},
+  {"id": "pc5-disk", "machine": "pc3", "kind": "volume", "what": "trial-issuance", "change": ["made"], "category": "virtual-pc", "reason": "the PC5 disk which Windows and the engine both see", "stage": "machines"},
+  {"id": "disk-pc1-etc", "machine": "pc1", "kind": "mount", "what": "/etc", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc1-srv", "machine": "pc1", "kind": "mount", "what": "/srv", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc1-opt", "machine": "pc1", "kind": "mount", "what": "/opt", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc1-root", "machine": "pc1", "kind": "mount", "what": "/root", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc1-var-lib-docker", "machine": "pc1", "kind": "mount", "what": "/var/lib/docker", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc2-etc", "machine": "pc2", "kind": "mount", "what": "/etc", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc2-srv", "machine": "pc2", "kind": "mount", "what": "/srv", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc2-opt", "machine": "pc2", "kind": "mount", "what": "/opt", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc2-root", "machine": "pc2", "kind": "mount", "what": "/root", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc2-var-lib-docker", "machine": "pc2", "kind": "mount", "what": "/var/lib/docker", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc4-etc", "machine": "pc4", "kind": "mount", "what": "/etc", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc4-srv", "machine": "pc4", "kind": "mount", "what": "/srv", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc4-opt", "machine": "pc4", "kind": "mount", "what": "/opt", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc4-root", "machine": "pc4", "kind": "mount", "what": "/root", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc4-var-lib-docker", "machine": "pc4", "kind": "mount", "what": "/var/lib/docker", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual machine, so that it survives a restart", "stage": "machines"},
+  {"id": "disk-pc5-etc-saintvision", "machine": "pc5", "kind": "mount", "what": "/etc/saintvision<-trial-issuance", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual PC5. it is empty when the run starts", "stage": "machines"},
+  {"id": "disk-pc5-root-SaintVisionIssuance", "machine": "pc5", "kind": "mount", "what": "/root/SaintVisionIssuance<-trial-issuance", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual PC5. it is empty when the run starts", "stage": "machines"},
+  {"id": "disk-pc5-var-lib-docker", "machine": "pc5", "kind": "mount", "what": "/var/lib/docker", "change": ["made"], "category": "virtual-pc", "reason": "a disk of the virtual PC5. it is empty when the run starts", "stage": "machines"},
+  {"id": "pc5-engine", "machine": "pc5", "kind": "process", "what": "containerd", "change": ["started"], "category": "virtual-pc", "reason": "the engine of the virtual PC5 runs without a service manager", "stage": "machines"},
+  {"id": "pc5-net-host", "machine": "pc5", "kind": "network", "what": "host", "change": ["made"], "category": "virtual-pc", "reason": "the engine's built-in network", "stage": "machines"},
+  {"id": "pc5-net-none", "machine": "pc5", "kind": "network", "what": "none", "change": ["made"], "category": "virtual-pc", "reason": "the engine's built-in network", "stage": "machines"},
+  {"id": "disk-pc4-far", "machine": "pc4", "kind": "mount", "what": "/mnt/trial-wal-far<-/srv/trial-wal-far", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the second disk of PC4, which the far WAL copy goes to"},
+  {"id": "start-pc1", "machine": "pc1", "kind": "setting", "what": "start:/sbin/init", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the virtual PC starts its system manager"},
+  {"id": "whole-pc1", "machine": "pc1", "kind": "setting", "what": "privileged", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "a system manager and an engine run inside"},
+  {"id": "run-pc1", "machine": "pc1", "kind": "setting", "what": "tmpfs:/run", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "empty after every start, as on a PC"},
+  {"id": "tmp-pc1", "machine": "pc1", "kind": "setting", "what": "tmpfs:/tmp", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "empty after every start, as on a PC"},
+  {"id": "start-pc2", "machine": "pc2", "kind": "setting", "what": "start:/sbin/init", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the virtual PC starts its system manager"},
+  {"id": "whole-pc2", "machine": "pc2", "kind": "setting", "what": "privileged", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "a system manager and an engine run inside"},
+  {"id": "run-pc2", "machine": "pc2", "kind": "setting", "what": "tmpfs:/run", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "empty after every start, as on a PC"},
+  {"id": "tmp-pc2", "machine": "pc2", "kind": "setting", "what": "tmpfs:/tmp", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "empty after every start, as on a PC"},
+  {"id": "start-pc4", "machine": "pc4", "kind": "setting", "what": "start:/sbin/init", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the virtual PC starts its system manager"},
+  {"id": "whole-pc4", "machine": "pc4", "kind": "setting", "what": "privileged", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "a system manager and an engine run inside"},
+  {"id": "run-pc4", "machine": "pc4", "kind": "setting", "what": "tmpfs:/run", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "empty after every start, as on a PC"},
+  {"id": "tmp-pc4", "machine": "pc4", "kind": "setting", "what": "tmpfs:/tmp", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "empty after every start, as on a PC"},
+  {"id": "name-pc1", "machine": "pc1", "kind": "setting", "what": "hostname:localhost", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "its name must not lead to the trial network"},
+  {"id": "whole-pc5", "machine": "pc5", "kind": "setting", "what": "privileged", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "an engine runs inside"},
+  {"id": "start-pc5", "machine": "pc5", "kind": "setting", "what": "start:dockerd --storage-driver=vfs --iptables=false --ip6tables=false --bridge=none --ip-forward=false --ip-masq=false", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the virtual PC5 is its engine"},
+  {"id": "start-ubuntu24", "machine": "ubuntu24", "kind": "setting", "what": "start:sleep 10800", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "this helper machine only waits"},
+  {"id": "outside-pc1", "machine": "pc1", "kind": "setting", "what": "network:bridge", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "packages are downloaded through it on the preparation day"},
+  {"id": "outside-pc2", "machine": "pc2", "kind": "setting", "what": "network:bridge", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "packages are downloaded through it on the preparation day"},
+  {"id": "inside-pc2", "machine": "pc2", "kind": "setting", "what": "network:trial-private", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the network between the virtual PCs"},
+  {"id": "outside-pc4", "machine": "pc4", "kind": "setting", "what": "network:bridge", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "packages are downloaded through it on the preparation day"},
+  {"id": "inside-pc4", "machine": "pc4", "kind": "setting", "what": "network:trial-private", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the network between the virtual PCs"},
+  {"id": "outside-pc5", "machine": "pc5", "kind": "setting", "what": "network:bridge", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "packages are downloaded through it on the preparation day"},
+  {"id": "inside-pc5", "machine": "pc5", "kind": "setting", "what": "network:trial-private", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the network between the virtual PCs"},
+  {"id": "outside-ubuntu24", "machine": "ubuntu24", "kind": "setting", "what": "network:bridge", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "packages are downloaded through it on the preparation day"},
+  {"id": "inside-ubuntu24", "machine": "ubuntu24", "kind": "setting", "what": "network:trial-private", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "the network between the virtual PCs"}
  ]
 }

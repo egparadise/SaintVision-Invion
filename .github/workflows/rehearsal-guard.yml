@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [clean, files, machines, blocks, late, closed]
+        mode: [clean, files, machines, blocks, volumes, waiting, system, large, late, closed]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,9 +28,47 @@ jobs:
           python3 -B guard/make_allow.py "$RUNNER_TEMP/allow.json" "${{ matrix.mode }}"
           sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B footprint.py origin "$RUNNER_TEMP/origin.json" "$RUNNER_TEMP/allow.json"
       - run: python3 -B tests/continuous/test_footprint.py
+      - name: A file put down before the trial begins
+        if: matrix.mode == 'large'
+        run: sudo touch /usr/lib/python3/dist-packages/trial-early
       - name: Trial
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/tty"
           "$RUNNER_TEMP/tty/bin/pip" -q install --no-cache-dir pexpect==4.9.0
           sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" DOCKER_CONFIG="$RUNNER_TEMP/docker" "$RUNNER_TEMP/tty/bin/python" -B tests/continuous/guard/trial_guard.py "${{ matrix.mode }}"
+  real:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: c9dbf43c04a7f0554585b47f0aedc762b047f690
+          path: linkage
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: linkage/product-source
+          persist-credentials: false
+      - name: First reading of the host
+        run: |
+          set -euo pipefail
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B tests/continuous/footprint.py origin "$RUNNER_TEMP/origin.json" tests/continuous/rehearsal-allow.json
+      - name: Machines of the continuous rehearsal with the real list
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install --no-cache-dir pexpect==4.9.0
+          # The same two places as sparse_wal.sh, which itself runs only on its own branch.
+          sudo install -d -m 700 /run/trial-wal-images /srv/trial-wal-local /srv/trial-wal-far
+          for n in local far; do
+            sudo truncate -s 1G "/run/trial-wal-images/$n.img"
+            sudo mkfs.ext4 -q -F -m0 "/run/trial-wal-images/$n.img"
+            sudo mount -o loop,nosuid,nodev,noexec "/run/trial-wal-images/$n.img" "/srv/trial-wal-$n"
+            sudo chmod 700 "/srv/trial-wal-$n"
+          done
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" "$RUNNER_TEMP/tty/bin/python" -B tests/continuous/guard/real_machines.py

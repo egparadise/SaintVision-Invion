@@ -31,7 +31,16 @@ echo again >"$OUT/again"
 
 ```bash
 ( start || exit
-docker exec trial-postgres psql -Xqw -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE block_made NOLOGIN; CREATE TABLE kept(n int); INSERT INTO kept VALUES (1)"
+docker exec trial-postgres psql -Xqw -U postgres -v ON_ERROR_STOP=1 -c "CREATE ROLE block_made NOLOGIN; CREATE TABLE kept(n int CHECK (n > 0)); INSERT INTO kept VALUES (1); CREATE SEQUENCE steps; CREATE FUNCTION same() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'; CREATE TRIGGER watch BEFORE UPDATE ON kept FOR EACH ROW EXECUTE FUNCTION same(); CREATE POLICY own ON kept USING (n > 0)"
+)
+```
+
+### NB-905 (makes a folder in a large system folder)
+
+```bash
+( start || exit; umask 022
+mkdir /usr/share/trial-block
+echo made >/usr/share/trial-block/made
 )
 ```
 
