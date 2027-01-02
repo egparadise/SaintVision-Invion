@@ -6,7 +6,7 @@ if not Path("/").is_absolute():
 import re, shlex
 
 BASE = "80fd561f9e2d33ee4403a7ddead01c40c2893c9c"
-ORDER = "225a 225b 242 @setup 224 238a 226b 238b 226a 226c 134 243 194 191a".split()
+ORDER = "225a 225b 242 224 238a 226b 238b 226a 226c 134 243 194 191a".split()
 LINUX = ("pc1","pc2","pc3","pc4")
 HOME = Path("/opt/saintvision")
 # The approved checker refuses any parent folder others can write to, so this cannot be below /var/tmp.
@@ -28,7 +28,7 @@ def collect(route, sources):
     for row in rows:
         k=row["action"]
         parts=row["parts"]
-        count=0 if k=="@setup" else 2 if k in ("194","191a","238b") else 1
+        count=2 if k in ("194","191a","238b") else 1
         need(len(parts)==count and not row.get("unresolved"),"missing "+k)
         for i,p in enumerate(parts,1):
             name,lang,s=sources[k][i-1]
@@ -51,14 +51,7 @@ def render(raw,**args):
     need(not args and "{{C19_" not in s,"unbound value")
     return s
 
-def run(ctx):
-    from job_channels import hosted
-    hosted()
-    src=ctx["preparation"]
-    cfg=ctx["prepare_inputs"]
-    need(cfg["sha"]==BASE and re.fullmatch("[0-9a-f]{40}",cfg["tree"]),"revision")
-    branch=cfg["branch"]
-    need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]+",branch) and ".." not in branch,"branch")
+def terminal(ctx,src):
     def paste(pc,body,markers,steps=(),user=False,t0=True,code=0):
         script=(src["T0",1]+"\n" if t0 else "")+body
         rc,txt=ctx["user_prompt" if user else "prompt"](pc,script,steps)
@@ -72,6 +65,11 @@ def run(ctx):
             offset+=1
         need(rc==code and all(m in txt.splitlines() for m in markers),pc+" terminal")
         return txt
+    return paste
+
+def first_read(ctx,src,paste):
+    """PC1's key for PC5, the first read and the firewall. The preparation day and S3 both begin with these."""
+    cfg=ctx["prepare_inputs"]
     a=cfg["registration"]
     paste("pc1",render(src["225a",1],STEP="add",**a),["PC1_KEY_READY","종료 코드 0"],
           [("종이의 값과 같으면 REGISTER 를 적으세요: ","REGISTER")],True,False)
@@ -85,21 +83,24 @@ def run(ctx):
     shown=re.findall(r"(?m)^RULES_SHA256 ([0-9a-f]{64})$",seen)
     need(len(shown)==1 and "PC1_FIREWALL_OK" not in seen and ctx["pc1_firewall_review"](ctx,seen) is True,"firewall review")
     paste("pc1",render(src["242",1],PIN=shown[0],**wall),["PC1_FIREWALL_OK "+shown[0],"종료 코드 0"],user=True,t0=False)
-    def proof(match):
-        need(ctx["pc1_login_proof"](ctx) is True,"new login")
-        return ""
-    setup=cfg["setup"]
-    need(re.fullmatch("[a-f0-9]{64}",setup["pin"]) and re.fullmatch("[a-f0-9]{64}",setup["script_sha"]),"setup pins")
-    path=Path(setup["script"])
-    need(path.is_absolute() and path.name=="sv-access.sh","setup path")
-    text=paste("pc1","cd "+shlex.quote(str(path.parent))+" || exit 2\n"+
-        "test \"$(sha256sum <sv-access.sh)\" = '"+setup["script_sha"]+"  -' || exit 2\n"+
-        shlex.join(["bash","sv-access.sh","setup","node1",a["FROM"]])+"\n",
-        ["NEW LOGIN OK"],[("발급 허가 공개키 해시의 마지막 8글자를 적으세요: ",setup["pin"][-8:]),
-        ("서명 장비에서 접속 확인 명령을 하거나, 이미 떠 있는 그 창에서 Enter를 누르세요.",proof),
-        ("나중이면 Enter: ","")],True,False)
-    need(any(t.startswith("WAITING.") for t in text.splitlines()) and "SETUP OK" not in text,"waiting only")
-    ctx["pc1_setup"]="WAITING"
+    return surrogate
+
+def run(ctx):
+    from job_channels import hosted
+    hosted()
+    src=ctx["preparation"]
+    cfg=ctx["prepare_inputs"]
+    need(cfg["sha"]==BASE and re.fullmatch("[0-9a-f]{40}",cfg["tree"]),"revision")
+    branch=cfg["branch"]
+    need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]+",branch) and ".." not in branch,"branch")
+    paste=terminal(ctx,src)
+    surrogate=first_read(ctx,src,paste)
+    # The setup tool needs PC5's issuance key, which S3 makes. So the key goes out again on the same day.
+    need(ctx["pc1_first_key_enters"](ctx) is True,"the registered key enters")
+    paste("pc1",render(src["225a",1],STEP="remove",**cfg["registration"]),["PC1_KEY_REMOVED","종료 코드 0"],
+          [("종이의 값과 같으면 REMOVE 를 적으세요: ","REMOVE")],True,False)
+    need(ctx["pc1_first_key_enters"](ctx) is False,"the removed key is refused")
+    ctx["pc1_access"]="REMOVED"
     surrogate("224",1)
     digest=cfg["deb_sha"]
     need(re.fullmatch("[a-f0-9]{64}",digest),"package pin")

@@ -13,11 +13,14 @@ place BATCH                 put the approved files and plans here, check them, o
 first-have BATCH            first renewal, node3: which files of first-store are already here
 first-send KIND SLOT BATCH  first renewal: receipt and proof from the node itself, commit from node3, permit from node4
 first-store KIND SLOT BATCH first renewal: receipt and proof on node3, commit and permit on the node itself
+boot-keep KIND SLOT         the owner's own shell: the request that this node has just printed, or node3's grant, from stdin
+boot-send KIND SLOT         the newest one that is still in time, or nothing
+boot-store KIND SLOT        request on node3, grant and signature on the node itself
 
 Only new files are made. A file that already exists must be identical. Private keys are refused.
 """
 from base64 import b64decode, b64encode
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import fcntl
 import json
 import os
@@ -27,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import UUID
 
 REPO = "/opt/saintvision/repo"
@@ -41,6 +45,7 @@ ETC = Path("/etc/saintvision")
 HOME = ETC / "sv-approval"
 PLANS, FIRST, BUNDLES, PROOFS = ETC / "renewal-relay", ETC / "s14", ETC / "renewal-bundle", ETC / "renewal-proofs"
 WINDOW, ARCHIVE = ETC / "sv-renewal-window", Path("/var/lib/sv-renewal-archive")
+WAIT = 20                             # seconds that one call waits for another one on the same host
 FILES = ETC / "s14-files"                    # first renewal: BATCH/{commits,permits} by the product, the rest by first-store
 SEND, RECEIVE = ETC / "founding-node/public", ETC / "founding-public"
 HANDOVER = ETC / "handover"
@@ -278,12 +283,25 @@ def first_time(slot):
     return not os.path.lexists(worker(slot) / "first-fixed-finalized.json")
 
 
+def left(batch):
+    """node3 only. The checked note of the one member that left during this renewal, or None."""
+    sys.path.append(REPO + "/fieldtrial")
+    from departure_note import departed
+    return departed(batch)
+
+
 def export(batch):
-    sealed()
+    scope = sealed()
     _, home, papers = prepared(batch)
+    gone = left(batch)
     rows = [row["nodeId"] for row in loads(papers["batch.json"])["nodes"]]
     require(2 <= len(rows) <= 5 and all(NODE.fullmatch(node) for node in rows), "wrong roster")
-    give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows}))
+    give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows},
+              **({"departed": slot_of(scope, gone)} if gone else {})))
+
+
+def slot_of(scope, gone):
+    return next(slot for slot in SLOTS if scope["nodes"][slot] == gone["node"])
 
 
 def plans(batch, slot, scope, home, state, first, member, rows):
@@ -423,6 +441,8 @@ def scopes(action, batch):
     require(here() == "node3", "controller only")
     ids, found = sealed()["nodes"], {}
     rows = {row["nodeId"] for row in loads(read(PLANS / batch / "approval/batch.json"))["nodes"]}
+    if gone := left(batch):
+        rows.remove(gone["node"])
     for slot in SLOTS:
         if ids[slot] in rows:
             path = PLANS / batch / action / slot / "issue/scope.json"
@@ -477,10 +497,18 @@ def proofs(kind, nonce, batch=None):
         return
     state, home, _ = prepared(batch)
     base = (FIRST if first_time("node3") else PLANS) / batch
-    out = subprocess.run([sys.executable, str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
-                          "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    require(out.returncode == 0, "the fleet check refused")
-    checked = public(out.stdout.strip())
+    if gone := left(batch):
+        # The product now needs the installation login. Only the owner's window on this host has it.
+        from departure_note import ask
+        rows = {row["nodeId"] for row in loads(read(home / "batch.json"))["nodes"]}
+        require(set(doc) == rows - {gone["node"]}, "the remaining nodes differ")
+        out = ask("fleet", batch, nonce)
+    else:
+        done = subprocess.run([sys.executable, str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
+                               "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        require(done.returncode == 0, "the fleet check refused")
+        out = done.stdout
+    checked = public(out.strip())
     require(loads(checked)["body"]["batch"] == batch, "the fleet check is for another batch")
     fresh = secure(base) / ".checked.new"
     fresh.unlink(missing_ok=True)
@@ -513,7 +541,10 @@ def first_check(kind, files, node, batch):
 def first_have(batch):
     first_plans(batch)
     require(here() == "node3", "controller only")
-    give({kind: [slot for slot in SLOTS if os.path.lexists(FILES / batch / CARRY[kind][0] / (slot + ".json"))] for kind in ("receipt", "proof")})
+    have = {kind: [slot for slot in SLOTS if os.path.lexists(FILES / batch / CARRY[kind][0] / (slot + ".json"))] for kind in ("receipt", "proof")}
+    # After the closing the product works on no renewal, and nothing is carried any more.
+    gone = left(batch) if (PLANS / batch).exists() else None
+    give({**have, **({"departed": slot_of(sealed(), gone)} if gone else {})})
 
 
 def first_send(kind, slot, batch):
@@ -563,13 +594,132 @@ def first_store(kind, slot, batch):
     give(dict(folder=str(top), sha256={name: digest(raw) for name, raw in files.items()}))
 
 
+BOOT, BOOT_PURPOSE = ETC / "boot-relay", "saintvision/node-host-boot/v1"
+BOOT_TARGET = {"tenant", "epoch", "node", "container", "previous", "layout", "host", "policy", "certificate"}
+BOOT_FRESH = 900        # seconds after the owner kept a request on its own node. The product itself has no time in it
+BOOT_MOST = 32          # files of one kind that the relay may leave here for one slot. Nothing is deleted to make room
+
+
+def boot_check(kind, slot, raw):
+    """The exact public text that node_host_boot.py prints, for the signed node of this slot. Returns what it is about."""
+    scope = sealed()
+    require(slot in SLOTS[:-1], "no boot registration for this slot")
+    require(0 < len(raw) <= 32768, "input size")
+    doc = loads(raw)
+    require(canonical(doc).rstrip(b"\n") + b"\n" == raw, "not the product's own text")
+    target = doc
+    if kind == "grant":
+        require(set(doc) == {"purpose", "target", "observed", "expires"} and doc["purpose"] == BOOT_PURPOSE and type(doc["target"]) is dict,
+                "not a boot grant")
+        target = doc["target"]
+        observed, expires = (datetime.fromisoformat(doc[k]) for k in ("observed", "expires"))
+        now = datetime.now(timezone.utc)
+        require(observed.utcoffset() == expires.utcoffset() == timedelta(0) and timedelta(0) < expires - observed <= timedelta(seconds=315)
+                and observed <= now + timedelta(seconds=5), "grant times differ")
+        require(now < expires, "the grant has expired")
+    require(set(target) == BOOT_TARGET and all(type(target[k]) is str and HEX.fullmatch(target[k]) for k in ("container", "layout", "host", "policy", "certificate"))
+            and (target["previous"] is None or type(target["previous"]) is str and HEX.fullmatch(target["previous"])), "not a boot request")
+    require((target["node"], target["tenant"], target["epoch"]) == (scope["nodes"][slot], scope["tenant"], scope["epoch"]), "another node")
+    return target
+
+
+def boot_put(kind, slot, raw):
+    top = folder(folder(BOOT) / slot)
+    path = top / f"{kind}-{digest(raw)}.json"
+    put(path, raw)
+    return path
+
+
+def boot_age(path):
+    return time.time() - path.lstat().st_mtime
+
+
+def boot_keep(kind, slot):
+    require(here() == (slot if kind == "request" else "node3"), "not made here")
+    raw = sys.stdin.buffer.read(32769)
+    target = boot_check(kind, slot, raw)
+    if kind == "grant":
+        # node3 made its own request here; the others came through the relay, and NB-10b compares what the owner read on the node.
+        require(os.path.lexists(BOOT / slot / f"{'request' if slot == 'node3' else 'received'}-{boot_name(target)}.json"), "no such request here")
+    path = boot_put(kind, slot, raw)
+    os.utime(path)                  # only the owner's own hand makes the same text new again
+    print("BOOT_KEPT", kind, slot, digest(read(path)))
+
+
+def boot_name(target):
+    return digest(canonical(target).rstrip(b"\n") + b"\n")
+
+
+def boot_send(kind, slot):
+    require(here() == (slot if kind == "request" else "node3"), "not made here")
+    sealed()
+    top, found = BOOT / slot, []
+    for path in secure(top).iterdir() if os.path.lexists(top) else ():
+        if re.fullmatch(kind + "-[0-9a-f]{64}[.]json", path.name):
+            age = boot_age(path)
+            if -5 <= age <= (BOOT_FRESH if kind == "request" else 315):
+                found.append((age, path))
+    for _, path in sorted(found):
+        raw = read(path)
+        require(path.name == f"{kind}-{digest(raw)}.json", "a file here was changed")
+        try:
+            boot_check(kind, slot, raw)
+        except ValueError as error:
+            if str(error) == "the grant has expired":
+                continue
+            raise
+        give(dict(files={"file": b64encode(raw).decode("ascii")}))
+        return
+    give(dict(files={}))
+
+
+def boot_store(kind, slot):
+    require(here() == ("node3" if kind == "request" else slot) and (slot != "node3" or kind == "signature"), "not for this host")
+    if kind != "signature":
+        raw = b64decode(take("file")["file"], validate=True)
+        target, name = boot_check(kind, slot, raw), "received" if kind == "request" else kind
+        if kind == "grant":
+            asked = BOOT / slot / f"request-{boot_name(target)}.json"
+            require(os.path.lexists(asked) and digest(read(asked)) == boot_name(target) and -5 <= boot_age(asked) <= BOOT_FRESH,
+                    "this node did not ask for it in the last 15 minutes")
+        kept = [path.name for path in secure(BOOT / slot).glob(name + "-*.json")] if os.path.lexists(BOOT / slot) else []
+        require(f"{name}-{digest(raw)}.json" in kept or len(kept) < BOOT_MOST, "too many boot files here. Nothing was deleted; tell the owner")
+        give(dict(sha256=digest(read(boot_put(name, slot, raw)))))
+        return
+    doc = take("grant", "signature")
+    sealed()
+    require(type(doc["grant"]) is str and HEX.fullmatch(doc["grant"]), "no such grant here")
+    path, signature = BOOT / slot / f"grant-{doc['grant']}.json", b64decode(doc["signature"], validate=True)
+    require(os.path.lexists(path) and len(signature) == 64, "no such grant here")
+    raw = read(path)
+    require(digest(raw) == doc["grant"], "a file here was changed")
+    boot_check("grant", slot, raw)
+    from cryptography.exceptions import InvalidSignature
+    from node_fixed_backup import signed_document
+    try:
+        signed_document(raw, signature, BOOT_PURPOSE, TRUST)
+    except InvalidSignature:
+        raise ValueError("wrong signature") from None
+    put(path.with_suffix(".sig"), signature)
+    boot_check("grant", slot, raw)
+    give(dict(sha256=digest(read(path.with_suffix(".sig")))))
+
+
 def main(mode, *args):
     require(os.geteuid() == 0, "root only")
     os.umask(0o077)
     plain = {"facts": lambda: give(facts()), "seal": seal, "public-send": public_send, "public-receive": public_receive, "handover-list": handover_list}
     with open("/run/sv-round.lock", "a") as lock:
-        # Observing several nodes may overlap on one host only when that host is asked twice.
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # The window that carries the first renewal's files asks every few seconds, also while the owner checks again before
+        # the next install. Each question is short, so the other one waits for it. Nothing was done yet when this gives up.
+        until = time.monotonic() + WAIT
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                require(time.monotonic() < until, "this host is still busy with another call, do the same again")
+                time.sleep(0.1)
         if mode in plain and not args:
             plain[mode]()
         elif mode in ("export", "place") and len(args) == 1 and HEX.fullmatch(args[0]):
@@ -582,6 +732,9 @@ def main(mode, *args):
             first_have(*args)
         elif mode in ("first-send", "first-store") and len(args) == 3 and args[0] in CARRY and args[1] in SLOTS and HEX.fullmatch(args[2]):
             {"first-send": first_send, "first-store": first_store}[mode](*args)
+        elif mode in ("boot-keep", "boot-send", "boot-store") and len(args) == 2 and args[1] in SLOTS[:-1] and args[0] in (
+                "request", "grant", *(["signature"] if mode == "boot-store" else [])):
+            {"boot-keep": boot_keep, "boot-send": boot_send, "boot-store": boot_store}[mode](*args)
         elif mode in ("observe", "proofs") and len(args) == {"source": 2, "install": 3}.get(args[0] if args else "") and all(
                 HEX.fullmatch(value) for value in args[1:]):
             {"observe": observe, "proofs": proofs}[mode](*args)
@@ -594,5 +747,6 @@ if __name__ == "__main__":
         main(*sys.argv[1:])
     except Exception as error:
         # Only our own short reasons. Never file contents.
-        print("refused: round:", str(error)[:70] if type(error) is ValueError else type(error).__name__, file=sys.stderr)
+        told = type(error).__name__ == "Missing"
+        print("refused: round:", str(error)[:160 if told else 70] if told or type(error) is ValueError else type(error).__name__, file=sys.stderr)
         sys.exit(64)

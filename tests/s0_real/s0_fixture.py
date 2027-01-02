@@ -23,7 +23,7 @@ def old_database(legacy,python):
     cmd(python,"-B","-m","alembic","upgrade","0068",cwd=legacy,env=dict(os.environ,INV_MIGRATION_DSN="postgresql+psycopg://postgres:"+password+"@127.0.0.1:25434/sample"))
     return dict(PG="trial-old-db",DB="sample",read="/root/s0/old-base.json",checked="/root/s0/old-checked.json")
 
-def login(repo,address):
+def login(repo,address,start_idp=None):
     """The product's own start and realm scripts behind verified TLS on the one approved address."""
     home=Path("/srv/trial-idp"); home.mkdir(mode=0o700); cert=home/"cert"; cert.mkdir()
     at=ROOT/"ca"; at.mkdir()
@@ -38,10 +38,12 @@ def login(repo,address):
     (home/"env-users").write_text("SV_USER1=trial.owner\nSV_USER1_PASSWORD="+secrets.token_hex(24)+"\nSV_USER2=trial.other\nSV_USER2_PASSWORD="+secrets.token_hex(24)+"\n")
     cmd("chown","-R","1000:1000",home)
     for f in (home/"env-users",cert/"server-key.pem"): f.chmod(0o600)
-    import grp
-    start=home/"start"; start.write_bytes((repo/"deploy/intranet/idp-up.sh").read_bytes()); os.chown(start,1000,1000); start.chmod(0o500)
-    cmd("setpriv","--reuid=1000","--regid="+str(grp.getgrnam("docker").gr_gid),"--clear-groups","env","HOME="+str(home),"SV_IDP_HOME="+str(home),"SV_IDP_CERT_DIR="+str(cert),
-        "SV_IDP_HOSTNAME_URL=https://"+HOST,"SV_IDP_HTTPS_PORT="+address+":443","bash",start,cwd="/")
+    if start_idp is None:
+        import grp
+        start=home/"start"; start.write_bytes((repo/"deploy/intranet/idp-up.sh").read_bytes()); os.chown(start,1000,1000); start.chmod(0o500)
+        cmd("setpriv","--reuid=1000","--regid="+str(grp.getgrnam("docker").gr_gid),"--clear-groups","env","HOME="+str(home),"SV_IDP_HOME="+str(home),"SV_IDP_CERT_DIR="+str(cert),
+            "SV_IDP_HOSTNAME_URL=https://"+HOST,"SV_IDP_HTTPS_PORT="+address+":443","bash",start,cwd="/")
+    else: start_idp(repo,address,home,cert)   # leaves sv-idp running and home/env, as the product's script does
     cmd("bash","deploy/intranet/idp-realm.sh",cwd=repo,env=dict(os.environ,SV_IDP_USERS_ENV=str(home/"env-users"),SV_IDP_PORTAL_ORIGINS="https://portal.sv.lan",SV_REALM_CHECKER=str(repo/"tools/check_idp_realm_config.py")))
     kc=lambda *a,**k:docker("exec","-i","sv-idp","/opt/keycloak/bin/kcadm.sh",*a,**k)
     users={u["username"]:u["id"] for u in json.loads(kc("get","users","-r","saintvision","--fields","id,username"))}
@@ -67,14 +69,28 @@ def login(repo,address):
 def node_image(m,repo):
     """The product's node image, loaded into each machine's own engine. An ID belongs to the engine that reports it."""
     work=ROOT/"node"; work.mkdir()
-    cmd("go","build","-trimpath","-o",work/"inv-node","./cmd/inv-node",cwd=repo/"services/node-agent",env=dict(os.environ,CGO_ENABLED="0",HOME="/root",GOFLAGS="-buildvcs=false",GOTOOLCHAIN="auto"))
-    (work/"Dockerfile").write_bytes((repo/"deploy/lan/Dockerfile.node").read_bytes())
-    docker("build","-q","-t","trial-node",work)
-    docker("save","-o",work/"node.tar","trial-node")
-    found={"pc3":docker("image","inspect","-f","{{.Id}}","trial-node")}
+    env=dict(os.environ,CGO_ENABLED="0",GOOS="linux",GOARCH="amd64",HOME="/root",GOFLAGS="",GOTOOLCHAIN="local")
+    need(cmd("go","env","GOVERSION",env=env)=="go1.25.6","Go version")
+    need(cmd("git","-c","safe.directory="+str(repo),"-C",repo,"rev-parse","HEAD")==PRODUCT,"node source")
+    archives=[]
+    for n in ("1","2"):
+        env["GOCACHE"]=str(work/("cache-"+n))
+        binary=work/("inv-node" if n=="1" else "inv-node-check")
+        cmd("go","build","-mod=readonly","-trimpath","-buildvcs=false","-ldflags=-s -w -buildid=","-o",binary,"./cmd/inv-node",cwd=repo/"services/node-agent",env=env)
+        need(pin(binary)=="8d6a1c5706098f8034721947c0549752afa88d82c63b33fca907291232f652ed","node digest")
+        dest=work/("package-"+n)
+        cmd("python3",repo/"tools/package_node_candidate.py",binary,PRODUCT,dest)
+        archives.append(dest/"node-image.tar")
+    evidence=json.loads((work/"package-1/evidence.json").read_bytes())
+    need(evidence["revision"]==PRODUCT and evidence["platform"]=="linux/amd64" and
+         pin(archives[0])==pin(archives[1])==evidence["archive"].removeprefix("sha256:"),"node package")
+    tag=evidence["tag"]
+    docker("load","-i",archives[0])
+    found={"pc3":docker("image","inspect","-f","{{.Id}}",tag)}
     for pc in ("pc1","pc2","pc4"):
-        with open(work/"node.tar","rb") as f: need(sp.run(["docker","exec","-i",m.ids[pc],"docker","load","-q"],stdin=f,capture_output=True,timeout=200).returncode==0,"image "+pc)
-        found[pc]=m.on(pc,"docker","image","inspect","-f","{{.Id}}","trial-node")
+        with open(archives[0],"rb") as f: need(sp.run(["docker","exec","-i",m.ids[pc],"docker","load","-q"],stdin=f,capture_output=True,timeout=200).returncode==0,"image "+pc)
+        found[pc]=m.on(pc,"docker","image","inspect","-f","{{.Id}}",tag)
+    need(set(found.values())<={evidence["imageId"],evidence["manifest"]},"node identity")
     return found
 
 def inputs(m,repo,legacy,python,address,old_db=None,login_result=None):

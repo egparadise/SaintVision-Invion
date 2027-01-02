@@ -23,7 +23,7 @@ def allowed(c,a,x,b,y):
             return (x.parent,y.parent) in c.get("release_transfers",set()) and x.parent.parent==P(c["middle"]["dirs"]["pc3"]) and bool(re.fullmatch(r"release\.[A-Za-z0-9]{8}",x.parent.name))
         if n=="space.json":
             return x==P("/root/continuous/space.json") and y==P("/root/continuous/move/pc4/space.json")
-        return n in ("manifest.json","snapshot.dump") and x.parent==P("/root/continuous/move/old") and y.parent==P("/root/continuous/move/pc4")
+        return n in ("manifest.json","snapshot.dump") and x.parent==P("/root/continuous/move/old/bundle") and y.parent==P("/root/continuous/move/pc4/bundle")
     f=c["middle"]
     if (a,b)==("pc3","pc4-user"):
         return n in ("verify.tar","pc4_restore.py") and x.parent==P(f["export"]) and bool(
@@ -92,17 +92,24 @@ def attach(ctx,containers):
     def command(pc,script,tty=False):
         hosted()
         require(isinstance(script,str) and script and "\0" not in script,"invalid script")
-        base=pc.removesuffix("-user")
+        runner=pc=="pc3-runner"
+        base="pc3" if runner else pc.removesuffix("-user")
         require(base in ids or base=="pc3","unknown role")
         args=[] if base=="pc3" else ["docker","exec","-it" if tty else "-i",ids[base]]
         normal=pc!=base
         if normal:
-            name=users.get(base,"")
+            name="runner" if runner else users.get(base,"")
+            require(runner or base!="pc3" or name!="runner","runner reserved")
+            if runner:
+                args+=["/usr/bin/env","-i","PATH=/usr/local/bin:/usr/bin:/bin",
+                       *[k+"="+os.environ[k] for k in ("GITHUB_ACTIONS","RUNNER_ENVIRONMENT","GITHUB_REF")]]
             require(base in ("pc1","pc3","pc4") and re.fullmatch("[a-z_][a-z0-9_-]{0,30}",name) and name!="root","user")
             args+=["/usr/sbin/runuser","-u",name,"--"]
         init="set +x\n"
         if normal:
             init+='test "$(id -u)" != 0 && cd "$HOME" || exit 2\n'
+        if runner:
+            init+='test "$(id -un)" = runner || exit 2\n'
         if pc=="pc4-user":
             init+='id -nG | tr " " "\\n" | grep -Fxq docker || exit 2\n'
         if tty:
@@ -180,7 +187,7 @@ def attach(ctx,containers):
                     src.kill()
                     src.wait()
         return digest
-    channels={p:channel(p) for p in (*ids,"pc3","pc1-user","pc3-user","pc4-user")}
+    channels={p:channel(p) for p in (*ids,"pc3","pc3-runner","pc1-user","pc3-user","pc4-user")}
     ctx.update(channels=channels,run=channels["pc3"],prompt=prompt,paste=prompt,spawn=spawn,copy=copy,
                user_prompt=lambda pc,script,steps=():prompt(pc+"-user",script,steps))
     return ctx

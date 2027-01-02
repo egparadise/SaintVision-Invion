@@ -4,7 +4,7 @@ from pathlib import Path
 HERE=Path(__file__).resolve().parent; sys.path.insert(0,str(HERE))
 REF="refs/heads/ci/claude/s0-real"
 assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_ACTIONS"]=="true" and os.environ["GITHUB_REF"]==REF and os.geteuid()==0
-import job_channels, preparation, s0, prepare_fixture as f, s0_fixture as g
+import job_channels, pc1_access, preparation, s0, prepare_fixture as f, s0_fixture as g
 say=lambda *a:print(*a,flush=True)
 start=time.monotonic()
 def at(name):
@@ -63,15 +63,16 @@ def main(mode):
         print_of=lambda pc,p:m.on(pc,"ssh-keygen","-lf",p).split()[1]
         cfg["registration"]=dict(KEY_FILE="/run/register.pub",KEY_FP=print_of("pc5","/run/login.pub"),HOST_FP=print_of("pc1","/etc/ssh/ssh_host_ed25519_key.pub"),FROM=m.address("pc5"))
         cfg["firewall"]=dict(pc3=f.docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private"),ports="34501,34502")
-        cfg["setup"],proof=f.access(m,f.USERS["pc1"],addr,mine)
         cfg["deb_version"],cfg["deb_sha"]=f.signed_package(m)
         later=f.pc5(m,cfg)
         def pc5(c,n,raw):
             say("SURROGATE",n); return True if n=="225b" else later(n)   # NB-225b ran for real in its own trial
-        ctx.update(preparation={k:v for k,v in blocks.items()},prepare_inputs=cfg,pc5_surrogate=pc5,pc1_login_proof=proof,pc1_firewall_review=lambda c,t:"== nft" in t,
+        ctx.update(preparation={k:v for k,v in blocks.items()},prepare_inputs=cfg,pc5_surrogate=pc5,pc1_first_key_enters=f.first_key(m,f.USERS["pc1"],addr),pc1_firewall_review=lambda c,t:"== nft" in t,
                    pc1_os_install=f.pc1_install(m),additions_review=f.additions)
         watched(ctx); at("keys")
-        preparation.run(ctx); m.outside(False); at("preparation"); say("PREPARATION_PASS",len(ctx["surrogates"]))
+        preparation.run(ctx); m.outside(False); at("preparation"); say("PREPARATION_PASS",len(ctx["surrogates"]),"PC1",ctx["pc1_access"])
+        # Only what this rehearsal owns of S3: the same key again. The setup tool belongs to the relay step.
+        assert pc1_access.first_access(ctx) is True and ctx["pc1_access"]=="REGISTERED"; at("S3 first access"); say("S3_ACCESS_PASS")
     else:
         f.cmd("bash","-euc","install -d -m755 /opt/saintvision; git clone -q --no-hardlinks "+str(repo)+" /opt/saintvision/repo; cd /opt/saintvision/repo; git checkout -q --detach "+f.PRODUCT+"; chown -R root:root .; python3 -m venv ../venv; ../venv/bin/pip -q install -r requirements-backend.txt; cp -r services/control-plane /var/cp; ../venv/bin/pip -q install /var/cp; chmod 755 /srv")
         for pc in f.ENGINES: m.sh(pc,"chmod 755 /opt /srv")

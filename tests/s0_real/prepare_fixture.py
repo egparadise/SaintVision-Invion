@@ -119,6 +119,16 @@ def wheels(m,repo):
     copy([],"pc2"); copy(["docker","exec",m.ids["pc5"]],"pc1"); copy(["docker","exec",m.ids["pc5"]],"pc4")
     return {pc:("/srv/wheels",new if pc in ("pc2","pc3") else old) for pc in ("pc1","pc2","pc3","pc4")}
 
+def first_key(m,user,addr):
+    """Does PC5's first key enter PC1? Only a refusal by PC1 is a no. Anything else that goes wrong is an error."""
+    def enters(ctx):
+        r=sp.run(["docker","exec",m.ids["pc5"],"ssh","-F","none","-T","-i","/run/login","-oBatchMode=yes","-oIdentitiesOnly=yes","-oStrictHostKeyChecking=yes","-oHostKeyAlgorithms=ssh-ed25519",
+                  "-oUserKnownHostsFile=/run/known","-oGlobalKnownHostsFile=none","-oConnectTimeout=10",user+"@"+addr,"echo IN"],capture_output=True,text=True,timeout=40)
+        if r.returncode==0 and r.stdout=="IN\n": return True
+        need(r.returncode==255 and "Permission denied (" in r.stderr,"PC1 did not answer the first key")
+        return False
+    return enters
+
 def access(m,user,addr,registered):
     """The owner's kit in the ordinary account's folder. Names and keys as the setup tool asks for them."""
     home="/home/"+user+"/sv-access"
