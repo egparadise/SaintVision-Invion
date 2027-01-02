@@ -1,0 +1,139 @@
+"""Partial CI only. Real disposable realm. Synthetic old apps, S3 evidence, object credentials and release receipt."""
+import os,json,sys,time,secrets,re,shutil,traceback,subprocess as sp
+from pathlib import Path
+from uuid import uuid4
+import jwt,psycopg
+from cryptography.hazmat.primitives.asymmetric import ed25519,rsa
+from cryptography.hazmat.primitives.serialization import Encoding,PrivateFormat,NoEncryption
+from db_stages import prepare68,move,upgrade,start,rollback,cmd,docker,write,pin,fill,job,link
+from term_db import Terminal
+import replace_guard as guard
+kit=Path(__file__).parent
+p=Path('/root/continuous')
+repo=Path.cwd()
+logfile=os.fdopen(os.dup(3),'w')
+def log(*v):print(*v,file=logfile,flush=True)
+def shell(body,answer='',sure=False):
+    with Terminal(cwd=str(repo)) as term:
+        rc,out,n=term.paste(body,target=os.uname().nodename if sure else None,confirm=answer.strip() or None,limit=330)
+    assert n==int(sure or bool(answer))
+    if rc:
+        log('DIAG',rc,[i for i,phrase in enumerate(('목록에 없는 컨테이너','이미 꺼져','폴더가 아닙니다','서버가 켜져 있지','event not found','거절','Traceback','STOP replace','permission denied','NO_PUBKEY','다릅니다','not found','Error','중단:','ModuleNotFoundError','ValidationError','FileNotFoundError','PermissionError','ImportError')) if phrase in out])
+        hints=re.findall(r'(?:MOVE_STOP [\w ]+|STOP [a-zA-Z0-9_ ]+|event not found|line [0-9]+|[A-Za-z]+Error|not found|중단: [가-힣 ]+|Permission denied|No such file|Traceback|refused|FATAL)',out)
+        log('REFUSAL',rc,re.findall(r'column reference|does not exist|ambiguous|operator is not unique|database system is starting up|could not connect|syntax error|no such table|could not translate|connection failed|fatal:|invalid reference|invalid input|authentication failed|not permitted|not running',out,re.I)[-5:],[h[:55] for h in hints[-5:]],re.findall(r'(?m)^(?:중단: [가-힣 A-Za-z]{1,48}|종료 코드 [0-9]+|[A-Za-z0-9_]+_OK|[a-zA-Z]+Error)',out)[-6:])
+    return rc,out
+def copy(src,f,dst,g,sha):
+    assert src=='pc3' and dst=='pc4' and not g.exists() and pin(f)==sha
+    shutil.copyfile(f,g);assert pin(g)==sha
+    return True
+def snapshot(c):
+    assert job.check_live(c,'0074_device_withdrawal')
+    with c['connect']['new']() as conn:
+        assert sorted(conn.execute('select rolname from pg_roles where rolcanlogin').fetchall())==[('postgres',),('sv_business',),('sv_runtime',)]
+    return True
+def receipt(c):
+    write(c['receipt'],json.dumps(dict(schemaVersion='role-release-backup:1',status='completed',workspaceData={},sourceSha=c['product'],database='saintvision',postgresVolume=c['db_volume'],minioVolume=c['data_inputs']['MINIO_VOLUME'])))
+    cmd('bash','tests/pc3_frozen_copy.sh')
+    return True
+def negatives(c):
+    body=c['prefix']+c['move_blocks'][10]
+    def reject(label):
+        rc,text=shell(body)
+        assert rc and 'STOP replace' in text and 'CANDIDATE_UP_CONFIRMED' not in text
+        log('REFUSED',label)
+    file=Path('/var/lib/saintvision/working/extra')
+    write(file,'test')
+    reject('file');file.unlink()
+    path=c['config_dir']/'api.json'
+    raw=path.read_bytes()
+    path.write_text(json.dumps(dict(json.loads(raw),workspace={'nodeId':'old'})))
+    reject('workspace');path.write_bytes(raw)
+    with c['connect']['new']() as db:
+        db.execute("insert into public.workspaces(tenant_id,project_id,workspace_id,name,status,created_by_user_id) select tenant_id,project_id,%s,'extra','ready',created_by_user_id from public.workspaces limit 1",('wsp_'+'9'*26,))
+        try:guard.checked(db,c['private']/'space.json',c['space_pin'])
+        except ValueError:pass
+        else:raise AssertionError('extra')
+        db.rollback()
+    log('REFUSED','additional-row-rolled-back')
+def main():
+    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/codex/restore-to-stop-8'
+    os.umask(0o077);p.mkdir()
+    env=os.environ
+    def image(tag):return docker('image','inspect','-f','{{.Id}}',tag)
+    pg=image('postgres:16-alpine')
+    source='postgres@'+(Path(env['CLIENT'])/'tests/public_pg_pin').read_text().strip()
+    import live_screen as live
+    log('PARTIAL_SYNTHETIC_CONSENT_ONE_HOST_LINUX_PROXY')
+    realm=live.Realm(repo,log)
+    login=realm.admin['IDP_ID']
+    os.environ['TRIAL_SUBJECT']=realm.subject
+    project='pc3fixture'
+    store=env.get('MINIO_IMAGE') or 'docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629'
+    digests=json.loads(docker('image','inspect','-f','{{json .RepoDigests}}',store))
+    if store not in digests:store=store.removeprefix('docker.io/')
+    assert store in digests
+    c=dict(product=env['PRODUCT'],private=p,repo=repo,kit=kit,ref=Path('/root/approved-ref.json'),legacy_repo=Path(env['OLD']),python=Path('/opt/saintvision/venv/bin/python'),tenant=str(uuid4()),epoch=str(uuid4()),source_image=source,login_id=login,db_log=log,run=shell,sure_run=lambda body:shell(body,sure=True),channels={'pc3':shell,'pc4':shell},copy=copy,origin=live.ORIGIN,issuer=live.s0.ISSUER,trust=Path('/etc/saintvision/node-transition-approval'),db_blocks=json.loads((kit/'db_blocks.json').read_bytes()),move_blocks=json.loads((kit/'blocks.json').read_bytes()),snapshot_after_233=snapshot,prepare188a=lambda c:True,receipt193=receipt,negative=negatives,config_dir=p/'config',receipt=p/'receipt.json')
+    c['data_inputs']=dict(PROJECT=project,PG_IMAGE_ID=pg,MINIO_IMAGE=store,NGINX_IMAGE_ID=image(env['NGINX_IMAGE']),PG_VOLUME='trial_pg',MINIO_VOLUME='trial_store',API_VOLUME='trial_api',WORKER_VOLUME='trial_worker')
+    prepare68(c)
+    from split_trial import initialize,reopen
+    initialize(c,log)
+    import move68 as m
+    from unittest.mock import patch
+    old=c['targets']['old']
+    with patch.dict(os.environ,PGSERVICE='move',PGSERVICEFILE=str(old['service']),PGPASSFILE=str(old['pass'])), c['connect']['old']() as db:
+        db.execute('set transaction isolation level repeatable read read only')
+        m.settings(db)
+        native=json.loads(c['ref'].read_bytes())['native']
+        current=m.ref(db,True)
+        log('REFERENCE_COMPARE',m.pin(native['schema'])==m.pin(current['schema']),[k for k,v in native['shape'].items() if m.pin(v)!=m.pin(current['shape'][k])])
+    realm.check_pair()
+    import after_screen as stage
+    c["shell"]=shell
+    stage.setup(c)
+    move(c)
+    realm.check_pair()
+    log('CHECK_230_PASSED')
+    env.update(dict(x.split('=',1) for x in c['env_file'].read_text().splitlines()))
+    env.update(PRIVATE=str(p),FIXTURE_TENANT=c['tenant'],INV_MIGRATION_DSN=c['installer']().replace('postgresql:','postgresql+psycopg:'),INV_RELEASE_BACKUP_RECEIPT=str(c['receipt']),INV_RELEASE_SOURCE_SHA=c['product'],INV_RELEASE_EXECUTE='1',INV_RELEASE_APPROVED_SHA=c['product'])
+    sp.run([sys.executable,'-B',kit/'real_s3.py'],input=stage.bootstrap(c).encode(),pass_fds=(3,),check=True)
+    cmd('docker','compose','--project-name',project,'-f','docker-compose.prod.yml','build','control-plane','worker','observer')
+    entries={};ids={}
+    for name in ('postgres','minio','control-plane','worker','observer'):
+        tag={'postgres':'postgres:16-alpine','minio':store}.get(name,project+'-'+name)
+        item=entries[name]=dict(container='saintvision-'+name,imageId=image(tag))
+        if name=='minio':item.update(external=True,repoDigest=store)
+        if name not in ('postgres','minio'):ids[name.upper().replace('-','_')+'_ID']=item['imageId']
+    manifest=Path('/root/c19-inputs/candidate/candidate.json')
+    manifest.parent.mkdir(parents=True)
+    write(manifest,json.dumps(dict(schemaVersion='role-release-inspection:1',sourceSha=c['product'],composeProject=project,alembicVersion='0091_single_operator_approval',controlEpoch=c['epoch'],services=entries,configFiles={'compose':dict(path=str(repo/'docker-compose.prod.yml'),sha256=pin(repo/'docker-compose.prod.yml'))})))
+    write(p/'installer',env['INV_MIGRATION_DSN']);write(p/'audit',c['installer']())  # libpq form, unlike the SQLAlchemy MIGRATION_FILE
+    c['candidate_fields']=dict(**ids,MANIFEST_SHA256=pin(manifest),CANDIDATE=manifest,ORIGIN=c['origin'],ISSUER=c['issuer'],MIGRATION_FILE=p/'installer',AUDIT_FILE=p/'audit')
+    frozen=p/'frozen'
+    tool=[sys.executable,'-B','tools/pc3_restore.py']
+    answer=json.loads(cmd(*tool,'backup','--directory',frozen,'--revision','0074_device_withdrawal',env=dict(env,PGSERVICE='move',PGSERVICEFILE=str(c['targets']['new']['service']),PGPASSFILE=str(c['targets']['new']['pass']))))
+    shutil.copytree(frozen,p/'proof')
+    c.update(frozen_manifest=frozen/'manifest.json',frozen_pin=answer['transferSha256'],pc4_result=p/'independent.json')
+    write(c['pc4_result'],cmd(*tool,'restore','--directory',p/'proof','--manifest-sha256',c['frozen_pin'],'--image',pg))
+    log('FROZEN_RESTORED')
+    upgrade(c)
+    stage.transition(c,realm)
+    if env['CASE']=='rollback':
+        rollback(c)
+        return
+    key=ed25519.Ed25519PrivateKey.generate()
+    (p/'product.pem').write_bytes(key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
+    c['shell']=shell
+    m,run=live.inputs(c,realm,shell)
+    s3=p/'s3'
+    from cryptography import x509
+    issuer,root=x509.load_pem_x509_certificates((s3/'public/chain.pem').read_bytes())
+    issuer.verify_directly_issued_by(root)
+    write(p/'root.pem',root.public_bytes(Encoding.PEM).decode())
+    c['config_inputs']=dict(IMAGE=ids['CONTROL_PLANE_ID'],POLICY='trial-1',PROFILE=json.loads((repo/'deploy/release/training-profile.example.json').read_bytes())['version'],STORE='local',STORE_KEY='none',CA=p/'root.pem',KEY=s3/'CP/control-key.pem',PRODUCT=p/'product.pem',JWKS=p/'jwks.json')
+    start(c)
+    live.exercise(c,realm,m,run,key)
+if __name__=='__main__':
+    try:main()
+    except BaseException as e:
+        log('FAIL',type(e).__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(e.__traceback__)[-7:]])
+        raise SystemExit(1)
