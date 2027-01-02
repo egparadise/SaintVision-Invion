@@ -36,6 +36,19 @@ class Race:
         return answer
 
 
+class Busy:
+    """The real node, whose one place for questions is taken by the observer at first."""
+
+    def __init__(self, real, times):
+        self.real, self.times, self.calls = real, times, 0
+
+    def probe(self, channel, request):
+        self.calls += 1
+        if self.calls <= self.times:
+            raise DomainError("NODE-0050", "Node observation capacity reached", 503, retryable=True)
+        return self.real.probe(channel, request)
+
+
 def rows(e, name):
     with psycopg.connect(e.owner) as c:
         return c.execute("SELECT count(*) FROM inv." + name).fetchone()[0]
@@ -76,6 +89,20 @@ def test_begin_stops_after_three_with_the_first_words_kept(step, capsys):
     assert step.r.status()["phase"] is None
 
 
+def test_begin_asks_again_when_the_place_was_taken(step, capsys):
+    busy = Busy(step.proof[2], 99)
+    step.use(busy)
+    with pytest.raises(DomainError) as seen:
+        step.begin()
+    assert busy.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] is None
+    assert [rows(step.e, t) for t in TABLES] == [0, 0, 0]
+    busy = Busy(step.proof[2], 2)
+    step.use(busy)
+    capsys.readouterr()
+    step.begin()
+    assert capsys.readouterr().out == "restarting\n" and busy.calls == 3
+
+
 def test_begin_stops_at_once_for_everything_else(step):
     class Broken:
         calls = 0
@@ -95,6 +122,13 @@ def test_begin_stops_at_once_for_everything_else(step):
     for change in (dict(code="NODE-0062"), dict(detail="Heartbeat epoch differs"), dict(status=403), dict(retryable=False)):
         value = dict(dict(code=app.ORDER[0], detail=app.ORDER[1], status=409, retryable=True), **change)
         assert not app.overtaken(DomainError(**value))
+    for change in (dict(code="NODE-0030"), dict(detail="Node delivery unconfirmed; observe the same command"), dict(status=429), dict(retryable=False)):
+        value = dict(dict(code=app.BUSY[0], detail=app.BUSY[1], status=503, retryable=True), **change)
+        assert not app.overtaken(DomainError(**value))
+        wrapped = DomainError("NODE-0050", "Authenticated observation required.", 409)
+        wrapped.__cause__ = DomainError(**value)
+        assert not app.overtaken(wrapped)
+    assert not app.overtaken(ValueError("unexpected renewal floor")) and not app.overtaken(ValueError())
 
 
 def test_begin_does_not_repeat_once_a_fence_exists(step):
@@ -160,3 +194,38 @@ def test_verify_repeats_only_the_observation(step, monkeypatch):
     assert (shown, given, race.calls) == (["verified"], [], 2) and [rows(step.e, t) for t in TABLES] == after
     step.begin()
     assert race.calls == 2
+
+
+@pytest.mark.parametrize("kind", ["busy", "newer"])
+def test_verify_asks_again_when_the_observer_was_there(step, monkeypatch, kind):
+    step.use(step.proof[2])
+    step.begin()
+    stop_window(step.r, step.proof)
+    before = [rows(step.e, t) for t in TABLES]
+    if kind == "busy":
+        make = lambda n: Busy(step.proof[2], n)
+    else:                                                   # the observer writes between the product's two transactions
+        accept = NodeObservation.accept
+        left = []
+
+        def late(self, node, *args, **more):
+            done = accept(self, node, *args, **more)
+            if left and left.pop():
+                monkeypatch.setattr(NodeObservation, "accept", accept)
+                NodeObservation(step.e.db, step.proof[2]).poll(node)
+                monkeypatch.setattr(NodeObservation, "accept", late)
+            return done
+        monkeypatch.setattr(NodeObservation, "accept", late)
+
+        def make(n):
+            left[:] = [True] * n
+            return Race(step.e, step.r, step.proof[2], 0)
+    client = make(99)
+    with pytest.raises((DomainError, ValueError)) as seen:
+        finish(step, monkeypatch, client)
+    assert client.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] == "restarting"
+    assert [rows(step.e, t) for t in TABLES] == before
+    client = make(1)
+    shown, given = finish(step, monkeypatch, client)
+    assert client.calls == 2 and len(given) == 2 and shown[-1] == "verified" and step.r.status()["phase"] == "verified"
+    assert [rows(step.e, t) for t in TABLES] == [before[0], before[1] + 1, before[2] + 1]

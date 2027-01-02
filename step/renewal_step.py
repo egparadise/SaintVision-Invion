@@ -77,14 +77,21 @@ class ExpiredPermit(ValueError):
     pass
 
 
-# The observer of the server may record a newer heartbeat between our challenge and its answer. The product then
-# refuses with exactly this error and keeps nothing. Only this one is asked again, at most three times in all.
+# The server's observer asks every node at the same time as we do. A node has one place for such questions, and the server
+# keeps one order of answers. The product then refuses with exactly one of these errors and keeps no answer of ours. Only
+# these are asked again, at most three times in all. A node that does not answer, and every other refusal, ends the step.
 ORDER=("NODE-0050","Out-of-order heartbeat rejected",409,True)
+BUSY=("NODE-0050","Node observation capacity reached",503,True)
+NEWER="fresh authenticated heartbeat required"
 TRIES=3
+PAUSE=.5    # the observer holds the place for some 0.2 seconds
 
 
 def overtaken(error):
-    return tuple(getattr(error,k,None) for k in ("code","detail","status","retryable"))==ORDER
+    key=lambda e:tuple(getattr(e,k,None) for k in ("code","detail","status","retryable"))
+    # The product's hold replaces the words of a failed question by its own advice. The first error stays its cause.
+    return (key(error) in (ORDER,BUSY) or key(error)[0]=="NODE-0050" and key(error.__cause__)==BUSY
+            or type(error) is ValueError and str(error)==NEWER)
 
 
 def told(error):
@@ -117,7 +124,8 @@ def again(act,unchanged,until):
         try:return act()
         except Exception as error:
             if n==TRIES or not overtaken(error) or time.time()>=until or not unchanged():raise
-            print("retry",n,told(error),file=sys.stderr,flush=True)
+            print("retry",n,told(error) or "a newer heartbeat was recorded",file=sys.stderr,flush=True)
+            time.sleep(PAUSE)
 
 
 def begin(d,p,q,until):
