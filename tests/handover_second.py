@@ -187,6 +187,20 @@ def trace(code,offset,exc):
         line=next((n for a,b,n in code.co_lines() if a<=offset<b),None)
         with open("/root/four/trace-lines","a") as log:
             print(name,line,type(exc).__name__,file=log)
+            if type(exc).__name__=="DomainError":
+                import re
+                if re.fullmatch(r"[A-Z]+-[0-9]{4}",exc.code):
+                    print("domain",exc.code,exc.status,exc.retryable,file=log)
+            if type(exc).__name__=="CalledProcessError":
+                import re
+                stderr=exc.stderr or b""
+                if isinstance(stderr,bytes):
+                    stderr=stderr.decode("utf8","replace")
+                for message in stderr.splitlines()[-8:]:
+                    text=re.fullmatch(r"(?:STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception): .*)",message)
+                    if text:
+                        print("exit",exc.returncode,message.split(":")[0],file=log)
+                print("exit",exc.returncode,"bytes",len(stderr),file=log)
 if os.getuid()==0:
     m=sys.monitoring
     m.use_tool_id(3,"hosted-test")
@@ -223,13 +237,22 @@ def journey(linux, cycle, doc):
                 phase=renewal.status()["phase"]
                 if proc.returncode:
                     svc.mark("relay-stop")
-                    for line in trail.read_text().splitlines()[-18:]:
-                        if re.fullmatch(r"[a-z_]+[.]py [0-9]+ [a-zA-Z0-9_]+",line):
+                    for line in trail.read_text().splitlines()[-80:]:
+                        if re.fullmatch(r"[a-z_]+[.]py [0-9]+ [a-zA-Z0-9_]+|domain [A-Z]+-[0-9]{4} [0-9]+ (?:True|False)",line):
                             print("RELAY_FRAME",line,flush=True)
-                    with psycopg.connect(r.owner) as db:
-                        print("RELAY_HEALTH",[(s,v,ok,round(age,1)) for _,s,_,v,ok,age in svc.sample(db)],flush=True)
+                        elif re.fullmatch(r"exit -?[0-9]+ (?:bytes [0-9]+|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception))",line):
+                            print("RELAY_FRAME",line,flush=True)
+                    for line in proc.stderr.splitlines():
+                        if re.fullmatch(rb"STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]",line):
+                            print("RELAY_STOP",proc.returncode,line.decode("ascii"),flush=True)
                     reason=re.findall(rb"STOP ([A-Za-z]+)\.",proc.stderr)
                     print("RELAY_STOP",action,slot,phase,reason,b"published" in proc.stdout,flush=True)
+                    try:
+                        with psycopg.connect(r.owner) as db:
+                            print("RELAY_HEALTH",[(s,v,ok,None if age is None else round(age,1))
+                                                 for _,s,_,v,ok,age in svc.sample(db)],flush=True)
+                    except Exception as exc:
+                        print("RELAY_HEALTH failed",type(exc).__name__,flush=True)
                     raise RuntimeError("relay refused",action,slot,phase)
                 assert (slot+" verified").encode() in proc.stdout and phase=="verified"
                 svc.mark(action+"-"+slot)
