@@ -37,6 +37,35 @@ def test_pitr(postgres,tmp_path):
         c.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO training_operator").format(sql.Identifier(db)))
         guards.install(c,'training_operator')
     print('TRANSITION_OK',flush=True)
+    sys.path.insert(0,str(Path('proof410').resolve()))
+    import watch410 as guard,sysconfig
+    epoch=str(uuid.uuid4())
+    with psycopg.connect(dsn) as c:
+        c.execute("INSERT INTO inv.tenants(tenant_id,name) VALUES (%s,'training') ON CONFLICT DO NOTHING",(tenant,))
+        node='nod_'+'0'*26
+        c.execute("INSERT INTO inv.nodes(tenant_id,node_id,status,recovery_epoch) VALUES (%s,%s,'offline',%s)",(tenant,node,epoch))
+        c.execute("INSERT INTO inv.node_channels(tenant_id,node_id,recovery_epoch,version,endpoint,certificate_sha256,certificate_not_after,enabled) VALUES (%s,%s,%s,1,'https://fixture.invalid',%s,now()+interval '1 day',true)",(tenant,node,epoch,'0'*64))
+    def probes():
+        with psycopg.connect(dsn) as c:return c.execute('SELECT count(*) FROM inv.node_probes').fetchone()[0]
+    def grew(old):
+        for _ in range(100):
+            if probes()>old:return
+            time.sleep(.1)
+        raise AssertionError('missing new probe')
+    cid=run('docker','run','-d','--name','saintvision-observer','--network','host','-v',str(Path.cwd())+':/work:ro','-w','/work','-v',sysconfig.get_paths()['purelib']+':/deps:ro','-e','PYTHONPATH=/work/src:/work/services/control-plane/src:/deps','-e','FIXTURE','-e','EPOCH','-e','TRAINING','-e','DATABASE','python:3.12-bookworm','python','-B','proof410/probe410.py',env=dict(os.environ,FIXTURE=dsn,EPOCH=epoch,TRAINING=tenant,DATABASE=db)).decode().strip()
+    oid=run('docker','inspect','-f','{{.Image}}',cid).decode().strip()
+    grew(0)
+    try:guard.quiet(cid,oid,dsn)
+    except ValueError:pass
+    else:raise AssertionError()
+    print('ACTIVE_REFUSED',flush=True)
+    guard.pause(cid,oid,dsn)
+    try:raise InterruptedError()
+    except InterruptedError:pass
+    finally:
+        old=probes();guard.resume(cid,oid);grew(old)
+    print('INTERRUPT_RESUMED',flush=True)
+    guard.pause(cid,oid,dsn)
     key=tmp_path/'key'
     run('age-keygen','-o',key)
     recipient=run('age-keygen','-y',key).decode().strip()
@@ -122,6 +151,14 @@ def test_pitr(postgres,tmp_path):
     run('docker','exec','-i','sv410logical','psql','-X','-q','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres',inp=roles.replace(b'CREATE ROLE postgres;',b''))
     env=dict(os.environ,INV_RECOVERY_SOURCE_DSN=dsn,INV_RECOVERY_ADMIN_DSN=admin)
     cmd=[sys.executable,'tools/recovery_drill.py','--definer-profile','transition','--transition-operator','training_operator','--json']
+    old=probes();guard.resume(cid,oid);grew(old)
+    bad=sp.run([*cmd,'--tenant',tenant,'--user',user],env=env,capture_output=True,timeout=240)
+    report=json.loads(bad.stdout)
+    assert bad.returncode==1 and 'inv.node_probes' in report['tablesWithDifferentCounts']
+    with psycopg.connect(dsn) as c:
+        assert c.execute("SELECT outcome,met_targets FROM public.recovery_drills WHERE drill_id=%s",(report['drillId'],)).fetchone()==('failed',False)
+    print('ACTIVE_DRILL_FAILED_RECORD_OK',flush=True)
+    guard.pause(cid,oid,dsn)
     first=json.loads(run(*cmd,env=env))
     assert first['transitionRebound'] and first['acceptance']['passed'] and not first.get('drillId')
     print('DRILL_PREVIEW_OK',flush=True)
@@ -130,3 +167,5 @@ def test_pitr(postgres,tmp_path):
     with psycopg.connect(dsn) as c:
         assert c.execute("SELECT outcome,met_targets FROM public.recovery_drills WHERE drill_id=%s",(r['drillId'],)).fetchone()==('passed',True)
     print('DRILL_RECORD_OK',flush=True)
+    old=probes();guard.resume(cid,oid);grew(old)
+    print('SAME_CONTAINER_NEW_PROBE_OK',flush=True)
