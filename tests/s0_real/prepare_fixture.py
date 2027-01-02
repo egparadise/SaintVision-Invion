@@ -95,6 +95,8 @@ def host():
     Path("/root/.docker/cli-plugins/docker-compose").unlink(missing_ok=True)
     need(docker("compose","version","--short").removeprefix("v")=="5.7.0","Compose version")
     cmd("useradd","-m","-s","/bin/bash",USERS["pc3"])
+    # The runner's /home hands down an ACL that overrides umask. A fresh PC3 has none.
+    mine="/home/"+USERS["pc3"]; cmd("setfacl","-R","-b","-k",mine); os.chmod(mine,0o750)
 
 def wheels(m,repo):
     """One approved folder per Python. Built where that Python is, listed once, copied by stream."""
@@ -141,7 +143,9 @@ def transfer(m):
     u3,u4=USERS["pc3"],USERS["pc4"]
     m.sh("pc4",f"id {u4} 2>/dev/null || useradd -m -s /bin/bash -G docker {u4}; install -d -o {u4} -g {u4} -m 700 /home/{u4}/.ssh /home/{u4}/saintvision-share")
     key=m.ssh_server("pc4"); home="/home/"+u3; ip=m.address("pc4")
-    cmd("bash","-euc",f"umask 077; cd {home}; mkdir .ssh out; ssh-keygen -q -t ed25519 -N '' -C synthetic -f .ssh/copy; cat >known; printf 'Host trial-pc4\\n HostName {ip}\\n User {u4}\\n' >.ssh/config; chown -R {u3}:{u3} .ssh out known",data=ip+" "+" ".join(key.split()[:2])+"\n")
+    cmd("bash","-euc",f"umask 077; cd {home}; mkdir -m 700 .ssh out; setfacl -b -k .ssh out; chmod 700 .ssh out; ssh-keygen -q -t ed25519 -N '' -C synthetic -f .ssh/copy; cat >known; printf 'Host trial-pc4\\n HostName {ip}\\n User {u4}\\n' >.ssh/config; chown -R {u3}:{u3} .ssh out known; chmod 600 .ssh/copy .ssh/config known",data=ip+" "+" ".join(key.split()[:2])+"\n")
+    for name,mode in ((".ssh","700"),("out","700"),(".ssh/copy","600"),(".ssh/config","600"),("known","600")):
+        need(cmd("stat","-c","%U:%a",home+"/"+name)==u3+":"+mode,"PC3 account "+name)
     m.sh("pc4",f"umask 077; cat >/home/{u4}/.ssh/authorized_keys; chown {u4}:{u4} /home/{u4}/.ssh/authorized_keys",data=Path(home+"/.ssh/copy.pub").read_text())
     return dict(P4="trial-pc4",OUT=home+"/out",DEST=f"/home/{u4}/saintvision-share",KNOWN=home+"/known",KEY=home+"/.ssh/copy")
 
