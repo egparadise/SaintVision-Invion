@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import subprocess as sp
 import sys
 
 import pexpect
@@ -15,7 +16,7 @@ from node_transition_approval import digest
 
 HERE = Path(__file__).resolve().parent
 TEXT = json.loads((HERE / "field_blocks.json").read_text("utf8"))
-PINS = {"237a": "b1d5f78d", "237c": "91d21b77", "237d": "0807ca27"}
+PINS = {"237a": "b1d5f78d", "237c": "91d21b77", "237d": "0807ca27", "T4": "abfb1567", "227": "68565a89"}
 assert all(hashlib.sha256(TEXT[n].encode()).hexdigest().startswith(v) for n, v in PINS.items())
 PROMPTS = ("Installation user: ", "Installation password: ")
 OPT, ETC, NORMAL = Path("/opt/saintvision"), Path("/etc/saintvision"), Path("/opt/saintvision/normal")
@@ -39,11 +40,14 @@ def filled(text, **blanks):
     return text
 
 
-def paste(parts, answers=(), limit=180):
+def paste(parts, answers=(), limit=180, inside=None):
     """Returns the exit code the block itself prints, and everything on the screen."""
     ready()
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/root", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TERM": "dumb", "PS1": "", "PS2": "", "HISTFILE": "/dev/null"}
-    shell = pexpect.spawn("/bin/bash", ["--noprofile", "--norc", "-i"], encoding="utf8", timeout=limit, echo=False, env=env, cwd="/root")
+    words = ["/bin/bash", "--noprofile", "--norc", "-i"]
+    if inside:      # a root terminal on the other machine
+        words = ["/usr/bin/docker", "exec", "-it", *[w for k, v in env.items() for w in ("-e", k + "=" + v)], "-w", "/root", inside, *words]
+    shell = pexpect.spawn(words[0], words[1:], encoding="utf8", timeout=limit, echo=False, env=env, cwd="/root")
     try:
         shell.sendline("bind 'set enable-bracketed-paste off' 2>/dev/null; echo REA''DY")
         shell.expect("READY")
@@ -74,6 +78,26 @@ def caches():
     return sorted(str(p.relative_to(NORMAL)) for p in NORMAL.rglob("__pycache__"))
 
 
+CHECKER = "/root/pc2_code_check.py"
+
+
+def pc2_list():
+    """Ubuntu 26.04 with this machine's own repo and normal folders, read only. Returns the list NB-227 later compares with."""
+    if not sp.run(["docker", "ps", "-q", "-f", "name=^pc2$"], capture_output=True, text=True, check=True).stdout.strip():
+        sp.run(["docker", "run", "-d", "--name", "pc2", "--network", "none", "-v", f"{OPT}/repo:{OPT}/repo:ro", "-v", f"{NORMAL}:{NORMAL}:ro",
+                "pc2:trial", "sleep", "infinity"], check=True, stdout=sp.DEVNULL)
+    done = sp.run(["docker", "exec", "pc2", "/usr/bin/python3", "-ISB", CHECKER, "inventory", "trialuser"], capture_output=True, text=True)
+    found = re.fullmatch("INVENTORY_ONLY ([0-9a-f]{64})\n", done.stdout)
+    assert found, done.stdout + done.stderr[-600:]
+    return found[1]
+
+
+def pc2_check(known):
+    """NB-227."""
+    terminal = [TEXT["T0"], filled(TEXT["T1"], REPO=OPT / "repo", APPROVED_SHA="0" * 40, PRIVATE="/root")]
+    return paste([*terminal, filled(TEXT["227"], T=CHECKER, CHECK=known, OPERATOR="trialuser")], inside="pc2")
+
+
 def permit_files(batch, more):
     """What the handover puts on this PC for the closing."""
     at = lambda key: Path(more[more.index(key) + 1])
@@ -95,13 +119,27 @@ def resume(linux, cycle, slot, step, more=()):
     for path in NORMAL.rglob("__pycache__"):        # the package as NB-250 places it: the one copied here was used before
         shutil.rmtree(path)
     assert not caches()
+    known = pc2_list()
     for name, value in (("another renewal", "0" * 64),):
         code, text = paste([*terminal, filled(TEXT["237a"], STEP=step, BATCH=value)])
         assert code == 2 and "묶음이 다릅니다" in text and "RESUMED" not in text, (name, code, text[-600:])
     code, text = paste([*terminal, filled(TEXT["237a"], STEP=step, BATCH=batch)])
     assert code == 0 and re.search("(?m)^RESUMED " + step + "$", text), (code, text[-900:])
     say("BLOCK NB-237a", step, slot, "exit", code, "cache folders it left", *caches())
-    assert "PYTHONDONTWRITEBYTECODE=1" in TEXT["T4"] and not caches(), "NB-227 would stop on PC2 after this block"
+    assert not caches(), "NB-227 would stop on PC2 after this block"
+    code, text = pc2_check(known)
+    assert code == 0 and re.search(r"(?m)^PC2_FILES_MATCH [0-9.]+ seconds$", text), (code, text[-900:])
+    say("BLOCK NB-227 after NB-237a", step, slot, "exit", code)
+    # the same program started without the new line: NB-227 has to see what it leaves
+    sp.run([str(PYTHON), str(NORMAL / "deploy/lan/worker_leaf_rotation.py"), "--help"], stdout=sp.DEVNULL, stderr=sp.DEVNULL, cwd="/",
+           env={"PATH": "/usr/bin:/bin"})
+    assert caches()
+    code, text = pc2_check(known)
+    assert code and "external inventory mismatch" in text and "PC2_FILES_MATCH" not in text, (code, text[-900:])
+    say("BLOCK NB-227 stops on", *caches())
+    for path in NORMAL.rglob("__pycache__"):
+        shutil.rmtree(path)
+    assert pc2_list() == known
 
 
 def resume_refused(linux, cycle, slot, why, more):

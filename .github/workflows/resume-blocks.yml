@@ -56,6 +56,24 @@ jobs:
           done
           docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
           echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - name: The machine NB-227 is for
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/pc2"
+          cp tests/pc2_code_check.py "$RUNNER_TEMP/pc2/"
+          cp -r tools "$RUNNER_TEMP/pc2/tools"
+          mkdir "$RUNNER_TEMP/pc2/deploy"
+          cp -r deploy/lan "$RUNNER_TEMP/pc2/deploy/lan"
+          cat > "$RUNNER_TEMP/pc2/Dockerfile" <<'D'
+          FROM ubuntu:26.04
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq sudo adduser python3-cryptography python3-venv >/dev/null
+          RUN adduser --quiet --disabled-password --gecos '' trialuser && mkdir -p /opt/saintvision/deploy && python3 -m venv /opt/saintvision/venv && /opt/saintvision/venv/bin/pip -q install cryptography==50.0.1
+          COPY tools /opt/saintvision/tools
+          COPY deploy/lan /opt/saintvision/deploy/lan
+          COPY pc2_code_check.py /root/pc2_code_check.py
+          D
+          docker build -q -t pc2:trial "$RUNNER_TEMP/pc2"
+          docker run --rm --network none -v "$PWD:/opt/saintvision/repo:ro" pc2:trial /usr/bin/python3 -ISB /root/pc2_code_check.py inventory trialuser
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

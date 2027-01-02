@@ -19,7 +19,7 @@ def place(linux, cycle):
     if TOOL.exists():
         return
     sp.run("setfacl -b -k /opt; chown root:root / /opt /etc; chmod 755 / /opt /etc", shell=True, check=True)
-    for name in ("tools", "deploy/lan", "services/control-plane/src", "src", "contracts/proposed/fleet5-node-ca-r3", "fieldtrial"):
+    for name in ("tools", "deploy/lan", "services/control-plane/src", "src", "contracts/proposed/fleet5-node-ca-r3", "contracts/proposed/fleet5-node-ca-founding", "fieldtrial"):
         shutil.copytree(ROOT / name, OPT / "repo" / name, dirs_exist_ok=True)
     shutil.copytree(cycle.pilot.parents[1], OPT / "normal", dirs_exist_ok=True)
     sp.run(["chown", "-R", "root:root", str(OPT)], check=True)
