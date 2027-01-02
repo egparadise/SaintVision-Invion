@@ -68,6 +68,16 @@ def place(pc3):
         put(TOOLS / name, (HERE / name).read_bytes(), 0o644)
 
 
+@contextmanager
+def broken(t, tool, when):
+    """One command of this shell fails for the named words, as on a damaged disk."""
+    shim = put(Path("/root/broken-bin") / tool, f'#!/bin/bash\ncase "$*" in {when}) exit 1;; esac\nexec {shutil.which(tool)} "$@"\n', 0o700)
+    t.paste("PATH=/root/broken-bin:$PATH; hash -r")
+    yield
+    t.paste("PATH=${PATH#/root/broken-bin:}; hash -r")
+    shim.unlink()
+
+
 def folder():
     pc, commit = "PC1, PC2, PC3, PC4 중 이 PC", "최종 승인 SHA 40자"
     a, b = "NB-252a", "NB-252b"
@@ -134,6 +144,10 @@ def folder():
                 t.no("a line someone added", block, said, "제외 목록", 2)
             with changed(EXCLUDE, mode=0o666):
                 t.no("a list others can change", block, said, "root만 바꿀 수", 2)
+            with changed(EXCLUDE, before + b"\0"):
+                t.no("a list that is not text", block, said, "글 파일이", 2)
+            with broken(t, "git", "*ls-files*"):
+                t.no("the list of product files cannot be read", block, said, "읽지 못했습니다", 2)
             new = put(REPO / "new.txt", "x")
             t.no("a new file outside the folder", block, said, "더해진 파일", 2)
             put(Path("/root/ignore"), "new.txt\n")
@@ -146,6 +160,9 @@ def folder():
                 t.no("a changed product file", block, said, "파일이 있습니다", 2)
             assert EXCLUDE.read_bytes() == before and records() == had
         t.ok(b, said, "FIELD_TOOLS_OK PC3")
+        with broken(t, "sha256sum", '""'):
+            out = t.no("the number of the record cannot be made", b, said, "해시를 내지", 2)
+            assert "FIELD_TOOLS_OK" not in out and "FIELD_TOOLS_RECORD" not in out
         (TOOLS / "departure_note.py").unlink()
         t.no("PC3 without its note tool", b, said, "승인되지 않은 것", 2)
         t.ok(b, {**said, pc: "PC1"}, "FIELD_TOOLS_OK PC1")
@@ -368,6 +385,14 @@ def old_store():
         for label, values in (("no answer about its use", {**stop, used: "none"}), ("an unknown use", {**stop, used: "unknown"}), ("no number", {**stop, pin: "none"}), ("look with a number", {**look, pin: number}), ("another step", {**stop, step: "remove"})):
             t.no(label, nb, values, "빈칸", 2)
         t.no("another number", nb, {**stop, pin: "0" * 64}, "look 뒤에", 3)
+        with broken(t, "nsenter", "*"):
+            t.no("the connections cannot be read", nb, look, "연결을 읽지 못했습니다", 3)
+            t.no("the connections cannot be read before the stop", nb, stop, "연결을 읽지 못했습니다", 3)
+        late = put(Path("/root/broken-bin/nsenter"), f'#!/bin/bash\nn=$(cat /root/seen 2>/dev/null || echo 0); echo $((n+1)) >/root/seen; [ "$n" -lt 3 ] || exit 1\nexec {shutil.which("nsenter")} "$@"\n', 0o700)
+        t.paste("PATH=/root/broken-bin:$PATH; hash -r")
+        t.no("the connections stop being readable", nb, stop, "연결을 읽지 못했습니다", 3, limit=200)
+        t.paste("PATH=${PATH#/root/broken-bin:}; hash -r")
+        late.unlink()
         import http.client
         line = http.client.HTTPConnection(lan, 9000, timeout=300)
         line.request("GET", "/minio/health/live")
