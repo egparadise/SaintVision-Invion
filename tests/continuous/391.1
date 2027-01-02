@@ -1,0 +1,36 @@
+( start || exit
+umask 077
+stop() { echo "중단: $*" >&2; exit 2; }
+[[ $EUID == 0 ]] || stop 'root 창을 확인하세요'
+filled "$REPO" "$PYTHON_BIN" "$APPROVED_SHA"
+[[ $APPROVED_SHA = 825de23c349467ee959921bf426ded0194bdb7a8 && $PYTHON_BIN = /opt/saintvision/venv/bin/python && -x $PYTHON_BIN ]] || stop 'NB-T1의 제품과 Python을 확인하세요'
+tooldir "$REPO"
+check() {
+  files "$1"
+  [[ $(realpath -e -- "$1") = "$1" && $(stat -c %u:%h -- "$1") = 0:1 && $2 =~ ^[0-9a-f]{64}$ && $(sha256sum <"$1") = "$2  -" ]] || stop "$1 소유자, 링크, 지문을 확인하세요"
+}
+folder() { [[ -d $1 && $(realpath -e -- "$1") = "$1" && $(stat -c %u:%a -- "$1") = 0:700 ]] || stop "$1 보호 폴더를 확인하세요"; }
+fresh() { local parent; parent=$(dirname -- "$1"); if [[ $parent = /etc/saintvision ]]; then [[ -d $parent && $(realpath -e -- "$parent") = "$parent" && $(stat -c %u -- "$parent") = 0 && $((8#$(stat -c %a -- "$parent") & 022)) = 0 ]] || stop "신뢰 폴더의 상위 권한을 확인하세요"; else folder "$parent"; fi; [[ ! -e $1 && ! -L $1 ]] || stop "$1 이미 있습니다. 그대로 보존하세요"; }
+TOOL="$REPO/tools/founding_prepare.py"
+check "$TOOL" 95ba70e877f0e1b4111f14713291fb47cbd035d078b989f9681ce840b64ea871
+B=/etc/saintvision
+H=$B/handover
+DSN_SHA='<NB-180 read의 ADMIN_DSN 지문>'
+SEARCH_SHA='<NB-195 evidence에 쓴 탐색 보고서 지문>'
+D=$B/founding-server/admin.dsn
+E=$B/founding-evidence
+folder "$E"
+check "$D" "$DSN_SHA"
+check "$E/search.md" "$SEARCH_SHA"
+files "$E/"{backup.json,provenance.json,restore.json,search.json,sources.json}
+P=$B/founding-public
+OUT=$H/installation
+folder "$P"
+fresh "$OUT"
+fresh "$E/confirmed.json"
+files "$P/"{node1,node2,node3,node4,node5,CP}.csr
+install_once() { "$PYTHON_BIN" -B "$TOOL" installation --public "$P" --dsn-file "$D" --evidence "$E" --out "$OUT" </dev/tty; }
+sure '다섯 Confirm 전에 읽는 DB 시각부터 24시간이 시작됩니다' PC3 '다섯 PC의 Review 지문을 준비한 뒤에만 확인합니다' install_once
+sha256sum -- "$E/confirmed.json" "$OUT/"{inventory.json,installation.json,installation.sha256}
+echo INSTALLATION_WRITTEN
+)

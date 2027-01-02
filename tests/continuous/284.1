@@ -1,0 +1,12 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+REPO='<제품 폴더 절대 경로>'
+PY='<제품 Python 절대 경로>'
+TOOL=/root/place_public.py
+CP_SHA='<CP_SHA>'
+files "$TOOL"
+[[ $PY = /* && -x $PY ]] || exit 2
+[[ $REPO = /* && $(stat -c '%u:%g:%a:%h' "$TOOL") = 0:0:600:1 ]] || exit 2
+[ "$(sha256sum < "$TOOL")" = '7a725768de49f8b4cb43c5c5614522fa23ec8434018726444f819bda00a48690  -' ] || exit 2
+"$PY" -IB "$TOOL" "$REPO" csr temporary "$CP_SHA"
+)

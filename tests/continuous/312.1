@@ -1,0 +1,11 @@
+( start || exit; umask 077
+PC='<PC3 또는 PC4. 이 PC>'
+[ "$(id -u)" != 0 ] || { echo '중단: root가 아니라 평소 쓰는 계정의 창에서 NB-T0부터 붙입니다' >&2; exit 2; }
+case "$PC" in PC3) N=sv-pc4-out; L=OUT ;; PC4) N=saintvision-share; L=DEST ;; *) echo '중단: PC3이나 PC4만 적습니다' >&2; exit 2 ;; esac
+H="$(getent passwd "$(id -u)" | cut -d: -f6)"; [ "$HOME" = "$H" ] && [ "$(realpath -e -- "$H")" = "$H" ] && [[ $H =~ ^/[a-zA-Z0-9._/-]+$ && -O $H ]] || { echo '중단: 이 계정의 홈 폴더가 정한 모양이 아닙니다. 알립니다' >&2; exit 2; }
+LOOSE="$(find "$H" -maxdepth 0 -perm /022)" || { echo '중단: 홈 폴더를 읽지 못했습니다' >&2; exit 2; }
+[ -z "$LOOSE" ] || { echo '중단: 다른 계정이 홈 폴더를 바꿀 수 있습니다. 고치지 말고 알립니다' >&2; exit 2; }
+D="$H/$N"; [ -e "$D" ] || [ -L "$D" ] || { mkdir -m 0700 -- "$D"; sync -- "$H"; }
+[ -d "$D" ] && [ ! -L "$D" ] && [ "$(stat -c %u:%a -- "$D")" = "$(id -u):700" ] || { echo "중단: 이미 있는 것의 소유자나 권한이 다릅니다. 고치거나 지우지 말고 알립니다: $D" >&2; exit 3; }
+echo "$L='$D'"; echo "SHARE_FOLDER_READY $PC"
+)

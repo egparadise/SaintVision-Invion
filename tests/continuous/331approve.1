@@ -1,0 +1,8 @@
+$A=[ordered]@{job="SV-Cipher-$Job";key_medium='C';cipher_medium='D'}
+foreach($k in 'operator','restore_from','restore_until','version','realm','primary_fpr','recipient_subkey_fpr','image_id','clone_sha256','stopped','cipher','plain'){
+ $A[$k]=Read-Host $k
+ if(!$A[$k].Trim()){throw 'Empty'}
+}
+$Form=Join-Path $Dst approval.json
+$A | ConvertTo-Json -Depth 5 | Out-File -FilePath $Form -Encoding utf8 -NoClobber
+(Get-FileHash -LiteralPath $Form).Hash.ToLowerInvariant()

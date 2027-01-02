@@ -1,0 +1,31 @@
+( start || exit
+NAME='<NB-82a의 NAME>' BACKUP='<NB-82a의 BACKUP>' SHA256='<NB-82a의 SHA256>'
+TENANT='<조직 UUID>' ACTOR='<담당자 사용자 번호 usr_>' KEEP='<PC3 보관 폴더>' MAP='<승인된 위치 지도 파일>'
+FAR_HOST='sv-archive@<PC4의 주소>' FAR='<NB-259b의 TOP>/base' SEEN='<PC3의 빈 연결 폴더>'
+filled "$TENANT" "$ACTOR" "$BACKUP" "$FAR_HOST"; files "$MAP" "$KEEP/$NAME"; ready PYTHON_BIN REPO SEEN; : "${PYTHON_BIN:?}" "${REPO:?}" "${SEEN:?}"
+[[ $SHA256 =~ ^[0-9a-f]{64}$ && $NAME =~ ^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.age$ && $FAR =~ ^/[A-Za-z0-9._/-]+/base$ && $FAR_HOST =~ ^sv-archive@([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo '중단: 이름, SHA256이나 복원 PC 폴더의 형식이 다릅니다' >&2; exit 2; }
+! findmnt -M "$SEEN" >/dev/null && [ -z "$(ls -A -- "$SEEN")" ] || { echo "중단: 연결 폴더가 비어 있지 않습니다: $SEEN" >&2; exit 2; }
+echo "$SHA256  $KEEP/$NAME" | sha256sum -c
+[[ $SEEN = /mnt/* ]] || { echo '중단: SEEN은 /mnt 아래의 빈 폴더여야 합니다. Ubuntu 26.04는 다른 자리의 연결을 막습니다' >&2; exit 2; }
+TOP="${FAR%/base}"
+[ "$(ssh -n -o BatchMode=yes "$FAR_HOST" check)" = "ARCHIVE_ACCOUNT_OK sv-archive $TOP" ] || { echo '중단: PC4의 보관 계정, 그룹, 열쇠 제한, 폴더가 예상과 다릅니다. NB-259c부터 보세요' >&2; exit 2; }
+RC=0; ssh -n -o BatchMode=yes "$FAR_HOST" id >/dev/null 2>&1 || RC=$?; [ $RC = 126 ] || { echo '중단: 이 열쇠로 기록 보관 말고 다른 명령이 됩니다' >&2; exit 2; }
+off() { for _ in 1 2 3 4 5; do findmnt -M "$SEEN" >/dev/null || break; fusermount3 -u -- "$SEEN" || sleep 1; done; }
+clean() { rc=$?; trap "" INT TERM HUP; set +e; off
+  if findmnt -M "$SEEN" >/dev/null; then [ $rc != 0 ] || rc=3; echo "주의: 연결을 풀지 못했습니다: $SEEN" >&2; fi; echo "종료 코드 $rc"; exit $rc; }
+trap clean EXIT; trap 'exit 130' INT TERM HUP
+sshfs -o nosuid,nodev,BatchMode=yes "$FAR_HOST:$FAR" "$SEEN"
+if [ ! -e "$SEEN/$NAME" ]; then
+  cat -- "$KEEP/$NAME" >"$SEEN/$NAME.partial"; sync -- "$SEEN/$NAME.partial"; off; sshfs -o nosuid,nodev,BatchMode=yes "$FAR_HOST:$FAR" "$SEEN"  # 새로 연결해 다시 읽고, 맞을 때만 제 이름을 준다
+  echo "$SHA256  $SEEN/$NAME.partial" | sha256sum -c --quiet; mv -n -- "$SEEN/$NAME.partial" "$SEEN/$NAME"
+fi
+off; ! findmnt -M "$SEEN" >/dev/null; ssh -n -o BatchMode=yes "$FAR_HOST" check >/dev/null  # PC4의 평소 계정이 읽게 하고 폴더를 디스크에 내린다
+sshfs -o ro,nosuid,nodev,BatchMode=yes "$FAR_HOST:$FAR" "$SEEN"  # 새로 연결해 PC4에 놓인 것을 다시 읽는다
+echo "$SHA256  $SEEN/$NAME" | sha256sum -c
+usedb record
+offsite() { INV_OFFSITE_RECORD_DSN="$INV_PROVISION_DSN" PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" "$REPO/tools/record_off_site_backup.py" --tenant "$TENANT" --actor "$ACTOR" --failure-domains "$MAP" --json "$@"; }
+out="$(offsite record --source-backup-id "$BACKUP" --location-ref "restore-host/base/$NAME")" || { echo "$out"; exit 2; }; echo "$out"
+COPY="$("$PYTHON_BIN" -I -c 'import json, sys; print(json.loads(sys.argv[1])["backupId"])' "$out")"
+out="$(offsite verify --backup-id "$COPY")" || { echo "$out"; exit 2; }; echo "$out"
+echo "OFFSITE_OK 원본 $BACKUP 장비 밖 사본 $COPY"
+)

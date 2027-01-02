@@ -1,0 +1,51 @@
+& {
+$ErrorActionPreference='Stop'
+$Computer='<PC5 컴퓨터 이름>'
+$Account='<PC5 whoami 결과>'
+$Address='<노드 IPv4>'
+$Port='<노드 포트>'
+$Name='<NB-148b 폴더 이름>'
+$ArgvPin='<NB-148b의 argv.json 지문>'
+$Bootstrap='<bootstrap SPKI 지문>'
+$Transfer='<transfer SPKI 지문>'
+$Me=[Security.Principal.WindowsIdentity]::GetCurrent()
+if ($Computer -ine $env:COMPUTERNAME -or $Account -ine $Me.Name -or ([Security.Principal.WindowsPrincipal]$Me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'PC5의 일반 사용자 계정과 창을 확인하세요' }
+if ($Name -cnotmatch '^[A-Za-z0-9-]+$' -or $Address -notmatch '^[0-9.]+$' -or $Port -notmatch '^[1-9][0-9]{0,4}$' -or [int]$Port -gt 65535) { throw '폴더와 주소, 포트를 확인하세요' }
+foreach ($Pin in @($ArgvPin,$Bootstrap,$Transfer)) { if ($Pin -cnotmatch '^[0-9a-f]{64}$') { throw '지문을 확인하세요' } }
+$Root=Join-Path $env:USERPROFILE SaintVisionIssuance
+$Py=Join-Path $env:LOCALAPPDATA 'SaintVisionFieldVenv\Scripts\python.exe'
+$Tool=Join-Path $Root 'product\tools\founding_prepare.py'
+$Out=Join-Path $Root founding-node
+$Source=Join-Path $Root $Name
+$LocalKeys=Join-Path $Root issuance
+if ((Get-FileHash -LiteralPath $Tool -Algorithm SHA256).Hash -ine '95ba70e877f0e1b4111f14713291fb47cbd035d078b989f9681ce840b64ea871') { throw '제품 도구 지문이 다릅니다' }
+$Check=@'
+import sys,os,hashlib
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization as s
+root=Path(sys.argv[1])
+sys.path[:0]=[str(root/'product/tools'),str(root/'product/deploy/lan')]
+from node_bootstrap_windows import secure,TRUST
+def need(ok):
+    if not ok: raise SystemExit('PC5 input mismatch')
+need(root==TRUST and not os.path.lexists(root/'founding-node'))
+def data(f):
+    secure(f.parent)
+    secure(f)
+    need(f.is_file() and f.lstat().st_nlink==1 and f.resolve()==f)
+    return f.read_bytes()
+def sha(b): return hashlib.sha256(b).hexdigest()
+src=root/sys.argv[2]
+need(sha(data(src/'inv-node'))=='59a1876f4354bfef90db04dca40f4144b922e84088027b56ffa83975a87c4872' and sha(data(src/'argv.json'))==sys.argv[3])
+for role,pin in zip(('bootstrap','transfer'),sys.argv[4:6],strict=True):
+    dest=root/'issuance'
+    k=s.load_pem_public_key(data(dest/(role+'.pub')))
+    need(sha(k.public_bytes(s.Encoding.DER,s.PublicFormat.SubjectPublicKeyInfo))==pin==data(dest/(role+'.spki-sha256')).decode().strip())
+'@
+& $Py -IB -c $Check $Root $Name $ArgvPin $Bootstrap $Transfer
+if ($LASTEXITCODE -ne 0) { throw '입력 지문과 보호 폴더를 확인하세요' }
+& $Py -E -s -B $Tool node --slot node5 --ip $Address --port $Port --executable (Join-Path $Source inv-node) --layout (Join-Path $Source argv.json) --local $LocalKeys --out $Out
+if ($LASTEXITCODE -ne 0) { throw '노드 키 생성 중단. 남은 파일을 보존하세요' }
+foreach ($File in @('node5.csr','transfer.pub','transfer.spki-sha256')) { $File+' '+(Get-FileHash -LiteralPath (Join-Path $Out ('public\'+$File)) -Algorithm SHA256).Hash.ToLowerInvariant() }
+'NODE_PUBLIC_READY node5'
+}

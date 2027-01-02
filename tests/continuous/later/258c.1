@@ -1,0 +1,22 @@
+( start || exit; umask 077
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+OUT='<NB-136b의 OUT>' PIN='<NB-136b가 낸 해시>' SIG='<NB-258b가 낸 세 줄>'
+filled "$PIN" "$SIG"; files "$OUT/stopped.json"
+[ "$(sha256sum <"$OUT/stopped.json")" = "$PIN  -" ] || { echo '중단: 원문 해시가 다릅니다' >&2; exit 2; }
+mapfile -t row <<<"$SIG"
+[ "${#row[@]}" = 3 ] && [[ ${row[0]} =~ ^SVSIG1\ 88\ ([0-9a-f]{64})$ ]] && sum="${BASH_REMATCH[1]}" && [ "${#row[1]}" = 64 ] && [[ ${row[1]}${row[2]} =~ ^[A-Za-z0-9+/]{86}==$ ]] \
+  && [ "$(printf %s "${row[1]}${row[2]}" | sha256sum)" = "$sum  -" ] || { echo '중단: 붙인 세 줄이 나뉘었거나 잘렸거나 다른 글자가 섞였습니다. NB-258b의 세 줄을 다시 복사하세요' >&2; exit 2; }
+new="$(mktemp "$OUT/.stopped.sig.XXXXXX")"; trap 'rc=$?; rm -f -- "$new"; echo "종료 코드 $rc"' EXIT
+base64 -d <<<"${row[1]}${row[2]}" >"$new"
+[ "$(stat -c %s -- "$new")" = 64 ] || { echo '중단: 서명의 길이가 다릅니다' >&2; exit 2; }
+plain() { [ -f "$OUT/stopped.sig" ] && [ ! -L "$OUT/stopped.sig" ] && [ "$(stat -c %u:%a:%h -- "$OUT/stopped.sig")" = 0:600:1 ] || { echo '중단: 놓인 서명이 root만 여는 보통 파일이 아닙니다. 지우지 말고 알립니다' >&2; exit 2; }; }
+if [ -e "$OUT/stopped.sig" ] || [ -L "$OUT/stopped.sig" ]; then
+  plain; cmp -s -- "$new" "$OUT/stopped.sig" || { echo '중단: 다른 서명이 이미 있습니다. 지우지 말고 알립니다' >&2; exit 2; }
+else
+  sync -- "$new"; cp=$(sha256sum <"$new"); mv -nT -- "$new" "$OUT/stopped.sig"
+  [ ! -e "$new" ] && [ "$(sha256sum <"$OUT/stopped.sig")" = "$cp" ] || { echo '중단: 서명을 놓지 못했습니다' >&2; exit 2; }
+  plain
+fi
+sync -- "$OUT/stopped.sig" "$OUT"
+echo "STOP_SIGNATURE_PLACED $OUT/stopped.sig"
+)
