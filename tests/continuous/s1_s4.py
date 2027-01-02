@@ -170,7 +170,7 @@ def run(c):
     c["phase"]("S4-0091")
     import db_stages
     if "wal_sample" in c:c["wal_sample"]("before-0091")
-    _,approved=db_stages.upgrade(c)
+    with installation_session(c):_,approved=db_stages.upgrade(c)
     if "wal_sample" in c:c["wal_sample"]("after-0091")
     c["wal_revision"]="0091_single_operator_approval"
     transition(c)
@@ -741,6 +741,11 @@ def issuance(c):
         c["phase"]("S3-temporary")
         temp=private/"temporary"
         c["temporary_requester"]=str(uuid4())
+        # Synthetic input for NB-318/319. This exercise starts at the two public identity records.
+        with c["connect"]["new"]() as db:
+            ((uid,),)=db.execute("SELECT user_id FROM public.users WHERE tenant_id=%s and external_subject=%s and status='active'",(tenant,c["legacy_subject"])).fetchall()
+        put(c["state"]/"operator.id",(uid+"\n").encode())
+        put(c["state"]/"requester.uuid",(c["temporary_requester"]+"\n").encode())
         run("pc3",[prep,"plan","--temporary","--requester",c["temporary_requester"],*common,"--out",temp])
         plan=temp/"plan.json"
         op=json.loads(plan.read_bytes())["operation"]
@@ -757,7 +762,12 @@ def issuance(c):
         issue("issuer",[signing/"prepare_leaf.py","CP","--operation",op,"--initial-01b","--csr",private/"CP.csr","--chain",chain,
                         "--issuer-key",keys["issuer"],"--output",cp])
         put(cp,get("pc2",cp))
-        h=history("after")
+        h=history("history-issued")
+        # Existing PC2-to-PC3 public byte adapter, not the Windows carrier.
+        dest=Path("/etc/saintvision/handover/history-issued")
+        dest.mkdir(parents=True,mode=0o700)
+        put(dest/h.name,h.read_bytes())
+        h=dest/h.name
     finally:paste(c,"pc2","167",dict(hold,STEP="release"),"RELEASED")
     require(check_live(c,"0074_device_withdrawal")==c["move_live"] and pin(grant)==c["installation_pin"]
             and pin(plan)==pin(ph/"plan.json") and len(json.loads(h.read_bytes())["history"])==3,"temporary issuance mismatch")
@@ -1012,14 +1022,9 @@ def prepare_candidate(c):
         DATA_SHA=c["data_services_pin"]),"CHECKED candidate",t1=True)
     require("candidate.json "+pin(target) in text.splitlines(),"candidate output")
     p=c["private"]
-    write(p/"migrate",c["installer"]().replace("postgresql:","postgresql+psycopg:"))
-    write(p/"audit",c["installer"]())
     require(c['ssh_service_ready'](c) is True,'SSH service is not active before listener review')
-    cmd('systemctl','is-active','--quiet','ssh.service')
-    outside=sorted((r.split()[3],sorted(set(re.findall(r'"([^"]+)"',r)))) for r in cmd("ss","-H","-lntp").splitlines()
-                   if not r.split()[3].startswith(("127.","[::1]:")))
-    require(not any(x[0].endswith(":8080") for x in outside),"external application listener")
-    c["listen_pin"]=hashlib.sha256(json.dumps(outside,sort_keys=True).encode()).hexdigest()
+    text=paste(c,"pc3","295",{},"LISTEN_PIN ",t1=True)
+    c["listen_pin"],=re.findall("(?m)^LISTEN_PIN ([0-9a-f]{64})$",text)
     c["surrogates"].append("Synthetic listener baseline captured with only data services and closed screen before ready")
     ids={k.upper().replace("-","_")+"_ID":v for k,v in images.items()}
     c.update(candidate_fields=dict(**ids,MANIFEST_SHA256=pin(target),CANDIDATE=target,ORIGIN=c["origin"],ISSUER=c["issuer"],
@@ -1109,7 +1114,7 @@ def install_db(c,step):
     source=c["install_source"] if step=="close" else (c["env_file"].parent,c["data_services_pin"])
     require(pin(source[0]/"data-services.json")==source[1] and (step=="close" or c["env_file"].name=="server.env"),"installation source")
     require(c["state"]==Path("/etc/saintvision/founding-server") and c["dsn_file"]==c["state"]/"admin.dsn","founding state")
-    require(c.get("install_step") in {"state":(None,),"open":("state",),"close":("opening","open")}[step],"installation order")
+    require(c.get("install_step") in {"state":(None,),"open":("state","close"),"close":("opening","open")}[step],"installation order")
     if step!="state":require(c["install_source"]==source,"installation source changed")
     markers={"state":"ADMIN_DSN_PLACED","open":"INSTALL_DB_OPEN","close":"INSTALL_DB_CLOSED"}
     if step=="open":c["install_step"]="opening"
@@ -1129,7 +1134,7 @@ from contextlib import contextmanager
 
 @contextmanager
 def installation_session(c):
-    require(c.get("install_step")=="state","installation session order")
+    require(c.get("install_step") in ("state","close"),"installation session order")
     original=None
     try:
         install_db(c,"open")
@@ -1190,17 +1195,10 @@ def transition(c):
         rc,text=c["prompt"]("pc3",script,transition_prompt(c["database"]))
         transition_result(rc,text,"FOUNDING_TABLES_INSTALLED","FOUNDING_TABLES_INSTALLED",c["database"])
         c["phase"]("S4-transition-rights")
-        doc=(repo/"deploy/lan/transition/SUCCESSION.md").read_text()
-        rights,=re.findall(r"(?m)^("+re.escape("-- transition operator rights")+r"\n[\s\S]+?)^"+chr(96)*3,doc)
-        check,=re.findall(r"(?m)^(-- transition operator check\n[\s\S]+?)^"+chr(96)*3,doc)
-        expected,=re.findall(r"(?m)^(execution_deliveries\|node_id,phase,tenant_id\n[\s\S]+?)^"+chr(96)*3,doc)
-        require(transition_service(c)[0]==values,"operator service changed")
-        psql=["psql","-XqAt","--single-transaction","-v","ON_ERROR_STOP=1","-v","operator="+owner,"-f","-"]
-        cmd(*psql,input=rights,env=env)
-        require(cmd(*psql,input=check,env=env)==expected.strip(),"operator rights")
-        audit=cmd(c["python"],"-B","tools/check_transition_definer_profile.py","--expect","transition","--operator-role",owner,"--json",
-                  cwd=repo,env=dict(os.environ,INV_AUDIT_DSN=c["installer"]()))
-        require(json.loads(audit)["status"]=="matches_reviewed_policy","definer review")
+        args=dict(CARD_PIN=pin(c["candidate_card"]))
+        for _ in range(2):
+            paste(c,"pc3","297",args,"TRANSITION_RIGHTS_OK "+owner,t1=True,steps=[("창설 표 계정 입력: ",owner)])
+            paste(c,"pc3","298",args,"TRANSITION_PROFILE_OK matches_reviewed_policy "+owner,t1=True)
         for step in ("swap","check"):
             changes=transition_service(c)[0] if step=="swap" else dict.fromkeys(values,"none")
             out=paste(c,"pc3","180",dict(changes,STEP=step,STATE=c["state"],TENANT=c["tenant"],EPOCH=c["epoch"],OWNER=owner,
@@ -1211,14 +1209,12 @@ def transition(c):
     with c["connect"]["new"]() as db:
         user,=db.execute("SELECT user_id FROM public.users WHERE tenant_id=%s and external_subject=%s and status='active'",
                          (c["tenant"],c["legacy_subject"])).fetchone()
-    env=dict(os.environ,INV_PROVISION_DSN=c["installer"]())
-    for item in ("can_approve","can_contain","can_resume"):
-        args=[c["python"],"-B","tools/provision_operator_grants.py","--tenant",c["tenant"],"--user-id",user,"--person-id",c["temporary_requester"],"--grant",item]
-        def action(*opts):return json.loads(cmd(*args,*opts,cwd=repo,env=env))
-        plan=action("--check")
-        require(plan["confirm"] and set(plan["after"])-set(plan["before"])=={item},"grant preview")
-        applied=action("--apply","--reason","Isolated rehearsal","--confirm",plan["confirm"])
-        require(applied["applied"] is True and action("--check")["confirm"] is None,"grant check")
+    from installation_access import session
+    with session(c):
+        for attempt in range(2):
+            steps=[(x+" 부여에 동의하면 사용자 번호 입력: ",user) for x in ("can_approve","can_contain","can_resume")] if attempt==0 else []
+            out=paste(c,"pc3","299",args,"OPERATOR_GRANTS_OK "+user,t1=True,steps=steps)
+            require(out.count("GRANT_OK ")==3 and not re.search(r"\b[0-9a-f]{24}\b",out),"verified grants")
     c["middle"]["user_id"]=user
     require(check_live(c)==c["move_live"],"transition DB changed")
 

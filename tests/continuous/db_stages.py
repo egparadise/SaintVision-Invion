@@ -285,7 +285,13 @@ def upgrade(c):
     fields.update(NEW_ENV=c['env_file'],DIR=c['config_dir'],RECEIPT=c['receipt'],REPO=c['repo'],PYTHON_BIN=c['python'],APPROVED_SHA=c['product'],SPACE='replace',FROZEN_DIR=manifest.parent,FROZEN_PIN=c['frozen_pin'],OLD_API=c['old_api'],OLD_API_PIN=c['old_api_pin'],OLD_FOLDERS_SHA=c['old_folders'],NEW_FOLDERS_SHA=c['new_folders'],SPACE_RECORD=c['targets']['new']['space_record'],SPACE_PIN=c['space_pin'],MOVE_SYSTEM=live[0],MOVE_OID=live[2])
     saved=dict(system=live[0],database=live[1],oid=live[2],statsReset=live[3].isoformat(),volume=live[5],epoch=c['epoch'],tenant=c['tenant'],installation=s['INSTALL_PIN'],temporary=s['TEMP_PIN'],history=s['HISTORY_PIN'],cp=s['CP_PIN'],frozen=c['frozen_pin'])
     card=c['private']/'candidate.card'
-    write(card,''.join(k+'='+shlex.quote(str(v))+'\n' for k,v in fields.items()))
+    from s1_s4 import paste
+    values={k:fields[k] for k in re.findall(r"^([A-Z_0-9]+)='<",c["parts"]["296",1],re.M) if k!="ENV_PIN"}
+    values["ENV_PIN"]=pin(c["env_file"])
+    fields=dict(sorted(fields.items()))
+    for _ in range(2):
+        out=paste(c,"pc3","296",values,"CARD_READY ",t1=True,steps=[("MAKE 입력: ","MAKE")])
+        require("CARD_READY "+str(card)+" "+pin(card) in out,"card digest")
     c.update(fields=fields,installation_pin=s['INSTALL_PIN'],cp_cert=Path(s['CP_FILE']),candidate_card=card)
     prefix,approved=job.upgrade_bound(c,saved,c['move_blocks'][8:12],c['kit'],card,manifest,c['pc4_result'],fields)
     c.update(prefix=prefix,approved=approved)
@@ -353,7 +359,8 @@ def phase(c,i,key):
     safe(c)
     require(job.check_live(c)==c['move_live'],'service DB')
     job.verify_files(*c['approved'][1:])
-    rc,out=c['run'](c['prefix']+c['move_blocks'][i],'')
+    from installation_access import session
+    with session(c):rc,out=c['run'](c['prefix']+c['move_blocks'][i],'')
     require(rc==0 and key in out and 'REPLACE_OK' in out,'229d '+key)
     log(c,key)
 def start_worker(c):

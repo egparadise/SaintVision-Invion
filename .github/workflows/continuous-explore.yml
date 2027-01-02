@@ -1,7 +1,7 @@
 name: TEST ONLY S0 to S4 reviewed capacity
 on:
   push:
-    branches: [ci/codex/new-inputs-s04]
+    branches: [ci/codex/s4-grants]
 permissions:
   contents: read
   actions: read
@@ -64,7 +64,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$GITHUB_REF" = refs/heads/ci/codex/new-inputs-s04
+          test "$GITHUB_REF" = refs/heads/ci/codex/s4-grants
           python3 -m venv "$RUNNER_TEMP/tty"
           "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0 playwright
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"

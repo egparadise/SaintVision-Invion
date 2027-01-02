@@ -283,7 +283,7 @@ def main(relay_only=False):
             return local(src,"ssh-keygen","-lf",stem+".pub").split()[1]
         host=pub("pc1","/etc/ssh/ssh_host_ed25519_key","pc5","/run/known",addr("pc1")+" ")
         key=pub("pc5","/run/trial-login","pc1","/etc/trial-register.pub")
-        cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/new-inputs-s04",
+        cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/s4-grants",
                  registration=dict(KEY_FILE="/etc/trial-register.pub",KEY_FP=key,HOST_FP=host,FROM=addr("pc5")))
         cfg["firewall"]=dict(pc3=docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private"),ports="34501,34502")
         ctx=dict(pc1_firewall_review=trial_firewall.check,users=dict(fx.USERS),preparation=blocks,prepare_inputs=cfg)

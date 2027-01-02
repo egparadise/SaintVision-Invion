@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-[[ $EUID == 0 && $RUNNER_ENVIRONMENT == github-hosted && $GITHUB_ACTIONS == true && $GITHUB_REF == refs/heads/ci/codex/new-inputs-s04 && $GITHUB_RUN_ATTEMPT == 1 ]]
+[[ $EUID == 0 && $RUNNER_ENVIRONMENT == github-hosted && $GITHUB_ACTIONS == true && $GITHUB_REF == refs/heads/ci/codex/s4-grants && $GITHUB_RUN_ATTEMPT == 1 ]]
 df -BM --output=avail /srv /home
 root=/run/trial-wal-images
 mkdir -m700 "$root"

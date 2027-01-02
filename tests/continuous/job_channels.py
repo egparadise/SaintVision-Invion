@@ -7,7 +7,7 @@ from continuity import require
 def hosted():
     require(os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and
             os.environ.get("GITHUB_ACTIONS")=="true" and
-            os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/new-inputs-s04" and
+            os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/s4-grants" and
             os.geteuid()==0,"hosted runner only")
 
 def allowed(c,a,x,b,y):

@@ -1,0 +1,20 @@
+( start || exit
+set +x
+umask 077
+test "$(id -u)" = 0
+test "$APPROVED_SHA" = 825de23c349467ee959921bf426ded0194bdb7a8
+tooldir "$REPO"
+"$PYTHON_BIN" -IB - <<'PY'
+import hashlib,json,re,subprocess
+def listeners():
+    subprocess.run(["systemctl","is-active","--quiet","ssh.service"],check=True)
+    rows=subprocess.check_output(["ss","-H","-lntp"],text=True).splitlines()
+    outside=sorted((r.split()[3],sorted(set(re.findall(r'"([^"]+)"',r)))) for r in rows if not r.split()[3].startswith(("127.","[::1]:")))
+    for addr,names in outside:
+        print(json.dumps([addr,names]))
+    if not outside or any(not names or addr.endswith(":8080") for addr,names in outside):
+        raise SystemExit("STOP LISTEN")
+    return hashlib.sha256(json.dumps(outside,sort_keys=True).encode()).hexdigest()
+print("LISTEN_PIN",listeners())
+PY
+)
