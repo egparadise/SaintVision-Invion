@@ -26,3 +26,8 @@ jobs:
           python -X utf8 -IB systemd_check.py
           python -X utf8 -IB verify.py
           python -X utf8 -IB trial.py
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo -n /usr/bin/python3 -IB bundle.py --test
+          else
+            python -IB bundle.py --test
+          fi

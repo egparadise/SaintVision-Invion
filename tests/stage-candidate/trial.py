@@ -43,7 +43,7 @@ if (-not $?) {throw 'failed'}
             p.stdout=p.stdout[:-10]
     else:return None
     shellruns+=1
-    return p.returncode,p.stdout,p.stderr,True
+    return p.returncode,p.stdout,p.stderr,True,'utf-8'
 
 class Mock:
     def __init__(self,root):
@@ -55,6 +55,7 @@ class Mock:
         if not self.rec['manual']:
             self.pub,self.human=verify.inputs(row,self.rec)
         return True
+    def setup(self,row):return row['setup']
     def recheck(self,row):return True
     def evidence(self,row,name):return True
     def origin(self,row,src):
@@ -93,11 +94,38 @@ class Mock:
         if self.rec['shell']=='bash':
             lines.append('종료 코드 0');nl='\n'
         else:nl='\r\n'
-        return 0,(nl.join(lines)+nl).encode(),err,True
+        return 0,(nl.join(lines)+nl).encode(),err,True,'utf-8'
     def present(self,row,lines):assert lines
     def proof(self,row):return True
 
+def system_contracts():
+    row=next(r for r in z.route() if r['key']=='10c')
+    for err in (b'',z.LINKS,z.LINKS+b'?\n',z.LINKS.replace(b'docker',b'other'),z.LINKS.splitlines(True)[0]):
+        f=lambda:z.completion(row,{},(0,'BOOT_REGISTERED\n종료 코드 0\n'.encode(),err,True,'utf-8'))
+        if err in (b'',z.LINKS):f()
+        else:verify.bad(f)
+    print('SYSTEMD_STRICT')
+    if os.name=='nt':
+        row=next(r for r in z.route() if r['key']=='236b')
+        for cp,enc in [(949,'cp949'),(65001,'utf-8')]:
+            script="[Console]::OutputEncoding=[Text.Encoding]::GetEncoding("+str(cp)+");[Console]::WriteLine('NODE_BEFORE "+H+" running 2027-01-01T00:00:00Z');[Console]::WriteLine('INSTALL_WINDOW_OK PC5 4시간')"
+            out=subprocess.check_output(['powershell.exe','-NoProfile','-NonInteractive','-Command',script])
+            z.completion(row,{'CONTAINER':H},(0,out,b'',True,enc))
+            try:z.completion(row,{'CONTAINER':H},(0,out,b'',True,'utf-8' if cp==949 else 'cp949'))
+            except ValueError:pass
+            else:raise AssertionError('encoding')
+            print('PS_OUTPUT',cp)
+    with tempfile.TemporaryDirectory() as tmp:
+        h=Mock(Path(tmp))
+        h.setup=lambda row:'T0 T1'
+        try:z.session('S13',1,Path(tmp),h)
+        except RuntimeError:pass
+        else:raise AssertionError('T4')
+        assert not h.order
+        print('WRONG_SETUP_STOP')
+
 def run():
+    system_contracts()
     seen=[]
     for phase in ['S13','request','install','close','register']:
         total=collections.Counter()
@@ -114,7 +142,7 @@ def run():
     for phase,pc,seq,signal in [('S13',5,9,'SCREEN_READY'),('S13',5,11,'SCREEN_OFF'),
                                 ('request',2,58,'PC2_READY'),('request',2,59,'ISSUE_RETURNED'),
                                 ('install',5,71,'FIRST_READY'),('install',1,72,'FIRST_ALIVE'),
-                                ('close',3,111,'FIRST_FILES_DONE')]:
+                                ('close',3,114,'FIRST_FILES_DONE'),('close',4,99,'ARCHIVED_NODE1'),('close',3,115,'THREE_SERVERS_STOPPED'),('register',5,118,'STORE_LOCAL_OR_UPLOAD_COMPLETE')]:
         with tempfile.TemporaryDirectory() as tmp:
             h=Mock(Path(tmp))
             h.evidence=lambda row,name:name!=signal
@@ -141,7 +169,7 @@ def run():
             elif fault=='card':h.origin=lambda row,src:(Path(__file__),'0'*64)
             else:
                 def broken(row,raw):
-                    x=[0,b'PC5_NODE_OFF\r\n',b'',True]
+                    x=[0,b'PC5_NODE_OFF\r\n',b'',True,'utf-8']
                     if fault=='early':x[3]=False
                     if fault=='repeat':x[1]*=2
                     if fault=='unknown':x[1]+=b'?\r\n'

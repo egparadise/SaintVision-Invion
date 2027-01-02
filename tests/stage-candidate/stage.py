@@ -129,10 +129,18 @@ PIN='970a2168bc2e35ce0b08c2704a22d63da0c4d599bced7a22d4896583b33e71d6'
 def registry():
     return checked(readfile(Path(__file__).with_name('blocks.json')),PIN)
 
+def terminal(k):
+    if k in ('10a','10c','235b','142c'):return 'T0 T4'
+    if k in ('272','140','141','144'):return 'T0 T1 T2 P'
+    if k in ('197','159','154','155','199b','10b','179','273b','275','T2'):return 'T0 T1'
+    if k in ('199d','199e'):return 'PC3 console'
+    if k in ('246','167','227','236a','176','142a') or k.startswith('175'):return 'T0'
+    return 'PS5.1'
+
 def route():
     rows=[]
     def put(pc,k,mode='',target=0):
-        rows.append(dict(seq=len(rows)+1,stage=phase,pc=pc,key=k,mode=mode,target=target))
+        rows.append(dict(seq=len(rows)+1,stage=phase,pc=pc,setup=terminal(k),key=k,mode=mode,target=target))
     def boot(i,clear):
         if clear:put(i,'235b','clear',i)
         put(i,'10a','',i);put(3,'10b','',i);put(5,'235a','',i);put(i,'10c','',i)
@@ -231,19 +239,23 @@ def contract(row):
     k=row['key']
     return k in ('10a','10b','10c','236a','236b','273a','273b') or (k=='235c' and row['mode']=='stop')
 
+LINKS=''.join('Created symlink /etc/systemd/system/'+name+'.wants/saintvision-node.service -> /etc/systemd/system/saintvision-node.service.\n' for name in ('multi-user.target','docker.service')).encode()
 def completion(row,v,result):
-    rc,out,err,returned=result
+    rc,out,err,returned,encoding=result
     require(type(rc)==int and rc==0 and returned is True and type(out)==bytes and type(err)==bytes)
     require(len(out)<=32768 and len(err)<=2048)
     k=row['key']
     require(contract(row))
     ps=k in ('236b','235c','273a')
+    require(encoding in (('cp949','utf-8') if ps else ('utf-8',)))
     nl=b'\r\n' if ps else b'\n'
     require(out.endswith(nl))
-    lines=out[:-len(nl)].decode('utf8').split(nl.decode())
+    lines=out[:-len(nl)].decode(encoding).split(nl.decode())
     require(all(x and x.isprintable() for x in lines))
     if not ps:require(lines.pop()=='종료 코드 0')
-    if k!='10a':require(not err)
+    if k=='10c' and err:
+        require(err==LINKS)
+    elif k!='10a':require(not err)
     if k=='235c': require(lines==['PC5_NODE_OFF'])
     elif k in ('273a','273b'):
         require(lines==['CURRENT_READY node%d %s %s'%(row['pc'],v['JOB'],v['CURRENT'])])
@@ -279,7 +291,27 @@ def package(root,pin):
         require(name not in files and digest(readfile(root/name))==h)
         files.add(name)
     require(files=={'stage.py','blocks.json'} and {p.name for p in root.iterdir()}==files|{'SHA256SUMS'})
-    if os.name=='posix':
+    if os.name=='nt':
+        import subprocess
+        cmd=r"""
+$ErrorActionPreference='Stop'
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
+foreach($p in @((Get-Item -LiteralPath .)) + @(Get-ChildItem -Force -LiteralPath .)){
+ $acl=Get-Acl -LiteralPath $p.FullName
+ if ($acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $sid) {throw 'owner'}
+ $rules=$acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+ if (-not $rules.Count) {throw 'empty'}
+ foreach ($a in $rules) {
+  if ($a.AccessControlType -eq 'Allow' -and $a.IdentityReference -ne $sid -and
+      ([int]$a.FileSystemRights -band 0xD0156)) {throw 'write'}
+ }
+}
+'ACL_OK'
+"""
+        shell=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/powershell.exe'
+        r=subprocess.run([str(shell),'-NoProfile','-NonInteractive','-Command',cmd],cwd=root,capture_output=True,timeout=20)
+        require(r.returncode==0 and not r.stderr and r.stdout.strip()==b'ACL_OK')
+    elif os.name=='posix':
         for p in [root,*root.iterdir()]:
             require(p.stat().st_uid==0 and stat.S_IMODE(p.stat().st_mode)==(0o700 if p==root else 0o600))
 
@@ -307,11 +339,17 @@ def prerequisites(row):
     if i==12:return ['SCREEN_LOCAL_CLOSED']
     if i==58:return ['PC2_READY']
     if 59<=i<=61:return ['RENEWAL_SIGNED','GET_DONE','ISSUE_RETURNED']
+    if i in (99,102,105,108):
+        slot=(i-96)//3
+        return ['FIRST_READY','FIRST_ALIVE','PROOF_NODE'+str(slot),'ARCHIVED_NODE'+str(slot)]
     if 72<=i<=110:return ['FIRST_READY','FIRST_ALIVE']
-    if 111<=i<=114:return ['FIRST_FILES_DONE','FIRST_RETURNED']
+    if i==114:return ['NO_MEASURE_ACCESS','FIRST_FILES_DONE','FIRST_RETURNED']+['ARCHIVED_NODE'+str(j) for j in range(1,5)]
+    if i==115:return ['FIVE_FINALIZED','THREE_SERVERS_STOPPED']
+    if row['stage']=='register':return ['SERVER_READY','STORE_LOCAL_OR_UPLOAD_COMPLETE']
     return []
 
 def checkpoint(host,row):
+    require(host.setup(row)==row['setup'])
     require(host.recheck(row) is True)
     for name in prerequisites(row):require(host.evidence(row,name) is True)
 
@@ -325,15 +363,15 @@ def session(phase,pc,root,host):
     except FileExistsError:
         require(lane.is_dir() and not lane.is_symlink())
         for r in rows:
-            state='DONE' if (lane/('%03d.done'%r['seq'])).is_file() else ('WAITING' if (lane/('%03d.waiting'%r['seq'])).is_file() else 'UNKNOWN')
+            state='DONE' if (lane/('%03d.done'%r['seq'])).is_file() else ('WAITING' if (lane/('%03d.waiting'%r['seq'])).is_file() else ('UNKNOWN' if (lane/('%03d.started'%r['seq'])).is_file() else 'NOT_STARTED'))
             print(r['seq'],r['key'],state)
-            if state=='UNKNOWN':break
+            if state in ('NOT_STARTED','UNKNOWN'):break
         raise RuntimeError('STOP inspect only')
     for row in rows:
         k=row['key'];rec=D[k]
         label='%s PC%d #%d NB-%s %s'%(phase,pc,row['seq'],k,row['mode'])
         try:
-            require(host.boundary(row) is True) # preceding PC, clock, deadline and role
+            require(host.setup(row)==row['setup'] and host.boundary(row) is True) # preceding PC, clock, deadline and role
             if rec['manual']:
                 require(host.permit(row) is True)
                 checkpoint(host,row)
@@ -385,12 +423,14 @@ NOTICES={
  '261':'목록의 컨테이너만 본인이 조작하세요. 복귀 전 새 신호를 확인하세요.'}
 class Foreground:
     """Production-shaped console interface. Requires verified local host bindings."""
-    def __init__(self,adapter):
+    def __init__(self,adapter,approved_pin):
+        package(Path(__file__).resolve().parent,approved_pin)
         require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty())
         self.adapter=adapter
     def boundary(self,row):
         print(row['stage'],'PC',row['pc'],'#',row['seq'],'NB-'+row['key'],row['mode'],'node',row['target'] or '-')
         return self.adapter.ready(row)
+    def setup(self,row):return self.adapter.terminal_setup(row)
     def recheck(self,row):return self.adapter.ready(row)
     def evidence(self,row,name):return self.adapter.evidence(row,name)
     def origin(self,row,src):return self.adapter.pinned_origin(row,src)

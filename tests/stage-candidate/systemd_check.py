@@ -10,6 +10,9 @@ if os.name!='nt':
             (path/name).write_text('[Unit]\nDescription=mock\n')
         p=subprocess.run(['systemctl','--root',td,'enable','saintvision-node.service'],capture_output=True,check=True,env=dict(os.environ,LC_ALL='C'))
         assert not p.stdout
+        sys.path.insert(0,str(Path(__file__).resolve().parent))
+        import stage
+        assert p.stderr.replace(td.encode(),b'')==stage.LINKS
         print('SYSTEMD',repr(p.stderr.replace(td.encode(),b'')))
         for name in ('multi-user.target','docker.service'):
             assert (path/(name+'.wants')/'saintvision-node.service').is_symlink()
