@@ -28,6 +28,7 @@ from test_node_runtime import node_runtime  # noqa: F401
 from test_snapshots import storage  # noqa: F401
 from test_studio_browser import synthetic_idp
 from test_workspace_start import first  # noqa: F401
+from browser_routing import stop_routing
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux first Workspace execution")]
 PROGRAM = ("from pathlib import Path\nPath('outputs').mkdir(exist_ok=True)\n"
@@ -382,7 +383,7 @@ def test_a_lost_response_does_not_make_a_second_run(screen, lost, reload):
     page.route(pattern, lose)
     press(a)
     expect(page.get_by_test_id("studio-run-prepare-button")).to_be_enabled()
-    page.unroute(pattern)
+    stop_routing(page, pattern)
     assert seen == [201]
     assert own(a, "SELECT count(*) FROM inv.runs WHERE project_id=%s", (a.project,)) == [(1,)]
     if reload:

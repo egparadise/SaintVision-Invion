@@ -35,6 +35,7 @@ from test_node_delivery import remote  # noqa: F401
 from test_snapshots import storage  # noqa: F401
 from test_start_browser import served, sign_in
 from test_studio_browser import synthetic_idp
+from browser_routing import stop_routing
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Node")]
 MIB = 1024 ** 2
@@ -215,7 +216,7 @@ def test_a_lost_answer_is_continued_with_the_same_request(screen):
     button.click()
     is_state(state, "unknown", "결과를 모름")
     shot(a, "unknown")
-    a.page.unroute("**/storage-samples")
+    stop_routing(a.page, "**/storage-samples")
     assert seen == [201] and checks(a) == [(True, 1, 0)]
     expect(button).to_have_text("같은 요청으로 다시 확인")
     button.click()

@@ -21,6 +21,7 @@ from test_next_core_resume_journey import OUT_DIR, pytestmark as journey_marks
 from test_run_detail_browser import PRINTS, only, open_tab, verify
 from official_install import run_cli
 from test_storage_sample_browser import is_state
+from browser_routing import stop_routing
 
 pytestmark = [*journey_marks]  # the same runner, tools and services as the release journey
 ORIGINAL = b"synthetic contributed bytes\n" * 64
@@ -376,7 +377,7 @@ def test_row52_folder_samples(a):
     a.page.route("**/storage-samples", lose)
     button.click()
     is_state(state, "unknown", "결과를 모름")
-    a.page.unroute("**/storage-samples")
+    stop_routing(a.page, "**/storage-samples")
     a.seen["lost-answer"] = {"serverAnswered": answered}
     seen("lost-answer", state)
     recorded = checks()
