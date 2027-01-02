@@ -1,5 +1,5 @@
 """Once on a disposable GitHub machine: stop the old server, bring it back with the approved block, look, stop it again, then go on.
-argv: same | ask | changed | expired. The old API is the real one (96afd799); everything else old is the made-up shape."""
+argv: same | ask | changed | expired | expired-file | expired-volume (how the old API gets its settings). The old API is the real one (96afd799); everything else old is the made-up shape."""
 import errno, hashlib, json, os, re, select, shutil, signal, subprocess, sys, time, urllib.error, urllib.request
 from pathlib import Path
 if os.environ.get("GITHUB_ACTIONS") != "true" or os.geteuid(): sys.exit("disposable hosted machine only")
@@ -10,6 +10,7 @@ from psycopg import sql
 HERE, CASE = Path(__file__).resolve().parent, sys.argv[1]
 sys.path.insert(0, str(HERE))
 import old_db_shape as shape
+from login_server import LoginServer
 TOP = Path("/opt/saintvision"); LEGACY, PRODUCT, PY = TOP / "legacy", TOP / "product", str(TOP / "venv/bin/python")
 REV, T = "825de23c349467ee959921bf426ded0194bdb7a8", "11111111-2222-4333-8444-555555555555"
 NODE, WORD, HOST, BASE, PORT = "nod_" + "1" * 26, os.urandom(32).hex(), os.uname().nodename, "sample", 25434
@@ -91,7 +92,7 @@ def token(n):
 
 def person(n):
     """What the owner looks at: signed in, the three workspaces. A new token every time stands for signing in again."""
-    for _ in range(60):
+    for _ in range(150):
         try:
             if ask("/readyz").get("status") == "ready": break
         except (OSError, urllib.error.URLError): pass
@@ -103,14 +104,21 @@ def person(n):
     assert me["subjectId"] == ME; names = sorted(w.get("workspaceId") or w.get("workspace_id") for w in seen["workspaces"]); assert len(names) == 3, seen
     return names
 
+def public(key):
+    n = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True) | dict(kid="k1", alg="RS256", use="sig"); n.pop("key_ops", None); return n
+
 def trust(seconds):
-    n = jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key(), as_dict=True) | dict(kid="k1", alg="RS256", use="sig"); n.pop("key_ops", None)
+    """A bundle made by the product's own builder for this long. Nobody ever edits an end time here: a short one simply runs out."""
+    code = "import sys,json,datetime as d;sys.path.insert(0,sys.argv[1]);from tools.make_oidc_trust_bundle import build_bundle as b;print(json.dumps(b(json.load(sys.stdin),issuer=sys.argv[2],now=d.datetime.now(d.timezone.utc),ttl_seconds=int(sys.argv[3]))))"
+    made = subprocess.run([PY, "-IB", "-c", code, PRODUCT, ISSUER, str(seconds)], input=json.dumps(dict(keys=[public(KEY)])), capture_output=True, text=True, check=True).stdout
     raw = KITOLD / "jwks.json"; new = KITOLD / ".jwks"
-    new.write_text(json.dumps(dict(issuer=ISSUER, expiresAt=int(time.time()) + seconds, keys=[n]))); new.chmod(0o644); os.replace(new, raw)
+    new.write_text(made); os.chown(new, 65532, 65532); new.chmod(0o600); os.replace(new, raw)
 
 def old_api():
     global KEY, KITOLD
-    KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048); root = Path("/srv/former"); KITOLD = root / "config"; KITOLD.mkdir(parents=True)
+    KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048); root = Path("/srv/former"); root.mkdir()
+    if CASE == "expired-volume": sh("docker", "volume", "create", "old-config"); KITOLD = Path(sh("docker", "volume", "inspect", "-f", "{{.Mountpoint}}", "old-config"))
+    else: KITOLD = root / "config"; KITOLD.mkdir()
     folders = [root / n for n in ("working", "objects", "restore")]
     for f in folders: f.mkdir(mode=0o700); os.chown(f, 65532, 65532)
     trust(6 * 86400)
@@ -125,17 +133,22 @@ def old_api():
     with psycopg.connect(DSN) as c:
         for role in ("prior_api", "prior_biz"): auth[role] = os.urandom(32).hex(); c.execute(sql.SQL("alter role {} password {}").format(sql.Identifier(role), sql.Literal(auth[role])))
     at = f"@127.0.0.1:{PORT}/{BASE}"; env = dict(os.environ, INV_RECOVERY_EPOCH=T, INV_API_CONFIG=cfg + "api.json", INV_RUNTIME_DSN=f"host=127.0.0.1 port={PORT} dbname={BASE} user=prior_api password=" + auth["prior_api"], INV_BUSINESS_DSN="postgresql+psycopg://prior_biz:" + auth["prior_biz"] + at)
+    if CASE == "expired-volume": kept = ["-v", "old-config:/run/saintvision:ro"]
+    elif CASE == "expired-file": kept = [y for f in KITOLD.iterdir() for y in ("-v", f"{f}:/run/saintvision/{f.name}:ro")]
+    else: kept = ["-v", f"{KITOLD}:/run/saintvision:ro"]
     more = [y for f in folders for y in ("-v", f"{f}:/{f.name}")]
     why = "import inspect,inv.app as a;exec(inspect.getsource(a.create_configured_app).replace(') from None',')'),a.__dict__);a.create_configured_app();print('CONFIG_OK')"  # the product hides the reason
-    seen = subprocess.run(["docker", "run", "--rm", "--network", "host", "-v", f"{KITOLD}:/run/saintvision:ro", *more, "-e", "INV_RUNTIME_DSN", "-e", "INV_BUSINESS_DSN", "-e", "INV_RECOVERY_EPOCH", "-e", "INV_API_CONFIG", "trial-old-api", "python", "-c", why], env=env, capture_output=True, text=True)
+    seen = subprocess.run(["docker", "run", "--rm", "--network", "host", *kept, *more, "-e", "INV_RUNTIME_DSN", "-e", "INV_BUSINESS_DSN", "-e", "INV_RECOVERY_EPOCH", "-e", "INV_API_CONFIG", "trial-old-api", "python", "-c", why], env=env, capture_output=True, text=True)
     assert "CONFIG_OK" in seen.stdout, seen.stderr[:3000]
-    box = sh("docker", "run", "-d", "--network", "host", "--restart", "unless-stopped", "--name", "x-api", "-v", f"{KITOLD}:/run/saintvision:ro", *more, "-e", "INV_RUNTIME_DSN", "-e", "INV_BUSINESS_DSN", "-e", "INV_RECOVERY_EPOCH", "-e", "INV_API_CONFIG",
+    box = sh("docker", "run", "-d", "--network", "host", "--restart", "unless-stopped", "--name", "x-api", *kept, *more, "-e", "INV_RUNTIME_DSN", "-e", "INV_BUSINESS_DSN", "-e", "INV_RECOVERY_EPOCH", "-e", "INV_API_CONFIG",
              "trial-old-api", "uvicorn", "saintvision.server:create_app", "--factory", "--no-proxy-headers", "--no-access-log", "--host", "127.0.0.1", "--port", "8080", env=env)
     idle = lambda n: sh("docker", "run", "-d", "--name", "x-" + n, "--network", "none", "--restart", "unless-stopped", "--stop-signal", "SIGKILL", "--entrypoint", "sleep", shape.IMAGE, "infinity")
     return dict(API=box, OBSERVER=idle("observer"), SCREENS=" ".join(idle(f"screen{i}") for i in range(4)), DB=DB, LOGIN=idle("login"), DB_NAME=BASE, DB_USER="postgres", FOLDERS=" ".join(map(str, folders)))
 
 def stack(step, want, pin="none", **k): return block("230", dict(OLD, STEP=step, PIN=pin), want, **k)
 def first(step, want, api="none", sha="none", seen="none", **k): return block("398", dict(STEP=step, API=api, FIRST=sha, SEEN=seen), want, **k)
+def alive(seen="same", want="^OLD_STACK_ALIVE 60", **k): return block("434", dict(SEEN=seen), want, **k)
+def renew(step, want, **k): return block("435", dict(STEP=step, API=OLD["API"]), want, **k)
 def runs(**k): return block("158", dict(STEP="check", WHEN="old", PG="trial-old-db", DB=BASE), k.pop("want", "^OLD_RUNS_SAME old"), **k)
 def value(out, key): return re.search(rf"^{key} ([0-9a-f]{{64}})", out, re.M)[1]
 
@@ -155,7 +168,10 @@ def reference():
     seen = subprocess.run([PY, "-IB", "-c", code, KIT, DSN], cwd=PRODUCT, env=ask_, capture_output=True, text=True); assert seen.returncode == 0, seen.stderr[-2500:]
     print(seen.stdout.strip(), "|", sh("/usr/lib/postgresql/16/bin/pg_dump", "--version"), flush=True)
 
-reference(); OLD = old_api(); print("READY", f"{time.time() - began:.0f}s", flush=True)
+reference(); OLD = old_api()
+LOGIN = LoginServer(ISSUER, public(KEY), Path("/root/login")); LOGIN.up(); (TOP / "login_keys.py").write_bytes((HERE / "login_keys.py").read_bytes())
+pinned = value(block("198a", dict(TOOL=TOP / "login_keys.py", ISSUER=ISSUER, CA=LOGIN.ca, KEYS_SHA="none"), "^KEYS_SHA256"), "KEYS_SHA256"); block("198a", dict(TOOL=TOP / "login_keys.py", ISSUER=ISSUER, CA=LOGIN.ca, KEYS_SHA=pinned), "^LOGIN_KEYS_PINNED")
+print("READY", f"{time.time() - began:.0f}s", flush=True)
 for a in (dict(STEP="show", WHEN="none"), dict(STEP="save", WHEN="none")): block("158", dict(a, PG="trial-old-db", DB=BASE), "OLD_RUNS_ANSWER CANCEL_OK" if a["STEP"] == "show" else "^OLD_RUNS_SAVED")
 
 # the day, rows 5-10: everything that can be looked at before the stop
@@ -163,24 +179,32 @@ mine = person(0); r0 = rows()
 block("323", dict(STEP="old", DB=DB, DB_NAME=BASE, OUT="none", PIN="none"), "^MOVE_DB_OPEN old", answer=WORD + "\n")
 SPACE = value(block("366", {}, "^REPLACE_REVIEW"), "REPLACE_REVIEW")
 pin = value(stack("look", "^OLD_STACK_PIN"), "OLD_STACK_PIN"); move("precheck", "SOURCE_68_OK"); runs()
-trust(71 * 3600); first("before", "중단: 72시간이 남지 않았습니다", api=OLD["API"], refuse=True); trust(6 * 86400)
+renew("look", "^OLD_LOGIN_ENOUGH 14[34]$"); renew("renew", "^OLD_LOGIN_ENOUGH 14[34]$")
+if CASE != "expired-file": trust(71 * 3600); first("before", "중단: 72시간이 남지 않았습니다", api=OLD["API"], refuse=True); trust(6 * 86400)
 first("before", "^OLD_LOGIN_KEEPS 14[34]$", api=OLD["API"])
 
 # row 11: the first stop
 one = value(stack("stop", "^OLD_STACK_STOPPED", pin), "OLD_FOLDERS_SHA"); r1 = rows(); compare("first stop against before", r0, r1); t1 = time.time()
 first("after", "중단: 옛 서버를 켰다가 다시 멈춘 기록이 없습니다", sha=one, seen="same", refuse=True)
-if CASE == "expired":  # what NB-398 before is for: the same way back, a few days later
-    trust(-60); t = time.time()
-    text = (HERE / "blocks/NB-230.bash").read_text("utf-8")
-    for k, v in dict(OLD, STEP="back", PIN="none").items(): text = re.sub(rf"(?m)^{k}='<[^'\n]*>'", f"{k}='{v}'", text)
-    status, out = paste(text)
-    time.sleep(20); print("BACK with the login trust expired: exit", status, "|", " / ".join(out.strip().split("\n")[-3:]), "| API:", sh("docker", "inspect", "-f", "{{.State.Status}} restarts {{.RestartCount}}", OLD["API"]))
-    try: ask("/readyz"); raise SystemExit("the old API answered with expired trust")
-    except (OSError, urllib.error.URLError) as e: print("the old API does not answer:", type(e).__name__)
-    print("OLD_STACK_RETURN_PASS", CASE, count); sys.exit()
+if CASE.startswith("expired"):  # a few days later: the login trust has really run out, and the way back goes through the login server
+    def runs_out():
+        trust(30); renew("look", "^OLD_LOGIN_SHORT"); time.sleep(32)
+        assert json.loads((KITOLD / "jwks.json").read_bytes())["expiresAt"] < time.time()
+    held = lambda: hashlib.sha256((KITOLD / "jwks.json").read_bytes()).hexdigest()
+    alive(want="back이 아직 끝나지 않았습니다", refuse=True); runs_out(); dead = held()
+    stack("back", "^OLD_STACK_RESTORED"); time.sleep(20)  # the approved block alone calls this restored
+    print("API after back:", sh("docker", "inspect", "-f", "{{.State.Status}} restarts {{.RestartCount}}", OLD["API"]), flush=True)
+    for seen in ("same", "no"): alive(seen, "옛 서버가 돌아오지 않았습니다", refuse=True)
+    LOGIN.down(); renew("renew", "새 자료를 받지 못했습니다", refuse=True)
+    LOGIN.key = public(rsa.generate_private_key(public_exponent=65537, key_size=2048)); LOGIN.up(); renew("renew", "승인한 것과 다릅니다", refuse=True); LOGIN.key = public(KEY); assert held() == dead
+    renew("renew", "^OLD_LOGIN_RENEWED 16[67]"); assert held() != dead; s = (KITOLD / "jwks.json").stat(); assert (s.st_uid, s.st_gid, s.st_mode & 0o777) == (65532, 65532, 0o600) and not [p.name for p in KITOLD.iterdir() if p.name.startswith(".")]
+    t = time.time(); assert person(1) == mine; print(f"the old API came back by itself {time.time() - t:.0f}s after the renewal", flush=True); alive()
+    # the order of the guide: everything stopped, run out, renew first, then the way back
+    stack("stop", "^OLD_STACK_STOPPED", pin); move("precheck", "SOURCE_68_OK"); stack("db", "^OLD_DB_STOPPED"); runs_out(); renew("renew", "^OLD_LOGIN_RENEWED 16[67]"); renew("look", "^OLD_LOGIN_ENOUGH 16[67]")
+    stack("back", "^OLD_STACK_RESTORED"); assert person(2) == mine == person(3); alive(); print("TIMES", marks); print("OLD_STACK_RETURN_PASS", CASE, count); sys.exit()
 
 # bring it back, look, stop it again
-stack("back", "^OLD_STACK_RESTORED"); assert person(1) == mine == person(2); on = time.time()
+stack("back", "^OLD_STACK_RESTORED"); assert person(1) == mine == person(2); on = time.time(); alive()
 compare("while it is on again", r1, rows())
 first("after", "중단: 옛 서버를 켰다가 다시 멈춘 기록이 없습니다", sha=one, seen="same", refuse=True)
 if CASE == "changed":
@@ -202,5 +226,5 @@ move("backup", "BACKUP_68"); compare("after the dump", r2, rows())
 listing = subprocess.run(["/usr/lib/postgresql/16/bin/pg_restore", "-l", PRIVATE / "bundle/snapshot.dump"], capture_output=True, text=True); assert listing.returncode == 0 and "TABLE DATA" in listing.stdout
 block("323", dict(STEP="close-old", DB="none", DB_NAME="none", OUT="none", PIN="none"), "^MOVE_DB_CLOSED old")
 # row 16, and the whole way back with the database itself stopped. Not part of the day: this is what the day's line does not show by itself
-stack("db", "^OLD_DB_STOPPED"); stack("back", "^OLD_STACK_RESTORED"); assert person(3) == mine; compare("database stopped and started", r2, rows())
+stack("db", "^OLD_DB_STOPPED"); stack("back", "^OLD_STACK_RESTORED"); assert person(3) == mine; alive("no", "사람이 본 것이 same이 아닙니다", refuse=True); compare("database stopped and started", r2, rows())
 print("TIMES", marks, "first stop to second stop", round(off - t1), "s"); print("OLD_STACK_RETURN_PASS", CASE, count)
