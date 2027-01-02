@@ -55,8 +55,8 @@ I = Path("/root/sv-images")
 if N == "1": go("NB-375-2", 0, "PC1_IMAGES_READY", values={"별도 승인된 PC1 approval.json SHA-256": LIST["images/approval.json"]}, put={"'<PC1_INPUTS_OK 절대 경로>/images'": f"'{FROM}/images'"})
 else:   # no block puts these here; it is done by hand
     if N == "3":
-        rec = json.loads((FROM / "verdict/images.json").read_text("utf-8")); six = lambda k: {x: rec[k][x] for x in ("revision", "tag", "platform", "archive", "imageId", "manifest")}; key = [k for k in rec if "backend" in k]; assert len(key) == 1, key
-        (FROM / "images/approval.json").write_text(json.dumps(dict(revision=SHA, tree=TREE, node=six("reviewed-node-linux-amd64"), backend=six(key[0]), project="sv-field-trial"))); say("MADE approval.json with a synthetic project name")
+        rec = json.loads((FROM / "verdict/images.json").read_text("utf-8")); six = lambda r: {x: r[x] for x in ("revision", "tag", "platform", "archive", "imageId", "manifest")}; server = json.loads((FROM / "verdict/approved-backend/evidence.json").read_text("utf-8"))
+        (FROM / "images/approval.json").write_text(json.dumps(dict(revision=SHA, tree=TREE, node=six(rec["reviewed-node-linux-amd64"]), backend=six(server), project="sv-field-trial"))); say("MADE approval.json with a synthetic project name")
     for p in (FROM / "images").iterdir(): run("install", "-m", "600", p, I / p.name)
 approval = digest(I / "approval.json"); assert N == "3" or approval == LIST["images/approval.json"]
 out = go("NB-255", 0, f"IMAGES_READY {PC} {SHA} {approval}", values={"PC1, PC2, PC3, PC4 중 하나": PC, "제품 승인 커밋 40자": SHA, "제품 승인 트리 40자": TREE, "별도 승인한 이 PC의 approval.json SHA-256": approval}, limit=1500)

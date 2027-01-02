@@ -60,6 +60,7 @@
 5 K 0644 fc95df439eff423c7187b13e6e925d767bcefe4e83c2da55503c743a39b6f5c7 - owner_recovery.py
 5 W 0600 0568ddd18cfe89801eca79d88ee8cd1c35b29a11a826bfa03cf9dd42b3015f6d access/Test-NewLogin.ps1 sv-tools/access/Test-NewLogin.ps1
 5 W 0600 0af6a4005a7f60cfb266130aefb45a82a2123025df495638fac6d7a988fd9a0e fieldtrial/archive-unused.py field/fieldtrial/archive-unused.py
+5 W 0600 13ff72b1158b82ef76fb6ffa5d2c24115e88688d9241219fd61d6dd8037ef83b fieldtrial/observer_link.py field/fieldtrial/observer_link.py
 5 W 0600 1781b51dbe73c7b412c4586a3bc8997a62498366ad6bf6fce6fe1e11fe389f01 fieldtrial/node_record_trial.py field/fieldtrial/node_record_trial.py
 5 W 0600 1ee07a02c77791cb5320de902ea1d66a56b274229ac4ea268f518f0f5d8c72ae observe_five_nodes.py sv-tools/observe_five_nodes.py
 5 W 0600 28af99578f02b424714b2a54f84b4314a7c357b685f0f8ac163f8d7dac5302d5 fieldtrial/Initialize-Observer.ps1 field/fieldtrial/Initialize-Observer.ps1
@@ -68,6 +69,7 @@
 5 W 0600 2d66776dec634bbc18bb2d4f1a2a3c89c429efbf41939d3fc29f946fb18814b0 login-backup/pc5-d.ps1 sv-tools/login-backup/pc5-d.ps1
 5 W 0600 3f5e0d36e58872eb60bf9ecd69de76e2cb78ade30507d10c64a9f4a501487735 access/Test-AgentsStopped.ps1 sv-tools/access/Test-AgentsStopped.ps1
 5 W 0600 4b9b29e5643958d4d3cda943c1a847405a9a4fe8de17a6ec7f70c72229106310 receive_images.py sv-images/receive_images.py
+5 W 0600 5ab82d1588ee2078c308f8d68ccd0c26c4d5451a32dbbdaed22d272b4c5475f3 fieldtrial/Initialize-ObserverLink.ps1 field/fieldtrial/Initialize-ObserverLink.ps1
 5 W 0600 5b37bada3c6a0a669cc817bc50a40a6109267265235712776750eb6eff1ca4cd login-backup/clone sv-tools/login-backup/clone
 5 W 0600 62d1c17717b62a93fc51c7fe196e0d4484895e0e646c771a099c53cb90a5e63e login-key/pc5-r7.ps1 sv-tools/login-key/pc5-r7.ps1
 5 W 0600 691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d fieldtrial/sv_round.py field/fieldtrial/sv_round.py
