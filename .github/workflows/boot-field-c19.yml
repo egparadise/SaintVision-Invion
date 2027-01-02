@@ -28,7 +28,7 @@ jobs:
           python-version: '3.12'
       - name: Use the product's own founding tests
         run: |
-          git fetch -q --depth=1 origin 736110dbd8f936062c1dde79c3ea8722eb84a9c5
+          git fetch -q --depth=1 origin 80fd561f9e2d33ee4403a7ddead01c40c2893c9c
           git checkout -q FETCH_HEAD -- tests/founding_linux.py tests/pg_founding_crash.py tests/pg_founding_restricted.py
       - name: The places the site blocks name
         run: |

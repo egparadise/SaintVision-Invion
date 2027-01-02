@@ -694,6 +694,9 @@ def blocks(linux, root, tools, cid, seen):
                         one.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
                     other = next(s for s in FOUR if s != slot)
                     one.no("another node's line", "NB-239d", {**line(other), **place(slot)}, "이 노드의 RETURN_ALLOWED", 2)
+                    word = lines[slot].split()
+                    for label, at in (("another organisation", 2), ("another recovery epoch", 3)):
+                        one.no(label, "NB-239d", {"PC3 화면의 RETURN_ALLOWED 줄 전체": " ".join([*word[:at], "00000000-0000-4000-8000-000000000000", *word[at + 1:]]), **place(slot)}, "PC3의 확인과 다릅니다")
                     one.no("another bundle", "NB-239d", {**line(slot), **place(other)}, "마지막에 마감한 묶음이 아닙니다")
                     one.ok("NB-239d", {**line(slot), **place(slot)}, "NODE_RESUMED_FROM_BUNDLE")
             time.sleep(3)

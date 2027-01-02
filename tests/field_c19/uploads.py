@@ -132,6 +132,13 @@ def emergency(t, owner_engine, app_engine, kernel_dsn, tenant, project, epoch, e
             t.ok("NB-203", ask("stop"), "EMERGENCY_STOPPED", **yes("stop"))
             assert {run("docker", "inspect", "--format", "{{.State.Running}}", "saintvision-" + n) for n in ("worker", "control-plane")} == {"false"}
             assert gate()
+            # Before the worker is made (S4 to S7) there is only the API.
+            subprocess.run(["docker", "rm", "-f", "saintvision-worker"], check=True, capture_output=True)
+            subprocess.run(["docker", "start", "saintvision-control-plane"], check=True, capture_output=True)
+            assert "이 PC에 없는 서버: saintvision-worker" in t.ok("NB-203", ask("stop"), "EMERGENCY_STOPPED", **yes("stop"))
+            assert run("docker", "inspect", "--format", "{{.State.Running}}", "saintvision-control-plane") == "false"
+            subprocess.run(["docker", "rm", "-f", "saintvision-control-plane"], check=True, capture_output=True)
+            t.no("no server at all", "NB-203", ask("stop"), "멈출 서버가 하나도 없습니다", 2)
     finally:
         subprocess.run(["docker", "rm", "-f", "saintvision-worker", "saintvision-control-plane"], capture_output=True)
         with psycopg.connect(admin, autocommit=True) as c:

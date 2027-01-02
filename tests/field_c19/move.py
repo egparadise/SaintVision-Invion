@@ -1,6 +1,7 @@
 """The old stack stops, a new database and store start, the new server's first configuration. One disposable machine, synthetic values only."""
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -156,7 +157,14 @@ def stack(t, old):
         return {"look, stop, db, back 가운데 하나": step, "look이 낸 OLD_STACK_PIN의 64자. 나머지는 none": pin, "옛 API의 전체 번호 64자": old["api"],
                 "옛 관측 프로그램의 전체 번호 64자": old["observer"], "옛 화면 네 개의 전체 번호. 한 칸 띄움": " ".join(old["screens"]), "옛 DB의 전체 번호 64자": old["db"],
                 "로그인 서버의 전체 번호 64자. 멈추지 않음": old["login"], "옛 DB 이름": DB, "옛 DB 관리자 이름": USER,
-                "옛 API의 working, objects, restore 폴더의 PC3 절대 경로 셋. 한 칸 띄움": " ".join(map(str, old["folders"]))}
+                "옛 API의 working, objects, restore 폴더의 PC3 절대 경로 셋. 이 순서로 한 칸 띄움": " ".join(map(str, old["folders"]))}
+    where = "옛 API의 working, objects, restore 폴더의 PC3 절대 경로 셋. 이 순서로 한 칸 띄움"
+    one, two, three = map(str, old["folders"])
+    t.no("one folder twice", "NB-230", {**at("look"), where: f"{one} {two} {two}"}, "둘이 같은 폴더입니다", 2)
+    twin = Path(two).with_name("twin")
+    twin.symlink_to(two)
+    t.no("one folder under two names", "NB-230", {**at("look"), where: f"{one} {two} {twin}"}, "둘이 같은 폴더입니다", 2)
+    twin.unlink()
     left = old["folders"][1] / "left"
     left.write_text("x")
     t.no("a file in an old folder", "NB-230", at("look"), "비어 있지 않습니다", 3)
@@ -168,12 +176,17 @@ def stack(t, old):
     pin = word(out, "OLD_STACK_PIN")
     assert word(out, "DB_REVISION").startswith("0067")
     t.no("another pin", "NB-230", at("stop", "0" * 64), "look 뒤에 달라졌습니다", 3)
+    t.no("the folders in another order", "NB-230", {**at("stop", pin), where: f"{two} {one} {three}"}, "look 뒤에 달라졌습니다", 3)
     assert state(*names) == first
     shas = [word(t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", limit=300, **more), "OLD_FOLDERS_SHA") for more in (dict(target=me), {})]
     assert shas[0] == shas[1]
+    t.no("another order on the way", "NB-230", {**at("stop", pin), where: f"{two} {one} {three}"}, "그 순서가 적어 둔 것과 다릅니다", 3)
     receipt = Path("/var/lib/sv-old-stack/folders-empty").read_text().splitlines()
     assert receipt[0] == "OLD_FOLDERS_EMPTY|1" and receipt[1] == "API|" + old["api"] and [x.split("|")[1] for x in receipt[3:]] == [str(f) for f in old["folders"]], receipt
     assert [s.split()[1] for s in state(*names)] == ["true"] + ["false"] * 6 + ["true"]
+    new = up("saintvision-postgres", "postgres:16-alpine")
+    t.no("the new database still runs", "NB-230", at("back"), "아직 켜져 있습니다", 3)
+    docker("rm", "-f", new)
     t.ok("NB-230", at("back"), "OLD_STACK_RESTORED", target=me, limit=200)
     assert state(*names) == first
     assert not Path("/var/lib/sv-old-stack/folders-empty").exists()
@@ -216,7 +229,7 @@ def fresh(t, old, at):
     env = dict(line.split("=", 1) for line in (out / "server.env").read_text().splitlines())
     hidden = [env["POSTGRES_PASSWORD"], env["MINIO_ROOT_PASSWORD"], env["INV_RUNTIME_DSN"].split(":")[2].split("@")[0], env["INV_BUSINESS_DSN"].split(":")[2].split("@")[0]]
     assert len(set(hidden)) == 4 and not any(h in got for h in hidden)
-    assert {(p.name, oct(p.stat().st_mode & 0o777)) for p in out.iterdir()} == {(n, "0o600") for n in ("server.env", "runtime.dsn", "data-services.json")}
+    assert {(p.name, oct(p.stat().st_mode & 0o777)) for p in out.iterdir()} == {(n, "0o600") for n in ("server.env", "runtime.dsn", "data-services.json", "volumes-made")}
     record = json.loads((out / "data-services.json").read_bytes())
     for name in ("postgres", "minio"):
         facts = docker("inspect", "--format", "{{.Id}} {{.Image}} {{.State.StartedAt}}", "saintvision-" + name).split()
@@ -224,6 +237,18 @@ def fresh(t, old, at):
     t.ok("NB-231", step("up"), "NEW_DATA_READY", limit=300)
     assert dict(line.split("=", 1) for line in (out / "server.env").read_text().splitlines()) == env
     t.no("other volumes than before", "NB-231", step("up", **{"S4에서 만들 API 설정 볼륨 이름": "sv-other-api"}), "지금 값이 다릅니다", 3)
+    t.no("other volumes than before, looking", "NB-231", step("check", **{"S4에서 만들 API 설정 볼륨 이름": "sv-other-api"}), "지금 값이 다릅니다", 3)
+    # What was made and is gone must not come back empty.
+    docker("rename", "saintvision-minio", "set-aside")
+    for word_ in ("check", "up"):
+        t.no("a container is gone", "NB-231", step(word_), "컨테이너가 없어졌거나 바뀌었습니다", 3)
+    docker("rename", "set-aside", "saintvision-minio")
+    marked = (out / "volumes-made").read_text()
+    (out / "volumes-made").write_text(re.sub(r"\|\d+:", "|1:", marked, count=1))
+    for word_ in ("check", "up"):
+        t.no("a volume was replaced", "NB-231", step(word_), "볼륨이 없어졌거나 바뀌었습니다", 3)
+    (out / "volumes-made").write_text(marked)
+    t.ok("NB-231", step("up"), "NEW_DATA_READY", limit=300)
     # Stand-in for NB-229c, which has its own test: an empty database brought to 0074 with the old epoch.
     from pg_full_schema import upgrade
     dsn = f"host=127.0.0.1 port=5432 user=postgres password={env['POSTGRES_PASSWORD']} dbname=saintvision"
@@ -239,6 +264,14 @@ def fresh(t, old, at):
         c.execute("DROP ROLE carried")
     for _ in range(2):
         t.ok("NB-233", logins, "NEW_LOGINS_READY")
+    with psycopg.connect(dsn, autocommit=True) as c:
+        for label, do, undo, said in (("may make databases", "ALTER ROLE sv_runtime CREATEDB", "ALTER ROLE sv_runtime NOCREATEDB", "접속이나 권한이"), ("may copy the cluster", "ALTER ROLE sv_business REPLICATION", "ALTER ROLE sv_business NOREPLICATION", "접속이나 권한이"),
+                                      ("one more group", "GRANT pg_read_all_data TO sv_business", "REVOKE pg_read_all_data FROM sv_business", "소속이 정한 것과"), ("a group inside the group", "GRANT pg_monitor TO inv_app", "REVOKE pg_monitor FROM inv_app", "소속이 정한 것과"),
+                                      ("may hand the group on", "GRANT inv_kernel TO sv_runtime WITH ADMIN OPTION", "REVOKE ADMIN OPTION FOR inv_kernel FROM sv_runtime", "소속이 정한 것과")):
+            c.execute(do)
+            t.no(label, "NB-233", logins, said, 3)
+            c.execute(undo)
+    t.ok("NB-233", logins, "NEW_LOGINS_READY")
     log = subprocess.run(["docker", "logs", "saintvision-postgres"], capture_output=True, timeout=60)
     assert not any(h.encode() in log.stdout + log.stderr for h in hidden)
     note("OK no password in the database log")
@@ -253,6 +286,16 @@ def fresh(t, old, at):
     late.write_text("x")
     t.no("a file in an old folder after the stop", "NB-234", (), "옛 API의 폴더가 바뀌었거나", 3)
     late.unlink()
+    was = Path("/var/lib/sv-old-stack/folders-empty")
+    lines = was.read_text().splitlines()
+    for label, other in (("a folder missing from the receipt", lines[:-1]), ("one folder twice in the receipt", [*lines[:-1], lines[-2]])):
+        was.write_text("\n".join(other) + "\n")
+        t.no(label, "NB-234", (), "서로 다른 옛 폴더 셋이 없습니다", 3)
+    was.write_text("\n".join(lines) + "\n")
+    script = REPO / "deploy/release/prepare-workspace-data.sh"
+    script.write_text(script.read_text() + "\n")
+    t.no("another script than approved", "NB-234", (), "승인된 배포 파일이 아닙니다", 2)
+    script.write_text(script.read_text()[:-1])
     assert not base.exists()
     shas = [word(t.ok("NB-234", (), "WORKSPACE_FOLDERS_READY"), "NEW_FOLDERS_SHA") for _ in range(2)]
     kept = Path("/var/lib/sv-old-stack/new-folders")
@@ -300,6 +343,11 @@ def config(t, old, out, env, hidden):
             ("the storage administrator", {"start이면 /etc/saintvision/upload/object-store.json. local이면 none": put(box / "admin.json", dict(accessKeyId=env["MINIO_ROOT_USER"], secretAccessKey="x"))}, "관리자 계정")):
         t.no(label, "NB-232", {**values, **change}, said)
         assert not made.exists()
+    example = REPO / "deploy/release/training-profile.example.json"
+    example.write_text(example.read_text() + "\n")
+    t.no("another release file than approved", "NB-232", values, "승인된 배포 파일이 아닙니다", 2)
+    example.write_text(example.read_text()[:-1])
+    assert not made.exists()
     got = t.ok("NB-232", values, "S4_CONFIG_READY", limit=300)
     assert not any(h in got for h in hidden)
     api, worker = (json.loads((made / n).read_bytes()) for n in ("api.json", "worker.json"))

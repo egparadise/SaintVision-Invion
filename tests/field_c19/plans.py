@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 from terminal import Terminal, block, note, where
@@ -344,7 +345,7 @@ def key(folder):
     note("key PASS")
 
 
-CANCEL = """import sys
+CANCEL = """import os, sys
 from inv.containment import ContainmentReconciler
 from inv.db import Database
 import psycopg
@@ -354,7 +355,7 @@ with psycopg.connect(dsn) as c:
     if epoch is None:
         epoch = c.execute("INSERT INTO inv.control_epoch(epoch) VALUES(gen_random_uuid()) RETURNING epoch::text").fetchone()
 one = ContainmentReconciler(Database(dsn, recovery_epoch=epoch[0]))
-for _ in range(8):
+for _ in range(int(os.environ.get("CANCEL_TIMES", "8"))):
     one.once(tenant)
 """
 
@@ -372,13 +373,14 @@ def old_runs():
     ids = ["run_" + "0" * 25 + str(i) for i in range(5)]
     def put(c, run_id, state):
         c.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id,state) VALUES(%s,%s,%s,%s)", (tenant, project, run_id, state))
+        c.execute("UPDATE inv.runs SET event_sequence=1 WHERE run_id=%s", (run_id,))
     with psycopg.connect(dsn) as c:
         c.execute("INSERT INTO inv.tenants VALUES(%s,'a')", (tenant,))
         c.execute("INSERT INTO inv.projects(tenant_id,project_id) VALUES(%s,%s)", (tenant, project))
         c.execute("SET session_replication_role=replica")
         for run_id, state in zip(ids, ["draft"] * 3 + ["awaiting_approval", "succeeded"]):
             put(c, run_id, state)
-            c.execute("INSERT INTO inv.outbox(tenant_id,run_id,event_id,event_type,payload) VALUES(%s,%s,%s,'inv.synthetic',%s)",
+            c.execute("INSERT INTO inv.outbox(tenant_id,run_id,event_id,event_type,payload,sequence) VALUES(%s,%s,%s,'inv.synthetic',%s,1)",
                       (tenant, run_id, str(uuid4()), json.dumps({"goal": f"{secret} {run_id[-1]} \u009b31m \u202e"})))
         c.execute("INSERT INTO inv.project_grants(tenant_id,project_id,subject_id,can_request) VALUES(%s,%s,'asker',true)", (tenant, project))
         c.execute("""INSERT INTO inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,
@@ -451,8 +453,6 @@ def old_runs():
         out = turn(t, "the same four after 0091", "check", "stop", 0, "OLD_RUNS_SAME stop")
         assert "배정 차단: 꺼짐" in out
         change("INSERT INTO inv.tenant_controls(tenant_id,kill_switch) VALUES(%s,true) ON CONFLICT (tenant_id) DO UPDATE SET kill_switch=true", tenant)
-        out = turn(t, "before the worker", "check", "worker", 0, "OLD_RUNS_SAME worker")
-        assert "배정 차단: 켜짐" in out
         change("UPDATE inv.tenant_controls SET kill_switch=false")
         turn(t, "the stop did not reach the database", "check", "worker", 3, "켜져 있지 않습니다")
         change("UPDATE inv.tenant_controls SET kill_switch=true")
@@ -463,29 +463,96 @@ def old_runs():
         change("UPDATE inv.runs SET version=version+1 WHERE run_id=%s", ids[1])
         turn(t, "one was edited meanwhile", "check", "worker", 3, "지금의 네 건이 다릅니다")
         change("UPDATE inv.runs SET version=version-1 WHERE run_id=%s", ids[1])
+        mark = home / "s7-started"
+        assert not mark.exists() and not list(home.glob("before-*"))
         turn(t, "not cancelled yet", "check", "after", 3, "모두 취소되고")
-        change("UPDATE inv.runs SET state='cancelled' WHERE run_id=%s", ids[0])
-        turn(t, "one was cancelled meanwhile", "check", "worker", 3, "초안 3건과 승인 대기 1건이 아닙니다")
-        turn(t, "only one cancelled", "check", "after", 3, "모두 취소되고")
+        marks = []
+        for _ in range(2):  # the step begins again: the mark stays as it is
+            out = turn(t, "before the worker", "check", "worker", 0, "OLD_RUNS_SAME worker")
+            assert "배정 차단: 켜짐" in out
+            marks.append((mark.stat().st_mode & 0o777, mark.stat().st_mtime_ns))
+        assert marks[0] == marks[1] and marks[0][0] == 0o600
+        assert len(list(home.glob("before-*"))) == 2 and not any(secret in p.read_text("utf-8") for p in home.glob("before-*"))
+        def cancel():  # the product's own worker step, as on the site: one unfinished run a call
+            done = subprocess.run([sys.executable, "-B", "-c", CANCEL, dsn, tenant], capture_output=True, text=True, timeout=120)
+            assert done.returncode == 0, done.stderr[-600:]
         with psycopg.connect(dsn) as c:
             c.execute("SET session_replication_role=replica")
             put(c, late, "draft")
-        turn(t, "another four of the same kinds", "check", "worker", 3, "지금의 네 건이 다릅니다")
-        turn(t, "another four are not kept either", "save", "none", 3, "지금의 네 건이 다릅니다")
+        turn(t, "another four of the same kinds", "check", "worker", 3, "초안 3건과 승인 대기 1건이 아닙니다")
         change("DELETE FROM inv.runs WHERE run_id=%s", late)
-        # The product's own worker step cancels what is left, as it will on the site.
-        control = subprocess.run([sys.executable, "-B", "-c", CANCEL, dsn, tenant], capture_output=True, text=True, timeout=120)
-        assert control.returncode == 0, control.stderr[-600:]
+        os.environ["CANCEL_TIMES"] = "1"
+        cancel()
+        turn(t, "one was cancelled meanwhile", "check", "worker", 3, "초안 3건과 승인 대기 1건이 아닙니다")
+        turn(t, "only one cancelled", "check", "after", 3, "모두 취소되고")
+        os.environ["CANCEL_TIMES"] = "8"
+        cancel()
         turn(t, "the worker cancelled them", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
-        change("UPDATE inv.runs SET attempt=attempt+1 WHERE run_id=%s", ids[2])
-        turn(t, "another value moved as well", "check", "after", 3, "다른 값이 바뀌었습니다: inv.runs.attempt")
-        change("UPDATE inv.runs SET attempt=attempt-1 WHERE run_id=%s", ids[2])
-        change("UPDATE inv.approval_requests SET requester_id='other'")
-        turn(t, "the approval moved", "check", "after", 3, "다른 값이 바뀌었습니다: inv.approval_requests.requester_id")
-        change("UPDATE inv.approval_requests SET requester_id='asker'")
-        change("UPDATE inv.runs SET state='failed' WHERE run_id=%s", ids[2])
-        turn(t, "one ended another way", "check", "after", 3, "모두 취소되고")
+        subprocess.run(["docker", "run", "-d", "--name", "saintvision-observer", "--entrypoint", "sleep", "postgres:16", "600"], check=True, capture_output=True)
+        turn(t, "the observer came too early", "check", "after", 3, "observer가 먼저")
+        subprocess.run(["docker", "rm", "-f", "saintvision-observer"], check=True, capture_output=True)
+        def moves(label, words, do, undo, *args):
+            change(do, *args)
+            turn(t, label, "check", "after", 3, words)
+            change(undo, *args)
+        moves("another value moved as well", "다른 값이 바뀌었습니다: inv.runs.attempt", "UPDATE inv.runs SET attempt=attempt+1 WHERE run_id=%s", "UPDATE inv.runs SET attempt=attempt-1 WHERE run_id=%s", ids[2])
+        moves("the approval moved", "다른 값이 바뀌었습니다: inv.approval_requests.requester_id", "UPDATE inv.approval_requests SET requester_id='other'", "UPDATE inv.approval_requests SET requester_id='asker'")
+        moves("another run moved", "다른 자료가 바뀌었습니다: inv.runs", "UPDATE inv.runs SET version=version+1 WHERE run_id=%s", "UPDATE inv.runs SET version=version-1 WHERE run_id=%s", ids[4])
+        moves("another table moved", "다른 자료가 바뀌었습니다: inv.project_grants", "UPDATE inv.project_grants SET can_request=false", "UPDATE inv.project_grants SET can_request=true")
+        moves("an old row moved", "옛 증거나 전달 행이", "UPDATE inv.outbox SET event_type='inv.other' WHERE run_id=%s AND sequence=1", "UPDATE inv.outbox SET event_type='inv.synthetic' WHERE run_id=%s AND sequence=1", ids[1])
+        moves("one record too many", "순서나 개수와", "UPDATE inv.runs SET event_sequence=event_sequence+1 WHERE run_id=%s", "UPDATE inv.runs SET event_sequence=event_sequence-1 WHERE run_id=%s", ids[1])
+        moves("the records in another order", "순서나 개수와", "UPDATE inv.outbox SET event_type='inv.other' WHERE run_id=%s AND sequence=3", "UPDATE inv.outbox SET event_type='inv.containment.run_cancelled' WHERE run_id=%s AND sequence=3", ids[1])
+        moves("one ended another way", "모두 취소되고", "UPDATE inv.runs SET state='failed' WHERE run_id=%s", "UPDATE inv.runs SET state='cancelled' WHERE run_id=%s", ids[2])
+        turn(t, "the same again", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
     note("old runs PASS")
+
+
+def login_tls():
+    """NB-245 against a real TLS server: a root with and without its key usage, another root, another name."""
+    import datetime
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization as ser
+    from cryptography.hazmat.primitives.asymmetric import ec
+    here = Path("/root/login-tls")
+    here.mkdir(mode=0o700)
+    now, one = datetime.datetime.now(datetime.timezone.utc), datetime.timedelta(days=1)
+    def made(tag, usage):
+        root, leaf = ec.generate_private_key(ec.SECP256R1()), ec.generate_private_key(ec.SECP256R1())
+        name = lambda n: x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, n)])
+        kind = x509.KeyUsage(False, False, False, False, False, True, True, False, False)
+        def sign(subject, key, ca):
+            b = (x509.CertificateBuilder().subject_name(name(subject)).issuer_name(name("login root " + tag)).public_key(key.public_key()).serial_number(x509.random_serial_number())
+                 .not_valid_before(now - one).not_valid_after(now + one).add_extension(x509.BasicConstraints(ca, None), True)
+                 .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), False))
+            if ca and usage:
+                b = b.add_extension(kind, True)
+            if not ca:
+                b = (b.add_extension(x509.SubjectAlternativeName([x509.DNSName("localhost")]), False).add_extension(x509.ExtendedKeyUsage([x509.ExtendedKeyUsageOID.SERVER_AUTH]), False)
+                     .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(root.public_key()), False))
+            return b.sign(root, hashes.SHA256()).public_bytes(ser.Encoding.PEM)
+        for file, raw in (("root.pem", sign("login root " + tag, root, True)), ("leaf.pem", sign("localhost", leaf, False)), ("key.pem", leaf.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption()))):
+            (here / f"{tag}-{file}").write_bytes(raw)
+    made("good", True)
+    made("bare", False)
+    with Terminal() as t:
+        t.helper("NB-T0")
+        def turn(label, root, host, code, words):
+            got, out, _ = t.paste(block("NB-245", {"서버 설정의 identity.issuer와 글자까지 같은 주소": f"https://{host}:28443/realms/a", "로그인 서버의 TLS를 확인할 루트 공개 인증서 파일의 절대 경로": here / f"{root}-root.pem"}))
+            assert got == code and words in out, (label, got, out[-700:])
+            note("OK" if code == 0 else "REFUSED", "NB-245", label, got)
+        turn("nobody answers", "good", "localhost", 3, "통과하지 못했거나")
+        for tag, code, words in (("good", 0, "LOGIN_TLS_STRICT_OK localhost:28443"), ("bare", 3, "통과하지 못했거나")):
+            server = subprocess.Popen(["openssl", "s_server", "-accept", "28443", "-cert", here / f"{tag}-leaf.pem", "-key", here / f"{tag}-key.pem", "-quiet"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            try:
+                turn("the root with its key usage" if code == 0 else "the root without its key usage", tag, "localhost", code, words)
+                if code == 0:
+                    turn("another root", "bare", "localhost", 3, "통과하지 못했거나")
+                    turn("another name", "good", "127.0.0.1", 3, "통과하지 못했거나")
+            finally:
+                server.kill()
+                server.wait()
+    note("login tls PASS")
 
 
 def gate():
@@ -540,3 +607,4 @@ if __name__ == "__main__":
             archive(dsn)
             revoke(dsn)
             old_runs()
+            login_tls()

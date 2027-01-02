@@ -137,7 +137,7 @@ def prepare(self, doc):
     expires = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"승인된 Python의 절대 경로": python, "후보 저장소 폴더의 절대 경로": REPO, "SaintVisionIssuance 아래 founding.json의 절대 경로": WORK / "founding.json",
             "따로 적어 둔 창설 원문의 SHA-256 64자": digest(canonical(doc)), "승인된 노드 이미지의 sha256: ID": self.node_image,
-            "창설일부터 1년이 되는 시각. 예: 2028-01-10T00:00:00Z": (datetime.now(timezone.utc) + timedelta(days=364)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "창설일. 창설을 시작한 UTC 시각. 예: 2027-01-10T03:00:00Z": (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "발급 CA가 끝나는 시각": expires, "승인된 종료일과 교체일 가운데 가장 이른 시각": "2099-01-01T00:00:00Z"}
 
 
@@ -204,13 +204,23 @@ def none_started(self, values, rows):
     before, wrong, odd = states(self), WORK / "use-wrong", paths("node3")[1] / "fixed-host.sig"
     assert all(s.startswith("created ") for s in before.values())
 
-    first, second, third = [k for k in values if k.startswith("창설일부터")] + ["발급 CA가 끝나는 시각", "승인된 종료일과 교체일 가운데 가장 이른 시각"]
-    far = (datetime.now(timezone.utc) + timedelta(days=366)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for label, change, say in (("no end date agreed", {third: "미정"}, "정해지지 않은 것이 있으면"), ("more than a year", {first: far}, "1년보다 깁니다"),
+    first, second, third = [k for k in values if k.startswith("창설일. ")] + ["발급 CA가 끝나는 시각", "승인된 종료일과 교체일 가운데 가장 이른 시각"]
+    at = lambda hours: (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for label, change, say in (("no end date agreed", {third: "미정"}, "정해지지 않은 것이 있으면"), ("a day no calendar has", {second: "2027-06-31T00:00:00Z", third: "2027-06-20T00:00:00Z"}, "실제로 있는 UTC 시각이 아닙니다"),
+                               ("a founding day to come", {first: at(1)}, "4시간이 넘었습니다"), ("a founding of yesterday", {first: at(-24)}, "4시간이 넘었습니다"),
                                ("an end already past", {second: "2026-01-01T00:00:00Z"}, "이미 지난 시각입니다")):
         code, out = pwsh("NB-152", {**values, **change})
         assert code and flat(say) in flat(out) and " verified " not in out and states(self) == before and rows == ledger(self), (label, code, out[-600:])
         note("REFUSED NB-152", label)
+    # The year counts from the founding, to the same day and hour of the next year, and only when nothing ends earlier.
+    code, out = pwsh("NB-152", {**values, second: "2098-01-01T00:00:00Z", "따로 적어 둔 창설 원문의 SHA-256 64자": "0" * 64})
+    began = datetime.strptime(values[first], "%Y-%m-%dT%H:%M:%SZ")
+    try:
+        end = began.replace(year=began.year + 1)
+    except ValueError:
+        end = began.replace(year=began.year + 1, day=28)
+    assert code and "NODE_GRANT_UNTIL " + end.strftime("%Y-%m-%dT%H:%M:%SZ") in out and states(self) == before, out[-600:]
+    note("OK NB-152 the year counts from the founding")
 
     def stop(label, verified, **change):
         code, out = pwsh("NB-152", {**values, **change})

@@ -72,7 +72,7 @@ def clocks():
     here.mkdir()
     source = """using System; using System.IO; class P { static int Main(string[] a) { string h = @"HERE"; string at = a[a.Length-2].Split('@')[1];
 if (a[a.Length-1] != "host" || !a[a.Length-2].StartsWith("sv-read@")) return 2; string f = Path.Combine(h, at); if (!File.Exists(f)) return 255;
-string[] w = File.ReadAllText(f).Split(' '); Console.Write(DateTime.UtcNow.AddSeconds(double.Parse(w[0])).ToString("yyyy-MM-ddTHH:mm:ssZ") + "\\nhost\\nNTPSynchronized=" + w[1] + "\\n"); return 0; } }""".replace("HERE", str(here)).replace("\\\\", "\\")
+string[] w = File.ReadAllText(f).Split(' '); if (w.Length > 2) File.WriteAllText(f, w[2] + " " + w[1]); Console.Write(DateTime.UtcNow.AddSeconds(double.Parse(w[0])).ToString("yyyy-MM-ddTHH:mm:ssZ") + "\\nhost\\nNTPSynchronized=" + w[1] + "\\n"); return 0; } }""".replace("HERE", str(here)).replace("\\\\", "\\")
     exe, code = here / "ssh.exe", here / "ssh.cs"
     code.write_text(source, encoding="utf-8")
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"Add-Type -TypeDefinition (Get-Content -Raw '{code}') -OutputAssembly '{exe}' -OutputType ConsoleApplication"], check=True)
@@ -92,6 +92,59 @@ string[] w = File.ReadAllText(f).Split(' '); Console.Write(DateTime.UtcNow.AddSe
         code, out = paste("NB-239b", values)
         assert code and said in out.replace("\r\n", "") and "CLOCK_OK node2" not in out, (label, out[-800:])
         print("REFUSED clock", label, flush=True)
+    put(2, "0 yes")
+    for label, pc3, node, said in (("PC3 went back", "0 yes -9", "0 yes", "뒤로 갔습니다"), ("PC3 jumped and the node agrees only with the end", "0 yes 4", "8 yes", "")):
+        put(3, pc3)  # the second reading of PC3 differs from its first
+        put(2, node)
+        code, out = paste("NB-239b", dict(values, **{"켤 자리. 여러 대면 한 칸 띄움. 예: node1 node2": "node2"}))
+        assert code and said in out.replace("\r\n", "") and "CLOCK_OK" not in out, (label, out[-800:])
+        print("REFUSED clock", label, flush=True)
+    BLOCKS["NB-239b"] = real
+
+
+def real_ssh():
+    """NB-239b unchanged: Windows' own ssh.exe, a real sshd and a real sv-read account that may only run one program. Its five lines are those of sv-read-gate's `host`; only the clocks are the test's."""
+    here, home = Path(r"C:\sv-clock"), Path.home()
+    here.mkdir()
+    source = """using System; using System.IO; class P { static int Main() { if (Environment.GetEnvironmentVariable("SSH_ORIGINAL_COMMAND") != "host" || Environment.UserName != "sv-read") return 2;
+string f = Path.Combine(@"HERE", Environment.GetEnvironmentVariable("SSH_CONNECTION").Split(' ')[2]); string[] w = File.ReadAllText(f).Split(' ');
+Console.Write(DateTime.UtcNow.AddSeconds(double.Parse(w[0])).ToString("yyyy-MM-ddTHH:mm:ssZ") + "\\nhost\\nLinux 6.8 x86_64\\n 10:00:00 up 1 day\\nNTPSynchronized=" + w[1] + "\\n"); return 0; } }""".replace("HERE", str(here)).replace("\\\\", "\\")
+    (here / "answer.cs").write_text(source, encoding="utf-8")
+    key = home / "sv-read-test"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    script = TEMP / "sshd.ps1"
+    script.write_text(r"""$ErrorActionPreference='Stop'; $at='C:\sv-clock'; $d=Join-Path $env:ProgramData 'ssh'
+Add-Type -TypeDefinition (Get-Content -Raw "$at\answer.cs") -OutputAssembly "$at\answer.exe" -OutputType ConsoleApplication
+if ((Get-WindowsCapability -Online -Name 'OpenSSH.Server*').State -ne 'Installed') { Add-WindowsCapability -Online -Name 'OpenSSH.Server~~~~0.0.1.0' | Out-Null }
+$b=New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); $s=ConvertTo-SecureString ('aA1!'+[Convert]::ToBase64String($b)) -AsPlainText -Force
+New-LocalUser sv-read -Password $s | Out-Null; Add-LocalGroupMember Users sv-read
+Start-Service sshd; Stop-Service sshd
+Copy-Item "$args" (Join-Path $d 'sv-read.keys'); icacls (Join-Path $d 'sv-read.keys') /inheritance:r /grant '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+Set-Content (Join-Path $d 'sshd_config') -Encoding ascii -Value @('Port 22','HostKey __PROGRAMDATA__/ssh/ssh_host_ed25519_key','PasswordAuthentication no','AllowUsers sv-read','AuthorizedKeysFile __PROGRAMDATA__/ssh/%u.keys','ForceCommand C:/sv-clock/answer.exe')
+Start-Service sshd
+""".replace("\\\\", "\\"), encoding="utf-8")
+    subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(key) + ".pub"], check=True, timeout=900)
+    kind, public = (Path(os.environ["ProgramData"]) / "ssh/ssh_host_ed25519_key.pub").read_text().split()[:2]
+    (home / "SvSsh").mkdir(exist_ok=True)
+    (home / "SvSsh/known_hosts").write_text("".join(f"127.0.0.{n} {kind} {public}\n" for n in (1, 2, 3)))
+    (TRUST / "relay.json").write_text(json.dumps(dict(hosts={f"node{n}": dict(host=f"127.0.0.{n}") for n in (1, 2, 3)})), encoding="utf-8")
+    values = {"켤 자리. 여러 대면 한 칸 띄움. 예: node1 node2": "node1 node2", "조회 전용 열쇠 파일의 절대 경로": key}
+    put = lambda n, text: (here / f"127.0.0.{n}").write_text(text)
+    for n in (1, 2, 3):
+        put(n, "0 yes")
+    code, out = paste("NB-239b", values)
+    assert code == 0 and "CLOCK_OK node1" in out and "CLOCK_OK node2" in out, out[-900:]
+    print("REAL_SSH_CLOCK_OK", flush=True)
+    for label, text, said in (("ahead", "9 yes", "시각이 PC3과 다릅니다"), ("behind", "-9 yes", "시각이 PC3과 다릅니다"), ("not synchronized", "0 no", "읽지 못했거나")):
+        put(2, text)
+        code, out = paste("NB-239b", values)
+        assert code and said in out.replace("\r\n", "") and "CLOCK_OK node2" not in out, (label, out[-900:])
+        print("REFUSED real ssh clock", label, flush=True)
+    put(2, "0 yes")
+    (home / "SvSsh/known_hosts").write_text("".join(f"127.0.0.{n} {kind} {public}\n" for n in (1, 3)))
+    code, out = paste("NB-239b", values)
+    assert code and "읽지 못했거나" in out.replace("\r\n", "") and "CLOCK_OK node2" not in out, out[-900:]
+    print("REFUSED real ssh an unknown host key", flush=True)
 
 
 def main():
@@ -213,6 +266,7 @@ def main():
     code, out = paste("NB-235c", step("start"))
     assert code == 0 and "PC5_NODE_ON" in out, out[-600:]
     clocks()
+    real_ssh()
     print("boot windows PASS")
 
 

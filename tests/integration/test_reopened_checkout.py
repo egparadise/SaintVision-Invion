@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from fresh_install import run_program
 from test_card25_records import installed, pytestmark  # noqa: F401
 from test_run_detail_browser import PRINTS
+from browser_routing import stop_routing
 
 BUFFER, SAVE, CONFLICT = ('[data-testid="%s"]' % n for n in ("workspace-buffer", "editor-save-btn", "editor-conflict"))
 # Right behind the taking in of an answer, before anything else can happen: one more character at the end.
@@ -68,7 +69,7 @@ def test_reopened_checkout(a):
             route, got = held.pop()
             with page.expect_response(files(method)):
                 route.fulfill(response=got)
-            page.unroute("**/checkouts/*/files", keep)
+            stop_routing(page, "**/checkouts/*/files", keep)
             free()
         return let_go
 

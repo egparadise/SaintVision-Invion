@@ -40,11 +40,12 @@ def send_frame(stream, frame):
     stream.flush()
 
 
-def isolated_peer(conn, scope, node, proposed, row, survivors):
+def isolated_peer(conn, scope, node, proposed, row, survivors, *, staged=True):
     tenant = scope["tenant"]
     device = node["nodeId"]
     require(node.get("credentialRevoked") is True and row[:4] == (
-        proposed["targetChannelVersion"]+1, proposed["nextNodeCertificateSHA256"], False, scope["epoch"]),
+        proposed["targetChannelVersion" if staged else "currentChannelVersion"]+1,
+        proposed["nextNodeCertificateSHA256" if staged else "currentNodeCertificateSHA256"], False, scope["epoch"]),
         "isolated channel differs from the committed device")
     require(conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE",
                          (tenant,)).fetchone() == (True,), "assignments must be closed")
@@ -83,6 +84,19 @@ def isolated_peer(conn, scope, node, proposed, row, survivors):
                 survivors=survivors)
 
 
+def founding_departure(pilot, conn, path, state, journal, batch, bundles, active, scope):
+    """Read the one applied, still-open departure under the same membership fence."""
+    from node_renewal_survivors import history, validate_inventory
+    removed, = set(bundles) - set(active)
+    records = history(conn, state)
+    require(set(records) == {removed} and
+            validate_inventory(conn, pilot, path, state, records, pending=removed) == set(active),
+            "approved founding departure required")
+    from node_renewal_survivors import open_departure
+    return open_departure(conn, pilot, state, journal, batch, bundles, active, scope["batch"],
+                          removed, records[removed])
+
+
 def measure(pilot, conn, args, scope):
     secure(args.batch)
     secure(args.commits)
@@ -102,12 +116,18 @@ def measure(pilot, conn, args, scope):
     journal = pilot._load_batch_journal(args.state)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.batch)
     members = sorted(bundles)
-    require(journal["phase"] == "switched" and sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
+    require(journal["phase"] == "switched", "incomplete CP commit")
     active = sorted(n["nodeId"] for n in pilot.active_configured_nodes(state))
     isolated = None
     if active != members:
         require(len(members)==5 and len(active)==4 and set(active)<set(members) and scope["node"] in active,
                 "incomplete CP survivor set")
+    departure = None
+    if active != members and state.get("origin") == "fleet-founding":
+        departure, pin = founding_departure(pilot, conn, args.state, state, journal, batch, bundles, active, scope)
+        history = [*history, pin]
+    else:
+        require(sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
     configured = {n["nodeId"]: n for n in pilot.configured_nodes(state)} if active != members else None
     channels = {}
     for node_id in members:
@@ -127,10 +147,16 @@ def measure(pilot, conn, args, scope):
             require(row[:4] == (proposal["targetChannelVersion"], proposal["nextNodeCertificateSHA256"],
                                 True, scope["epoch"]), "channel stage differs")
         else:
-            isolated = isolated_peer(conn,scope,node,proposal,row,active)
+            isolated = isolated_peer(conn,scope,node,proposal,row,active, staged=node_id in journal["stagedNodeIds"])
             release.validate_isolation(isolated,scope)
-        require(control == files["control-cert.pem"] and
-                secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
+        require(control == files["control-cert.pem"], "control certificate differs")
+        if departure and node_id not in active:
+            require(isolated["receiptId"] == departure["quarantine"]["receipt"]["receiptId"]
+                    and isolated["revocationVersion"] == departure["revokedVersion"]
+                    and isolated["revokedAt"] == departure["revokedAt"], "departure isolation changed")
+            channels[node_id] = [*row[:5], row[5].isoformat(), None]
+            continue
+        require(secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
                 secure(pilot.node_policy_path(args.state,state,node)).read_bytes() == files["peer-policy-final.json"],
                 "published certificates or policy differ")
         channels[node_id] = [*row[:5], row[5].isoformat(), digest(files["peer-policy-final.json"])]
@@ -148,11 +174,29 @@ def measure(pilot, conn, args, scope):
     require(cert.not_valid_before_utc <= now < cert.not_valid_after_utc, "CP certificate expired")
     checkpoint = digest(release.canonical([scope, history, journal, channels, digest(control), digest(commit)]))
     extra = {}
+    if departure is not None:
+        extra["departure"] = pin
     if isolated is not None:
         checkpoint = digest(release.canonical([checkpoint,isolated]))
         extra["isolation"] = isolated
     return dict(**extra,checkpoint=checkpoint, previous=previous, members=recovery_nodes, certificate=control.hex(),
                 commit=commit.hex(), expected=expected)
+
+
+def timed_command(incoming, timeout):
+    import select
+    import time
+    deadline = time.monotonic() + timeout
+    raw = bytearray()
+    while len(raw) < LIMIT:
+        left = deadline - time.monotonic()
+        require(left > 0 and select.select([incoming], [], [], left)[0], "measurement request deadline exceeded")
+        byte = incoming.read(1)
+        require(byte and time.monotonic() < deadline, "incomplete measurement request")
+        if byte == b"\n":
+            return json.loads(raw, object_pairs_hook=unique)
+        raw.extend(byte)
+    raise ValueError("oversized measurement request")
 
 
 def serve(args):
@@ -161,7 +205,8 @@ def serve(args):
         sys.path.insert(0,str(secure(packaged_tools)))
     import lan_pilot as pilot
     import psycopg
-    import select
+    from node_departure_session import publication_input, publication_session
+    local = publication_input(args)
     incoming = sys.stdin.buffer.raw
     scope = read_frame(incoming)
     release.validate_scope(scope)
@@ -169,29 +214,42 @@ def serve(args):
     pilot_path=secure(Path(pilot.__file__).resolve())
     require(digest(pilot_path.read_bytes())==REVIEWED_PILOT,
             "unreviewed CP pilot")
-    def next_command(timeout):
-        require(select.select([incoming],[],[],timeout)[0],"measurement request deadline exceeded")
-        return read_frame(incoming)
     while True:
-        command=next_command(3600)
+        command=timed_command(incoming, 3600)
         if command=="close":
             return
         require(command in ("measure","final"),"unexpected measurement request")
         # No filesystem writer lock is created. An already active publisher,
         # or a journal change across the observed interval, invalidates the read.
-        with psycopg.connect(pilot.load(state)["adminDSN"]) as conn:
+        current = pilot.load(state)
+        if local is None:
+            connection = psycopg.connect(current["adminDSN"])
+        else:
+            before = pilot._load_batch_journal(state)
+            raw, manifest, members = pilot._batch_material(args.batch)
+            pilot._assert_batch_journal(before, manifest_raw=raw, manifest=manifest, bundle=args.batch)
+            require(digest(raw) == scope["batch"] and scope["node"] in set(members) - {local[0]},
+                    "unexpected departure measurement")
+            connection = publication_session(local, current, before, members, pilot, ("switched",))
+        with connection as conn:
             conn.execute("SET LOCAL lock_timeout='750ms'")
             conn.execute("SET LOCAL statement_timeout='3s'")
             conn.execute("SET LOCAL idle_in_transaction_session_timeout='4s'")
             conn.execute("SELECT set_config('inv.tenant_id',%s,true)",(scope["tenant"],))
             require(not (state/"leaf-rotation.lock").exists(),"active CP writer")
             journal=secure(pilot._batch_journal_path(state)).read_bytes()
+            if local is not None:
+                require(pilot.load(state) == current and pilot._load_batch_journal(state) == before,
+                        "publication changed before measurement")
             result=measure(pilot,conn,args,scope)
+            if local is not None:
+                require(result.get("departure") and pilot.load(state) == current,
+                        "departure changed during measurement")
             require(not (state/"leaf-rotation.lock").exists() and journal==secure(pilot._batch_journal_path(state)).read_bytes(),
                     "CP journal changed during measurement")
             if command=="final":
                 send_frame(sys.stdout.buffer,result)
-                require(next_command(2)=="close","final publication deadline exceeded")
+                require(timed_command(incoming, 2)=="close","final publication deadline exceeded")
                 return
         send_frame(sys.stdout.buffer,result)
 
@@ -271,14 +329,27 @@ def publish(path, raw):
         tmp.unlink(missing_ok=True)
 
 
-def retained(path, raw, sig):
+def retained(path, raw, sig, *, departure=None):
     """The caller owns the issuance lock. Keep a single unexpired permit per device and batch."""
     grant = json.loads(raw)
     if path.exists():
         old = json.loads(secure(path).read_bytes(), object_pairs_hook=unique)
         prev, signature = bytes.fromhex(old["permit"]), bytes.fromhex(old["signature"])
-        original = json.loads(prev)
+        original = json.loads(prev, object_pairs_hook=unique)
         fields = release.SCOPE | {"checkpoint","inventory","controlCommit","restoreEvidence"}
+        if departure is not None and original.get("purpose") == release.PURPOSE:
+            # Only a verified, expired ordinary permit can give way to the first
+            # freshly measured isolated permit. Never move between departures.
+            before = datetime.fromisoformat(original["verifiedAt"])
+            end = datetime.fromisoformat(original["expires"])
+            require(release.HEX.fullmatch(departure) and grant["purpose"] == release.ISOLATED_PURPOSE
+                    and set(original) == release.FIELDS and before.tzinfo == end.tzinfo == timezone.utc
+                    and before < end <= before + release.MAX_AGE
+                    and end <= datetime.fromisoformat(grant["verifiedAt"]) <= datetime.now(timezone.utc)
+                    and original["nonce"] != grant["nonce"] and original["checkpoint"] != grant["checkpoint"],
+                    "previous ordinary release still active or inconsistent")
+            signed_document(prev, signature, release.PURPOSE, TRUST, at=before)
+            fields.remove("checkpoint")
         require(all(original[k] == grant[k] for k in fields), "previous release evidence differs")
         if datetime.fromisoformat(original["expires"]) > datetime.now(timezone.utc):
             return prev, signature
@@ -343,7 +414,7 @@ def issue(args):
             custody()
             require(sample("final")==first,"final CP state changed")
             custody()
-            raw,sig = retained(home / (slot + ".json"),raw,sig)
+            raw,sig = retained(home / (slot + ".json"),raw,sig,departure=first.get("departure"))
             grant = release.verify_node(raw,sig,**values)
             dest = private_dir(private_dir(args.output_root) / grant["nonce"])
             publish(dest / "permit.json", raw)
@@ -354,7 +425,10 @@ def issue(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command",required=True)
-    cp = sub.add_parser("serve")
+    cp = sub.add_parser("serve", allow_abbrev=False)
+    cp.add_argument("--installation-fd", type=int)
+    cp.add_argument("--stopped-node")
+    cp.add_argument("--departure-id")
     for name in ("state","batch","commits"):
         cp.add_argument("--"+name,type=Path,required=True)
     custodian = sub.add_parser("issue")

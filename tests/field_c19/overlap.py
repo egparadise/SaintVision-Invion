@@ -61,8 +61,10 @@ def overlap(dsn, tenant, epoch, service, passwords, hide):
         straight = found(dsn, tenant, epoch)
         out = t.ok("NB-179", give([1] * 5, 14400), "OVERLAP_OK 첫 갱신 14400초")
         assert "NODE_GRANT_OK" in out and "ENDS_SOON" not in out
-        for days in (29, -1):
-            assert "NODE_GRANT_ENDS_SOON" in t.ok("NB-179", give([1] * 5, 14400, until=days), "OVERLAP_OK 첫 갱신 14400초")
+        assert "NODE_GRANT_ENDS_SOON" in t.ok("NB-179", give([1] * 5, 14400, until=29), "OVERLAP_OK 첫 갱신 14400초")
+        for label, ends, batch, said in (("the permission has ended", -1, None, "이미 끝났습니다"), ("it ends before the closing", 3 / 24, None, "노드 허가가 끝날 수 있습니다"), ("it ends before the closing of this batch", 3 / 24, 14400, "노드 허가가 끝날 수 있습니다")):
+            assert "OVERLAP_OK" not in t.no(label, "NB-179", give([1] * 5, 14400, until=ends, batch=batch), said)
+        assert "OVERLAP_OK" not in t.no("a day no calendar has", "NB-179", {**give([1] * 5, 14400), "NB-152가 낸 NODE_GRANT_UNTIL의 시각": "2027-02-30T00:00:00Z"}, "실제로 있는 UTC 시각")
         t.no("no end of the permission", "NB-179", {**give([1] * 5, 14400), "NB-152가 낸 NODE_GRANT_UNTIL의 시각": "later"}, "노드 허가의 만료 시각을 적어야")
         assert "자리를 비우지 않습니다" in out and "설치의 마지막 시각" in out
         t.ok("NB-179", give([2] * 5, 21600), "OVERLAP_OK 둘째 이후 갱신 21600초")
