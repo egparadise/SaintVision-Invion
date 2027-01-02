@@ -43,7 +43,7 @@ jobs:
           path: custody-trial
       - name: Prepare isolated relay
         run: |
-          echo '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  tests/site_renewal_step.py' | sha256sum -c
+          echo 'eb58f986082584d02e682a8bde429f87f765aea22a6ba947eb53e94969306c26  tests/site_renewal_step.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
           (cd custody-trial && sha256sum --strict --check ../tests/founding_blocks/custody.sha256)
           sudo install -m600 custody-trial/{owner_*.py,issuance_transfer.py} /opt/saintvision/
@@ -111,10 +111,10 @@ jobs:
           echo '1d1fac7159c62708be7427b52c4b22da2df926de31a81ca5f5b4fd54f95d1882  tests/founding_blocks/NB-182.bash' | sha256sum -c
           echo '9f6d94a2fe8ca94947a39b74fcb20caa5cc6a4a39581d8ad9b0c97416e53c74d  access-trial/pc5/sv_round.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,INV_PENDING,INV_FOUR_RELAY,INV_FOUR_FIELD_NET,INV_REMOVED,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py > "$RUNNER_TEMP/founding.log" 2>&1 || {
-            grep -E '(^FOUNDING_TIME|^RESTART_|FOUR_APPROVAL_DELAY|FIELD_BLOCK_OK|^SECOND_RELAY_|^NB182_|^NEXT_SLOT_|^DEPARTED_WRITE_|^RESUMED_|^NO_FRESH_|^FINALIZE_|^tests/[a-zA-Z_]+[.]py:[0-9]+|^E +[[:alnum:]_.]+Error:|^FAILED |^STOP )' "$RUNNER_TEMP/founding.log" | sed -E 's/[0-9a-f]{8,}/HASH/g' | cut -c1-135 | tail -32
+            grep -E '(^FOUNDING_TIME|^RESTART_|FOUR_APPROVAL_DELAY|FOUR_PENDING_STATE|FIELD_BLOCK_OK|^SECOND_RELAY_|^NB182_|^NEXT_SLOT_|^DEPARTED_WRITE_|^RESUMED_|^NO_FRESH_|^FINALIZE_|^tests/[a-zA-Z_]+[.]py:[0-9]+|^E +[[:alnum:]_.]+Error:|^FAILED |^STOP )' "$RUNNER_TEMP/founding.log" | sed -E 's/[0-9a-f]{8,}/HASH/g' | cut -c1-135 | tail -75
             exit 1
           }
-          grep -E '^(FOUNDING_TIME|RESTART_|FOUR_APPROVAL_DELAY|FIELD_BLOCK_OK|SECOND_RELAY_|NB182_|NEXT_SLOT_|DEPARTED_WRITE_|RESUMED_|NO_FRESH_|FINALIZE_|.*passed in)' "$RUNNER_TEMP/founding.log" | cut -c1-135
+          grep -E '^(FOUNDING_TIME|RESTART_|FOUR_APPROVAL_DELAY|FOUR_PENDING_STATE|FIELD_BLOCK_OK|SECOND_RELAY_|NB182_|NEXT_SLOT_|DEPARTED_WRITE_|RESUMED_|NO_FRESH_|FINALIZE_|.*passed in)' "$RUNNER_TEMP/founding.log" | cut -c1-135
           grep -F RESTART_FOUR_READY "$RUNNER_TEMP/founding.log"
           grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
           grep -F NB180_UNSWAPPED_REJECTED "$RUNNER_TEMP/founding.log"

@@ -153,7 +153,15 @@ def depart(linux, cycle):
         if pending:
             other,run = pending
             assert db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(other,run)).fetchone()==("planned",)
-            assert db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(r.tenant,run)).fetchone()==("failed",)
+            state, = db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(r.tenant,run)).fetchone()
+            print("FOUR_PENDING_STATE",state,flush=True)
+            # The live worker reconciles an unclaimed lease under the active kill switch.
+            # Require durable evidence, not just a terminal state.
+            assert state=="cancelled"
+            assert db.execute("""SELECT count(*) FROM inv.resource_leases l
+                JOIN inv.reservation_aborts a ON (a.tenant_id,a.run_id,a.abort_id)=(l.tenant_id,l.run_id,l.reservation_abort)
+                WHERE l.tenant_id=%s AND l.run_id=%s AND l.released_at IS NOT NULL
+                  AND a.reason='cancelled_before_claim' AND a.recovery_epoch=%s""",(r.tenant,run,r.epoch)).fetchone()==(1,)
             assert db.execute("SELECT count(*) FROM inv.evidence WHERE tenant_id=%s AND run_id=%s",(other,run)).fetchone()==(0,)
             r.mark("FOUR_PENDING_CLOSED_OTHER_TENANT_INTACT_ROLLBACK_OK")
     r.mark("FOUR_DEPARTURE_CLOSED synthetic quarantine and real departure wait")

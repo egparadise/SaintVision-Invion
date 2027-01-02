@@ -244,7 +244,9 @@ def confirm(trust, raw, key_path):
     print("Wait 60 seconds before confirming.", flush=True)
     start = time.monotonic()
     time.sleep(60)
-    require(time.monotonic()-start >= 60 and input("Retype request SHA256: ") == digest(raw), "not confirmed")
+    while time.monotonic()-start < 60:
+        time.sleep(0.05)
+    require(input("Retype request SHA256: ") == digest(raw), "not confirmed")
     owner = unlock(key_path)
     read_local(trust, raw)
     answer = confirmation(b, raw, now())

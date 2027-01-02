@@ -1044,7 +1044,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 2279
+     "minimumPassed": 2281
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -1132,7 +1132,7 @@
    "junit": [
     {
      "file": "named-web-tests\\.xml",
-     "minimumPassed": 143,
+     "minimumPassed": 145,
      "artifact": "saintvision-named-web-tests",
      "job": "frontend",
      "tests": {
@@ -1200,6 +1200,8 @@
        "Studio > opens no terminal when the server names no Workspace",
        "Studio > reads the preparation of the Workspace it took from the Run",
        "Studio > says that a Run was prepared without a terminal",
+       "Studio > the next Run in the Workspace taken from the last one > is asked about again when the person picks the same Workspace",
+       "Studio > the next Run in the Workspace taken from the last one > is judged by what the server says after the Run, on any earlier step",
        "Web Desktop > opens the terminal of the running Run in the Workspace of that Run after every login",
        "a late answer about the start > about a start request of the Run before, lost after the Run shown now was read, does not stop that read",
        "a late answer about the start > about a start request of the Run before, lost before the Run shown now was read, does not stop that read",
@@ -4069,7 +4071,7 @@
    "jobs": [
     {
      "name": "scheduled-task",
-     "minimumPassed": 197
+     "minimumPassed": 201
     }
    ],
    "junit": [
@@ -4089,7 +4091,7 @@
     },
     {
      "file": "pc5\\-observer\\.xml",
-     "minimumPassed": 193,
+     "minimumPassed": 197,
      "job": "scheduled-task",
      "artifact": "pc5-observer-junit",
      "tests": {
@@ -4121,6 +4123,7 @@
        "test_a_run_after_the_last_ten_minute_boundary_is_judged",
        "test_a_service_on_the_observer_host_needs_the_self_observation_exception",
        "test_a_single_future_reading_inside_the_interval_is_recorded_not_failed",
+       "test_a_sleep_that_returns_early_still_ends_at_the_planned_time",
        "test_a_stopped_observer_is_stalled_and_never_exits_0",
        "test_a_suspended_observer_is_a_telemetry_gap_and_fails_the_criterion",
        "test_a_target_down_until_the_end_spans_to_the_window_end",
@@ -4129,7 +4132,10 @@
        "test_a_wall_clock_step_is_recorded_against_monotonic_time",
        "test_a_wall_jump_neither_inflates_nor_shrinks_a_short_window[-3600.0]",
        "test_a_wall_jump_neither_inflates_nor_shrinks_a_short_window[86400.0]",
+       "test_an_exact_clock_ends_at_the_planned_time_without_an_extra_wait",
        "test_an_incomplete_window_has_no_receipt",
+       "test_an_interrupt_around_the_planned_end_leaves_no_end_record[False]",
+       "test_an_interrupt_around_the_planned_end_leaves_no_end_record[True]",
        "test_an_interrupted_cli_run_exits_3",
        "test_an_unverified_run_across_the_boundary_fails_both_records_for_their_own_reasons",
        "test_cadence_gap_and_timeout_bounds[knobs0]",

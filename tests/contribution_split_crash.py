@@ -13,6 +13,7 @@ from contribution_split_live import rig, cp, auth, node, wire, boot, container, 
 import node_fixed_runtime as runtime
 import node_fixed_files as files
 import node_fixed_backup as backup
+import node_fixed_host as fixed_host
 import node_signed_layout as layout
 
 host = node.host
@@ -49,7 +50,9 @@ def machine(rig, tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "verify", wire.verify)
     monkeypatch.setattr(host, "SOURCE", r.source.parent)
     monkeypatch.setattr(layout, "STORAGE_BASE", r.source.parent)
-    monkeypatch.setattr(host, "object_id", lambda *a:1)
+    # The one binding check of every caller lives in node_fixed_host and reads the identity there.
+    for m in (host, fixed_host):
+        monkeypatch.setattr(m, "object_id", lambda *a:1)
     monkeypatch.setattr(host, "validate", lambda *a, **kw:None)
     monkeypatch.setattr(runtime, "require_idle_adoption", lambda *a:None)
     monkeypatch.setattr(node.Device, "device_history", lambda *a, **kw:
