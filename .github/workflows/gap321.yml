@@ -1,0 +1,59 @@
+name: NB321 field input blocks trial
+on:
+  push:
+    branches: [ci/claude/gap321-825de23c]
+permissions:
+  contents: read
+concurrency:
+  group: gap321-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        block: ['322', '323', '324', '325', '326', '328']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - shell: bash
+        env:
+          BLOCK: ${{ matrix.block }}
+        run: |
+          set -euo pipefail
+          sudo chown root:root /opt && sudo chmod 755 /opt /srv && sudo chmod 700 /root
+          sudo mkdir -p /opt/saintvision
+          sudo git -c safe.directory='*' clone -q --no-checkout "file://$PWD" /opt/saintvision/repo
+          sudo git -C /opt/saintvision/repo checkout -q 825de23c349467ee959921bf426ded0194bdb7a8
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install -q -r /opt/saintvision/repo/requirements-backend.txt
+          sudo chmod -R go-w /opt/saintvision
+          cd tests/gap321
+          bash -n "NB-$BLOCK.bash"
+          sha256sum NB-*
+          sudo GITHUB_ACTIONS=true python3 trial.py "$BLOCK"
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 20
+      - shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell required' }
+          git config --global core.autocrlf false
+          git worktree add -q "$env:USERPROFILE\repo" 825de23c349467ee959921bf426ded0194bdb7a8
+          python -m pip install -q cryptography==50.0.1
+          Get-FileHash tests/gap321/NB-321.ps1
+          $python = (Get-Command python).Source
+          & .\tests\gap321\trial321.ps1 -Python $python -Repo "$env:USERPROFILE\repo" -Part ${{ matrix.part }} -Of 3
