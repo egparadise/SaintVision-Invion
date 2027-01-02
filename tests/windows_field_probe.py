@@ -14,6 +14,7 @@ def check(label,argv,env,report=None):
         return
     if r.returncode:
         failed.append(label)
+        print("source",re.findall(rb'File "[^"]*?([a-zA-Z0-9_]+\.py)", line (\d+)',r.stderr)[-4:])
         errors=re.findall(rb"\b[A-Za-z]+(?:Error|Exception)\b",r.stdout+r.stderr)
         print(label,"stopped",r.returncode,sorted(set(x.decode() for x in errors))[:5],flush=True)
     else:
@@ -35,7 +36,7 @@ with tempfile.TemporaryDirectory() as tmp:
     modules.extend(p for p in Path("fieldtrial").rglob("*.py") if not p.name.startswith("test_"))
     for p in modules:
         e=dict(env,PYTHONPATH=str(p.resolve().parent)+os.pathsep+env["PYTHONPATH"])
-        check(str(p),["-c","import runpy,sys;runpy.run_path(sys.argv[1],run_name='compatibility_probe')",str(p)],e)
+        check(str(p),["tests/windows_field_module.py",str(p)],e)
     for name in ("sv_round","boot_sign","observer_start","node_record_trial","pc5_trial"):
         if not (Path("fieldtrial")/(name+".py")).exists(): continue
         check(name+" help",[str(Path("fieldtrial")/(name+".py")),"--help"],env)
