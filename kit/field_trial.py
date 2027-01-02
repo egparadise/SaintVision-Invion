@@ -316,6 +316,17 @@ def main():
                 shell.expect(r'CHECK_RC_([0-9]+)')
                 assert shell.match[1]=='0'
             finally:shell.close(force=True)
+        b=render((D/'166tls.1').read_text(),IDP_ID=cid,ADMIN='trial-admin')
+        def refuse(port):
+            p=sp.run(['bash'],env=dict(os.environ,S0_LOGIN_ID=cid,S0_LOGIN_HOST=s.HOST,S0_LOGIN_PORT=port),input=((D/'T0.1').read_text()+'\n'+b).encode(),capture_output=True,timeout=90)
+            assert p.returncode==(3 if port=='8443' else 2) and b'ADMIN_SESSION_CLEARED' not in p.stdout
+        refuse('443')
+        refuse('8443')
+        docker('exec',cid,'/opt/keycloak/bin/kcadm.sh','config','truststore','--trustpass','public-only','/run/public.jks')
+        refuse('8443')
+        # Fixture built only the public trust setting, with no credentials or pending login.
+        docker('exec',cid,'sh','-ec','f=/opt/keycloak/.keycloak/kcadm.config; test -f "$f" && test ! -L "$f"; rm -- "$f"; test ! -e "$f" && test ! -L "$f"')
+        log('FIELD_ADMIN_NEGATIVE_OK')
         execute('200s')
         execute('200t')
         https_close()

@@ -24,6 +24,7 @@ def safe(p,folder=False,metadata=False):
 def write(p,content):
     tmp=p.with_name('.partial-'+os.urandom(12).hex())
     with tmp.open('xb') as f:
+        os.fchmod(f.fileno(),0o600)
         f.write(content);f.flush();os.fsync(f.fileno())
     publish(tmp,p)
 def publish(tmp,p):
