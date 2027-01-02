@@ -33,5 +33,7 @@ jobs:
           sudo install -d -m755 /run/sshd
           sudo install -m644 trial.pub /run/k1-authorized
           echo "[127.0.0.1]:32456 $(cat host.pub)" > hosts
-          sudo /usr/sbin/sshd -f /dev/null -h "$PWD/host" -p 32456 -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=/run/k1-authorized -o PasswordAuthentication=no -o AllowUsers="$USER" -o DisableForwarding=yes -o PidFile=/run/k1-sshd.pid
+          sudo /usr/sbin/sshd -E /run/k1-test.log -f /dev/null -o UsePAM=yes -o KbdInteractiveAuthentication=no -o AuthenticationMethods=publickey -h "$PWD/host" -p 32456 -o ListenAddress=127.0.0.1 -o AuthorizedKeysFile=/run/k1-authorized -o PasswordAuthentication=no -o AllowUsers="$USER" -o DisableForwarding=yes -o PidFile=/run/k1-sshd.pid
           /opt/saintvision/venv/bin/python k1-test.py
+      - if: failure()
+        run: sudo tail -n 25 /run/k1-test.log

@@ -64,6 +64,15 @@ def negative(label, content, expected):
 negative("pin",raw,"0"*64)
 expired=json.dumps({**doc,"expires":"2020-01-01T00:00:00+00:00"},sort_keys=True,separators=(",",":")).encode()
 negative("expired",expired,hashlib.sha256(expired).hexdigest())
+for field in ("tenant","epoch"):
+    label="조직 UUID" if field=="tenant" else "복구 세대 UUID"
+    original=mapping[label]
+    mapping[label]="33333333-3333-4333-8333-333333333333"
+    negative(field,raw,pin)
+    mapping[label]=original
+import psycopg
+with psycopg.connect("host=127.0.0.1 port=35432 dbname=postgres user=postgres password=fixture"):
+    negative("live",raw,pin)
 subprocess.run(["docker","start","-a","saintvision-worker"],check=True)
 negative("restarted",raw,pin)
 assert read("json")==raw and read("sig")==sig
