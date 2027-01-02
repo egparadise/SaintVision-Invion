@@ -49,7 +49,7 @@ def restore(raw,done,edits):
 
 
 HERE=Path(__file__).resolve().parent
-PLAN='93ded1e915c06428edd163c488f3ee80c2da2c9534f85e32696a8022fd62fa8d'
+PLAN='43b48e0f1345846f2a862961122c0f2d78151347e63d9dd994963cd1525075c6'
 REG='d668f3af6373be111a0c041536db76f580cc194933b7d44e8a72d96b89f33178'
 def load():
     return checked(readfile(HERE/'plan.json'),PLAN),checked(readfile(HERE/'blocks.json'),REG)
@@ -82,6 +82,7 @@ def fill(r,b,values):
         literal='sv-drain out <그 노드의 자리>'.encode()
         require(raw.count(literal)==out.count(literal)==1)
         scan=out.replace(literal,b'')
+    if r['key']=='261':require((r['mode']=='back')==(values['LINE']!='none'))
     if r['key']=='175f':require(values['PC4_LINE'].split()[1]=='sv-s14-'+values['BATCH'][:16])
     if r['key']=='175c':require(values['COMMITS']=='/etc/saintvision/s14-files/'+values['BATCH']+'/commits')
     require(not re.search(rb'<[A-Za-z0-9_.\x80-\xff][^<>\n]*>',scan) and b'{{C19' not in out)
@@ -117,9 +118,9 @@ def narrow(key,name,v):
     elif (key,name)==('175f','PC4_LINE'):
         require(re.fullmatch(r'RELEASE_KEY_REMOVED sv-s14-[0-9a-f]{16} SHA256:[A-Za-z0-9+/]{43}',v))
     elif (key,name)==('256.1.open.pc3','LEDGER'):
-        require(len(v)<=512 and re.fullmatch(NAME+'(?: '+NAME+'){0,31}',v))
+        require(len(v)<=512 and re.fullmatch(r'[a-z][a-z0-9_]{0,62}( [a-z][a-z0-9_]{0,62}){0,31}',v))
         names=v.split()
-        require(len(set(names))==len(names) and ('none' not in names or names==['none']))
+        require(len(set(names))==len(names) and all(not x.startswith(('postgres','pg_','inv_')) and x!='none' for x in names))
     else:return False
     return True
 
@@ -160,7 +161,22 @@ def prepare(r,b,card,context=None,previous=''):
             if not narrow(r['key'],name,v[name]):validate(t,v[name])
             say(name,src,v[name])
     if repeat:scope(r,context)
+    if r['key']=='261' and r['mode']=='back':
+        require(v['LINE']!='none')
     return fill(r,b,v)
+def observed(r,line,pin):
+    require(line=='PC5_OTHERS_NONE' or (line!='none' and narrow('261','LINE',line)))
+    return ('empty' if line=='PC5_OTHERS_NONE' else 'list')+digest(encode([pin,r['phase'],line]))
+def branch(r,memo,pin,card):
+    require(re.fullmatch('(?:empty|list)'+HEX,memo))
+    if memo.startswith('empty'):
+        require(memo==observed(r,'PC5_OTHERS_NONE',pin))
+        return 'skip'
+    if r['mode']=='back':
+        _,line=lookup(card['LINE'])
+        require(memo==observed(r,line,pin))
+        card['LINE']=line
+    return 'run'
 
 def lane(rows,pc,phase):
     return [r for r in rows if r['kind']=='code' and r['pc']==pc and r['phase']==phase]
@@ -184,10 +200,11 @@ def run():
     r=next(x for x in steps if str(x['seq'])==seq)
     b=reg[r['key']]
     done=folder/(seq+'.done')
+    skipped=folder/(seq+'.skip')
     started=folder/seq
     say(phase,'PC'+pc,'#'+seq,'NB-'+r['key'],r['mode'],r['action'],('node'+str(r['target'])) if r['target'] else '')
     try:
-        require(not done.exists() and all((folder/(str(x['seq'])+'.done')).exists() for x in steps if x['seq']<r['seq']))
+        require(not done.exists() and not skipped.exists() and all(((folder/(str(x['seq'])+'.done')).exists() or (x.get('look_role') in ('check','back') and (folder/(str(x['seq'])+'.skip')).exists())) for x in steps if x['seq']<r['seq']))
         if op=='finish':
             say('종료 코드',rc if not r['manual'] else '별도 창에서 확인')
             require(started.is_file() and rc=='0')
@@ -196,11 +213,18 @@ def run():
             say('다음 항목을 모두 확인하세요.')
             for check in checks:say('  •',check)
             require(ask('모두 맞습니까? 맞으면 YES')=='YES')
+            if r.get('look_role')=='first':
+                print(observed(r,ask('PC5 첫 조회의 마지막 줄 전체를 복사하세요'),pin))
             done.touch(exist_ok=False);return
         require(op=='prepare' and not started.exists())
         data=checked(readfile(Path(path)),pin)
         require((data['pc'],data['phase'],data['plan'])==(int(pc),phase,PLAN))
         require(set(data['rows'])=={str(x['seq']) for x in steps})
+        if r.get('look_role') in ('check','back'):
+            if branch(r,os.environ.pop('SV_OTHERS',''),pin,data['rows'][seq])=='skip':
+                say('첫 확인 때 PC5_OTHERS_NONE · 다른 컨테이너 정지 재확인과 복귀 생략')
+                skipped.touch(exist_ok=False)
+                print('-|SKIP');return
         say('터미널 준비',r['setup'],'· 중단 시',r['stop'])
         if r['wait']:
             if r.get('barrier',True):require(ask(r['wait']+' Enter')=='')

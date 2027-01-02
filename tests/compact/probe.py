@@ -64,3 +64,27 @@ with tempfile.TemporaryDirectory() as tmp:
             print('PTY_SAME_WINDOW_OK')
         finally:
             os.close(fd);os.waitpid(pid,0)
+def branches(h):
+    first=dict(phase='pc5',mode='look')
+    back=dict(phase='pc5',mode='back')
+    pin='a'*64
+    line='PC5_OTHERS '+'1'*64+' '+'2'*64
+    def refuse(fn):
+        try:fn()
+        except (KeyError,ValueError):return
+        raise AssertionError('accepted')
+    empty=h.observed(first,'PC5_OTHERS_NONE',pin)
+    memo=h.observed(first,line,pin)
+    assert h.branch(first,empty,pin,{})==h.branch(back,empty,pin,{})=='skip'
+    assert h.branch(first,memo,pin,{})==h.branch(back,memo,pin,{'LINE':line})=='run'
+    refuse(lambda:h.branch(back,memo,pin,{}))
+    refuse(lambda:h.branch(back,memo,pin,{'LINE':line[:-1]+'3'}))
+    refuse(lambda:h.branch(back,'',pin,{'LINE':line}))
+    refuse(lambda:h.branch(back,memo,'b'*64,{'LINE':line}))
+    refuse(lambda:h.observed(first,'none',pin))
+    refuse(lambda:h.observed(first,'PC5_OTHERS '+'1'*64+' '+'1'*64,pin))
+    for bad in ['none','postgres','pg_me','inv_system','a a','a  b','A']:
+        refuse(lambda:h.narrow('256.1.open.pc3','LEDGER',bad))
+    assert h.narrow('256.1.open.pc3','LEDGER','owner_a owner_b')
+    print('OTHERS_OK none same missing changed token card duplicate LEDGER_OK')
+branches(h)
