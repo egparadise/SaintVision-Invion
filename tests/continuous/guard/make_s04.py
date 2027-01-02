@@ -4,7 +4,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 CHANNELS = "b7e0013ade09771de5a13d4fa263981d26e9afd3e24f310e239a0f51ad3a42b8"
-KIT = ("ea728b889170fcfcc3df105c3de2a383ddd13d31f85ec1933b6b9e1a3397d19f", "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일의 이름은 시험이 승인된 목록과 대조한다")
+KIT = ("ea728b889170fcfcc3df105c3de2a383ddd13d31f85ec1933b6b9e1a3397d19f", "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일 서른 개의 이름은 시험이 승인된 목록과 대조한다")
 # The PC5 of the trial is a Linux machine, so what a person runs in its Windows window cannot run there as it stands.
 PC5 = (("225b.1", "fe7d8c7f3cf368cb8a91d3ce1e2a68028a250b038a0cfb63441dfdcd292470ad",
         "NB-225b의 원격 읽기 본문은 한 글자도 바꾸지 않고, Windows PowerShell인 앞뒤만 Linux 명령으로 옮긴 대역. Windows 쪽의 입력 검사, 결과 판정과 저장은 이 시험이 확인하지 않는다"),
@@ -24,7 +24,10 @@ def entries():
         yield e("box-" + name, "container", name, "made", **sealed, runs=dict(image=LOGIN, command=["/bin/bash", "-ec", START], network="bridge"))
     yield e("login-image", "image", "quay.io/keycloak/keycloak:<none>@" + LOGIN.partition("@")[2], "made", **sealed)
     yield e("login-volume", "volume", "continuous-h2", "made", **sealed)
-    for n, path in enumerate(("/var/lib/docker/volumes/continuous-h2", "/srv/trial-idp", "/root/continuous/former", "/root/s0-input", "/root/s04-input", "/root/trial-web")):
+    yield e("old-db-image", "image", "postgres:<none>@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9", "made", **sealed)
+    yield e("old-program-image", "image", "ubuntu:26.04@base", "made", **sealed)
+    yield e("old-db-empty", "volume", "fixture-old-db-empty", "made", **sealed)
+    for n, path in enumerate(("/var/lib/docker/volumes/fixture-old-db-keep", "/var/lib/docker/volumes/fixture-old-db-empty", "/var/lib/docker/volumes/continuous-h2", "/srv/trial-idp", "/root/continuous/former", "/root/s0-input", "/root/s04-input", "/root/trial-web")):
         yield e(f"before-{n}", "file", path, "made", **sealed)
         yield e(f"before-{n}-in", "file", path + "/*", "made", **sealed)
     paper = "사람이 종이나 승인 기록에서 보고 적는 값. 앞 블록의 화면에서 나오는 값이 아니다"

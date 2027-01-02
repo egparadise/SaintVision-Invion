@@ -831,7 +831,7 @@ class Guard:
 
     def judge(self, kind, machine, what, change, rest=None, files=None, note=()):
         for row in self.doc["allow"]:
-            if "final" in row and (files is None or what not in files or any(dict(zip(FIELDS, files[what]))[k] != v for k, v in row["final"].items() if k in change)):
+            if "final" in row and (files is None or what not in files or any(dict(zip(FIELDS, files[what]))[k] != v for k, v in row["final"].items())):   # all of it, also what did not change just now
                 continue
             if (row["machine"], row["kind"]) == (machine, kind) and fnmatchcase(what, row["what"]) and set(change) <= set(row["change"]) \
                     and ("stage" not in row or fnmatchcase(self.stage_name, row["stage"])) and not (kind == "file" and any(inside(what, p) for p in PROTECTED)) \

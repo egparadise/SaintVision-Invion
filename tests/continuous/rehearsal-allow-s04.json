@@ -397,7 +397,7 @@
    "block": "313.1",
    "template": "ea728b889170fcfcc3df105c3de2a383ddd13d31f85ec1933b6b9e1a3397d19f",
    "category": "human-stand-in",
-   "reason": "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일의 이름은 시험이 승인된 목록과 대조한다"
+   "reason": "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일 서른 개의 이름은 시험이 승인된 목록과 대조한다"
   },
   {
    "block": "225b.1",
@@ -3319,10 +3319,46 @@
    "stage": "machines"
   },
   {
+   "id": "s04-old-db-image",
+   "machine": "pc3",
+   "kind": "image",
+   "what": "postgres:<none>@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-old-program-image",
+   "machine": "pc3",
+   "kind": "image",
+   "what": "ubuntu:26.04@base",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-old-db-empty",
+   "machine": "pc3",
+   "kind": "volume",
+   "what": "fixture-old-db-empty",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
    "id": "s04-before-0",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/continuous-h2",
+   "what": "/var/lib/docker/volumes/fixture-old-db-keep",
    "change": [
     "made"
    ],
@@ -3334,7 +3370,7 @@
    "id": "s04-before-0-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/continuous-h2/*",
+   "what": "/var/lib/docker/volumes/fixture-old-db-keep/*",
    "change": [
     "made"
    ],
@@ -3346,7 +3382,7 @@
    "id": "s04-before-1",
    "machine": "pc3",
    "kind": "file",
-   "what": "/srv/trial-idp",
+   "what": "/var/lib/docker/volumes/fixture-old-db-empty",
    "change": [
     "made"
    ],
@@ -3358,7 +3394,7 @@
    "id": "s04-before-1-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/srv/trial-idp/*",
+   "what": "/var/lib/docker/volumes/fixture-old-db-empty/*",
    "change": [
     "made"
    ],
@@ -3370,7 +3406,7 @@
    "id": "s04-before-2",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/continuous/former",
+   "what": "/var/lib/docker/volumes/continuous-h2",
    "change": [
     "made"
    ],
@@ -3382,7 +3418,7 @@
    "id": "s04-before-2-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/continuous/former/*",
+   "what": "/var/lib/docker/volumes/continuous-h2/*",
    "change": [
     "made"
    ],
@@ -3394,7 +3430,7 @@
    "id": "s04-before-3",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s0-input",
+   "what": "/srv/trial-idp",
    "change": [
     "made"
    ],
@@ -3406,7 +3442,7 @@
    "id": "s04-before-3-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s0-input/*",
+   "what": "/srv/trial-idp/*",
    "change": [
     "made"
    ],
@@ -3418,7 +3454,7 @@
    "id": "s04-before-4",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s04-input",
+   "what": "/root/continuous/former",
    "change": [
     "made"
    ],
@@ -3430,7 +3466,7 @@
    "id": "s04-before-4-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s04-input/*",
+   "what": "/root/continuous/former/*",
    "change": [
     "made"
    ],
@@ -3442,7 +3478,7 @@
    "id": "s04-before-5",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/trial-web",
+   "what": "/root/s0-input",
    "change": [
     "made"
    ],
@@ -3452,6 +3488,54 @@
   },
   {
    "id": "s04-before-5-in",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s0-input/*",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-before-6",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-before-6-in",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/s04-input/*",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-before-7",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/root/trial-web",
+   "change": [
+    "made"
+   ],
+   "category": "virtual-pc",
+   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
+   "stage": "machines"
+  },
+  {
+   "id": "s04-before-7-in",
    "machine": "pc3",
    "kind": "file",
    "what": "/root/trial-web/*",
