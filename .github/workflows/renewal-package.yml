@@ -1,0 +1,28 @@
+name: Renewal package placement
+on:
+  push:
+    branches: [ci/claude/renewal-package]
+permissions:
+  contents: read
+jobs:
+  place:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Field text in a terminal
+        run: |
+          set -euo pipefail
+          git fetch -q --depth 1 https://github.com/egparadise/SaintVision-Invion.git 1efea494f026e932360c35ae811b6423d874a2e7
+          python3 -m venv "$RUNNER_TEMP/v"
+          "$RUNNER_TEMP/v/bin/pip" -q install -r requirements-backend.txt pexpect==4.9.0
+          "$RUNNER_TEMP/v/bin/python" -B tools/package_normal_renewal.py --repository . --output "$RUNNER_TEMP/one.tar"
+          "$RUNNER_TEMP/v/bin/python" -B tools/package_normal_renewal.py --repository . --output "$RUNNER_TEMP/two.tar"
+          cmp "$RUNNER_TEMP/one.tar" "$RUNNER_TEMP/two.tar"
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_REF "$RUNNER_TEMP/v/bin/python" -B tests/renewal_package/trial.py "$RUNNER_TEMP/one.tar" "$PWD"
