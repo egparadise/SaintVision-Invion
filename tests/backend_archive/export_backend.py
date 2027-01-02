@@ -101,13 +101,39 @@ def audit(path,ref,base):
                             if name in flagged and flagged[name]!=sha(data):counts["overwritten-match"]+=1
                             flagged[name]=sha(data)
                             findings[name]=sorted(labels)
-    proofs=wheels(base,installed,flagged)
+    variants=[n for n in flagged if n.endswith(".pyc")]
+    cache_program=Path(__file__).with_name("check_cache.py").read_text()
+    caches=json.loads(run("docker","run","-i","--rm","--pull=never","--network=none","--read-only",
+        "--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=128m","--entrypoint","/usr/local/bin/python3",ref,
+        "-ISB","-c",cache_program,raw=json.dumps(variants).encode()))
+    need(set(caches)==set(variants),"cache coverage")
+    candidates=flagged.copy()
+    for name,row in caches.items():
+        if row[0]=="ok" and row[1]==flagged[name]:
+            candidates.setdefault(row[2],row[3])
+    proofs=wheels(base,installed,candidates)
+    results=Counter()
+    for name,row in caches.items():
+        if row[0]!="ok":results[row[0]]+=1
+        elif row[1]!=flagged[name]:results["layer-mismatch"]+=1
+        elif proofs.get(row[2],{}).get("file")!=row[3]:results["source-not-proven"]+=1
+        else:
+            proofs[name]=dict(source=row[2],sourceSha256=row[3],file=row[1],optimize=row[4])
+            results["verified"]+=1
+    print("CACHE_COUNTS",dict(results),flush=True)
     proofs.update(debs(base,installed,flagged))
     types=Counter()
     for name in set(flagged)-set(proofs):
         ext=Path(name).suffix
         types[ext if ext in (".pyc",".py",".pem",".zip",".gz",".so",".ini",".sh",".txt",".json",".cfg",".log") else "other"]+=1
         for category in findings[name]:counts["unverified-"+category]+=1
+    paths=("var/lib/dpkg/status","var/lib/dpkg/status-old","var/cache/ldconfig/aux-cache",
+           "var/log/apt/history.log","var/log/apt/term.log","var/log/dpkg.log","etc/ld.so.cache",
+           "var/cache/debconf/templates.dat","var/cache/debconf/config.dat","etc/ssl/certs/ca-certificates.crt",
+           "usr/share/ca-certificates/mozilla","var/cache/debconf/templates.dat-old")
+    for n in sorted(set(flagged)-set(proofs)):
+        if not n.endswith(".pyc"):
+            print("REVIEW_GROUP",n if n in paths else ("RECORD" if n.endswith(".dist-info/RECORD") else "other"),findings[n],sha(n.encode())[:16])
     print("ORIGIN_COUNTS",len(known),len(proofs),dict(sorted(types.items())),flush=True)
     record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs))
     need(set(exempt)==set(allow),"public exceptions")
@@ -132,9 +158,10 @@ def build(out,revision):
     out.mkdir()
     tar=out/"backend.tar"
     print("BUILD_PINNED",revision,tree,base,flush=True)
-    run("docker","build","--platform","linux/amd64","--provenance=false","--sbom=false",
-        "--build-arg","INV_RELEASE_SOURCE_SHA="+revision,"-f","-","-t",tag,".",
-        raw=text.replace("FROM python:3.12-slim","FROM "+base).encode())
+    run(sys.executable,"-B","tools/ci_images.py","python:3.12-slim")
+    need(inspect("python:3.12-slim")["Id"]==inspect(base)["Id"],"wrong local base")
+    run("docker","build","--pull=false","--platform","linux/amd64","--provenance=false","--sbom=false",
+        "--build-arg","INV_RELEASE_SOURCE_SHA="+revision,"-f","deploy/Dockerfile.backend","-t",tag,".")
     identity(revision)
     docker("image","save","-o",str(tar),tag)
     tar.chmod(0o600)
@@ -144,7 +171,7 @@ def build(out,revision):
         print("SAVED",[x for x in fixed if x in names],len(names),sum(m.isfile() and m.name not in fixed
               and not re.fullmatch(r"blobs/sha256/[a-f0-9]{64}",m.name) for m in stream),flush=True)
     result=archive(tar,tag,revision)
-    result.update(tree=tree,base=base,services=["control-plane","worker","observer"],buildSpecSha256=sha(buildspec.encode()),run=os.environ["GITHUB_RUN_ID"],attempt=1,
+    result.update(tree=tree,base=base,dockerfile=filehash(Path("deploy/Dockerfile.backend")),services=["control-plane","worker","observer"],buildSpecSha256=sha(buildspec.encode()),run=os.environ["GITHUB_RUN_ID"],attempt=1,
                   dockerImageId=check(inspect(tag),result),kind=os.environ["PACKAGE_KIND"])
     audit(tar,tag,base)
     record(out/"evidence.json",result)
