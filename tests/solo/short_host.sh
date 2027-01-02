@@ -10,6 +10,8 @@ b=$(getent passwd trialrestore | cut -d: -f6)
 install -d -m700 -o trialout -g trialout "$a/.ssh" "$a/outbox"
 install -d -m700 -o trialrestore -g trialrestore "$b/.ssh" "$b/saintvision-share"
 runuser -u trialout -- ssh-keygen -q -t ed25519 -N '' -f "$a/.ssh/transfer"
+chmod 600 "$a/.ssh/transfer"
+runuser -u trialout -- bash -ec '[[ $EUID != 0 && $(stat -c %u:%a "$1") = "$EUID:600" && $2 != *[[:space:]]* ]]' _ "$a/.ssh/transfer" "$a/.ssh/known_hosts"
 { printf 'restrict,from="127.0.0.1",command="internal-sftp" '; cat "$a/.ssh/transfer.pub"; } > "$b/.ssh/authorized_keys"
 chown trialrestore:trialrestore "$b/.ssh/authorized_keys"
 printf 'Host trial4\n  HostName 127.0.0.1\n  User trialrestore\n  HostKeyAlgorithms ssh-ed25519\n' > "$a/.ssh/config"
