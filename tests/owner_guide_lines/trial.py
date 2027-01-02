@@ -1,6 +1,6 @@
 """The owner guide's PowerShell boxes, pasted in a real Windows PowerShell 5.1 window on a disposable machine.
 The called files are stand-ins that only say what they were given. The real tools have their own trials."""
-import hashlib, json, os, subprocess as sp, sys, traceback
+import hashlib, json, os, re, subprocess as sp, sys, traceback
 from pathlib import Path
 HERE = Path(__file__).resolve().parent; sys.path.insert(0, str(HERE))
 from screen import typed
@@ -13,7 +13,9 @@ def put(text, **blanks):
     for k, v in blanks.items():
         k = "<" + k.replace("_", " ") + ">"; assert text.count(k) == 1, k; text = text.replace(k, v)
     assert "<" not in text, text; return text
-def paste(text, setup="", limit=120): code, out = typed(text, setup=setup, limit=limit); return code, out.replace("\r", "")
+def paste(text, setup="", limit=120):
+    """The window places its next prompt by moving the cursor. Without those codes it would stick to the last line, so it goes on a line of its own."""
+    code, out = typed(text, setup=setup, limit=limit); out = out.replace("\r", ""); return code, re.sub(r"(PS [A-Z]:\\[^<>\n]*> ?)$", r"\n\1", out)
 def syntax():
     assert ps("$PSVersionTable.PSVersion.ToString()").startswith("5.1")
     for i, box in enumerate(DATA["boxes"]):
