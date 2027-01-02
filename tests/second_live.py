@@ -1,0 +1,246 @@
+"""Hosted disposable second rotation, with the three Compose services."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import shutil
+import subprocess as sp
+import sys
+import threading
+import time
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+import pexpect
+import psycopg
+from psycopg.conninfo import make_conninfo, conninfo_to_dict
+
+import founding_execution as fe
+from node_offline_renewal import canonical
+from node_transition_approval import TRUST, digest
+from pg_founding_handover import BLOCKS, sha, clean
+from receipt_trial import run, WRITERS, SCRIPT
+from settings_mounts import configured, same, settings
+
+
+def info(name):
+    return json.loads(run("docker","inspect",name))[0]
+
+
+class Servers:
+    def __init__(self, linux):
+        assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.getuid()==0
+        self.l = linux
+        r = self.r = linux.r
+        self.base = r.tmp/"second-server"
+        self.base.mkdir(mode=0o700)
+        self.rev = run("git","rev-parse","HEAD")
+        self.t = time.monotonic()
+        self.args = dict(REPO=Path.cwd(),APPROVED_SHA=self.rev,PRIVATE=r.tmp,PYTHON_BIN=sys.executable,
+                         TENANT=r.tenant,EPOCH=r.epoch,STATE=linux.state,APPROVAL=r.tmp/"final/founding.json",
+                         IMAGE=info("founding-api:trial")["Id"],DSN_FILE=self.base/"exec.dsn",
+                         RECEIPT=r.tmp/"S12/receipt.json",NB193=self.base/"release_receipt.py")
+        self.args.update(RECEIPT_SHA=sha(self.args["RECEIPT"]), NB193_SHA=sha(SCRIPT))
+        r.put(self.args["NB193"],SCRIPT.read_bytes())
+        runtime=make_conninfo(r.runtime,host="saintvision-postgres",port=5432)
+        r.put(self.args["DSN_FILE"],runtime.encode())
+        self.env = dict(INV_POSTGRES_VOLUME="handover-db",INV_MINIO_VOLUME="handover-store",
+                        INV_RELEASE_COMPOSE_PROJECT="second",INV_WEB_AUTH_CONFIG="/root/unused",
+                        SAINTVISION_DEV_CERT_DIR="/root",INV_RUNTIME_DSN=runtime,INV_BUSINESS_DSN=runtime,
+                        INV_RECOVERY_EPOCH=r.epoch,INV_MINIO_IMAGE=info("saintvision-minio")["Config"]["Image"])
+        for name in ("saintvision-postgres","saintvision-minio"):
+            self.env.update(line.split("=",1) for line in info(name)["Config"]["Env"]
+                            if line.startswith(("MINIO_ROOT_USER=","MINIO_ROOT_PASSWORD=","POSTGRES_PASSWORD=")))
+        self.home=self.base/"initial"
+        self.home.mkdir(mode=0o700)
+        api=next(m for m in info(WRITERS[0])["Mounts"] if m["Destination"]=="/run/saintvision")
+        for name in ("api.json","product.pem","jwks.json"):
+            r.put(self.home/name,(Path(api["Source"])/name).read_bytes())
+        jwks=json.loads((self.home/"jwks.json").read_bytes())
+        pins=Path("/etc/saintvision/login-keys")
+        keys=sorted([k["kid"],k["n"],k["e"]] for k in jwks["keys"])
+        r.put(pins/"ca.pem",(linux.state/"ca.pem").read_bytes())
+        r.put(pins/"pin.json",canonical(dict(issuer=jwks["issuer"],caSHA256=sha(pins/"ca.pem"),
+                    keysSHA256=digest(json.dumps(keys,separators=(",",":")).encode()))))
+        for name in ("worker.json","renewal.pem"):
+            r.put(self.home/name,linux.initial_worker[name])
+        images=self.base/"images"
+        index=dict(sha=self.rev)
+        for name,image,binary in (("node",linux.node_image,linux.executable),("workload",linux.job_image,b"probe")):
+            label=f"reviewed-{name}-linux-amd64"
+            row=dict(revision=self.rev,platform="linux/amd64",tag=f"localhost/sv-{name}-candidate:{self.rev}",
+                     imageId=image,manifest="sha256:"+"3"*64,executable=digest(binary),archive="sha256:"+"4"*64,
+                     **({} if name=="node" else dict(python="5"*64)))
+            raw=canonical(row)
+            r.put(images/label/"evidence.json",raw)
+            index[label]=dict(row,evidenceSHA256=digest(raw))
+        r.put(images/"images.json",canonical(index))
+        profile=dict(fe.candidate(self.rev),images=[linux.job_image])
+        self.args.update(IMAGES=images,IMAGES_SHA=sha(images/"images.json"),SELECTED=linux.job_image,
+                         BASE=fe.fingerprint(dict(default=profile,destinations=[profile]*4)))
+        self.block(197,STEP="install")
+        out=self.block(159,LOGIN=r.handover.role)
+        assert "BINDINGS_READY" in out
+        path,=self.r.tmp.glob("out.*/bindings.json")
+        self.args.update(BINDINGS=path,BINDINGS_SHA=sha(path))
+
+    def mark(self,label):
+        print("RESTART_TIME",label,round(time.monotonic()-self.t,3),flush=True)
+
+    def block(self,number,*,bad=None,confirm=False,namespace=None,**kw):
+        data={**self.args,**kw}
+        raw="".join((BLOCKS/f"NB-{n}.bash").read_text() for n in ("T0","T1",number))
+        raw=re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python|)'",
+                   lambda m:m[1]+"="+shlex.quote(str(data[m[1]])) if m[1] in data else m[0],raw)
+        path=self.base/f"step-{number}"
+        self.r.put(path,raw.encode())
+        env=dict(clean(),**{k:str(data[k]) for k in ("NORMAL","STATE","BUNDLE","PY","ROOT","THIS_NODE","REG") if k in data})
+        cmd=["/bin/bash",str(path)]
+        if namespace is not None:
+            assert namespace.poll() is None
+            cmd=["/usr/bin/nsenter","-t",str(namespace.pid),"-m","--",*cmd]
+        child=pexpect.spawn(cmd[0],cmd[1:],env=env,encoding="utf8",timeout=195,echo=False)
+        if number == "219a":
+            return child
+        out=""
+        try:
+            if number==159:
+                child.expect_exact("DSN(화면에 나오지 않음): ")
+                child.sendline(self.l.dsn.read_text().strip())
+            if confirm:
+                if child.expect([r"번호 (\d{4}): ",pexpect.EOF])==0:
+                    out=child.before
+                    code=child.match[1]
+                    child.sendline(self.rev+" "+code)
+                    child.expect(pexpect.EOF)
+            else:
+                child.expect(pexpect.EOF)
+            out+=child.before
+        except pexpect.TIMEOUT:
+            raise RuntimeError("timeout",number) from None
+        finally:
+            child.close(force=True)
+        if (bad and (not child.exitstatus or bad not in out)) or (not bad and child.exitstatus!=0):
+            raise RuntimeError("field",number,child.exitstatus,bad,re.findall(
+                r"중단: [가-힣 ]+|[A-Za-z]+Error: [A-Za-z_ ]+|[A-Z_]{6,}|line [0-9]+",out)[-10:])
+        self.mark(f"NB{number}-{bad is None}")
+        return out
+
+    def configure(self,n):
+        home=shutil.copytree(self.home,self.base/f"new-{n}")
+        self.home=home
+        a,w=f"renew-api-{n}",f"renew-worker-{n}"
+        self.env.update(INV_CONFIG_VOLUME=a,INV_WORKER_CONFIG_VOLUME=w)
+        path=self.base/f"volumes-{n}.env"
+        self.r.put(path,"".join(f"{k}={shlex.quote(v)}\n" for k,v in self.env.items()).encode())
+        self.args.update(API_VOLUME=a,WORKER_VOLUME=w,ENV_FILE=path,DIR=home)
+        out=self.block(154,USE="first" if n==0 else "renewed")
+        assert "SERVER_CONFIG_READY" in out
+        pointer=TRUST/"workspace-profiles"/self.r.tenant/self.r.epoch/"source.path"
+        source=dict(STEP="source",API_SHA=sha(home/"api.json"),WORKER_SHA=sha(home/"worker.json"))
+        if n==2:
+            assert "DEPARTURE_PROVED active 4 closed 1" in out
+            before=sha(pointer),sha(pointer.parent/"baseline.sha256")
+            active=TRUST/"remaining-four"/pointer.relative_to(TRUST)
+            assert not active.exists()
+            initial=self.base/"new-1"
+            self.block(197,STEP="source",DIR=initial,API_SHA=sha(initial/"api.json"),
+                       WORKER_SHA=sha(initial/"worker.json"),OLD=sha(pointer),bad="STOP ValueError")
+            assert not active.exists()
+            result=self.block(197,**source,OLD="absent")
+            assert "FOUR_SOURCE_OK" in result
+            assert before==(sha(pointer),sha(pointer.parent/"baseline.sha256"))
+            assert "FOUR_SOURCE_OK" in self.block(197,**source,OLD=sha(active))
+            pointer=active
+            print("NB197_FOUR_RECHECK_OK",flush=True)
+        else:
+            self.block(197,**source,OLD=sha(pointer) if n else "absent")
+        assert pointer.read_text().strip()==str(home/"api.json")
+        run("docker","stop",*WRITERS)
+        self.mark("stopped")
+
+    def sample(self,db):
+        rows=db.execute("""SELECT n.node_id,n.status,n.heartbeat_at,c.version,
+                 n.heartbeat_at BETWEEN n.probe_started_at AND n.probe_started_at+interval '10 seconds'
+                 AND n.heartbeat_at>(SELECT max(recorded_at) FROM inv.node_channel_audit a
+                    WHERE a.node_id=n.node_id AND a.tenant_id=n.tenant_id AND a.version=c.version AND action='provision'),
+                 extract(epoch from clock_timestamp()-n.heartbeat_at)
+                 FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id)
+                 WHERE n.tenant_id=%s AND c.enabled ORDER BY n.node_id""",(self.r.tenant,)).fetchall()
+        assert [row[0] for row in rows]==sorted(set(self.l.ids.values()) - getattr(self, "excluded", set()))
+        return rows
+
+    def online(self,version):
+        with psycopg.connect(self.r.owner,autocommit=True) as db:
+            start=db.execute("SELECT clock_timestamp()").fetchone()[0]
+            for _ in range(45):
+                if all(s=="online" and ts>start and v==version and ok for _,s,ts,v,ok,_ in self.sample(db)):
+                    self.mark(f"{len(self.sample(db))}-online")
+                    return
+                time.sleep(1)
+        raise RuntimeError("fresh probes missing",version)
+
+    def boot(self,n):
+        self.configure(n)
+        if n==0:
+            run("docker","rm",*WRITERS)
+            run("docker","network","disconnect","founding","saintvision-postgres")
+        out=self.block(155,GATE="closed",confirm=True)
+        assert "FOUNDED_SERVER_READY" in out
+        if n == 2:
+            assert "DEPARTURE_PROVED active 4 closed 1" in out
+        for name in WRITERS:
+            spec=info(name)
+            assert spec["RestartCount"]==0 and spec["State"]["Running"]
+            same(name,configured(self.args["API_VOLUME"],self.args["WORKER_VOLUME"])[name],spec)
+            for path,mount in settings(name,spec).items():
+                assert (self.l.state/"control-cert.pem").read_bytes() in [
+                    p.read_bytes() for p in Path(mount["Source"]).glob("*.pem") if "cert" in p.name or p.name=="client.pem"],(name,path,"another server certificate")
+        version = 2 if n == 2 else n+1
+        self.online(version)
+
+        print("THREE_REAL_SERVERS_OK",version,flush=True)
+
+
+def note(linux,raw,ca,number):
+    from cryptography.hazmat.primitives import serialization as ser
+    sys.path.insert(0,"/opt/saintvision")
+    import issuance_transfer as tr
+    import owner_custody as cli
+    import owner_recovery as custody
+    import owner_vault as vault
+    r=linux.r
+    token=json.loads(raw)["request"]["operation"]
+    slot=tr.EX/token
+    slot.mkdir(mode=0o700,parents=True)
+    r.put(slot/"request.json",raw)
+    if number==1:
+        pins=[]
+        for role,keys in [("pc2",dict(root=linux.root[0],issuer=linux.issuer[0])),
+                          ("pc5",dict(bootstrap=r.bootstrap,transfer=r.transfer,operator=r.operator,enable=r.enable_key))]:
+            files={k:v.private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,ser.BestAvailableEncryption(os.urandom(32))) for k,v in keys.items()}
+            password=os.urandom(32)
+            box=vault.pack(role,r.tenant,files,password)
+            pins.append(r.put(r.tmp/("vault-"+role),box))
+            assert vault.unpack((r.tmp/("vault-"+role)).read_bytes(),role,r.tenant,password)==files
+        (TRUST/"issuance/recovery"/r.tenant).mkdir(mode=0o700,parents=True)
+        cli.pc3("origin",[r.tenant,r.epoch,*pins])
+        r.put(TRUST/"issuance/renewal-ca.pem",ca)
+    assert custody.note(tr,token,raw)==b"NOTED"
+
+
+def backup(linux,cycle,number):
+    import issuance_transfer as tr
+    import owner_recovery as custody
+    raw,proof,result=[(cycle.output/(n+".json")).read_bytes() for n in ("request","approval","response")]
+    token=json.loads(raw)["request"]["operation"]
+    assert custody.missing(tr,token,raw)==[token]
+    assert not (tr.EX/token/"backup-ledger.json").exists()
+    record=custody.live(tr,raw,proof,result,"node2")
+    assert record==custody.live(tr,raw,proof,result,"node5")
+    custody.archive(tr,token,raw,proof,result,record)
+    out=run(sys.executable,"/opt/saintvision/owner_custody.py","close")
+    assert f"Recovery ledger closed {number} " in out
+    assert out==run(sys.executable,"/opt/saintvision/owner_custody.py","close")
+    print("CUSTODY_CLOSED",number,flush=True)
