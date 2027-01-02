@@ -6,6 +6,7 @@ pc5_manager's worker entry, the public inbox and `renew`, with the manager image
 import os
 from pathlib import Path
 import subprocess as sp
+import sys
 
 import pc5_manager
 import pc5_renewal
@@ -121,8 +122,23 @@ def run(linux, doc, csrs, secret, normal):
                             raise RuntimeError("resumed while it still ran with the overlap policy")
                         except AssertionError:
                             say("RESUME while running refused", name)
-                        docker("stop", linux.live["node5"][0])  # what finalize itself would have done next
+                        import cut_stop_trial                   # what finalize itself would have done next
+                        line = cut_stop_trial.allowed(linux, cycle, "node5")
+                        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "fieldtrial"))
+                        import cut_stop
+                        source = Path(cut_stop.__file__).read_bytes()
+                        stop = lambda text: cut_stop.inside(cfg, home, batch, text, pc5_manager.manager, pc5_manager.BASE, pc5_renewal.fingerprint, source)
+                        words = line.split()
+                        for wrong in (" ".join([*words[:-1], str(int(words[-1]) - 121)]), line.replace("node5", "node4"), line.replace(batch, "0" * 64)):
+                            try:
+                                stop(wrong)
+                            except ValueError:
+                                assert running()
+                            else:
+                                raise RuntimeError("stopped with a wrong line")
+                        stop(line)
                         assert not running()
+                        say("CUT_STOPPED inside the manager", name)
                     resume(*flags)
                     renew("finalize")
                     say("FINALIZED after resume", name)

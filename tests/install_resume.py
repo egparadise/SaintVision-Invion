@@ -79,9 +79,13 @@ def run(linux, doc, csrs, secret, normal):
         slot = slots[node]
         more = ["--commit-receipt", commits / (node + ".json"), *authorize(linux, doc, cycle, node, commits)]
         if slot in CLOSING:
+            import cut_stop_trial
+            cut_stop_trial.never(linux, cycle, slot, more, "was not cut at this point", running)      # before the closing
             command(cycle.worker, ["finalize", *base(node), *more], case=CLOSING[slot], output=cycle.output)
             say("CUT finalize", slot, CLOSING[slot], "phase", phase(node), "running", running(slot))
             was = running(slot)
+            if CLOSING[slot] == "started":
+                cut_stop_trial.never(linux, cycle, slot, more, "not on the overlap policy", running)
             try:                        # the same permit again, as the field guide says
                 checked_json(cycle.worker, "finalize", *base(node), *more)
                 again = True
@@ -96,13 +100,14 @@ def run(linux, doc, csrs, secret, normal):
                         raise AssertionError("resumed while it still ran with the overlap policy")
                     except RuntimeError:
                         say("RESUME while running refused", slot)
-                    docker("stop", linux.live[slot][0])     # what finalize itself would have done next
-                    assert not running(slot)
+                    cut_stop_trial.stop(linux, cycle, slot, more, running)     # what finalize itself would have done next
                 checked_json(cycle.worker, "resume-publication", *base(node), *more)
                 assert running(slot)
         if not (slot in CLOSING and again):     # a finished member refuses a second finalize
             checked_json(cycle.worker, "finalize", *base(node), *more)
         say("FINALIZED", slot, "after a cut" if slot in CLOSING else "")
+        if slot in CLOSING:
+            cut_stop_trial.never(linux, cycle, slot, more, "already closed", running)
         path = cycle.output / "settled" / (node + ".json")
         publish_json(path, checked_json(cycle.worker, "attest-finalized", *base(node)))
         settled.extend(["--finalized-receipt", path])
