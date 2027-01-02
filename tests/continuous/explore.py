@@ -47,7 +47,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
         docker("network","create","--internal","trial-private")
         ids={p:docker("run","-d","--name",p,"--network","trial-private","trial-prepare","sleep","10800") for p in ("pc2","pc4","pc5","ubuntu24")}
         phase("pc1-init")
-        ids["pc1"]=docker("run","-d","--name","pc1","--network","none",
+        ids["pc1"]=docker("run","-d","--name","pc1","--hostname","localhost","--network","none",
                           "--cgroupns=private","--privileged","--tmpfs","/run","--tmpfs","/tmp",
                           "-v","/etc","-v","/srv","-v","/var/lib/docker","trial-system","/sbin/init")
         for _ in range(60):
@@ -118,6 +118,8 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
             rc,txt=user(pc,body,steps)
             if step=="NB-242":
                 flags=["== nft","== iptables-save","== iptables-legacy-save","RULES_SHA256 ","PC1_FIREWALL_OK ","sudo:","중단:","종료 코드 3","종료 코드 0","Warning","DROP","ACCEPT","exit"]
+                groups=("sudo:","Warning:","table ","chain ","type ",":","*","-A ","#","== ","COMMIT","{","}","policy ","FROM ","RULES_SHA256 ","exit")
+                print("EXPLORE_SHAPE",*[sum(line.strip().startswith(tag) for line in txt.splitlines()) for tag in groups],flush=True)
                 print("EXPLORE_WALL",rc,len(txt.splitlines()),"".join(str(int(k in txt)) for k in flags),flush=True)
             return rc,txt
         ctx["user_prompt"]=trace
