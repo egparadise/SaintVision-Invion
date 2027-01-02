@@ -6,6 +6,12 @@ permissions:
   contents: read
 jobs:
   trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        route: [h2, pg]
+    env:
+      TRIAL_ROUTE: ${{ matrix.route }}
     runs-on: ubuntu-26.04
     timeout-minutes: 50
     steps:
@@ -22,10 +28,10 @@ jobs:
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
           sudo apt-get update -qq
-          sudo apt-get install -y -qq tmux lsof libnss3-tools nginx-core gnupg
+          sudo apt-get install -y -qq tmux lsof libnss3-tools nginx gnupg
           sudo systemctl stop nginx
           python3 -m venv "$RUNNER_TEMP/browsers"
           "$RUNNER_TEMP/browsers/bin/pip" -q install playwright pexpect cryptography
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
           "$RUNNER_TEMP/browsers/bin/python" -m playwright install --with-deps chromium
-          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,PLAYWRIGHT_BROWSERS_PATH env HOME=/root "$RUNNER_TEMP/browsers/bin/python" -B kit/upgrade.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,TRIAL_ROUTE,PLAYWRIGHT_BROWSERS_PATH env HOME=/root "$RUNNER_TEMP/browsers/bin/python" -B kit/upgrade.py
