@@ -76,11 +76,11 @@ def folder(label, top, box=None):
 
 def walk(label, top, box, trail=()):
     count, top = 0, os.path.realpath(top, strict=True)
-    if box == db and top == data:
+    if box == db and top == cluster:
         return
     for base, folders, names in os.walk(top, onerror=fail) if stat.S_ISDIR(os.stat(top).st_mode) else [(os.path.dirname(top), [], [os.path.basename(top)])]:
         if box == db:  # the files of the database itself, wherever they are kept
-            folders[:] = [f for f in folders if os.path.join(base, f) != data]
+            folders[:] = [f for f in folders if os.path.join(base, f) != cluster]
         for name in names + [f for f in folders if os.path.islink(os.path.join(base, f))]:
             path = os.path.join(base, name)
             info = os.lstat(path)
@@ -146,8 +146,8 @@ try:
     row = mark.split("\n")
     assert len(row) == 8 and row[0] == "1" and re.fullmatch("[1-9][0-9]{1,4}", row[3]) and re.fullmatch("/[A-Za-z0-9._/-]+", row[4]) and row[7] == "ready"
     near = max((m for b in boxes if b["Id"] == db for m in b["Mounts"] if (row[1] + "/").startswith(m["Destination"].rstrip("/") + "/")), key=lambda m: len(m["Destination"]))
-    data = os.path.realpath(near["Source"] + row[1][len(near["Destination"].rstrip("/")):], strict=True)
-    with open(data + "/postmaster.pid") as f:
+    cluster = os.path.realpath(near["Source"] + row[1][len(near["Destination"].rstrip("/")):], strict=True)
+    with open(cluster + "/postmaster.pid") as f:
         assert f.read().strip() == mark
     for b in boxes:
         c, name = b["Config"], title[b["Id"]]
