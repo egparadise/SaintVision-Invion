@@ -47,7 +47,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
         docker("network","create","--internal","trial-private")
         ids={p:docker("run","-d","--name",p,"--network","trial-private","trial-prepare","sleep","10800") for p in ("pc2","pc4","pc5","ubuntu24")}
         phase("pc1-init")
-        ids["pc1"]=docker("run","-d","--name","pc1","--network","trial-private",
+        ids["pc1"]=docker("run","-d","--name","pc1","--network","none",
                           "--cgroupns=private","--privileged","--tmpfs","/run","--tmpfs","/tmp",
                           "-v","/etc","-v","/srv","-v","/var/lib/docker","trial-system","/sbin/init")
         for _ in range(60):
@@ -61,7 +61,20 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
         require(hostid and guestid and hostid!=guestid,"engine isolation")
         phase("fixture-keys")
         def local(pc,*a,data=None):return docker("exec","-i",ids[pc],*a,data=data)
-        def addr(pc):return docker("inspect","-f","{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}",ids[pc])
+        # An isolated point-to-point link avoids the built-in DNS NAT rules of a Docker bridge.
+        # The runner's interfaces and firewall are never modified.
+        pids={p:docker("inspect","-f","{{.State.Pid}}",ids[p]) for p in ("pc1","pc5")}
+        require(len(set(pids.values()))==2 and all(x.isdecimal() and int(x)>1 for x in pids.values()),"role pid")
+        def ip(*args):
+            result=sp.run(args,capture_output=True,timeout=10)
+            require(result.returncode==0,"isolated link")
+        ip("ip","link","add","name","trial1","netns",pids["pc1"],"type","veth","peer","name","trial5","netns",pids["pc5"])
+        def addr(pc):return {"pc1":"192.0.2.1","pc5":"192.0.2.2"}[pc]
+        for pc,pid in pids.items():
+            iface="trial"+pc[-1]
+            ip("nsenter","-t",pid,"-n","ip","address","add",addr(pc)+"/30","dev",iface)
+            ip("nsenter","-t",pid,"-n","ip","link","set",iface,"up")
+
         local("pc1","bash","-ec","mkdir -p /run/sshd; ssh-keygen -q -t ed25519 -N '' -f /run/pc1-key; install -m 600 /run/pc1-key /etc/ssh/ssh_host_ed25519_key; install -m 644 /run/pc1-key.pub /etc/ssh/ssh_host_ed25519_key.pub; /usr/sbin/sshd -h /run/pc1-key -o PasswordAuthentication=no -o PermitRootLogin=no")
         local("pc5","ssh-keygen","-q","-t","ed25519","-N","","-f","/run/trial-login")
         def pub(src,stem,dst,out,prefix=""):

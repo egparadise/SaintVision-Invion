@@ -9,7 +9,8 @@ BASE = "2402cb031e076f8f1cdc21ba8532cfa478646402"
 ORDER = "225a 225b 242 @setup 224 238a 226b 238b 226a 226c 134 243 194 191a".split()
 LINUX = ("pc1","pc2","pc3","pc4")
 HOME = Path("/opt/saintvision")
-DEB = Path("/var/tmp/pg-client-proof/postgresql-client-16.deb")
+# The approved checker refuses any parent folder others can write to, so this cannot be below /var/tmp.
+DEB = Path("/root/pg-client-proof/postgresql-client-16.deb")
 
 def need(ok, label):
     if not ok:
@@ -116,8 +117,9 @@ def run(ctx):
         if "NO_ADDITIONS "+role in lines:
             need(role!="pc3pg" and any(s.startswith("TOOL_OK ") for s in lines),"installed tools")
         else:
-            pin=cfg["additions"][role]
-            need(re.fullmatch("[a-f0-9]{64}",pin) and "CHECK_ADDITIONS "+role+" "+pin in lines,"approved plan "+role)
+            # Somebody reads the shown list and approves its value. Without an approval nothing is installed.
+            pin=ctx["additions_review"](ctx,role,lines)
+            need(isinstance(pin,str) and re.fullmatch("[a-f0-9]{64}",pin) and "CHECK_ADDITIONS "+role+" "+pin in lines,"approved plan "+role)
             lines=install(pin)
             need("ADDITIONS_INSTALLED "+role+" "+pin in lines,"install "+role)
         if pc=="pc4":
