@@ -5,6 +5,11 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parents[1]
 CHANNELS = "b7e0013ade09771de5a13d4fa263981d26e9afd3e24f310e239a0f51ad3a42b8"
 KIT = ("ea728b889170fcfcc3df105c3de2a383ddd13d31f85ec1933b6b9e1a3397d19f", "현장 식별자가 든 묶음을 공개할 수 없어 목록 해시 한 줄만 시험용 값으로 둔 NB-313. 줄의 차례와 해시를 뺀 모든 칸, 내용이 다른 파일의 이름은 시험이 승인된 목록과 대조한다")
+# The PC5 of the trial is a Linux machine, so what a person runs in its Windows window cannot run there as it stands.
+PC5 = (("225b.1", "fe7d8c7f3cf368cb8a91d3ce1e2a68028a250b038a0cfb63441dfdcd292470ad",
+        "NB-225b의 원격 읽기 본문은 한 글자도 바꾸지 않고, Windows PowerShell인 앞뒤만 Linux 명령으로 옮긴 대역. Windows 쪽의 입력 검사, 결과 판정과 저장은 이 시험이 확인하지 않는다"),
+       ("225a.1", "056622aeb0c47e49b4ef2c1341d66f1e7cfc814d4e05fd953801a4ae21a54461",
+        "사람이 PC5 화면에서 보고 적는 공개키 지문을 읽기만 하는 대역. 키는 봉인 전에 만든 시험용이고, PC5에서 키를 만드는 일은 이 시험이 확인하지 않는다"))
 LOGIN = "quay.io/keycloak/keycloak@sha256:4ee8200b0fd00de0e3743b48220f4feadbdb52deb29730ed804f9364bc2be23f"
 START = ("set -a; . /run/secrets/keycloak.env; set +a; exec /opt/keycloak/bin/kc.sh start --hostname=https://login.test --hostname-strict=true --http-enabled=false "
          "--https-certificate-file=/run/certs/server-chain.pem --https-certificate-key-file=/run/certs/server-key.pem")
@@ -40,7 +45,7 @@ def entries():
 def build(common):
     doc = copy.deepcopy(common)
     doc["channels"] = CHANNELS
-    doc["standins"] = doc["standins"] + [dict(block="313.1", template=KIT[0], category="human-stand-in", reason=KIT[1])]
+    doc["standins"] = doc["standins"] + [dict(block="313.1", template=KIT[0], category="human-stand-in", reason=KIT[1])] + [dict(block=block, template=pin, category="virtual-pc", reason=why) for block, pin, why in PC5]
     doc["services"] = doc["services"] + [dict(machine="pc3", kind="container-file", what="sv-idp:/tmp/hsperfdata_keycloak/*", running="container:sv-idp", reason="로그인 서버의 Java가 스스로 고쳐 쓰는 자기 상태 파일")]
     doc["allow"] = doc["allow"] + list(entries())
     return doc
