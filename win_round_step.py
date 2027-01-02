@@ -70,9 +70,20 @@ def regular(name, count):
                 seen = v.wait(r"node2 published", 120); shown = v.text()[v.at:]; v.close()
                 check(f"{action}: 기다리는 중에 창을 닫음", seen, shown)
             if count == 5 and s == "node4":      # the node stops answering on the way
-                cutter = threading.Thread(target=at, args=("node4", "for i in $(seq 120); do pkill -KILL -u sv-relay; sleep 0.05; done"))
-                cutter.start(); out = step(action, b, s); cutter.join()
-                check(f"{action}: 도중에 끊기면 멈춤", "STOP" in out and "node4 verified" not in out, out)
+                # install: every connection to it, for as long as the command runs. finalize: only after the permit has gone out
+                over, cuts = threading.Event(), []
+                mark = len(w.text())
+
+                def cut():
+                    while action == "finalize" and "node4 published" not in w.text()[mark:] and not over.is_set():
+                        time.sleep(0.05)
+                    at("node4", "touch /root/cutting")
+                    threading.Thread(target=lambda: (over.wait(), at("node4", "rm -f /root/cutting"))).start()
+                    cuts.append(at("node4", "n=0; while [ -e /root/cutting ]; do pkill -KILL -u sv-relay && n=$((n+1)); sleep 0.05; done; echo CUTS $n"))
+                cutter = threading.Thread(target=cut)
+                cutter.start(); out = step(action, b, s); over.set(); cutter.join()
+                check(f"{action}: 정말 끊음", cuts and int(cuts[0].split("CUTS ")[1]) > 0, cuts)
+                check(f"{action}: 도중에 끊기면 멈춤", "STOP" in out and "node4 verified" not in out and "already verified" not in out, out)
             began = time.monotonic()
             out = step(action, b, s)
             check(f"{count}대 {action}: {s}", f"{s} verified" in out and "seconds left" in out and w.code() == 0, out + why(["node3"]))
