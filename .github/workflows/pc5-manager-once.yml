@@ -1,0 +1,99 @@
+name: Single PC5 manager image
+on:
+  push:
+    branches: [ci/claude/c19-rehearsal-46]
+permissions:
+  contents: read
+env:
+  REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: trial
+          fetch-depth: 2
+      # Full history: the packaging tool reads its pinned operating revision from git.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: product
+          ref: ${{ env.REVISION }}
+          fetch-depth: 0
+      - name: Only committed files and no build arguments
+        run: |
+          set -euo pipefail
+          export DOCKER_CONFIG="$RUNNER_TEMP/docker-config"
+          mkdir "$DOCKER_CONFIG"
+          echo "DOCKER_CONFIG=$DOCKER_CONFIG" >>"$GITHUB_ENV"
+          python trial/tests/pc5_manager_once.py once trial
+          python trial/tests/pc5_manager_once.py inputs product
+          python trial/tests/pc5_manager_once.py bases "$RUNNER_TEMP/bases.json"
+      - name: Build with the commands in docs/pc5-manager.md
+        working-directory: product
+        env:
+          BUILDKIT_PROGRESS: plain
+        run: |
+          set -euo pipefail
+          PACKAGE="$RUNNER_TEMP/PACKAGE"
+          python tools/package_normal_renewal.py --repository . --output "$RUNNER_TEMP/renewal.tar"
+          mkdir "$PACKAGE"
+          tar -xf "$RUNNER_TEMP/renewal.tar" -C "$PACKAGE"
+          python ../trial/tests/pc5_manager_once.py package "$RUNNER_TEMP/renewal.tar" "$PACKAGE"
+          python ../trial/tests/pc5_manager_once.py inputs .
+          docker buildx build --load --build-context renewal="$PACKAGE" -f deploy/Dockerfile.pc5-manager -t sv-pc5-manager:local . 2>&1 | tee "$RUNNER_TEMP/build.log"
+          docker image inspect sv-pc5-manager:local --format '{{.Id}}'
+      - name: Compare every file in the image and save it
+        run: python trial/tests/pc5_manager_once.py record product "$RUNNER_TEMP/PACKAGE" "$RUNNER_TEMP/build.log" "$RUNNER_TEMP/bases.json" "$RUNNER_TEMP/delivery"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc5-manager-test-only-until-both-loads-pass
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          path: |
+            ${{ runner.temp }}/delivery/pc5-manager.tar
+            ${{ runner.temp }}/delivery/evidence.json
+  load:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        store: [classic, containerd]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: trial
+      - uses: actions/download-artifact@v4
+        with:
+          name: pc5-manager-test-only-until-both-loads-pass
+          path: delivery
+      - name: Load on a fresh machine with this image store
+        run: |
+          set -euo pipefail
+          on=false; if test '${{ matrix.store }}' = containerd; then on=true; fi
+          sudo mkdir -p /etc/docker
+          sudo python3 - "$on" <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path("/etc/docker/daemon.json")
+          data = json.loads(path.read_text()) if path.exists() and path.read_text().strip() else {}
+          data.setdefault("features", {})["containerd-snapshotter"] = sys.argv[1] == "true"
+          path.write_text(json.dumps(data))
+          PY
+          sudo systemctl restart docker
+          docker version --format '{{.Server.Version}}'
+          python trial/tests/pc5_manager_once.py loaded delivery '${{ matrix.store }}'
+  # Only after both loads: the archive named in evidence.json may be taken over.
+  both-loads-passed:
+    needs: load
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo MANAGER_IMAGE_BOTH_LOADS_PASSED
