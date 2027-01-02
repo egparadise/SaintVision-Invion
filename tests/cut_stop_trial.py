@@ -71,6 +71,75 @@ def never(linux, cycle, slot, more, why, running):
     say("CUT_STOP refused", slot, why)
 
 
+def patched(change, *args):
+    """The same tool with one thing in it replaced."""
+    code = ("import sys; sys.path.insert(0,sys.argv[1]); import cut_stop as t, time as real\n" + change + "\nt.main(*sys.argv[2:])")
+    done = sp.run([sys.executable, "-B", "-c", code, str(TOOL.parent), *map(str, args)], capture_output=True, text=True, cwd="/", env=ENV, timeout=150)
+    return done.returncode, (done.stdout + done.stderr).strip().splitlines()[-1:]
+
+
+LATE = """
+class Clock:
+    asked = 0
+    sleep = staticmethod(real.sleep)
+    def time(self):
+        self.asked += 1
+        return real.time() + (121 if self.asked == 3 else 0)
+t.time = Clock()
+"""
+BLIND = """
+t.modules()
+import node_fixed_host as host, node_fixed_runtime as runtime
+now, act = [host.inspect_target], runtime.docker_action
+def blind(*a, **k):
+    raise ValueError("no answer")
+def stop(*a):
+    act(*a)
+    now[0] = blind
+runtime.docker_action = stop
+host.inspect_target = lambda *a, **k: now[0](*a, **k)
+"""
+
+
+def unseen(linux, cycle, slot, more, running):
+    """The time runs out between the second reading and the stop; then a stop whose outcome is not seen."""
+    args = ["node", slot, allowed(linux, cycle, slot), *arguments(cycle, linux.ids[slot], more)]
+    code, out = patched(LATE, *args)
+    assert code == 4 and "older than two minutes" in str(out) and running(slot), out
+    say("CUT_STOP refused right before the stop", *out)
+    code, out = patched(BLIND, *args)
+    assert code == 3 and out[0].startswith("상태 미확인") and not running(slot), (code, out)
+    say("CUT_STOP unseen outcome", *out)
+    manager()
+
+
+def manager():
+    """What the program around the manager says for each way in which the manager can end."""
+    from tempfile import TemporaryDirectory
+    sys.path.insert(0, str(TOOL.parent))
+    import cut_stop
+    with TemporaryDirectory() as home:
+        folder = Path(home) / "renewal-node5" / ("a" * 64) / "finalize"
+        folder.mkdir(parents=True)
+        for name in ("commit-receipt.json", "first-release.json", "first-release.sig"):
+            (folder / name).write_bytes(b"x")
+        for ends, want in (("exit 0", "done"), ("exit 4", "Told"), ("exit 1", "Unsure"), ("exit 3", "Unsure"), ("exit 125", "Unsure"), ("kill -9 $$", "Unsure"), (None, "Unsure")):
+            real = cut_stop.subprocess.run
+            if ends is None:
+                def late(*a, **k):
+                    raise sp.TimeoutExpired("manager", 150)
+                cut_stop.subprocess.run = late
+            try:
+                cut_stop.inside({}, Path(home), "a" * 64, "line", lambda _: ["/bin/bash", "-c", ends or "", "image"], "/base", lambda _: "k", b"")
+                found = "done"
+            except (cut_stop.Told, cut_stop.Unsure) as error:
+                found = type(error).__name__
+            finally:
+                cut_stop.subprocess.run = real
+            assert found == want, (ends, found)
+    say("CUT_STOP manager endings", "ok")
+
+
 def stop(linux, cycle, slot, more, running):
     line, node = allowed(linux, cycle, slot), linux.ids[slot]
     args, root = arguments(cycle, node, more), cycle.workers[node]

@@ -9,6 +9,9 @@ cut_stop.py node SLOT LINE ...       the node's own host, root, within two minut
 cut_stop.py pc5 REPO BATCH LINE      the same for node5, inside the product's own manager
 
 Every condition must be seen. A failed read or any other state ends here without a stop. It starts, changes and deletes nothing.
+The line of PC3 is no permit and proves nothing about where it came from: the owner carries it by hand and compares it with the
+screen of PC3, and nobody changes the assignments or the renewal from that line until the stop. The signed permit is the closing's own.
+"중단" means that no stop was asked. "상태 미확인" means that one was, or may have been: the node may be off.
 """
 import json
 import os
@@ -25,6 +28,13 @@ FRESH = 120
 
 class Told(ValueError):
     """One of our own fixed sentences. Of any other error only its type is shown."""
+
+
+class Unsure(Exception):
+    """A stop was asked, or may have been, and its outcome was not seen."""
+
+
+UNSURE, REFUSED = 3, 4      # exit codes. 4 only from here, before any stop; 1 and the rest can also come from Docker or Python
 
 
 def require(condition, text):
@@ -78,6 +88,10 @@ def server(batch, slot):
     print("CUT_STOP_ALLOWED", slot, node, batch, int(time.time()))
 
 
+def fresh(found):
+    require(-5 <= time.time() - int(found[4]) <= FRESH, "the line of PC3 is older than two minutes")
+
+
 def node(slot, line, root, bundle, manifest, commit, release, signature):
     modules()
     import fixed_worker_leaf_rotation as worker
@@ -95,7 +109,7 @@ def node(slot, line, root, bundle, manifest, commit, release, signature):
 
     def seen():
         """Everything that must be true, read anew. Returns what must still be the same right before the stop."""
-        require(-5 <= time.time() - int(found[4]) <= FRESH, "the line of PC3 is older than two minutes")
+        fresh(found)
         binding, entry = inspect_target(root)
         require(binding["node"] == found[2] and entry["running"] is True and entry["restarting"] is False and entry["status"] == "running",
                 "another node, or it does not run")
@@ -129,8 +143,14 @@ def node(slot, line, root, bundle, manifest, commit, release, signature):
         first = seen()
         time.sleep(1)
         require(seen() == first, "the node changed while it was read")
-        runtime.docker_action("stop", first[0])
-        require(inspect_target(root)[1]["running"] is False, "the stop is not confirmed")
+        fresh(found)            # the second reading took its time as well
+        try:
+            runtime.docker_action("stop", first[0])
+            off = inspect_target(root)[1]["running"] is False
+        except BaseException:
+            raise Unsure from None
+        if not off:
+            raise Unsure
     print("CUT_STOPPED", slot, first[0][:12])
 
 
@@ -149,18 +169,31 @@ def inside(cfg, home, batch, line, manager, base, fingerprint, source):
     key = fingerprint({n: (folder / n).read_bytes() for n in ("commit-receipt.json", "first-release.json", "first-release.sig")})
     rounds = f"{base}/rounds/{batch}"
     *cmd, image = manager(cfg)
-    done = subprocess.run([*cmd, "--entrypoint", "/usr/local/bin/python", image, "-B", "-", "node", "node5", line, base + "/worker", rounds + "/inspect-install",
-                           rounds + "/inspect-install/batch.json", *(f"{rounds}/finalize/{key}/{n}" for n in ("commit-receipt.json", "first-release.json", "first-release.sig"))],
-                          input=source, timeout=150)
-    require(done.returncode == 0, "not stopped. Read the line above")
+    call = [*cmd, "--entrypoint", "/usr/local/bin/python", image, "-B", "-", "node", "node5", line, base + "/worker", rounds + "/inspect-install",
+            rounds + "/inspect-install/batch.json", *(f"{rounds}/finalize/{key}/{n}" for n in ("commit-receipt.json", "first-release.json", "first-release.sig"))]
+    try:
+        code = subprocess.run(call, input=source, timeout=150).returncode
+    except BaseException:
+        raise Unsure from None          # the manager may go on without us
+    if code not in (0, REFUSED):
+        raise Unsure
+    require(code == 0, "no stop was asked. Read the line above")
+
+
+def main(what, *args):
+    try:
+        if what == "pc5":
+            pc5(*args)
+        else:
+            require(os.geteuid() == 0, "root only")
+            {"server": server, "node": node}[what](*args)
+    except Unsure:
+        print("상태 미확인: 이미 꺼졌을 수 있습니다. 다시 하거나 손으로 켜고 끄지 말고, 도는지 읽어 본 뒤 알리세요", file=sys.stderr)
+        sys.exit(UNSURE)
+    except (Exception, KeyboardInterrupt) as error:
+        print("중단: " + (str(error) if type(error) is Told else type(error).__name__), file=sys.stderr)
+        sys.exit(REFUSED)
 
 
 if __name__ == "__main__":
-    try:
-        if sys.argv[1] == "pc5":
-            pc5(*sys.argv[2:])
-        else:
-            require(os.geteuid() == 0, "root only")
-            {"server": server, "node": node}[sys.argv[1]](*sys.argv[2:])
-    except (Exception, KeyboardInterrupt) as error:
-        sys.exit("중단: " + (str(error) if type(error) is Told else type(error).__name__))
+    main(*sys.argv[1:])
