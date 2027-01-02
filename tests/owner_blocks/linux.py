@@ -9,7 +9,7 @@ sha=lambda b:hashlib.sha256(b).hexdigest()
 def run(*a,**kw):
     return sp.run(a,check=True,capture_output=True,timeout=150,**kw).stdout.decode().strip()
 def put(path,obj):
-    path.write_bytes(json.dumps(obj).encode())
+    path.write_bytes(json.dumps(obj,sort_keys=True,separators=(",",":")).encode())
     return sha(path.read_bytes())
 def block(n,fields,marker="",bad=False,idx=0,user=None):
     text=B[n][idx]
@@ -126,6 +126,19 @@ def pair():
               repoDigest="test.local/minio@"+image(),legacy=entry(secrets.token_hex(20),roles),
               candidate=entry(os.environ["APPROVED_SHA"],roles+["observer"]))
     pin=put(folder/"card.json",card)
+    run("git","-C","/opt/saintvision/repo","rev-parse","HEAD")
+    # Check the installed repository and card before testing the pasted entry point.
+    check="""import runpy,sys
+from pathlib import Path
+m=runpy.run_path('/root/c19-inputs/site_inputs.py')
+fe=m["fe"]
+fe.secure(fe.ROOT)
+fe.candidate(sys.argv[1])
+raw=fe.load(Path("/root/c19-inputs/pair/card.json"),True)
+assert m['sha'](raw)==m['fixed'](sys.argv[2])
+assert fe.parse(raw)['candidate']['revision']==sys.argv[1]
+list(m['manifest'](fe.parse(raw)))"""
+    sp.run([sys.executable,"-IBc",check,os.environ["APPROVED_SHA"],pin],check=True)
     block("196",dict(CARD_SHA="0"*64),bad=True)
     assert not (folder/"legacy.json").exists()
     block("196",dict(CARD_SHA=pin),"candidate.json")

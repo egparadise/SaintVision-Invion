@@ -58,6 +58,7 @@ jobs:
           echo "localhost $(cut -d' ' -f1-2 /etc/ssh/ssh_host_ed25519_key.pub)" >> ~/.ssh/known_hosts
           sudo install -d -m700 /root/kit /root/c19-inputs /opt/saintvision/repo
           sudo cp -R candidate/. /opt/saintvision/repo/
+          sudo chmod go-w /opt/saintvision /opt/saintvision/repo /opt/saintvision/repo/tools
           sudo install -m600 found/tests/founding_blocks/site_inputs.py /root/c19-inputs/
           sudo install -m600 auth/tests/integration/s2_loopback.py /root/kit/
           python -m venv "$RUNNER_TEMP/env"

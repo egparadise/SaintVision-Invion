@@ -12,7 +12,7 @@ own_files()
 os.environ.pop("PSModulePath",None)
 sys.path.insert(0,str(Path("tools").resolve()))
 import node_writer_evidence as tool
-from node_bootstrap_windows import TRUST
+from node_bootstrap_windows import TRUST, secure
 assert not TRUST.exists()
 B=json.loads(Path(__file__).with_name("blocks.json").read_bytes())["136c"]
 subprocess.run(["powershell.exe","-NoProfile","-Command",r"""
@@ -26,20 +26,26 @@ home=TRUST/tool.OPERATOR
 folder=TRUST/"transfer"
 home.mkdir()
 folder.mkdir()
-pwd=secrets.token_hex(20)
+secure(home,owner_only=True)
+pwd=secrets.token_hex(16)
 def paste(text,answers,success=True):
     script=Path(os.environ["RUNNER_TEMP"])/"trial.ps1"
     script.write_text(text+"\nexit $LASTEXITCODE\n",encoding="utf-8-sig")
-    child=winpty.PtyProcess.spawn(["powershell.exe","-NoProfile","-File",str(script)],dimensions=(50,250))
+    child=winpty.PtyProcess.spawn(["powershell.exe","-NoProfile","-Command","& ([scriptblock]::Create([IO.File]::ReadAllText($env:RUNNER_TEMP+'\\trial.ps1')))"],dimensions=(50,250))
     got=""
+    complete=""
     while child.isalive():
-        try:got+=child.read(4096)
+        try:
+            part=child.read(4096)
+            got+=part
+            complete+=part
         except EOFError:break
         if answers and answers[0][0] in got:
             child.write(answers.pop(0)[1]+"\r")
             got=""
     child.wait()
-    assert not answers and (child.exitstatus==0)==success and pwd not in got
+    print("CONSOLE",len(answers),child.exitstatus,"Writer window refused" in complete,"OK" in complete,flush=True)
+    assert not answers and (child.exitstatus==0)==success and pwd not in complete
     return got
 prompt="password: "
 out=paste(B[0],[(prompt,pwd),(prompt,pwd)])

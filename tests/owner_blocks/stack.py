@@ -53,12 +53,13 @@ def stop():
     create table inv.execution_deliveries(phase text); create table inv.runs(state text);
     create table public.alembic_version(version_num text); insert into public.alembic_version values ('wrong')""")
     args=dict(ENV_FILE=env,CONFIRMED="YES")
-    block("136a",dict(args,CONFIRMED="NO"),bad=True)
     block("136a",args,bad=True)
     db("update public.alembic_version set version_num='0091_single_operator_approval'; insert into inv.runs values ('pending')")
     block("136a",args,bad=True)
     assert statuses()==["running"]*3
     db("update inv.runs set state='succeeded'")
+    block("136a",dict(args,CONFIRMED="NO"),bad=True)
+    assert statuses()==["running"]*3
     block("136a",args,"FOUNDING_STOP_DONE")
     assert statuses()==["exited"]*3
     compose("start",*workers)
@@ -92,10 +93,11 @@ def screen():
     try:
         out=base/"out"
         args=dict(ISSUER=issuer,LOGIN_CA=cert,DIR=app,API_SHA=api,OUT=out)
-        block("199b",dict(args,API_SHA="0"*64,OUT=base/"bad"),bad=True)
         block("199b",dict(args,OUT=base/"stale"),bad=True)
         assert (base/"stale/live.json").exists() and not (base/"stale/public/auth-config.js").exists()
         put(published,dict(keys=[jwk]))
+        block("199b",dict(args,API_SHA="0"*64,OUT=base/"bad"),bad=True)
+        assert not (base/"bad/expected.json").exists()
         block("199b",args,"auth-config.js")
         config=out/"public/auth-config.js"
         saved=config.read_bytes()
