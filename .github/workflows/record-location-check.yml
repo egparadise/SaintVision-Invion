@@ -51,5 +51,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          git fetch --no-tags --depth=1 ./historical HEAD
           export TRANSITION_OPERATING_CHECKOUT="$(cygpath -w "$PWD/historical")"
           .venv/Scripts/python.exe -B tests/windows_field_probe.py
