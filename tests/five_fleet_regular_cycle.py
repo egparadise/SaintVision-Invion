@@ -32,6 +32,8 @@ def checked_json(program, *args):
     if result.returncode:
         from transition_failure_location import public_refusal
         for line in result.stderr.decode("ascii", errors="replace").splitlines():
+            if re.fullmatch(r"LAN (?:request|import)-leaf-renewal failed [(][A-Za-z]+[)]",line):
+                print("RELAY_STOP",line,result.returncode,file=sys.stderr,flush=True)
             if fleet_child.public_child(line) or public_refusal(line):
                 print(line, file=sys.stderr)
         if program.name in ("node_created_start.py", "node_fleet_preflight.py"):
