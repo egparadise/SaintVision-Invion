@@ -112,7 +112,7 @@ def main():
     manifest=Path('/root/c19-inputs/candidate/candidate.json')
     manifest.parent.mkdir(parents=True)
     write(manifest,json.dumps(dict(schemaVersion='role-release-inspection:1',sourceSha=c['product'],composeProject=project,alembicVersion='0091_single_operator_approval',controlEpoch=c['epoch'],services=entries,configFiles={'compose':dict(path=str(repo/'docker-compose.prod.yml'),sha256=pin(repo/'docker-compose.prod.yml'))})))
-    write(p/'installer',env['INV_MIGRATION_DSN']);write(p/'audit',env['INV_MIGRATION_DSN'])
+    write(p/'installer',env['INV_MIGRATION_DSN']);write(p/'audit',c['installer']())  # libpq form, unlike the SQLAlchemy MIGRATION_FILE
     c['candidate_fields']=dict(**ids,MANIFEST_SHA256=pin(manifest),CANDIDATE=manifest,ORIGIN=c['origin'],ISSUER=c['issuer'],MIGRATION_FILE=p/'installer',AUDIT_FILE=p/'audit')
     frozen=p/'frozen'
     tool=[sys.executable,'-B','tools/pc3_restore.py']
