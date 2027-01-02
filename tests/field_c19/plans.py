@@ -471,10 +471,12 @@ def old_runs():
         change("UPDATE inv.runs SET version=version-1 WHERE run_id=%s", ids[1])
         mark = home / "s7-started"
         assert not mark.exists() and not list(home.glob("before-*"))
-        turn(t, "not cancelled yet", "check", "after", 3, "모두 취소되고")
-        turn(t, "no recovery epoch to bind to", "check", "worker", 2, "복구 세대를 읽지 못했습니다")
+        for when in ("worker", "after"):
+            turn(t, "no recovery epoch to bind to, " + when, "check", when, 2, "복구 세대를 읽지 못했습니다")
         assert not mark.exists()
         change("INSERT INTO inv.control_epoch(epoch) VALUES(gen_random_uuid())")
+        turn(t, "not cancelled yet", "check", "after", 3, "모두 취소되고")
+        assert not mark.exists() and not list(home.glob("before-*"))
         marks = []
         for _ in range(2):  # the step begins again: the mark stays as it is
             out = turn(t, "before the worker", "check", "worker", 0, "OLD_RUNS_SAME worker")
