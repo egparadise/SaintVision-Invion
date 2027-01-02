@@ -1,0 +1,94 @@
+name: Field rollback c19
+'on':
+  push:
+    branches:
+    - ci/claude/field-blocks-c19
+    paths:
+    - tests/field_c19/field_rollback.py
+    - tests/field_c19/begin_rollback_field.py
+    - .github/workflows/rollback-c19.yml
+permissions:
+  contents: read
+jobs:
+  rollback:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+    - name: Root-owned copy and Python, as on the site
+      run: 'set -euo pipefail
+
+        sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+
+        command -v setfacl >/dev/null || sudo apt-get install -qq -y acl >/dev/null
+
+        sudo setfacl -b -k /opt /opt/saintvision  # the image sets default ACLs there, which override umask
+
+        sudo sh -c "umask 022; git -c safe.directory=''*'' clone -q --no-hardlinks ''$PWD'' /opt/saintvision/repo"
+
+        loose=$(sudo find /opt/saintvision/repo -perm /022 ! -type l -printf ''%m %P\n'' -quit); test -z "$loose" || { echo "LOOSE $loose"; exit 1; }
+
+        test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
+
+        sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
+
+        sudo sh -c ''umask 022; python3 -m venv /opt/saintvision/venv''
+
+        sudo sh -c ''umask 022; exec "$@"'' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
+
+        /opt/saintvision/venv/bin/python -V
+
+        '
+    - uses: actions/checkout@v4
+      with:
+        persist-credentials: false
+        ref: 1efea494f026e932360c35ae811b6423d874a2e7
+        path: baseline
+    - name: The manager image of the fifth node
+      run: 'set -euo pipefail
+
+        python3 tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+
+        mkdir "$RUNNER_TEMP/n"
+
+        tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
+
+        sudo install -d -m 755 /opt/saintvision/normal-trial
+
+        sudo sh -c ''umask 022; exec tar -x --no-same-owner --no-same-permissions -C /opt/saintvision/normal-trial -f "$1"'' sh "$RUNNER_TEMP/n.tar"
+
+        command -v strace >/dev/null || sudo apt-get install -qq -y strace >/dev/null
+
+        docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
+
+        '
+    - name: Build deployment recipes and prepare isolated services
+      run: "set -euo pipefail\npython3 tools/ci_images.py postgres:16 python:3.12-slim\nminio=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)\ngo_image=$(python3 tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)\nsed \"1s|^FROM golang@[^ ]* |FROM $go_image |\" deploy/lan/Dockerfile.node.transition-remote > \"$RUNNER_TEMP/Node\"\ndocker build --pull=false -f \"$RUNNER_TEMP/Node\" -t founding-node:trial .\nmkdir \"$RUNNER_TEMP/probe\"\ndocker run --rm -v \"$PWD:/src:ro\" -v \"$RUNNER_TEMP/probe:/out\" -w /src/services/node-agent -e CGO_ENABLED=0 \"$go_image\" sh -ec 'go build -buildvcs=false -trimpath -o /out/probe ./tests/probe && go build -buildvcs=false -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'\ndocker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial \"$RUNNER_TEMP/probe\"\ndocker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .\ncid=$(docker create founding-node:trial)\nsudo install -d -m 700 /root/founding-bin\nsudo docker cp \"$cid:/inv-node\" /root/founding-bin/inv-node\ndocker rm \"$cid\"\ndocker network create founding\ndocker run --name saintvision-minio --network founding -d \"$minio\" server /data\nexport POSTGRES_PASSWORD=$(openssl rand -hex 32)\necho \"::add-mask::$POSTGRES_PASSWORD\"\ndocker run --name saintvision-postgres --network founding -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16\nfor n in {1..60}; do\n  if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi\n  sleep 1\ndone\ndocker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres\necho \"INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD\" >> \"$GITHUB_ENV\"\n"
+    - name: Take the founding back to just before begin and forward again
+      env:
+        INV_FOUNDING_REAL_WAIT: '0'
+      run: 'set -euo pipefail
+
+        cd /opt/saintvision/repo
+
+        export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3:$PWD/tests/field_c19"
+
+        for n in 2 3 4 5; do sudo ip addr add 127.0.0.$n/8 dev lo; done
+
+        export INV_FOUNDING_CONTAINERS=1 INV_INITIAL_WINDOW=1
+
+        export PATH="/usr/lib/postgresql/16/bin:$PATH"
+
+        pg_restore --version | grep -F '' 16.''
+
+        echo ''09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py'' | sha256sum -c
+
+        sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,GITHUB_WORKSPACE,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" /opt/saintvision/venv/bin/python -B -m pytest -p field_rollback --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator || { sudo cat /var/tmp/field-steps || true; exit 1; }
+
+        sudo cat /var/tmp/field-steps
+
+        sudo grep -qx "rollback PASS" /var/tmp/field-steps
+
+        '
