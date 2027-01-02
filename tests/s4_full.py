@@ -137,7 +137,7 @@ put(old,render(settings))
 live=root/'login/admin.dsn'
 live.parent.mkdir()
 put(live,(runtime_dsn+'\n').encode())
-ns=dict(vars(h))
+ns=dict(vars(h),BLOCKS=driver/'founding_blocks')
 src=inspect.getsource(h.Handover.block).replace('else "none",\n            SERVICE=', 'else self.after if step=="restore" else "none",\n            SERVICE=').replace('if installer else []','if installer or step=="restore" else []').replace('{"install":','{"restore":"ADMIN_DSN_RESTORED","install":')
 exec(textwrap.dedent(src),ns)
 exec(textwrap.dedent(inspect.getsource(h.Handover.install)).replace('upgrade(self.r.owner, HEAD)','pass'),ns)
