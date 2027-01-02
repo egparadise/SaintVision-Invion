@@ -19,20 +19,24 @@ try {
   if(!(Get-LocalGroupMember -Group $group | Where-Object {$_.SID -eq $account.SID})){Add-LocalGroupMember -Group $group -Member $account}
   $cred=[PSCredential]::new("$env:COMPUTERNAME\$user",$pw)
   $admin=Join-Path $PSScriptRoot 'real.ps1'
+  $readOk=$true
   foreach($stage in 'prep','repeat'){
     & powershell.exe -NoProfile -File $admin $stage
     $rc=$LASTEXITCODE
-    if($rc){throw "preflight $stage"}
+    if($rc){$readOk=$false; "PREFLIGHT_REFUSED $stage"}
   }
+  Ordinary empty ([guid]::NewGuid().ToString('N')) none
   Ordinary make $token none
   $line=@(Get-Content (Join-Path $env:RUNNER_TEMP 'make.out') | Where-Object {$_ -cmatch '^STANDARD_HANDOVER [0-9a-f]{64}$'})
   if($line.Count -ne 1){throw 'handover'}
   $pin=$line[0].Split(' ')[1]
-  & powershell.exe -NoProfile -File $admin site $token $pin
-  $rc=$LASTEXITCODE
-  if($rc){throw 'site'}
+  if($readOk){
+    & powershell.exe -NoProfile -File $admin site $token $pin
+    $rc=$LASTEXITCODE
+    if($rc){$readOk=$false}
+  } else {'RECOVERY_ONLY synthetic stop before activation'}
   Ordinary back $token $pin
-  Ordinary empty ([guid]::NewGuid().ToString('N')) none
+  if(!$readOk){throw 'role transition was not verified'}
   'WINDOW_TRANSITIONS_OK'
 } finally {
   Remove-LocalUser -SID $account.SID

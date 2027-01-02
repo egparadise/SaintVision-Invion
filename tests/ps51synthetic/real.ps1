@@ -8,6 +8,17 @@ $script:consent='ADD'
 $node='nod_'+[guid]::NewGuid().ToString('N').Substring(0,26).ToUpperInvariant().Replace('I','A')
 function FakeDocker { $global:LASTEXITCODE=0; @{State=@{Status='created'};HostConfig=@{PortBindings=@{'8443/tcp'=@(@{HostIp=$script:addr;HostPort=$script:port})}}}|ConvertTo-Json -Depth 8 }
 
+
+foreach($r0 in @(Get-NetFirewallRule -PolicyStore ActiveStore -DisplayName 'Desktop App Web Viewer' -ErrorAction SilentlyContinue | Where-Object {$_.Direction -eq 'Inbound'})){
+ $row=(Get-Item -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules').GetValue($r0.Name)
+ $parts=@($row -split '\|')
+ $af=$r0|Get-NetFirewallApplicationFilter
+ $pf=$r0|Get-NetFirewallPortFilter
+ $bind=($r0.Owner -and @($parts -match '^LUOwn=').Count -eq 1 -and $parts -ccontains "LUOwn=$($r0.Owner)")
+ $families=@($parts -match '^PFN=')
+ "WEBVIEW source=$($r0.PolicyStoreSourceType) Owner=$([bool]$r0.Owner) Bound=$bind PFN=$families Package=$($af.Package) Program=$($af.Program) Port=$($pf.LocalPort)"
+ $parts | Where-Object { $_ -match '^(AppPkgId|Active|Dir|Profile|Action|PackageFamilyName)=' }
+}
 if ($Phase -in 'prep','repeat') {
  function Get-NetIPAddress { param($AddressFamily,$IPAddress,$AddressState) [pscustomobject]@{InterfaceIndex=2} }
  function Get-NetConnectionProfile { param($InterfaceIndex) [pscustomobject]@{NetworkCategory='Public'} }
