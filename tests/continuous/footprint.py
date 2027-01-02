@@ -480,6 +480,7 @@ class Guard:
 
     def begin(self, origin):
         """Before the trial builds anything. `origin` was written by the job's very first step."""
+        hosted()
         noise = [r["path"] for r in self.doc["noise"]]
         host = self.machines["pc3"] = Machine("pc3", [], noise)
         self.env0 = names_now()
@@ -684,11 +685,19 @@ class Guard:
         return good
 
 
+def hosted():
+    need(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "only on a hosted throwaway machine, never on a real PC")
+
+
 def origin(path, allow):
+    hosted()
     doc = check_allow(json.loads(Path(allow).read_bytes()))
+    # The hosted image's own timers (package updates, disk checks) would change files hours later.
+    timers = [line.split()[0] for line in subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", "--type=timer"], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()]
+    subprocess.run(["systemctl", "stop", *timers], check=True, timeout=120)
     state = Machine("pc3", [], [r["path"] for r in doc["noise"]]).read()
     Path(path).write_text(json.dumps(dict(files=state["files"], rest={"\0".join(k): v for k, v in state["rest"].items()}, env=names_now())), "utf8")
-    print("GUARD_ORIGIN", len(state["files"]))
+    print("GUARD_ORIGIN", len(state["files"]), "stopped", *timers)
 
 
 if __name__ == "__main__":
