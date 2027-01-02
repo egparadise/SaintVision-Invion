@@ -73,32 +73,46 @@ for who, word in (("sv_business", BPW), ("sv_runtime", BPW), ("postgres", PW)):
 print("READERS", can, flush=True); assert can == dict(sv_business=False, sv_runtime=False, postgres=True)
 
 # 404
-W = dict(TENANT=TENANT, WEB=WEB); DB = dict(OUT=OUT, PIN=PIN, WHO="none")
-put("/root/wrong.json", "{}"); bad("404 other proof", 404, "FAILED", TENANT=TENANT, WEB="/root/wrong.json"); bad("404 no pitr.json", 404, "pitr.json", **W)
+W = dict(TENANT=TENANT, WEB=WEB, ONSITE="none", MANIFEST="none"); DB = dict(OUT=OUT, PIN=PIN, WHO="none")
+put("/root/wrong.json", "{}"); bad("404 other proof", 404, "FAILED", **{**W, "WEB": "/root/wrong.json"}); bad("404 no pitr.json", 404, "pitr.json", **W)
 put("/etc/saintvision/pitr.json", json.dumps(dict(archive="/root/none", backups="/root/base"))); bad("404 no archive folder", 404, "보관 폴더가 없습니다", **W); put("/etc/saintvision/pitr.json", json.dumps(dict(archive="/root/wal", backups="/root/base")))
 bad("404 before NB-256", 404, "먼저 NB-256을 붙입니다", **W); good("256 open", 256, "INSTALL_DB_OPEN|/run/sv-install-db", STEP="open", LEDGER="none", **DB)
-bad("404 another tenant", 404, "그 조직이 없습니다", TENANT=TENANT[:-1] + "9", WEB=WEB); shell.paste("export CI=true"); bad("404 in an automatic run", 404, "자동 시험용", **W); shell.paste("unset CI")
+bad("404 another tenant", 404, "그 조직이 없습니다", **{**W, "TENANT": TENANT[:-1] + "9"}); shell.paste("export CI=true"); bad("404 in an automatic run", 404, "자동 시험용", **W); shell.paste("unset CI")
 state = rows(); out = good("404", 404, r"S12_RECORDED FAIL PASS=\d+ FAIL=\d+ NOT_OBSERVED=\d+ BLOCKED_EXTERNAL=\d+\n이 결과는 통과가 아닙니다", **W); assert rows() == state, "the database changed"
 doc = json.loads(next((E / "D8-s12").glob("*.json")).read_text()); items = {k: v["status"] for k, v in doc["items"].items()}; print("ITEMS", json.dumps(items), flush=True)
 assert items["pitr-configuration-possible"] == items["pitr-rehearsal-dry-run-observed"] == items["web-smoke-journeys"] == "PASS" and doc["verdict"] == "FAIL" and items["release-manifest-recorded"] == "BLOCKED_EXTERNAL"
 assert doc["provenance"]["remoteReachable"] is True and doc["provenance"]["working_tree_clean_status"] is True and not doc["provenance"]["unpushedHeadAllowed"] and not doc["provenance"]["dirtyTreeAllowed"]
 held = b"".join(p.read_bytes() for p in (E / "D8-s12").iterdir()); assert PW.encode() not in held and TENANT.encode() not in held and {p.stat().st_mode & 0o777 for p in (E / "D8-s12").iterdir()} == {0o600}
 good("400 check after 404", 400, "EVIDENCE_OK PC3 7", STEP="check", **N); bad("404 a second time", 404, "이미 수집을 시작했습니다", **W); good("402 copy still clean", 402, "S12_SOURCE_READY")
+# the raw files of the drill: refused before the folder is taken, or judged by the real collector
+RAW = Path("/root/onsite"); RAW.mkdir(mode=0o700); put("/root/manifest.json", "{}"); put(RAW / "real-pitr-target-time-recovery.json", "{}"); R = {**W, "ONSITE": str(RAW), "MANIFEST": "/root/manifest.json"}
+def again(): shutil.rmtree(E / "D8-s12", ignore_errors=True); put(E / "SHA256SUMS", "".join(l + "\n" for l in (E / "SHA256SUMS").read_text().splitlines() if "  D8-s12/" not in l))
+again(); RAW.chmod(0o755); bad("404 raw folder others can read", 404, "root만 읽는", **R); RAW.chmod(0o700); bad("404 raw folder without manifest", 404, "", **{**R, "MANIFEST": "none"}); bad("404 manifest without raw folder", 404, "", **{**R, "ONSITE": "none"}); assert not (E / "D8-s12").exists()
+out = good("404 raw files that prove nothing", 404, r"S12_RECORDED FAIL (?s:.*)S12_ITEM real-pitr-target-time-recovery FAIL", **R); doc = json.loads(next((E / "D8-s12").glob("*.json")).read_text())["items"]["real-pitr-target-time-recovery"]; print("RAW", doc.get("status"), doc.get("reason"), flush=True); assert "S12_ITEM database-recovery-drill-passed-with-targets" in (E / "D8-s12/result.txt").read_text()
+# the mkdir of this system against the call the block uses, both started at the same moment
+import threading, time
+def both(make):
+    twice = 0
+    for i in range(300):
+        d, gate, ok = f"/root/race{i}", threading.Barrier(2), []
+        def one(): gate.wait(); ok.append(sp.run(make + [d], capture_output=True).returncode == 0)
+        ts = [threading.Thread(target=one) for _ in "ab"]; [t.start() for t in ts]; [t.join() for t in ts]; twice += sum(ok) == 2; assert any(ok); os.rmdir(d)
+    return twice
+n = both([PY, "-I", "-c", "import os, sys; os.mkdir(sys.argv[1], 0o700)"]); print("MKDIR", sp.run(["mkdir", "--version"], capture_output=True, text=True).stdout.splitlines()[0], "both succeeded", both(["mkdir", "--"]), "of 300; os.mkdir", n, "of 300", flush=True); assert n == 0
 # answers an empty database cannot give. Only the collector's answer is prepared; the block is the same
 real = Path(PY + ".real"); Path(PY).rename(real); fake = f'''#!/bin/bash
 for a; do [ "$a" != tools/collect_s12_acceptance_evidence.py ] || hit=1; done
 [ -n "${{hit-}}" ] || exec -a {PY} {real} "$@"
-echo TOOL-SAID-THIS; echo TOOL-SAID-THIS >&2; while [ "$1" != --out-dir ]; do shift; done; . /root/say; exit $CODE
+printf '%s\\n' "$@" >/root/args; echo TOOL-SAID-THIS; echo TOOL-SAID-THIS >&2; while [ "$1" != --out-dir ]; do shift; done; . /root/say; exit $CODE
 '''; put(PY, fake, 0o755)
 def say(v, code, n=1): put("/root/say", f"CODE={code}\n" + "".join(f"echo '{{\"verdict\":\"{v}\",\"scope\":{{\"PASS\":[1]}}}}' > \"$2/s12-acceptance-{i}.json\"\n" for i in range(n)))
-def again(): shutil.rmtree(E / "D8-s12", ignore_errors=True); put(E / "SHA256SUMS", "".join(l + "\n" for l in (E / "SHA256SUMS").read_text().splitlines() if "  D8-s12/" not in l))
 for v, code in (("PASS_MEASURED_PARTIAL", 0), ("NOT_OBSERVED", 3), ("PASS", 0)):
     again(); say(v, code); out = good("404 " + v, 404, f"S12_RECORDED {v} PASS=1 FAIL=0", **W); assert ("통과가 아닙니다" in out) == (v != "PASS"), out
+again(); say("PASS", 0); good("404 with the raw folder", 404, "S12_ITEM real-pitr-target-time-recovery 없음", **R); asked = Path("/root/args").read_text().split("\n"); assert asked[asked.index("--on-site-evidence") + 1] == str(RAW) and asked[asked.index("--release-manifest") + 1] == "/root/manifest.json", asked
 for label, v, code, n in (("declined", "x", 2, 0), ("verdict and exit differ", "PASS", 1, 1), ("no file", "x", 0, 0), ("two files", "PASS", 0, 2), ("unknown verdict", "GOOD", 0, 1)):
     again(); say(v, code, n); bad("404 " + label, 404, "수집하지 못했습니다", same=False, **W); assert (E / "D8-s12/result.txt").read_text().startswith(f"S12_NOT_COLLECTED\n도구의 종료값 {code}\n"); bad("404 again after " + label, 404, "이미 수집을 시작했습니다", **W); good("400 check after " + label, 400, "EVIDENCE_OK PC3", STEP="check", **N)
 again(); say("PASS", 0); open("/root/say", "a").write("kill -9 0\n"); dead = shell.paste(ft.text("404", **W), limit=25); assert dead[0] is None and sorted(p.name for p in (E / "D8-s12").iterdir()) == ["s12-acceptance-0.json", "started.txt"], (dead, tree().keys()); print("OK 404 killed after its first file", flush=True)
 say("PASS", 0); bad("404 again after it was killed", 404, "이미 수집을 시작했습니다", **W); bad("400 check after it was killed", 400, "목록과 다른 파일이 있습니다", STEP="check", **N)
-import threading, time
 again(); say("PASS_MEASURED_PARTIAL", 0); open("/root/say", "a").write("echo x >>/root/runs; sleep 8\n"); two = ft.Shell("bash", "--norc", "--noprofile", "-i"); two.paste(ft.text("T1", REPO=REPO, APPROVED_SHA=SHA, PRIVATE="/root/private")); seen = []
 t = threading.Thread(target=lambda: seen.append(two.paste(ft.text("404", **W)))); t.start(); first = paste(404, **W); t.join(); got = sorted([first, seen[0]], key=lambda r: r[0] != 0)
 assert got[0][0] == 0 and "S12_RECORDED PASS_MEASURED_PARTIAL" in got[0][1] and got[1][0] != 0 and "이미 수집을 시작했습니다" in got[1][1] and Path("/root/runs").read_text() == "x\n", got; passed.append("two"); print("OK 404 started twice at once, collected once", flush=True)

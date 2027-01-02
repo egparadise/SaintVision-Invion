@@ -1,4 +1,4 @@
-"""Cut the blocks out of the documents, byte for byte. cut.py <89 document> <next-blocks folder>"""
+"""Cut the blocks out of the documents, byte for byte. cut.py <91 document> <next-blocks folder>"""
 import hashlib, re, sys
 from pathlib import Path
 doc, home, out = Path(sys.argv[1]), Path(sys.argv[2]), Path(__file__).parent / "founding_blocks"
