@@ -429,6 +429,14 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         run("docker", "restart", "-t", "5", "saintvision-control-plane")
         serve(box / "off.env")
         t.ok("NB-186", check("off"), "UPLOADS_OFF_AS_DECIDED")
+        # The block's own Python with other spellings of the start time: only UTC with Z and one to nine digits is read.
+        inner = BLOCKS["NB-186"]["text"].split("<<'PY'", 1)[1].split("\n", 1)[1].split("\nPY\n", 1)[0]
+        late = "2099-01-02T03:04:05"
+        for start, want in ((late + "Z", 0), (late + ".1Z", 0), (late + ".123456789Z", 0), (late, 4), (late + ".Z", 4), (late + ".1234567890Z", 4),
+                            (late + ".123456789+09:00", 4), (late + "+09:00", 4), (late + ".1ZZ", 4), (late + ".1Z\n", 4), (late + ".１Z", 4), ("2099-13-02T03:04:05Z", 4)):
+            got = subprocess.run(["docker", "exec", "-i", "saintvision-control-plane", "python", "-B", "-", "off", start], input=inner.encode(), capture_output=True, timeout=60)
+            assert got.returncode == want and (b"UPLOADS_NOT_PROVED" in got.stdout) == (want == 4), (start, got.returncode, got.stdout[-200:])
+        note("START_TIME_FORMS 12")
         status, closed = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
         read, listed = call("GET", content, actors[0]), call("GET", at + "/files", actors[0])
         assert (status, read[0], listed[0]) == (503, 503, 503), (status, closed, read[0], listed[0])
