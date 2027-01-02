@@ -1,0 +1,47 @@
+name: old server stopped, brought back, stopped again
+on:
+  push:
+    branches: [ci/claude/old-stack-return]
+permissions:
+  contents: read
+concurrency:
+  group: old-stack-return-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [same, ask, changed, expired]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - shell: bash
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          set -euo pipefail
+          sudo chown root:root /opt && sudo chmod 755 /opt /srv && sudo chmod 700 /root
+          sudo mkdir -p /opt/saintvision && sudo mv legacy product /opt/saintvision/
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install -q -r requirements-backend.txt
+          sudo chown -R root:root /opt/saintvision && sudo chmod -R go-w /opt/saintvision
+          ls /usr/lib/postgresql/16/bin/pg_dump
+          sudo docker build -q -t trial-old-api -f /opt/saintvision/legacy/deploy/Dockerfile.backend /opt/saintvision/legacy
+          cd tests/old_stack_return
+          for f in blocks/*.bash; do bash -n "$f"; done
+          sha256sum blocks/*.bash kit/*
+          sudo GITHUB_ACTIONS=true /opt/saintvision/venv/bin/python -B trial.py "$CASE"
