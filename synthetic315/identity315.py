@@ -144,8 +144,9 @@ def recovery(mode,generation,*args):
         check=P4/'probe.age'
         if not check.exists(): put(check,probe)
         need(unseal(old,check,digest(read(check)))==b'only a recovery test')
-        put(i,old)
-        need(pub(read(i))==four)
+        if not os.path.lexists(i): put(i,old)
+        need(read(i)==old and pub(read(i))==four and read(t)==k)
+        sync(P4)
         t.unlink()
         sync(P4)
         print(four)
@@ -175,7 +176,13 @@ def operator(mode,*args):
         print(person)
         return
     import psycopg
-    tenant,issuer,owner,dsn_pin=args
+    tenant,issuer,owner,dsn_pin,record,pin=args
+    raw=Path(record).read_bytes()
+    need(digest(raw)==pin)
+    base=json.loads(raw)
+    need(base["format"]=="saintvision/c19-db-image/v1" and base["database"]=="saintvision"
+         and base["revision"]=="0074_device_withdrawal")
+    where=str(base['system'])+':'+str(base['databases']['saintvision'][0])
     valid(tenant)
     valid(owner)
     need(re.fullmatch(r'https://[A-Za-z0-9.-]+/realms/[A-Za-z0-9_.-]+',issuer))
@@ -187,6 +194,8 @@ def operator(mode,*args):
     with psycopg.connect(dsn.decode().strip(),connect_timeout=5,options='-c default_transaction_read_only=on -c statement_timeout=5000 -c search_path=pg_catalog') as db:
         db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         need(db.execute("SELECT current_user=session_user AND rolsuper AND current_setting('transaction_read_only')='on' FROM pg_roles WHERE rolname=current_user").fetchone()==(True,))
+        need(db.execute("SELECT system_identifier::text||':'||oid::text FROM pg_control_system(),pg_database WHERE datname=current_database()").fetchone()==(where,))
+        need(db.execute("SELECT version_num FROM public.alembic_version").fetchall()==[("0074_device_withdrawal",)])
         rows=db.execute("""SELECT u.user_id,u.status,b.enabled,b.subject_id,g.person_id
             FROM public.users u LEFT JOIN inv.business_subjects b USING(tenant_id,user_id)
             LEFT JOIN inv.operator_grants g ON g.tenant_id=u.tenant_id AND g.subject_id=u.external_subject

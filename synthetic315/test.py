@@ -50,7 +50,13 @@ dest=test('temp',g)
 got,pin=test('send',g,*args,dest,answers=[w]).split()
 assert got==dest
 recv=['receive',g,four,dest,t.P2/('send-'+dest+'.age'),pin]
-assert test(*recv)==four
+temp=t.P4/'replacement'
+t.put(t.P4/'identity',t.key())
+test(*recv,bad=True)
+assert temp.exists()
+(t.P4/'identity').unlink()
+t.put(t.P4/'identity',t.read(t.BASE/'gone'/'identity'))
+assert test(*recv)==four and not temp.exists()
 test(*recv,bad=True)
 assert test('public',g)==four
 print('AGE_OK',flush=True)
@@ -65,6 +71,8 @@ CREATE DATABASE saintvision;""")
 def db(statement): sql('\\connect saintvision\n'+statement)
 user='usr_'+'A'*26
 db(f"""CREATE SCHEMA inv;
+CREATE TABLE public.alembic_version(version_num text);
+INSERT INTO public.alembic_version VALUES ('0074_device_withdrawal');
 CREATE TABLE public.users(tenant_id uuid,user_id text,external_subject text,status text);
 CREATE TABLE inv.business_subjects(tenant_id uuid,user_id text,subject_id text,enabled boolean);
 CREATE TABLE inv.operator_grants(tenant_id uuid,subject_id text,person_id uuid);
@@ -75,8 +83,22 @@ for n in range(2):
     t.STATE.mkdir()
     data=f'host=127.0.0.1 port=5432 dbname=saintvision user=postgres password={word}\n'.encode()
     t.put(t.STATE/'admin.dsn',data)
-    args=['bind',tenant,issuer,owner,t.digest(data)]
-    test('bind',tenant,issuer,uuid.uuid4(),t.digest(data),bad=True)
+    system,oid=subprocess.check_output(['sudo','-u','postgres','psql','-XAt','-d','saintvision','-c',"SELECT system_identifier,oid FROM pg_control_system(),pg_database WHERE datname=current_database()"]).decode().strip().split('|')
+    path=t.BASE/'record'
+    def record(idx):
+        path.write_text(json.dumps(dict(format="saintvision/c19-db-image/v1",database="saintvision",revision="0074_device_withdrawal",system=system,databases={"saintvision":[idx]})))
+        return ['bind',tenant,issuer,owner,t.digest(data),path,t.digest(path.read_bytes())]
+    test(*record(0),bad=True)
+    args=record(oid)
+    db("UPDATE public.alembic_version SET version_num='other';")
+    test(*args,bad=True)
+    db("UPDATE public.alembic_version SET version_num='0074_device_withdrawal';")
+    m=t.STATE/'requester.binding'
+    t.put(m,b'partial')
+    test(*args,bad=True)
+    assert t.read(m)==b'partial'
+    m.unlink()
+    test('bind',tenant,issuer,uuid.uuid4(),*args[4:],bad=True)
     db('UPDATE inv.business_subjects SET enabled=false;')
     test(*args,bad=True)
     db('UPDATE inv.business_subjects SET enabled=true;')
