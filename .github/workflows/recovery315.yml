@@ -23,3 +23,14 @@ jobs:
             cp clone "$ver/"
             (cd "$ver" && python3 -IB ../test.py "$ver")
           done
+  media:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          cd synthetic330
+          .\test.ps1

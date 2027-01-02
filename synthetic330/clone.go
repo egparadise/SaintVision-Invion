@@ -296,6 +296,7 @@ func main() {
 		first := dbhash()
 		expected := exported(os.Args[3])
 		fmt.Println("EXPORT_OK", first)
+		must(json.NewEncoder(os.Stdout).Encode(expected))
 		must(os.RemoveAll(home))
 		extract(os.Args[2])
 		need(first == dbhash())

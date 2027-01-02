@@ -15,7 +15,35 @@ def empty():
     need(not docker('ps','-aq','--filter','name=^/'+NAME+'$'))
 def image(version):
     return 'quay.io/keycloak/keycloak@sha256:'+IMAGES[version]
-def clone(version,approved,tool,cmd,pin,realm,cut,expected):
+def pipe(cmd,sink,fprs):
+    import threading
+    lines=[]
+    def drain(stream):
+        for line in stream:
+            line=line.rstrip(b'\r\n')
+            if line.startswith(b'[GNUPG:] '): lines.append(line)
+    with sp.Popen(cmd,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.PIPE) as g:
+        thread=threading.Thread(target=drain,args=(g.stderr,),daemon=True)
+        thread.start()
+        try:
+            with sp.Popen(sink,stdin=g.stdout,stdout=sp.PIPE,stderr=sp.DEVNULL) as p:
+                g.stdout.close()
+                try:
+                    result,_=p.communicate(timeout=240)
+                    need(p.returncode==0 and g.wait(timeout=20)==0)
+                finally:
+                    if p.poll() is None:p.kill()
+        finally:
+            if g.poll() is None:g.kill()
+            g.wait(timeout=10)
+            thread.join(10)
+            need(not thread.is_alive())
+    if fprs:
+        need(lines.count(b'[GNUPG:] DECRYPTION_OKAY')==1 and lines.count(b'[GNUPG:] GOODMDC')==1)
+        keys=[line.split()[2:4] for line in lines if line.startswith(b'[GNUPG:] DECRYPTION_KEY ')]
+        need(keys==[[s.encode() for s in fprs]])
+    return result
+def clone(version,approved,tool,cmd,pin,realm,cut,expected,fprs):
     ref=image(version)
     empty()
     need(docker('image','inspect','-f','{{.Id}}',ref)==approved)
@@ -31,23 +59,17 @@ def clone(version,approved,tool,cmd,pin,realm,cut,expected):
         need([(m['Type'],m['Destination'],m['RW']) for m in info['Mounts'] if m['Type']!='tmpfs']==[('bind','/verify',False)])
         docker('start',cid)
         need(docker('exec',cid,'/verify','digest')==sha(tool))
-        with sp.Popen(cmd,stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.DEVNULL) as g:
-            try:
-                with sp.Popen([*DOCKER,'exec','-i',cid,'/verify','load',pin],stdin=g.stdout,stdout=sp.DEVNULL,stderr=sp.DEVNULL) as p:
-                    g.stdout.close()
-                    try: need(p.wait(timeout=240)==0)
-                    finally:
-                        if p.poll() is None:p.kill()
-                need(g.wait(timeout=20)==0)
-            finally:
-                if g.poll() is None:g.kill()
+        pipe(cmd,[*DOCKER,'exec','-i',cid,'/verify','load',pin],fprs)
         raw=docker('exec',cid,'/verify','verify',pin,realm,str(cut),limit=420).splitlines()
-        need(len(raw)==4 and raw[0]=='PLAIN_OK' and re.fullmatch('EXPORT_OK [a-f0-9]{64}',raw[1]) and raw[2]=='BOOTSTRAP_OK')
-        data=json.loads(raw[3])
-        if expected is None: expected={k:{key:row[key] for key in ('Users','Clients','Flows')} for k,row in data.items()}
-        need(set(data)==set(expected)=={'master','site'})
+        need(len(raw)==5 and raw[0]=='PLAIN_OK' and re.fullmatch('EXPORT_OK [a-f0-9]{64}',raw[1]) and raw[3]=='BOOTSTRAP_OK')
+        data=json.loads(raw[4])
+        offline=json.loads(raw[2])
+        need(set(offline)=={'master','site'})
+        need(set(data)=={'master','site'})
         for label,row in data.items():
-            need({k:row[k] for k in ('Users','Clients','Flows')}==expected[label] and 0<=row['Latest']<=cut)
+            need(0<=row['Latest']<=cut)
+            need(all(row[k]==offline[label][k] for k in ('Users','Clients','Flows')))
+            if expected is not None:need({k:row[k] for k in ('Users','Clients','Flows')}==expected[label])
         return data,raw[1].split()[1]
     finally:
         ids=docker('ps','-aq','--no-trunc','--filter','label=sv.offline='+tag).splitlines()
@@ -59,6 +81,7 @@ def clone(version,approved,tool,cmd,pin,realm,cut,expected):
 def windows(mode,folder,keys,approval):
     global DOCKER
     need(os.name=='nt' and mode in ('backup','restore'))
+    os.environ['LC_ALL']='C'
     root=Path(folder)
     f=root/'approval.json'
     need(sha(f)==approval)
@@ -99,30 +122,17 @@ def windows(mode,folder,keys,approval):
         need([r.split(':')[9] for r in listing if r.startswith('fpr:')]==[a['primary_fpr'],fpr])
         parts=list((ghome/'private-keys-v1.d').glob('*.key'))
         need(len(parts)==2 and all(any(line.startswith(b'Key: (protected-private-key') for line in q.read_bytes().splitlines()) for q in parts))
-        cmd=[*gpg,'--output','-','--decrypt',str(path)]
-        # Use an OS pipe and a native digest process. Never route binary plaintext through PowerShell.
-        with sp.Popen([*gpg,'--status-fd','2','--output','-','--decrypt',str(path)],stdin=sp.DEVNULL,stdout=sp.PIPE,stderr=sp.PIPE) as g:
-            try:
-                with sp.Popen([str(bin/'sha256sum.exe')],stdin=g.stdout,stdout=sp.PIPE,stderr=sp.DEVNULL) as h:
-                    g.stdout.close()
-                    try:
-                        need(g.wait(timeout=240)==0 and h.wait(timeout=10)==0)
-                        need(h.stdout.read().split()[0].decode()==pin)
-                        status=g.stderr.read().splitlines()
-                        need(b'[GNUPG:] DECRYPTION_OKAY' in status and b'[GNUPG:] GOODMDC' in status)
-                        need(any(r.startswith(('[GNUPG:] DECRYPTION_KEY '+fpr+' '+a['primary_fpr']+' ').encode()) for r in status))
-                    finally:
-                        if h.poll() is None:h.kill()
-            finally:
-                if g.poll() is None:g.kill()
+        cmd=[*gpg,'--status-fd','2','--output','-','--decrypt',str(path)]
+        fprs=[fpr,a['primary_fpr']]
+        need(pipe(cmd,[str(bin/'sha256sum.exe')],fprs).split()[0].decode()==pin)
         window()
         need(sha(path)==a['cipher'])
         if mode=='restore':
-            data,dbpin=clone(version,a['image_id'],tool,cmd,pin,a['realm'],cut,None)
+            data,dbpin=clone(version,a['image_id'],tool,cmd,pin,a['realm'],cut,None,fprs)
     finally:
         call(*conf,'--kill','gpg-agent')
-        sockets=call(*conf,'--list-dirs','agent-socket')
-        need(bool(sockets) and not Path(sockets).exists())
+        probe=sp.run([str(bin/'gpg-connect-agent.exe'),'--homedir',str(ghome),'--no-autostart','GETINFO pid','/bye'],capture_output=True,timeout=10)
+        need(not probe.stdout.strip() and b'no gpg-agent running' in probe.stderr.lower())
     window()
     if mode=='restore':
         print('RESTORED_DB_SHA256',dbpin)

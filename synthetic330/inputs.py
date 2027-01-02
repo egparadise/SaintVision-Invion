@@ -51,7 +51,7 @@ def main(mode,*args):
     plan=json.loads(read(w/'plan'))
     need(plan['job']==env['H2_JOB'] and plan['cipher']==env['H2_CIPHER'] and plan['old']==kit(7,env['H2_R7_SHA'])['id'])
     if mode=='plan':
-        need(args==[h])
+        need(args==(h,))
         print(h)
         return
     need(h==env['H2_PLAN'] and mode in ('trial','live','package'))
