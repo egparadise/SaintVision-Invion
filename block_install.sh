@@ -15,7 +15,7 @@ case "$ROLE" in
   endpoint) NAME=layout-endpoint; TOOL="$TOOLS/node_layout_endpoint.py"; LINE="exec /usr/bin/$AT PYTHONPATH=$TREE/tools:$TREE/deploy/lan $PY -B $TOOL";;
   gate) NAME=layout-gate; TOOL="$TOOLS/node_layout_gate.py"; LINE="exec /usr/bin/$AT $PY -I -B $TOOL";;
   observe|close) NAME="s12-$ROLE"; TOOL="$TREE/fieldtrial/s12.py"; LINE="[ \$# -eq 0 ] || exit 1; cd $TREE && exec /usr/bin/$LIB $TOOL $ROLE"; PIN=f9605991db1ce5bd6f73d5794fe2d11612fdef64467911cc1ec61a1a632c627b;;
-  s14-check|s14-install) NAME="$ROLE"; TOOL="$TREE/fieldtrial/s14.py"; LINE="[ \$# -eq 3 ] || exit 1; cd $TREE && exec /usr/bin/$LIB $TOOL ${ROLE#s14-} \"\$@\""; ARGS=''; PIN=d984ea3861bc9007a8b1a27f822c6a969241d477868aa8a738aeedfb28dc3ec1;;
+  s14-check|s14-install) NAME="$ROLE"; TOOL="$TREE/fieldtrial/s14.py"; LINE="[ \$# -eq 3 ] || exit 1; cd $TREE && exec /usr/bin/$LIB $TOOL ${ROLE#s14-} \"\$@\""; ARGS=''; PIN=e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf;;
   release) NAME=first-release-endpoint; TOOL="$TOOLS/first_release_relay.py"; LINE="[ \$# -eq 2 ] || exit 1; cd $TREE && exec /usr/bin/$LIB $TOOL \"\$@\""; ARGS='';;
   backup) NAME=founding-backup-endpoint; TOOL="$TOOLS/node_founding_backup.py"; LINE="exec $PY -EsB $TOOL \"\$@\""; ARGS='';;
   *) echo '중단: ROLE에는 표에 있는 것 하나만 적습니다' >&2; exit 2;;
@@ -31,7 +31,7 @@ ENTRY="$HOME_DIR/$NAME"; RULE="/etc/sudoers.d/saintvision-$NAME"; MORE=()
 if [ "$ROLE" = s14-install ]; then
   [ "$TOOLS $PY" = '/opt/saintvision/repo/tools /opt/saintvision/venv/bin/python' ] || { echo '중단: 접속 관문이 쓰는 TOOLS나 PY와 다릅니다' >&2; exit 2; }
   STEP="$TREE/fieldtrial/renewal_step.py"; files "$STEP" "$TOOLS/renewal_endpoint.py"; owned "$STEP"; owned "$TOOLS/renewal_endpoint.py"
-  [ "$(sha256sum <"$STEP")" = 'eb58f986082584d02e682a8bde429f87f765aea22a6ba947eb53e94969306c26  -' ] || { echo '중단: renewal_step.py가 승인된 파일과 다릅니다' >&2; exit 2; }
+  [ "$(sha256sum <"$STEP")" = '6c3a0e4b638e0a65359ab3d9c5cf3204d6135abbea935d713dc51a7d8cc67bb3  -' ] || { echo '중단: renewal_step.py가 승인된 파일과 다릅니다' >&2; exit 2; }
   MORE=("$HOME_DIR/renewal-endpoint" "$HOME_DIR/renewal-step"); ALL="${LIB/PYTHONPATH=/PYTHONPATH=$TREE:}"
 fi
 for f in "$ENTRY" "$RULE" "${MORE[@]}"; do [ ! -e "$f" ] && [ ! -L "$f" ] || { echo "중단: 이미 있습니다: $f" >&2; exit 2; }; done

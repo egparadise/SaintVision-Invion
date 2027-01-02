@@ -77,16 +77,25 @@ def active(proof):
     return [slot for slot in SLOTS if proof[0]["nodes"][slot] in proof[1]["nodes"]]
 
 
-def departed(proof, batch, action):
-    """A slot may be missing only when the controller's own ledger shows a closed departure."""
+def revoked():
+    """node3 only. Every node that the controller has marked as revoked."""
+    state = Path(read(Path("/etc/saintvision/node-transition-approval/layout-state")).decode("utf-8").strip())
+    return {row["nodeId"] for row in json.loads(read(state / "private-state.json"))["nodes"] if row.get("credentialRevoked") is True}
+
+
+def departed(proof, batch, action, node=None):
+    """A slot may be missing only when the controller's own ledger shows a closed departure.
+    One member of this very batch may be gone as well: the product then names it as closed and the others as active."""
     ids = proof[0]["nodes"]
     raw = subprocess.run([PRODUCT, "roster", batch, action], stdin=subprocess.DEVNULL, capture_output=True,
                          timeout=60, check=True).stdout
     answer = parse(raw)
     require(set(answer) == {"batch", "action", "active", "closed"} and answer["batch"] == batch and answer["action"] == action
-            and answer["active"] == sorted(proof[1]["nodes"])
-            and {ids[slot] for slot in SLOTS if slot not in active(proof)} <= set(answer["closed"])
+            and answer["active"] == sorted(set(answer["active"])) and set(answer["active"]) <= set(proof[1]["nodes"])
+            and len(set(proof[1]["nodes"]) - set(answer["active"])) <= 1
+            and set(ids.values()) - set(answer["active"]) <= set(answer["closed"])
             and not set(answer["active"]) & set(answer["closed"]), "departure not closed")
+    require(node is None or node in answer["active"], "node left during this renewal")
 
 
 def match(proof, batch, role, slot, action, node):
@@ -191,8 +200,11 @@ def main(role, *args):
     require(role in OWN or proof[0]["slot"] == "node3", "controller only")
     in_time(proof, "finalize" if role in RECORD else action)
     match(proof, batch, role, slot, action, node)
-    if role == "begin" and len(active(proof)) < 5:
-        departed(proof, batch, action)
+    if proof[0]["slot"] == "node3" and role not in OWN and role != "check":
+        out = revoked() & set(proof[1]["nodes"])
+        require(node not in out, "node left during this renewal")
+        if role == "begin" and (out or len(active(proof)) < 5):
+            departed(proof, batch, action, node)
 
 
 if __name__ == "__main__":

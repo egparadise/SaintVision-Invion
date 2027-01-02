@@ -84,7 +84,7 @@ def call(cfg, slot, *words, data=None, timeout=150):
     done = subprocess.run([*command[:-3], "sv-round", *words], input=raw, capture_output=True, timeout=timeout)
     if done.returncode:
         why = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.startswith("refused")]
-        raise ValueError(f"{slot} {words[0]}: " + (why[-1][:110] if why else "연결하지 못했거나 거절됐습니다"))
+        raise ValueError(f"{slot} {words[0]}: " + (why[-1][:180] if why else "연결하지 못했거나 거절됐습니다"))
     require(0 < len(done.stdout) <= LIMIT, "답이 이상합니다")
     answer = loads(done.stdout)
     return answer
@@ -234,6 +234,7 @@ def renewal(batch):
     require(HEX.fullmatch(batch), "묶음 해시는 소문자 64자입니다")
     cfg = config()
     packet = call(cfg, CONTROL, "export", batch)
+    left = packet.pop("departed", None)      # 이 갱신 도중에 정식으로 이탈한 자리. 보통은 없다
     require(set(packet) == {"first", "approval", "nodes"} and type(packet["first"]) is bool, "답이 이상합니다")
     papers = {name: public(b64decode(text, validate=True)) for name, text in packet["approval"].items()}
     require(set(papers) == {*PAPERS, "batch.json"} and digest(papers["batch.json"]) == batch, "묶음이 다릅니다")
@@ -254,6 +255,10 @@ def renewal(batch):
     gone = [slot for slot in SLOTS if slot not in slots]
     if gone:
         print("빠진 자리", " ".join(gone))
+    if left is not None:
+        require(left in slots and left != CONTROL and len(slots) > 2, "이탈한 자리가 이상합니다")
+        slots.remove(left)
+        print("이 갱신 도중에 이탈한 자리", left, "/ 이어 갈 자리", " ".join(slots))
     print("묶음 SHA256", batch, flush=True)
     typed("이 갱신의 계획과 확인서를 각 PC에 놓고 열려면", "PLACE")
 
@@ -366,25 +371,49 @@ def first(batch):
                 print("  다시 해 봅니다:", text, file=sys.stderr, flush=True)
             return False
 
-    have = call(cfg, CONTROL, "first-have", batch)
-    require(set(have) == {"receipt", "proof"} and all(set(slots) <= set(SLOTS) for slots in have.values()), "답이 이상합니다")
+    gone = []
+
+    def here():
+        have = call(cfg, CONTROL, "first-have", batch)
+        left = have.pop("departed", None)      # 보통은 없다
+        require(set(have) == {"receipt", "proof"} and all(set(slots) <= set(SLOTS) for slots in have.values())
+                and (left is None or left in SLOTS and left != CONTROL), "답이 이상합니다")
+        if left and not gone:
+            gone.append(left)
+            print(f"[{left}] 이 갱신 도중에 이탈했습니다. 이 자리의 파일은 기다리지 않습니다", flush=True)
+        return have
+
+    def rest(left):
+        """Waits a little. Once a minute it asks whether one of the missing nodes has formally left."""
+        rest.turn += 1
+        time.sleep(PAUSE)
+        if rest.turn % (60 // PAUSE) == 0:
+            try:
+                here()
+            except (ValueError, OSError, subprocess.SubprocessError):
+                pass
+        return [slot for slot in left if slot not in gone]
+    rest.turn = 0
+
+    have = here()
     print("첫 갱신의 공개 파일을 나릅니다. FIRST FILES DONE이 나올 때까지 이 창을 닫지 마세요. 끊기면 같은 명령을 다시 하세요.", flush=True)
     for kind, names in have.items():
         if names:
             print("이미 놓인", FIRST[kind], " ".join(names), flush=True)
     steps = [("receipt", [s for s in SLOTS if s not in have["receipt"]]), ("commit", [s for s in SLOTS if s not in have["proof"]])]
     for kind, left in steps:
+        left = [slot for slot in left if slot not in gone]
         while left:
             left = [slot for slot in left if not carry(kind, slot)]
             if left:
-                time.sleep(PAUSE)
-    left = [slot for slot in SLOTS if slot not in have["proof"]]
+                left = rest(left)
+    left = [slot for slot in SLOTS if slot not in have["proof"] and slot not in gone]
     while left:
         for slot in left:
             carry("permit", slot)
         left = [slot for slot in left if not carry("proof", slot)]
         if left:
-            time.sleep(PAUSE)
+            left = rest(left)
     print("FIRST FILES DONE. 제어 서버의 NB-144에 넣을 폴더: /etc/saintvision/s14-files/" + batch + "/proofs")
 
 

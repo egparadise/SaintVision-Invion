@@ -408,6 +408,48 @@ for name, count in (("five", 5), ("four", 4)):
         check(f"{action}: 다시 하면 이미 끝난 것을 확인만 함", done.returncode == 0 and done.stdout.count("already verified") == count, done.stdout + done.stderr)
     for s in LINUX:
         check(f"{s} 마감 뒤 치움", "archived" in ssh(s, "sv-finish " + b))
+
+# One member leaves while the regular renewal of five is being installed
+turn("left")
+b, out_node, home = case["left"]["batch"], node["node2"], "/etc/saintvision/trial-state/left"
+place_ = [(r"PLACE 를 적으세요: ", "PLACE")]
+code, out = pc5("round", b, answers=place_)
+check("이탈 전: 다섯 대", code == 0 and "ROUND READY 5" in out and "이탈" not in out, out)
+at("node3", f"sed -i 's/{{\"nodeId\": \"{out_node}\"}}/{{\"nodeId\": \"{out_node}\", \"credentialRevoked\": true}}/' {home}/private-state.json")
+code, out = pc5("round", b, answers=place_)
+check("회수했는데 이탈 기록이 없으면 다섯 대로도 네 대로도 가지 않음", code and "NB-45b" in out and "READY" not in out, out)
+check("그 노드의 정지 허가도 거절", "ENTRY" not in ssh("node3", f"sudo -n /opt/saintvision/renewal-endpoint issue node2 {b} install {out_node}"))
+at("node3", f"umask 077; mkdir {home}/departure; printf '{{}}' > {home}/departure/approval.json; install -d -m 700 /etc/saintvision/renewal-departure; "
+            f"{PY} -B /opt/saintvision/stub/trial_window.py note {b} {out_node} {home}/departure")
+code, out = pc5("round", b, answers=place_)
+check("본체의 창이 없으면 무엇을 할지 말하고 멈춤", code and "open the departure window on PC3 first (NB-46w)" in out and "READY" not in out, out)
+must("window", "docker", "exec", "-d", "node3", PY, "-B", "/opt/saintvision/stub/trial_window.py", "serve", b)
+code, out = pc5("round", b, answers=place_)
+check("창이 있으면 남은 네 대로 검사까지 됨", code == 0 and "이탈한 자리 node2 / 이어 갈 자리 node1 node3 node4 node5" in out and "OPEN node1 node3 node4 마감" in out and "ROUND READY 4" in out, out)
+at("node3", f"printf '%s' '{json.dumps(dict(action='install', active=sorted(set(node.values()) - {out_node}), batch=b, closed=[out_node]), sort_keys=True, separators=(',', ':'))}' > /etc/saintvision/trial-roster/install; "
+            f"printf '%s' '{json.dumps(dict(action='finalize', active=sorted(set(node.values()) - {out_node}), batch=b, closed=[out_node]), sort_keys=True, separators=(',', ':'))}' > /etc/saintvision/trial-roster/finalize")
+rest = [s for s in client.SLOTS if s != "node2"]
+for action in ("install", "finalize"):
+    for s in rest:
+        text = json.dumps(dict(attempt=str(uuid4()), batch=b, publication=action), sort_keys=True)
+        at("node3", f"umask 077; printf '%s' '{text}' > /etc/saintvision/renewal-relay/{b}/{action}/{s}/issue/scope.json")
+    code, out = pc5("scope", action, b)
+    check(f"이탈 뒤 {action}: 남은 네 대의 범위만 놓음", code == 0 and f"SCOPES PLACED {action} 4" in out and "node2" not in out, out)
+    for s in rest[:-1]:
+        at(s, f"umask 077; echo {{}} > /etc/saintvision/renewal-relay/{b}/{action}/{s}/worker/{'fleet-check' if action == 'install' else 'commit-receipt'}.json")
+    done = run(PY, "-B", "/opt/pc5/tools/renewal_relay.py", action, b)
+    check(f"이탈 뒤 {action}: 네 대가 관문을 지나 verified", done.returncode == 0 and done.stdout.count(" verified\n") == 4 and "node2" not in done.stdout, done.stdout + done.stderr)
+    said = run(*client.relay.ssh(hosts["node3"])[:-3], f"sudo -n /opt/saintvision/renewal-endpoint begin node2 {b} {action} {out_node}", stdin=subprocess.DEVNULL)
+    check(f"이탈 뒤 {action}: 빠진 노드의 시작은 거절", said.returncode == 64 and "node left during this renewal" in said.stderr, said.stdout + said.stderr)
+at("node3", f"cp /etc/saintvision/trial-roster/finalize /root/keep; printf '%s' '{json.dumps(dict(action='finalize', active=sorted(node.values()), batch=b, closed=[]), sort_keys=True, separators=(',', ':'))}' > /etc/saintvision/trial-roster/finalize")
+n1 = f"sudo -n /opt/saintvision/renewal-endpoint begin node1 {b} finalize {node['node1']}"
+check("명단이 다섯 대로 돌아가 있어도 그 노드만 막고 나머지는 이어 감", ssh("node3", n1).strip() == "verified")
+at("node3", f"printf '%s' '{json.dumps(dict(action='finalize', active=sorted(set(node.values()) - {out_node, node['node4']}), batch=b, closed=sorted([out_node, node['node4']])), sort_keys=True, separators=(',', ':'))}' > /etc/saintvision/trial-roster/finalize")
+check("두 대가 빠진 명단은 거절", ssh("node3", n1).strip() != "verified")
+at("node3", "cp /root/keep /etc/saintvision/trial-roster/finalize")
+for s in rest[:-1]:
+    check(f"이탈한 갱신: {s} 치움", "archived" in ssh(s, "sv-finish " + b))
+
 for words in ("sv-round", "sv-round place", "sv-round place x", "sv-round facts x", f"sv-round place {B};id", "sv-round scope install", f"sv-round scope other {B}", f"sv-round scopes install {B}", "sv-round open " + B, "sudo -n /usr/local/sbin/sv-round facts", f"sv-round observe source {B} {B}", "sv-round bash"):
     check("관문 거절: " + words[:40], run(*client.relay.ssh(hosts["node1"])[:-3], words, stdin=subprocess.DEVNULL).returncode == 64)
 check("node3 명령은 다른 PC에서 거절", run(*client.relay.ssh(hosts["node1"])[:-3], "sv-round export " + B, stdin=subprocess.DEVNULL).returncode == 64)

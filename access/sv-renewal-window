@@ -74,8 +74,11 @@ else
   done; else [ "$slot" = node3 ] || no 'node left the fleet'; fi
 fi
 if [ "$slot" = node3 ] && [ ! -d "$S/$batch" ]; then
+  # 이 갱신 도중에 정식으로 이탈한 노드는 기다리지 않는다. 그 기록은 이탈을 적용한 뒤 이 장비에만 남는다
+  gone="$(/opt/saintvision/venv/bin/python -B /opt/saintvision/repo/fieldtrial/departure_note.py gone "$batch" </dev/null)" || no 'departure note unreadable'
   for s in $active; do
     node="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["node"])' "$D/finalize/$s/issue/plan.json")"
+    [ -z "$gone" ] || [ "$node" != "$gone" ] || continue
     [ "$("$E" check "$s" "$batch" finalize "$node")" = verified ] || no "$s unconfirmed"
   done
 fi

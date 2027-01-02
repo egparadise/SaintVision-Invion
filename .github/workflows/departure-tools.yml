@@ -25,6 +25,8 @@ jobs:
           path: product
           persist-credentials: false
       - run: |
+          stat -c '%n %U %a' / /opt /etc /usr /usr/local /usr/local/sbin /run
+          sudo chown root:root / /opt /etc /usr /usr/local /usr/local/sbin /run
           sudo chmod go-w / /opt /etc /usr /usr/local /usr/local/sbin /run
           sudo mkdir -p /opt/saintvision/repo/deploy /opt/saintvision/repo/fieldtrial /run/trial
           sudo cp -r product/tools /opt/saintvision/repo/ && sudo cp -r product/deploy/lan /opt/saintvision/repo/deploy/ && sudo cp step/*.py /opt/saintvision/repo/fieldtrial/
@@ -39,3 +41,140 @@ jobs:
             sudo rm -rf /run/trial /run/sv-departure /var/trial /etc/saintvision; sudo mkdir -p /run/trial
           done
           exit $bad
+  retry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: trial-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 3s --health-timeout 3s --health-retries 20
+    env:
+      INV_TEST_ADMIN_DSN: postgresql://postgres:trial-only@127.0.0.1:5432/postgres
+      PYTHONPATH: .:src:services/control-plane/src:tools:deploy/lan:tests:tests/integration
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+        working-directory: product
+      - run: mkdir -p fieldtrial && cp ../step/*.py fieldtrial/ && cp ../test_step_retry.py tests/integration/ && python -m pytest -q -p no:cacheprovider tests/integration/test_step_retry.py
+        working-directory: product
+  client:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python -m pip install -q paramiko cryptography==46.0.3
+          mkdir -p product/fieldtrial && cp step/renewal_step.py product/fieldtrial/
+          DISPOSABLE_STEP=yes PYTHONUTF8=1 python -B step_client_test.py
+  ssh:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        slot: [node1, node2, node3, node4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: a36a4b95e20368e4bfbb6698d0e36768acee0d0e
+          path: product
+          persist-credentials: false
+      - run: bash test.sh ${{ matrix.slot }}
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - run: sudo bash install_test.sh
+  round:
+    strategy:
+      fail-fast: false
+      matrix:
+        base: ['ubuntu:24.04', 'ubuntu:26.04']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - run: |
+          docker build -q -f Dockerfile.round --build-arg BASE=${{ matrix.base }} -t trial .
+          docker network create trial >/dev/null
+          for s in node1 node2 node3 node4; do docker run -d --name $s --network trial trial >/dev/null; done
+          sudo python3 -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/pip -q install cryptography==46.0.3
+          sudo mkdir -p /opt/pc5/fieldtrial /etc/saintvision && sudo cp -r product/tools /opt/pc5/ && sudo mkdir -p /opt/pc5/deploy && sudo cp -r product/deploy/lan /opt/pc5/deploy/ && sudo cp pc5/*.py /opt/pc5/fieldtrial/
+          sudo chmod -R go-w /opt/pc5
+          sudo env PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B round_fixture.py /root/fx
+          sudo env PYTHONPATH=product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B round_test.py /root/fx
+  s14:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 04499accc6226d4edbc5c0296d5774fdb7ebf701
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q -r requirements-test.txt
+        working-directory: product
+      - run: |
+          mkdir -p fieldtrial && cp ../pc5/sv_round.py fieldtrial/ && python -B ../first_left_test.py "$PWD/fieldtrial"
+          mkdir -p fieldtrial && cp ../step/*.py fieldtrial/ && cp ../s14_test.py fieldtrial/test_s14.py
+          PYTHONPATH=.:src:services/control-plane/src:tools:deploy/lan:tests:tests/integration:contracts/proposed/fleet5-node-ca-r3:fieldtrial python -m pytest -q -p no:cacheprovider fieldtrial/test_s14.py
+        working-directory: product

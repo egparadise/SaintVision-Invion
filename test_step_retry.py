@@ -1,0 +1,162 @@
+"""renewal_step begin and verify against a real PostgreSQL when the observer records a newer heartbeat in between."""
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+import time
+from types import SimpleNamespace
+
+import psycopg
+import pytest
+from inv.errors import DomainError
+from inv.observation import NodeObservation
+from node_renewal_stop import canonical
+from test_regular_renewal_fence import scope, stop_window
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "fieldtrial"))
+import renewal_step as app  # noqa: E402
+import renewal_endpoint  # noqa: E402
+
+pytestmark = pytest.mark.postgres
+
+
+class Race:
+    """The node answers. Before the answer arrives here, the observer has recorded a newer one."""
+
+    def __init__(self, e, r, real, times, other=None):
+        self.e, self.r, self.real, self.times, self.other, self.calls = e, r, real, times, other, 0
+
+    def probe(self, channel, request):
+        self.calls += 1
+        answer = self.real.probe(channel, request)
+        if self.calls <= self.times:
+            if self.other:
+                self.other()
+            NodeObservation(self.e.db, self.real).poll(self.r.node)
+        return answer
+
+
+def rows(e, name):
+    with psycopg.connect(e.owner) as c:
+        return c.execute("SELECT count(*) FROM inv." + name).fetchone()[0]
+
+
+TABLES = ("node_renewal_fences", "node_renewal_checks", "renewal_stop_events")
+
+
+@pytest.fixture
+def step(env, monkeypatch, tmp_path):
+    r, proof = scope(env)
+    plan = dict(node=r.node.node_id)
+
+    def use(client):
+        monkeypatch.setattr(app, "renewal", lambda p, q: (r, client))
+        monkeypatch.setattr(renewal_endpoint, "control", lambda p, q, what: {"status": r.status}[what]())
+    return SimpleNamespace(e=env, r=r, proof=proof, use=use, home=tmp_path, begin=lambda until=None: app.begin(
+        tmp_path, plan, {}, until or time.time() + 3600))
+
+
+def test_begin_passes_after_one_overtaken_heartbeat(step, capsys):
+    race = Race(step.e, step.r, step.proof[2], 1)
+    step.use(race)
+    step.begin()
+    out = capsys.readouterr()
+    assert out.out == "restarting\n" and out.err == "retry 1 NODE-0050: Out-of-order heartbeat rejected\n" and race.calls == 2
+    kept = [rows(step.e, t) for t in TABLES]
+    step.begin()                                            # the same step again changes and asks nothing
+    assert capsys.readouterr().out == "restarting\n" and race.calls == 2 and [rows(step.e, t) for t in TABLES] == kept
+
+
+def test_begin_stops_after_three_with_the_first_words_kept(step, capsys):
+    race = Race(step.e, step.r, step.proof[2], 99)
+    step.use(race)
+    with pytest.raises(DomainError) as seen:
+        step.begin()
+    assert race.calls == 3 and app.told(seen.value) == "NODE-0050: Out-of-order heartbeat rejected"
+    assert step.r.status()["phase"] is None
+
+
+def test_begin_stops_at_once_for_everything_else(step):
+    class Broken:
+        calls = 0
+
+        def probe(self, *_):
+            Broken.calls += 1
+            raise OSError("down")
+    step.use(Broken())
+    with pytest.raises(DomainError) as seen:                # NODE-0050 as well, but another sentence
+        step.begin()
+    assert Broken.calls == 1 and not app.overtaken(seen.value)
+    race = Race(step.e, step.r, step.proof[2], 99)
+    step.use(race)
+    with pytest.raises(DomainError):
+        step.begin(until=time.time() - 1)                   # no time left
+    assert race.calls == 1
+    for change in (dict(code="NODE-0062"), dict(detail="Heartbeat epoch differs"), dict(status=403), dict(retryable=False)):
+        value = dict(dict(code=app.ORDER[0], detail=app.ORDER[1], status=409, retryable=True), **change)
+        assert not app.overtaken(DomainError(**value))
+
+
+def test_begin_does_not_repeat_once_a_fence_exists(step):
+    race = Race(step.e, step.r, step.proof[2], 99, other=lambda: step.r.hold() if step.r.status()["phase"] is None else None)
+    step.use(race)
+    with pytest.raises(Exception):
+        step.begin()
+    assert race.calls == 1 and step.r.status()["phase"] == "waiting"
+    with pytest.raises(Exception):
+        step.begin()                                        # waiting from the start: one call, as before
+    assert race.calls == 2
+
+
+def finish(step, monkeypatch, client, until=None):
+    step.use(client)
+    part = step.home / "nodes" / step.r.node.node_id
+    part.mkdir(parents=True, exist_ok=True)
+    (part / "node-cert.pem").write_bytes(step.proof[1])
+    (step.home / "accepted.json").write_bytes(b"{}")
+    monkeypatch.setattr(app, "read", lambda p: Path(p).read_bytes())
+    given = []
+
+    class Lines(BytesIO):
+        def readline(self, *_):                             # PC5 answers the nonce that was printed last
+            nonce = shown[-1]
+            given.append(nonce)
+            return canonical(step.proof[0](nonce)) + b"\n"
+    shown = []
+
+    def note(*words, file=None, **_):
+        if file is None:
+            shown.append(" ".join(map(str, words)))
+    monkeypatch.setattr(app, "print", note, raising=False)
+    monkeypatch.setattr(app.sys, "stdin", SimpleNamespace(buffer=Lines()))
+    try:
+        app.finish("verify", "node1", "a" * 64, "finalize", step.r.node.node_id, None, step.home, dict(stagedNodeIds=[]),
+                   step.home, {}, {}, None, until or time.time() + 3600)
+    finally:
+        assert len(given) == len(set(given))
+    return shown, given
+
+
+def test_verify_repeats_only_the_observation(step, monkeypatch):
+    step.use(step.proof[2])
+    step.begin()
+    stop_window(step.r, step.proof)
+    before = [rows(step.e, t) for t in TABLES]
+    race = Race(step.e, step.r, step.proof[2], 99)
+    with pytest.raises(DomainError) as seen:
+        finish(step, monkeypatch, race)
+    assert race.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] == "restarting"
+    assert [rows(step.e, t) for t in TABLES] == before
+    late = Race(step.e, step.r, step.proof[2], 99)
+    with pytest.raises(DomainError):
+        finish(step, monkeypatch, late, until=time.time() - 1)
+    assert late.calls == 1
+    race = Race(step.e, step.r, step.proof[2], 1)
+    shown, given = finish(step, monkeypatch, race)
+    assert race.calls == 2 and len(given) == 2 and shown[-1] == "verified" and step.r.status()["phase"] == "verified"
+    after = [rows(step.e, t) for t in TABLES]
+    assert after == [before[0], before[1] + 1, before[2] + 1]   # one restart was recorded, no new permit
+    shown, given = finish(step, monkeypatch, race)          # the same step again
+    assert (shown, given, race.calls) == (["verified"], [], 2) and [rows(step.e, t) for t in TABLES] == after
+    step.begin()
+    assert race.calls == 2

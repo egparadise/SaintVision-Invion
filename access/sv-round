@@ -278,12 +278,25 @@ def first_time(slot):
     return not os.path.lexists(worker(slot) / "first-fixed-finalized.json")
 
 
+def left(batch):
+    """node3 only. The checked note of the one member that left during this renewal, or None."""
+    sys.path.append(REPO + "/fieldtrial")
+    from departure_note import departed
+    return departed(batch)
+
+
 def export(batch):
-    sealed()
+    scope = sealed()
     _, home, papers = prepared(batch)
+    gone = left(batch)
     rows = [row["nodeId"] for row in loads(papers["batch.json"])["nodes"]]
     require(2 <= len(rows) <= 5 and all(NODE.fullmatch(node) for node in rows), "wrong roster")
-    give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows}))
+    give(dict(first=first_time("node3"), approval=pack(papers), nodes={node: pack(material(home, node)) for node in rows},
+              **({"departed": slot_of(scope, gone)} if gone else {})))
+
+
+def slot_of(scope, gone):
+    return next(slot for slot in SLOTS if scope["nodes"][slot] == gone["node"])
 
 
 def plans(batch, slot, scope, home, state, first, member, rows):
@@ -423,6 +436,8 @@ def scopes(action, batch):
     require(here() == "node3", "controller only")
     ids, found = sealed()["nodes"], {}
     rows = {row["nodeId"] for row in loads(read(PLANS / batch / "approval/batch.json"))["nodes"]}
+    if gone := left(batch):
+        rows.remove(gone["node"])
     for slot in SLOTS:
         if ids[slot] in rows:
             path = PLANS / batch / action / slot / "issue/scope.json"
@@ -477,10 +492,18 @@ def proofs(kind, nonce, batch=None):
         return
     state, home, _ = prepared(batch)
     base = (FIRST if first_time("node3") else PLANS) / batch
-    out = subprocess.run([sys.executable, str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
-                          "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
-    require(out.returncode == 0, "the fleet check refused")
-    checked = public(out.stdout.strip())
+    if gone := left(batch):
+        # The product now needs the installation login. Only the owner's window on this host has it.
+        from departure_note import ask
+        rows = {row["nodeId"] for row in loads(read(home / "batch.json"))["nodes"]}
+        require(set(doc) == rows - {gone["node"]}, "the remaining nodes differ")
+        out = ask("fleet", batch, nonce)
+    else:
+        done = subprocess.run([sys.executable, str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
+                               "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
+        require(done.returncode == 0, "the fleet check refused")
+        out = done.stdout
+    checked = public(out.strip())
     require(loads(checked)["body"]["batch"] == batch, "the fleet check is for another batch")
     fresh = secure(base) / ".checked.new"
     fresh.unlink(missing_ok=True)
@@ -513,7 +536,10 @@ def first_check(kind, files, node, batch):
 def first_have(batch):
     first_plans(batch)
     require(here() == "node3", "controller only")
-    give({kind: [slot for slot in SLOTS if os.path.lexists(FILES / batch / CARRY[kind][0] / (slot + ".json"))] for kind in ("receipt", "proof")})
+    have = {kind: [slot for slot in SLOTS if os.path.lexists(FILES / batch / CARRY[kind][0] / (slot + ".json"))] for kind in ("receipt", "proof")}
+    # After the closing the product works on no renewal, and nothing is carried any more.
+    gone = left(batch) if (PLANS / batch).exists() else None
+    give({**have, **({"departed": slot_of(sealed(), gone)} if gone else {})})
 
 
 def first_send(kind, slot, batch):
@@ -594,5 +620,6 @@ if __name__ == "__main__":
         main(*sys.argv[1:])
     except Exception as error:
         # Only our own short reasons. Never file contents.
-        print("refused: round:", str(error)[:70] if type(error) is ValueError else type(error).__name__, file=sys.stderr)
+        told = type(error).__name__ == "Missing"
+        print("refused: round:", str(error)[:160 if told else 70] if told or type(error) is ValueError else type(error).__name__, file=sys.stderr)
         sys.exit(64)

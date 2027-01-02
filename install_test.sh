@@ -9,7 +9,7 @@ cp $H/repo/deploy/lan/worker_leaf_rotation.py $H/normal/deploy/lan/; chown -R ro
 python3 -m venv --copies $H/venv; $H/venv/bin/pip -q install cryptography==46.0.3 'psycopg[binary]'; chmod -R go-w $H
 S14="$(sha256sum < $H/repo/fieldtrial/s14.py | cut -c1-64)"
 block(){ # role, tools
-  sed -e "s#^ROLE=.*#ROLE='$1'#" -e "s#^TOOLS=.*#TOOLS='$2'#" -e "s#^PY=.*#PY='$PY'#" -e "s#^SSH_USER=.*#SSH_USER='none'#" -e "s#^STATE=.*#STATE='none'#" -e "s/d984ea3861bc9007a8b1a27f822c6a969241d477868aa8a738aeedfb28dc3ec1/$S14/" block_install.sh > /tmp/b.sh; bash /tmp/b.sh 2>&1; }
+  sed -e "s#^ROLE=.*#ROLE='$1'#" -e "s#^TOOLS=.*#TOOLS='$2'#" -e "s#^PY=.*#PY='$PY'#" -e "s#^SSH_USER=.*#SSH_USER='none'#" -e "s#^STATE=.*#STATE='none'#" -e "s/e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf/$S14/" block_install.sh > /tmp/b.sh; bash /tmp/b.sh 2>&1; }
 none(){ [ -z "$(ls $H | grep -E 'renewal-|s14-')" ] && ok "$1: nothing placed" || no "$1: something placed" "$(ls $H)"; }
 cp -r $H/repo $H/other; o="$(block s14-install $H/other/tools)"; [[ $o = *'TOOLS나 PY와 다릅니다'* ]] && ok 'another tree refused' || no 'another tree' "$o"; none 'another tree'; rm -rf $H/other
 echo '#' >> $H/repo/fieldtrial/renewal_step.py; o="$(block s14-install $H/repo/tools)"; [[ $o = *'승인된 파일과 다릅니다'* ]] && ok 'changed step refused' || no 'changed step' "$o"; none 'changed step'; cp step/renewal_step.py $H/repo/fieldtrial/

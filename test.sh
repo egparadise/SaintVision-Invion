@@ -19,7 +19,7 @@ sudo chmod 600 $HOMEDIR/.ssh/authorized_keys; sudo chown -R owner:owner $HOMEDIR
 sudo mkdir -p /opt/saintvision
 for e in layout-endpoint layout-gate renewal-endpoint s12-observe s12-close first-release-endpoint founding-backup-endpoint renewal-step s14-check s14-install issuance-transfer-node2 issuance-transfer-node3; do
   printf '#!/bin/bash\necho "ENTRY %s uid=$(id -u) args=[$*]"; env | sort\n' $e | sudo tee /opt/saintvision/$e >/dev/null; done; sudo chmod 755 /opt/saintvision/*
-sudo cp -r product /opt/saintvision/repo; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
+sudo cp -r product /opt/saintvision/repo; sudo mkdir -p /opt/saintvision/repo/fieldtrial; sudo cp step/*.py /opt/saintvision/repo/fieldtrial/; sudo chown -R root:root /opt/saintvision/repo; sudo chmod -R go-w /opt/saintvision/repo
 sudo python3 -m venv /opt/saintvision/venv; sudo /opt/saintvision/venv/bin/pip -q install 'cryptography==46.0.3' 'psycopg[binary]' || echo 'FAIL pip'
 FX=/tmp/fx; PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B fixture.py $FX $SLOT || { echo 'FAIL fixture'; exit 1; }
 sudo cp $FX/trust/bootstrap.* $D/; sudo chown owner: $D/*

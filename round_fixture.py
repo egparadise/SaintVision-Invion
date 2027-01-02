@@ -22,7 +22,7 @@ put(out / "pc5/issuance/bootstrap.spki-sha256", r.pin(f.OWNER.public_key()).enco
 put(out / f"pc5/issuance/regular/{f.TENANT}/ca.pem", f.CHAIN)
 for slot in f.SLOTS[:-1]:
     put(out / slot / "fixed-host.json", r.canonical(dict(node=f.ID[slot], tenant=f.TENANT, epoch=f.EPOCH, other="x")))
-cases = {"first": {}, "second": {"overlap": 21600}, "five": {"overlap": 21600}, "four": {"slots": f.SLOTS[:4], "overlap": 21600}}
+cases = {"first": {}, "second": {"overlap": 21600}, "five": {"overlap": 21600}, "left": {"overlap": 21600}, "four": {"slots": f.SLOTS[:4], "overlap": 21600}}
 plain = lambda k: k.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.NoEncryption())
 for slot, k in f.KEYS.items():
     put(out / ("pc5" if slot == "node5" else slot) / "trial-node.key", plain(k))
@@ -33,6 +33,7 @@ for case, more in cases.items():
     batch, home = r.digest(raw), out / "state" / case
     put(home / "bundle/batch.json", raw)
     put(home / "cp.key", plain(f.CP))
+    put(home / "private-state.json", json.dumps(dict(nodes=[dict(nodeId=n) for n in f.ID.values()])).encode())
     for slot, (proposal, _, files) in nodes.items():
         for name, data in {**files, "rotation.json": proposal}.items():
             put(home / "bundle/nodes" / f.ID[slot] / name, data)
