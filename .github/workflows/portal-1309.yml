@@ -28,7 +28,6 @@ jobs:
           cp certs/portal.crt certs/ca-bundle.crt
           sudo chgrp 101 certs/portal.key
           chmod 640 certs/portal.key
-          sed 's/cp.sv.lan:443/127.0.0.1:19443/' deploy/intranet/portal/conf.d/upstream.conf > certs/upstream.conf
           python3 -u tests/portal1309/live.py
   pc5:
     runs-on: windows-2025

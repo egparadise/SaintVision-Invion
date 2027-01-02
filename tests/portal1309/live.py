@@ -33,13 +33,16 @@ async def main():
     app.router.add_route("*","/{path:.*}",serve)
     runner=web.AppRunner(app)
     await runner.setup()
-    await web.TCPSite(runner,"127.0.0.1",19443,ssl_context=tls).start()
+    gateway=sp.check_output(["docker","network","inspect","bridge","--format","{{(index .IPAM.Config 0).Gateway}}"],text=True).strip()
+    template=Path("deploy/intranet/portal/conf.d/upstream.conf").read_text()
+    (cert/"upstream.conf").write_text(template.replace("cp.sv.lan:443",gateway+":19443"))
+    await web.TCPSite(runner,gateway,19443,ssl_context=tls).start()
     name="portal-check"
-    cmd=["docker","run","--rm","--network","host","--read-only","--tmpfs","/tmp:mode=1777",
+    cmd=["docker","run","--rm","--network","bridge","--cap-drop","ALL","--read-only","--tmpfs","/tmp:mode=1777",
          "-v",f"{cert}:/etc/nginx/certs:ro","-v",f"{cert}/upstream.conf:/etc/nginx/conf.d/upstream.conf:ro",
          "--entrypoint","nginx","portal:test"]
     sp.run(cmd+["-t"],check=True)
-    sp.run(cmd[:2]+["--name",name,"-d"]+cmd[2:]+["-g","daemon off;"],check=True)
+    sp.run(cmd[:2]+["--name",name,"-d","-p","127.0.0.1:80:80","-p","127.0.0.1:443:443"]+cmd[2:]+["-g","daemon off;"],check=True)
     try:
         ctx=ssl.create_default_context(cafile=str(cert/"portal.crt"))
         ctx.minimum_version=ssl.TLSVersion.TLSv1_3
