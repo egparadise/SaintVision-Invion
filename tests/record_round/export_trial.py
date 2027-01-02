@@ -28,7 +28,8 @@ with tempfile.TemporaryDirectory() as folder:
         for key,val in values.items():
             script,n=re.subn("^"+key+"='<[^']+>'$",key+"="+shlex.quote(str(val)),script,flags=re.M)
             assert n==1
-        result=subprocess.run(['bash','--noprofile','--norc','-i'],input=t0+'\n'+script,text=True,capture_output=True,timeout=25,env={'PATH':'/usr/sbin:/usr/bin:/bin','HISTFILE':'/dev/null','LC_ALL':'C.UTF-8','PS1':''})
+        result=subprocess.run(['bash','--noprofile','--norc','-i'],input=(t0+'\n'+script).encode(),capture_output=True,timeout=25,env={'PATH':'/usr/sbin:/usr/bin:/bin','HISTFILE':'/dev/null','LC_ALL':'C.UTF-8','PS1':''})
+        result.stdout=result.stdout.decode('utf-8')
         assert [digest(p) for p in originals]==approved and all(p.stat().st_uid==0 for p in originals)
         if fail:
             assert result.returncode and 'BACKUP_OUT_READY' not in result.stdout
