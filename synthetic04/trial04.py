@@ -28,7 +28,7 @@ def test(row):
         except ValueError:pass
         else:raise AssertionError
 def run(rows):
-    state={};steps=[];out=[];phases=set()
+    state={};closed=set();steps=[];out=[];phases=set()
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp)
         if ps:
@@ -36,12 +36,17 @@ def run(rows):
             cmd=['powershell.exe','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File','run.ps1']
         else:
             steps=['set -eu']
-            cmd=[shutil.which('bash') or 'C:/Program Files/Git/bin/bash.exe','run.sh']
+            cmd=['C:/Program Files/Git/bin/bash.exe' if os.name=='nt' else '/bin/bash','run.sh']
         for i,row in enumerate(rows,1):
             test(row)
             seq,phase,g,win,kind,*_=row
             assert seq==i
             phases.add(phase)
+            if kind>=2:
+                assert g==0
+                if kind==3:closed.update(state)
+                continue
+            assert g>0 and g not in closed
             prev=state.get(g,0)
             marker=f'{seq}-{kind}'
             if ps:
@@ -59,5 +64,6 @@ def run(rows):
         assert phases==set(range(7))
         (root/cmd[-1]).write_bytes(('\n'.join(steps)+'\n').encode())
         assert subprocess.check_output(cmd,cwd=root,timeout=90).decode().splitlines()==out
-        print('CHAIN_OK',sys.platform,ps,len(rows),len(state),len(phases))
+        print('CHAIN_OK',sys.platform,ps,len(rows),len(state),len(phases),len(out),sum(v[4]==0 for v in rows))
 for rows in json.loads((here/'vectors.json').read_bytes()):run(rows)
+
