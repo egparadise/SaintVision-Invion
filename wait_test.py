@@ -53,6 +53,7 @@ def trial(boot,slot,case):
     if case=="existing": put(doc,raw)
     if case=="old_signature": put(sig,signature)
     if case=="bad_input" and boot: put(home/("request-"+"9"*64+".json"),original)
+    if case=="missing": fixed.unlink()
     calls=[]
     def confirm(s,prompt,sha,expiry):
         assert sha==digest(raw) and s==slot and expiry==end
@@ -91,7 +92,14 @@ def trial(boot,slot,case):
         except ValueError: pass
         else: raise AssertionError("unknown outcome retried")
         assert len(calls)==1
-    except (ValueError,InvalidSignature):
+    except (ValueError,InvalidSignature) as exc:
+        reasons={"existing":"existing grant" if boot else "existing permit",
+                 "old_signature":"orphan signature" if boot else "existing permit",
+                 "missing":"file missing","expired":"expired","bad_sig":"","target":"wrong grant" if boot else "finalization release binding differs",
+                 "replace":"replacement","changed":"original changed","bad_input":"original digest",
+                 "mutated":"replacement","linked":"unsafe file","rekey":"pin","late":"clock","deny":"no owner confirmation",
+                 "multiple":"ambiguous","old_request":"request expired","prior":"wrong grant"}
+        assert str(exc)==reasons[case],(case,exc)
         assert case not in ("ok","unknown") and not calls
     else:
         assert case=="ok" and len(calls)==1
@@ -103,12 +111,12 @@ def trial(boot,slot,case):
 
 for boot in (True,False):
     for number in range(1,5): trial(boot,"node"+str(number),"ok")
-    for case in ("unknown","existing","old_signature","expired","bad_sig","target","replace","changed","bad_input","mutated","linked","rekey","late","deny"):
+    for case in ("missing","unknown","existing","old_signature","expired","bad_sig","target","replace","changed","bad_input","mutated","linked","rekey","late","deny"):
         trial(boot,"node3",case)
 trial(True,"node3","multiple")
 trial(True,"node3","old_request")
 trial(True,"node3","prior")
-print("WAIT CONTRACT PASS 39")
+print("WAIT CONTRACT PASS 41")
 
 import publication as publisher
 from publication import publish, match
@@ -144,6 +152,11 @@ def publication(case):
     prior={p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}
     def issue(out):
         assert case not in ("other","fourth","unclear")
+        if case=="parallel":
+            publish(base,scope,pem,pin,issue,history=())
+        if case=="arrived":
+            put(visible/"other"/"permit.json",raw)
+            prior[visible/"other"/"permit.json"]=raw
         dest=out/nonce
         put(folder/"request.json",request)
         data=release.canonical(dict(grant,nonce=str(uuid4()))) if case=="different" else raw
@@ -172,7 +185,17 @@ def publication(case):
         originals=list(visible.parent.glob(".staging-*/permits/"+nonce))
         assert len(originals)==1 and pair==[(originals[0]/k).read_bytes() for k in ("permit.json","permit.sig")]
         assert all(not os.path.samefile(originals[0]/k,visible/nonce/k) for k in ("permit.json","permit.sig"))
-    except (ValueError,OSError,InvalidSignature):
+    except (ValueError,OSError,InvalidSignature) as exc:
+        reasons={"before_sync":"simulated sync failure","failed":"not completed","interrupted":"",
+                 "reuse":"expected one new exchange","different":"wrong signed body","path":"output paths",
+                 "other":"live candidate","arrived":"live candidate","collision":"publication refused",
+                 "bad_sig":"","expired":"invalid release time","parallel":"issue busy",
+                 "fourth":"stop and report","unclear":"stop and report"}
+        assert (exc.strerror if case=="collision" else str(exc))==reasons[case],(case,exc)
+        if case=="interrupted":
+            try: publish(base,scope,pem,pin,issue,history=())
+            except ValueError as replay: assert str(replay)=="unfinished staging"
+            else: raise AssertionError("interrupted request replayed")
         assert case not in ("ok","after_sync")
         assert {p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}==prior
     else:
@@ -187,7 +210,7 @@ def publication(case):
     print("PUBLICATION",case,"OK")
 
 
-for case in ("ok","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
+for case in ("ok","parallel","arrived","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
     publication(case)
 for controller,prefix,suffix in [(True,"received","json"),(True,"grant","json"),(False,"request","json"),
                                  (False,"grant","json"),(False,"grant","sig")]:
@@ -196,10 +219,10 @@ for controller,prefix,suffix in [(True,"received","json"),(True,"grant","json"),
         before_request(base,"node1",controller=controller,history=("unsigned-unexecuted",)*2)
         put(base/"boot-relay/node1"/f"{prefix}-{i:064x}.{suffix}",b"x")
     try: before_request(base,"node1",controller=controller,history=())
-    except ValueError: pass
+    except ValueError as exc: assert str(exc)=="boot file limit"
     else: raise AssertionError("capacity")
 for history in [("unsigned-unexecuted",)*3,("unknown",),("signed",),("executed",)]:
     try: before_request(base,"node2",controller=True,history=history)
-    except ValueError: pass
+    except ValueError as exc: assert str(exc)=="stop and report"
     else: raise AssertionError("attempts")
-print("PASS publication=14 capacity=5 attempts=4")
+print("PASS publication=16 capacity=5 attempts=4")

@@ -25,6 +25,13 @@ def stamp(value):
 
 
 def snapshot(path):
+    try:
+        return _snapshot(path)
+    except FileNotFoundError:
+        raise ValueError("file missing") from None
+
+
+def _snapshot(path):
     secure(path.parent)
     info = path.lstat()
     require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and

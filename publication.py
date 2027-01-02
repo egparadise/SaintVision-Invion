@@ -7,17 +7,7 @@ from wait_contract import (check_history, os, json, secure, snapshot, utc, uniqu
 from node_first_release_signing import review
 
 
-def match(request, expected, scope, raw, signature, pem, pin):
-    """The PC5 side uses the independently confirmed request and pinned public key."""
-    grant, signed, _ = review(request, expected)
-    release.validate_scope(scope)
-    require(grant["purpose"] == release.PURPOSE and signed == raw, "wrong signed body")
-    release.check_terms(grant, scope)
-    key = ser.load_pem_public_key(pem)
-    require(isinstance(key, Ed25519PublicKey) and digest(key.public_bytes(
-        ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo)) == pin, "wrong operator")
-    key.verify(signature,release.PURPOSE.encode("ascii")+b"\0"+raw)
-    return grant["nonce"]
+from pc5_match import match
 
 
 def sync_dir(folder):
@@ -45,7 +35,12 @@ def publish(base, scope, pem, pin, issue, *, history):
             other=document(snapshot(folder/"permit.json")[0], b"")
             require(other["node"]!=scope["node"] or stamp(other["expires"])<=utc(), "live candidate")
     with (top/".issue.lock").open("a+b") as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("issue busy") from None
+        require(not any(top.glob(".staging-*")), "unfinished staging")
+        check_history(history)
         unused()
         past=set(exchange.iterdir())
         pending=top/(".staging-"+str(uuid4()))
@@ -55,6 +50,7 @@ def publish(base, scope, pem, pin, issue, *, history):
         require(out.stat().st_dev==visible.stat().st_dev,"different volume")
         started=utc()
         check_history(history)
+        sync_dir(top)
         status,stdout,report=issue(out)
         require(type(status) is int and status==0, "not completed")
         paths=json.loads(stdout,object_pairs_hook=unique)
@@ -101,6 +97,9 @@ def publish(base, scope, pem, pin, issue, *, history):
         try:
             sync_dir(visible)
             sync_dir(pending)
+            if move(-100,os.fsencode(pending),-100,os.fsencode(top/(".retained-"+nonce)),1)!=0:
+                raise OSError(ctypes.get_errno(),"retention status unknown")
+            sync_dir(top)
         except OSError as exc:
             raise DurabilityUnknown("issued, publication persistence unknown") from exc
         return dst
