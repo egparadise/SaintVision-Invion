@@ -40,7 +40,11 @@ def main():
     m.sh("pc2","install -d -m 755 /opt/saintvision; chmod 755 /opt; mkdir -m 700 /root/key-code /root/private")
     fx.docker("cp",str(REPO),m.ids["pc2"]+":/opt/saintvision/repo")
     beside="chown -R root:root repo; chmod -R go-w repo; mkdir -p deploy; cp -R repo/tools tools; cp -R repo/deploy/lan deploy/lan"
-    m.sh("pc2","cd /opt/saintvision; "+beside+"; python3 -IB -m venv venv; venv/bin/python -Im pip -q install cryptography==50.0.1")
+    for name,text in (("folders",beside),("venv","dpkg-query -W python3-venv python3-pip-whl; python3 -IB -m venv venv"),("package","venv/bin/python -Im pip -q install cryptography==50.0.1")):
+        done=sp.run(["docker","exec","-i",m.ids["pc2"],"bash","-euc","cd /opt/saintvision; "+text],capture_output=True,text=True,timeout=300)
+        if done.returncode:
+            print("SETUP_FAILED",name,done.returncode,re.sub(r"(?:\d{1,3}\.){3}\d{1,3}","#",(done.stdout+done.stderr)[-900:]),flush=True)
+            raise SystemExit("setup of the test machine")
     for n in ("sv-keytime.sh","pc2_code_check.py"):m.sh("pc2","umask 077; cat >/root/key-code/"+n,data=(HERE/n).read_text("utf8"))
     for p in ("pc1","pc4","pc5"):m.sh(p,"mkdir -p /opt/saintvision/venv/bin; ln -s /usr/bin/python3 /opt/saintvision/venv/bin/python")
     for d in ("/opt","/etc"):os.chmod(d,0o755)
