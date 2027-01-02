@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 NODES = ["nod_" + "0" * 25 + str(n) for n in (1, 2)]
 DB, USER, PROJECT = "olddb", "oldadmin", "sv-new"
+LONG = 45  # seconds a left-over query goes on; longer than the block waits
 STEP_A, PIN_A = "look, stop, back 가운데 하나", "look이 낸 OLD_NODE_PIN의 64자. look과 back에서는 none"
 
 
@@ -71,7 +72,7 @@ def old_side():
     for folder in folders:
         folder.mkdir(parents=True, mode=0o700)
     # The API keeps a database session open until it is stopped, as a server does.
-    talk = ("sh", "-c", f"while :; do psql -h old-db -U {USER} -d {DB} -c 'SELECT pg_sleep(600)'; sleep 1; done")
+    talk = ("sh", "-c", f"while :; do (echo 'SELECT 1;'; sleep 86400) | psql -h old-db -U {USER} -d {DB}; sleep 1; done")
     api = up("old-api", "postgres:16-alpine", "--network", "old-net", "-e", "PGPASSWORD=" + secret, *(x for f in folders for x in ("-v", f"{f}:/data/{f.name}")), command=talk)
     observer = up("old-observer", "postgres:16-alpine", policy="on-failure:3")
     screens = [up(f"old-screen-{n}", "postgres:16-alpine", policy=p) for n, p in enumerate(("unless-stopped", "always", "no", "unless-stopped"), 1)]
@@ -174,7 +175,13 @@ def stack(t, old):
     assert state(*names) == first
     note("OK every old container returned with its own restart policy")
     pin = word(t.ok("NB-230", at("look"), "OLD_STACK_PIN"), "OLD_STACK_PIN")
-    t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", target=me, limit=300)
+    # A query of a killed program goes on in the database. The block must not take that for a quiet database.
+    docker("exec", "-d", "old-api", "psql", "-h", "old-db", "-U", USER, "-d", DB, "-c", f"SELECT pg_sleep({LONG})")
+    began = time.monotonic()
+    out = t.no("a query outlived its program", "NB-230", at("stop", pin), "아직 DB에 붙은 프로그램이 1개", 3, target=me, limit=LONG)
+    assert "남은 접속: psql, active" in out, out
+    time.sleep(max(0, LONG + 5 - (time.monotonic() - began)))
+    t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", limit=300)
     return at, names, first
 
 

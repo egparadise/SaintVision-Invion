@@ -75,8 +75,8 @@ def image_record(t, upgrade, dsn):
     def db(name, text, base="postgres"):
         return run("docker", "exec", name, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", base, "-c", text)
 
-    def values(out, approved=None, name="pc3-source", base="saintvision", sha=None):
-        return {"지금 도는 운영 DB의 컨테이너 이름": name, "운영 DB 이름": base, "아직 없는 새 JSON 파일의 절대 경로": out,
+    def values(out, approved=None, name="pc3-source", base="saintvision", sha=None, use="new"):
+        return {"지금 도는 운영 DB의 컨테이너 이름": name, "운영 DB 이름": base, "old 또는 new": use, "아직 없는 새 JSON 파일의 절대 경로": out,
                 "승인된 NB-222 파일의 절대 경로. 처음 읽을 때는 none": approved or "none",
                 "승인 기록에 적힌 그 파일의 SHA-256. 처음 읽을 때는 none": sha or (digest(approved) if approved else "none")}
 
@@ -111,11 +111,16 @@ def image_record(t, upgrade, dsn):
         t.no("another collation version", "NB-222", values(no, first, name), "정렬 판이 지금 이미지의 것과 다릅니다")
         db(name, f"UPDATE pg_database SET datcollversion={repr(seen) if seen else 'NULL'} WHERE datname='saintvision'")
         db(name, "UPDATE public.alembic_version SET version_num='0068_first_workspace_intent'", "saintvision")
-        t.no("a revision this release does not know", "NB-222", values(no, first, name), "올릴 수 없는 DB 판입니다")
+        t.no("a revision this release does not know", "NB-222", values(no, first, name), "받을 수 없는 DB 판입니다")
         unknown = HOME3 / (name + "-0068.json")
-        out = t.no("the same on the first reading", "NB-222", values(unknown, name=name), "올릴 수 없는 DB 판입니다")
+        out = t.no("the same on the first reading", "NB-222", values(unknown, name=name), "받을 수 없는 DB 판입니다")
         assert "DB_BASE_READ" not in out and json.loads(unknown.read_text())["revision"].startswith("0068_")
+        old = HOME3 / (name + "-old.json")
+        t.ok("NB-222", values(old, name=name, use="old"), "DB_BASE_READ old")
+        t.ok("NB-222", values(HOME3 / (name + "-old-again.json"), old, name, use="old"), "DB_BASE_APPROVED old")
         db(name, "UPDATE public.alembic_version SET version_num='0074_device_withdrawal'", "saintvision")
+        t.no("the new revision where the old database is expected", "NB-222", values(no, first, name, use="old"), "받을 수 없는 DB 판입니다")
+        t.no("neither old nor new", "NB-222", values(no, first, name, use="both"), "old 또는 new만", 2)
         t.ok("NB-222", values(HOME3 / (name + "-last.json"), first, name), "DB_BASE_APPROVED")
         assert started(name) == before and not no.exists()
     mine, theirs = records["pc3-source"], records["debian-source"]
