@@ -97,6 +97,7 @@ def folder():
             records = lambda: sorted((ETC / "field-tools").glob("*"))  # noqa: E731
             had = records()
             t.no("five tools where PC3 needs six", block, {**said, pc: "PC2"}, "승인되지 않은 것", 2)
+            assert "> f 0 1 departure_note.py" in t.no("PC1 with the note tool of PC3", block, {**said, pc: "PC1"}, "승인되지 않은 것", 2)
             t.no("no such PC", block, {**said, pc: "PC5"}, "빈칸", 2)
             t.no("another commit", block, {**said, commit: "0" * 40}, "승인한 커밋", 2)
             extra = put(TOOLS / "more.py", "x")
