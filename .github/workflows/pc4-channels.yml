@@ -28,7 +28,7 @@ jobs:
           cd tests/channel_trial
           docker build -t channel-base - <<'EOF'
           FROM ubuntu:24.04
-          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker.io python3 util-linux && (getent group docker || groupadd docker) && useradd -m -G docker operator
+          RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends docker.io python3 util-linux && (getent group docker || groupadd docker) && useradd -m -g operator -G docker operator
           EOF
           docker pull busybox:1.37
           for role in pc1 pc2 pc5; do docker run -d --network none --name "$role" channel-base sleep 900; done
