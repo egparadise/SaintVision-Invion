@@ -409,6 +409,7 @@ def old_store():
         late.start()
         t.no("someone came and went between two looks", nb, stop, "쓰는 곳이 있습니다", 3, limit=200)
         late.join()
+        time.sleep(65)  # the store closed that visit itself, so its end stays visible for a minute
         assert "없음" in t.ok(nb, look, "OLD_STORE_OPEN", limit=200).split("상대")[1]
         t.no("a wrong answer", nb, stop, "대상이나 번호가", 2, answer=lambda code: "yes", limit=200)
         assert state() == first and not (said / "record").exists()
@@ -455,7 +456,7 @@ def old_use():
     far, nb = "192.0.2." + "10", "NB-253b"
     ref = lambda r: run("python3", "tools/ci_images.py", "--ref", r, cwd=REPO).splitlines()[-1]  # noqa: E731
     python, base = ref("python:3.12-slim"), ref("postgres:16-alpine")
-    db = run("docker", "run", "-d", "--name", "old-db", "-e", "POSTGRES_PASSWORD=synthetic", base)
+    db = run("docker", "run", "-d", "--name", "old-db", "-e", "POSTGRES_PASSWORD=synthetic", base, "-c", "archive_mode=on")  # with archiving off PostgreSQL itself shows (disabled)
     for _ in range(60):
         if not subprocess.run(["docker", "exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], capture_output=True).returncode:
             break
