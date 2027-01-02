@@ -167,7 +167,7 @@ def provisional(body,run,baseline,identity,every,module_pin,confirm=None):
     phase="S1 상태 (?:off|on-after-restart)" if confirm is None else "confirm 상태 on"
     rows=[s for s in lines if "단계 " in s]
     require(len(rows)==1 and re.fullmatch(r"단계 "+phase+r" 통계 \d+\.\d시간 DB 디스크 \d+\.\d\dGiB WAL 디스크 \d+\.\d\dGiB 보관 실패 0건 WAL 디스크가 DB 디스크와 (?:같음|다름)",rows[0]) and text.count("보관 실패")==1,"trial archive state")
-    require(re.fullmatch("[a-f0-9]{64}",module_pin) and [s for s in lines if "TRIAL_MODULE" in s]==["TRIAL_MODULE /root/continuous-trial/tools/pitr_archive.py "+module_pin],"WAL module origin")
+    require(re.fullmatch("[a-f0-9]{64}",module_pin) and [s for s in lines if "TRIAL_MODULE" in s]==["TRIAL_MODULE /opt/continuous-trial/tools/pitr_archive.py "+module_pin],"WAL module origin")
     marks=[s for s in lines if re.search("CAPACITY_|NULL_REASON|enough",s,re.I)]
     if confirm is not None:
         stamp(confirm)

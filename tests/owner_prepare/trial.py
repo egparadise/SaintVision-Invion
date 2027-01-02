@@ -23,8 +23,8 @@ def main():
     for p in ("pc1","pc2","pc4","pc5"):
         text=fx.dockerfile(p)
         if p=="pc5":text+="RUN apt-get update -qq && apt-get install -yqq --no-install-recommends python3-cryptography\n"
-        fx.docker("build","-q","-t","trial-"+p,"-",data=text)
         if p=="pc2":text+="RUN apt-get update -qq && apt-get install -yqq --no-install-recommends libpam-systemd python3-venv && useradd -m -s /bin/bash trialuser\n"
+        fx.docker("build","-q","-t","trial-"+p,"-",data=text)
         more=["-v","five:/etc/saintvision","-v","five:"+str(FIVE)] if p=="pc5" else []
         m.ids[p]=fx.docker("run","-d","--name",p,"--network","trial-private","--tmpfs","/run","--tmpfs","/tmp",*more,*(["--cgroupns=private","--privileged",*sum((["-v",v] for v in ("/etc","/srv","/opt","/root","/var/lib/docker")),[])] if p=="pc2" else []),"trial-"+p,*(["/sbin/init"] if p=="pc2" else ["sleep","3600"]))
     for _ in range(90):
@@ -40,7 +40,7 @@ def main():
     m.sh("pc2","install -d -m 755 /opt/saintvision; chmod 755 /opt; mkdir -m 700 /root/key-code /root/private")
     fx.docker("cp",str(REPO),m.ids["pc2"]+":/opt/saintvision/repo")
     beside="chown -R root:root repo; chmod -R go-w repo; mkdir -p deploy; cp -R repo/tools tools; cp -R repo/deploy/lan deploy/lan"
-    for name,text in (("folders",beside),("venv","dpkg-query -W python3-venv python3-pip-whl; python3 -IB -m venv venv"),("package","venv/bin/python -Im pip -q install cryptography==50.0.1")):
+    for name,text in (("folders",beside),("venv","python3 -IB -m venv venv"),("package","venv/bin/python -Im pip -q install cryptography==50.0.1")):
         done=sp.run(["docker","exec","-i",m.ids["pc2"],"bash","-euc","cd /opt/saintvision; "+text],capture_output=True,text=True,timeout=300)
         if done.returncode:
             print("SETUP_FAILED",name,done.returncode,re.sub(r"(?:\d{1,3}\.){3}\d{1,3}","#",(done.stdout+done.stderr)[-900:]),flush=True)
