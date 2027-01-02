@@ -52,6 +52,7 @@ def trial(boot,slot,case):
     signature=key.sign(grant["purpose"].encode()+b"\0"+raw)
     if case=="existing": put(doc,raw)
     if case=="old_signature": put(sig,signature)
+    if case=="bad_input" and boot: put(home/("request-"+"9"*64+".json"),original)
     calls=[]
     def confirm(s,prompt,sha,expiry):
         assert sha==digest(raw) and s==slot and expiry==end
@@ -65,6 +66,7 @@ def trial(boot,slot,case):
         assert action==("10c" if boot else "142c")
         assert (digest(raw) if boot else scope["batch"]) in script
         subprocess.run(["bash","-n"],input=script,text=True,check=True)
+        if case=="unknown": raise TimeoutError("unknown outcome")
         return "stub"
     try:
         gate=Wait(base,slot,scope,pin,reference if case!="bad_input" else "9"*64,boot=boot)
@@ -83,8 +85,14 @@ def trial(boot,slot,case):
             timer.start()
         else: put(sig,b"x"*64 if case=="bad_sig" else signature)
         assert gate.once(confirm,deliver)=="stub"
+    except TimeoutError:
+        assert case=="unknown" and len(calls)==1
+        try: gate.once(confirm,deliver)
+        except ValueError: pass
+        else: raise AssertionError("unknown outcome retried")
+        assert len(calls)==1
     except (ValueError,InvalidSignature):
-        assert case!="ok" and not calls
+        assert case not in ("ok","unknown") and not calls
     else:
         assert case=="ok" and len(calls)==1
         timer.join()
@@ -95,13 +103,14 @@ def trial(boot,slot,case):
 
 for boot in (True,False):
     for number in range(1,5): trial(boot,"node"+str(number),"ok")
-    for case in ("existing","old_signature","expired","bad_sig","target","replace","changed","bad_input","mutated","linked","rekey","late","deny"):
+    for case in ("unknown","existing","old_signature","expired","bad_sig","target","replace","changed","bad_input","mutated","linked","rekey","late","deny"):
         trial(boot,"node3",case)
 trial(True,"node3","multiple")
 trial(True,"node3","old_request")
 trial(True,"node3","prior")
-print("WAIT CONTRACT PASS 37")
+print("WAIT CONTRACT PASS 39")
 
+import publication as publisher
 from publication import publish, match
 from cryptography.hazmat.primitives.asymmetric import rsa
 from node_first_release_signing import REQUEST
@@ -134,7 +143,7 @@ def publication(case):
         put(visible/nonce/"permit.json",release.canonical(dict(grant,expires=(now-timedelta(seconds=10)).isoformat())))
     prior={p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}
     def issue(out):
-        assert case!="other"
+        assert case not in ("other","fourth","unclear")
         dest=out/nonce
         put(folder/"request.json",request)
         data=release.canonical(dict(grant,nonce=str(uuid4()))) if case=="different" else raw
@@ -146,10 +155,25 @@ def publication(case):
         if case=="path": paths["signature"]=str(out/"permit.sig")
         return (1 if case=="failed" else 0),json.dumps(paths),dict(request=str(folder/"request.json"),
             requestSHA256=digest(request),expires=grant["expires"])
+    original_sync=publisher.sync_dir
+    def fault(path):
+        if path==visible and ((visible/nonce).exists()==(case=="after_sync")):
+            raise OSError("simulated sync failure")
+        original_sync(path)
+    if case in ("before_sync","after_sync"):
+        publisher.sync_dir=fault
     try:
-        dst=publish(base,scope,pem,pin,issue)
+        history={"fourth":("unsigned-unexecuted",)*3,"unclear":("unknown",)}.get(case,())
+        dst=publish(base,scope,pem,pin,issue,history=history)
+    except publisher.DurabilityUnknown:
+        assert case=="after_sync"
+        pair=[(visible/nonce/k).read_bytes() for k in ("permit.json","permit.sig")]
+        assert match(request,digest(request),scope,*pair,pem,pin)==nonce
+        originals=list(visible.parent.glob(".staging-*/permits/"+nonce))
+        assert len(originals)==1 and pair==[(originals[0]/k).read_bytes() for k in ("permit.json","permit.sig")]
+        assert all(not os.path.samefile(originals[0]/k,visible/nonce/k) for k in ("permit.json","permit.sig"))
     except (ValueError,OSError,InvalidSignature):
-        assert case!="ok"
+        assert case not in ("ok","after_sync")
         assert {p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}==prior
     else:
         assert case=="ok" and dst==visible/nonce
@@ -158,10 +182,12 @@ def publication(case):
         try: match(request,"0"*64,scope,*pair,pem,pin)
         except ValueError: pass
         else: raise AssertionError("PC5 accepted mismatched request")
+    finally:
+        publisher.sync_dir=original_sync
     print("PUBLICATION",case,"OK")
 
 
-for case in ("ok","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
+for case in ("ok","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
     publication(case)
 for controller,prefix,suffix in [(True,"received","json"),(True,"grant","json"),(False,"request","json"),
                                  (False,"grant","json"),(False,"grant","sig")]:
@@ -176,4 +202,4 @@ for history in [("unsigned-unexecuted",)*3,("unknown",),("signed",),("executed",
     try: before_request(base,"node2",controller=True,history=history)
     except ValueError: pass
     else: raise AssertionError("attempts")
-print("PASS publication=10 capacity=5 attempts=4")
+print("PASS publication=14 capacity=5 attempts=4")

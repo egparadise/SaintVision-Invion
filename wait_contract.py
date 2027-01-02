@@ -58,13 +58,17 @@ def room(folder, kinds):
 
 def before_request(base,slot,*,controller,history):
     require(re.fullmatch(r"node[1-4]",slot), "slot")
-    require(type(history) is tuple and len(history)<3 and all(
-        status=="unsigned-unexecuted" for status in history), "stop and report")
+    check_history(history)
     folder=base/"boot-relay"/slot
     if controller:
         room(folder,[("received","json"),("grant","json")])
     else:
         room(folder,[("request","json"),("grant","json"),("grant","sig")])
+
+
+def check_history(history):
+    require(type(history) is tuple and len(history)<3 and all(
+        status=="unsigned-unexecuted" for status in history), "stop and report")
 
 
 class Wait:

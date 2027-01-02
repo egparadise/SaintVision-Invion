@@ -2,7 +2,7 @@
 import ctypes
 import fcntl
 from uuid import uuid4
-from wait_contract import (os, json, secure, snapshot, utc, unique, require, release,
+from wait_contract import (check_history, os, json, secure, snapshot, utc, unique, require, release,
                            stamp, digest, document, timedelta, Ed25519PublicKey, ser)
 from node_first_release_signing import review
 
@@ -28,7 +28,11 @@ def sync_dir(folder):
         os.close(fd)
 
 
-def publish(base, scope, pem, pin, issue):
+class DurabilityUnknown(RuntimeError):
+    """Publication is visible. Never reissue automatically."""
+
+
+def publish(base, scope, pem, pin, issue, *, history):
     release.validate_scope(scope)
     top=secure(base/"s14-files"/scope["batch"])
     exchange=secure(base/"first-release-exchange")
@@ -50,6 +54,7 @@ def publish(base, scope, pem, pin, issue):
         out.mkdir(mode=0o700)
         require(out.stat().st_dev==visible.stat().st_dev,"different volume")
         started=utc()
+        check_history(history)
         status,stdout,report=issue(out)
         require(type(status) is int and status==0, "not completed")
         paths=json.loads(stdout,object_pairs_hook=unique)
@@ -70,14 +75,32 @@ def publish(base, scope, pem, pin, issue):
                 and sorted(p.name for p in src.iterdir())==["permit.json","permit.sig"], "output paths")
         a,b=snapshot(src/"permit.json"),snapshot(src/"permit.sig")
         match(request,expected,scope,a[0],b[0],pem,pin)
-        sync_dir(src)
+        copy=pending/"verified"
+        for name in ("permit.json","permit.sig"):
+            with (src/name).open("rb") as f:
+                os.fsync(f.fileno())
+        for directory in (src,out,pending,visible,top,top.parent,base):
+            sync_dir(directory)
+        copy.mkdir(mode=0o700)
+        for filename,item in (("permit.json",a),("permit.sig",b)):
+            destination=copy/filename
+            with os.fdopen(os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as f:
+                f.write(item[0])
+                f.flush()
+                os.fsync(f.fileno())
+            require(snapshot(destination)[0]==item[0],"copy changed")
+        sync_dir(copy)
+        sync_dir(pending)
         unused()
         require(snapshot(src/"permit.json")==a and snapshot(src/"permit.sig")==b and
                 snapshot(folder/"request.json")[0]==request, "changed")
         release.check_terms(grant,scope)
         move=ctypes.CDLL(None,use_errno=True).renameat2
-        if move(-100,os.fsencode(src),-100,os.fsencode(dst),1)!=0:
+        if move(-100,os.fsencode(copy),-100,os.fsencode(dst),1)!=0:
             raise OSError(ctypes.get_errno(),"publication refused")
-        sync_dir(visible)
-        sync_dir(out)
+        try:
+            sync_dir(visible)
+            sync_dir(pending)
+        except OSError as exc:
+            raise DurabilityUnknown("issued, publication persistence unknown") from exc
         return dst
