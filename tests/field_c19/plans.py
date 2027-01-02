@@ -426,6 +426,22 @@ def old_runs():
         turn(owner, "another word", "show", "none", 2, "답을 적지 않았습니다", reads("yes"))
         turn(owner, "the owner agrees", "show", "none", 0, "OLD_RUNS_ANSWER CANCEL_OK", reads("CANCEL_OK"))
         turn(t, "nothing kept yet", "check", "old", 3, "보관본이 없거나")
+        # What the product would also let go of when it cancels: seen in the kept rows, each time, and then nothing goes on.
+        of = lambda out: re.findall(r"^  ((?:inv|public)\.[a-z_]+ \d+)\r?$", out, re.M)
+        held = (("inv.resource_leases", """INSERT INTO inv.resource_leases(tenant_id,project_id,run_id,resource_id,lease_id,amount,expires_at,recovery_epoch)
+                    VALUES(%s,%s,%s,'r','lse_00000000000000000000000000',1,now()+interval '1 hour',gen_random_uuid())"""),
+                ("public.workspace_edit_locks", """INSERT INTO public.workspace_edit_locks(tenant_id,project_id,run_id,workspace_id,lock_id,checkout_id,held_by_subject_id,content_sha256,input_size_bytes,recovery_epoch,bound_run_version)
+                    VALUES(%s,%s,%s,'wsp_00000000000000000000000000',gen_random_uuid(),gen_random_uuid(),'asker',repeat('0',64),1,gen_random_uuid(),1)"""))
+        for table, words in held:
+            change(words, tenant, project, ids[3])
+            first = of(turn(t, "held when it is kept: " + table, "save", "none", 3, "편집 잠금의 기록이 있습니다: " + table))
+            files = {p.name: p.read_bytes() for p in home.iterdir()}
+            change(f"DELETE FROM {table}")
+            again = of(turn(t, "held, and pasted again: " + table, "save", "none", 3, "편집 잠금의 기록이 있습니다: " + table))
+            assert table + " 1" in first and first == again and files == {p.name: p.read_bytes() for p in home.iterdir()}, (first, again)
+            turn(t, "held, and checked all the same: " + table, "check", "old", 3, "편집 잠금의 기록이 있습니다: " + table)
+            for path in home.glob("archive-*"):  # only here: on the site these stay and the work does not begin
+                path.unlink()
         # The power goes after the rows are down and before their record.
         (home / "archive-0001.jsonl").write_text("{}\n")
         out = turn(t, "kept", "save", "none", 0, "OLD_RUNS_SAVED")
@@ -433,7 +449,8 @@ def old_runs():
         rows = [json.loads(x) for x in kept.read_text("utf-8").splitlines()]
         assert {x["row"]["run_id"] for x in rows if x["table"] == "inv.runs"} == set(ids[:4]) and kept.read_text("utf-8").count(secret) == 4
         before = sorted(p.name for p in home.iterdir())
-        turn(t, "kept twice is one", "save", "none", 0, "OLD_RUNS_SAVED")
+        again = turn(t, "kept twice is one", "save", "none", 0, "OLD_RUNS_SAVED")
+        assert of(out) == of(again) == sorted(f"{n} {c}" for n, c in __import__("collections").Counter(x["table"] for x in rows).items()) and len(of(out)) >= 3, (of(out), of(again))
         assert before == sorted(p.name for p in home.iterdir()) and home.stat().st_mode & 0o777 == 0o700
         assert all(p.stat().st_mode & 0o777 == 0o600 and p.stat().st_uid == 0 for p in home.iterdir() if p.name != "archive-0001.jsonl")
         assert not any(secret in p.read_text("utf-8") for p in home.glob("*.json"))
