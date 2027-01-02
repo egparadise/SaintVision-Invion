@@ -49,7 +49,7 @@ def restore(raw,done,edits):
 
 
 HERE=Path(__file__).resolve().parent
-PLAN='5edd2f83a716963fd6f9f2c1d30a2884be1b4b859df504a4577924292ee42114'
+PLAN='fe2db68227d510848f74463360fbd368d30817ee1c1f8fc7c9886c43ed4dcb1d'
 REG='970a2168bc2e35ce0b08c2704a22d63da0c4d599bced7a22d4896583b33e71d6'
 def load():
     return checked(readfile(HERE/'plan.json'),PLAN),checked(readfile(HERE/'blocks.json'),REG)
@@ -59,6 +59,7 @@ def fields(row,rec):
         if name not in row['fields']:continue
         if row['key']=='197' and name=='OLD':
             slot=dict(slot,pattern='absent' if row['stage']=='S13' else HEX)
+        if row['key']=='197' and name=='SELECTED':slot=dict(slot,pattern='sha256:'+HEX)
         yield slot
 def fill(r,b,values):
     raw=b['raw'].encode()
@@ -106,7 +107,7 @@ def prepare(r,b,card):
             say(name,src,v[name])
     return fill(r,b,v)
 def lane(rows,pc,phase):
-    return [r for r in rows if r['pc']==pc and ('first-window' if r['seq']==71 else r['stage'])==phase]
+    return [r for r in rows if r['pc']==pc and r['phase']==phase]
 def run():
     op,pc,phase,path,pin,state,seq,rc=sys.argv[1:]
     rows,reg=load()
@@ -122,6 +123,7 @@ def run():
         require(Path(state).is_absolute() and not Path(state).is_symlink())
         checked(readfile(Path(path)),pin)
         folder.mkdir(mode=0o700)
+        say('이 창의 준비:',steps[0]['setup'],'· 다른 창 설정과 섞지 마세요.')
         print(' '.join(str(x['seq']) for x in steps));return
     r=next(x for x in steps if str(x['seq'])==seq)
     b=reg[r['key']]
@@ -133,7 +135,10 @@ def run():
         if op=='finish':
             say('종료 코드',rc if not r['manual'] else '별도 창에서 확인')
             require(started.is_file() and rc=='0')
-            require(ask('기대하는 마지막 줄: '+r['expected']+' · 이 줄이 보이고 종료 코드가 0입니까? 맞으면 YES')=='YES')
+            checks=r['expected'].split(' 및 ')
+            if r['key']=='T2':checks=['NORMAL= 경로','STATE= 경로','BUNDLE= 경로','중단이나 오류 표시 없음']
+            for check in checks:
+                require(ask('직접 확인: '+check+' · 화면에 맞게 나왔습니까? 맞으면 YES')=='YES')
             done.touch(exist_ok=False);return
         require(op=='prepare' and not started.exists())
         data=checked(readfile(Path(path)),pin)
@@ -143,7 +148,7 @@ def run():
         if r['wait']:require(ask(r['wait']+' Enter')=='')
         if r['manual']:
             require(data['rows'][seq]=={})
-            say('여기서 별도 창에 직접 붙이기:',r['manual'],b['file'],b['sha'])
+            say('별도 창에서 직접 붙일 예정입니다. 아직 실행하지 마세요.',r['manual'],b['file'],b['sha'])
             body=b'MANUAL'
         else:
             require(b['shell']==('powershell' if os.name=='nt' else 'bash'))
@@ -151,6 +156,7 @@ def run():
         if r['word']:require(ask('직접 결정 · '+r['action']+' 진행하려면 '+r['word'])==r['word'])
         require(ask('준비한 창과 대상이 맞으면 Enter, 다른 입력은 중단')=='')
         started.touch(exist_ok=False)
+        if r['manual']:say('지금 별도 창에서 직접 붙이고 실행 결과와 종료 코드를 확인하세요.')
         print(base64.b64encode(body).decode())
     except (Exception,KeyboardInterrupt):
         say('STOP',seq,r['stop']);raise

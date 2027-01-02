@@ -19,7 +19,7 @@ foreach($svId in $svIds.Split(' ')){
             $svRC=$LASTEXITCODE
             if(-not $svSuccess -and $svRC -eq 0){$svRC=1}
         }
-    } catch { $svRC=1 }
+    } catch { [Console]::Error.WriteLine($_.Exception.Message); $svRC=1 }
     finally { $svBody=$null; $svPacket=$null }
     & $Python @svArgs finish @svLane $svId $svRC
     $svRC=$LASTEXITCODE

@@ -11,6 +11,10 @@ for _sv_id in $_sv_ids; do
     if [[ $_sv_src != MANUAL ]]; then
         source <(printf '%s' "$_sv_src")
         _sv_rc=$?
+        if [[ $_sv_id == 68 && ( -z ${NORMAL-} || -z ${STATE-} || -z ${BUNDLE-} ) ]]; then
+            echo 'STOP NB-T2 ready'
+            _sv_rc=1
+        fi
     fi
     unset _sv_src _sv_packet
     "${_sv_cmd[@]}" finish "$@" "$_sv_id" "$_sv_rc" || return 1

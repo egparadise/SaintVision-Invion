@@ -46,5 +46,12 @@ def check():
             subprocess.run(['bash','-n'],input=out,check=True)
     for k,c in stats.items():print(k,dict(c))
     print('TOTAL',dict(sum(stats.values(),collections.Counter())))
-    assert len(plan)==142
+    lanes={(r['pc'],r['phase']) for r in plan}
+    for pc,phase in lanes:
+        steps=z.lane(plan,pc,phase)
+        assert len(set(r['setup'] for r in steps if not r['manual']))==1,(pc,phase)
+        assert all('|' not in r['stop'] for r in steps)
+    assert len(plan)==142 and len(lanes)==36 and 'ROUND READY' in plan[70]['wait']
+    assert all('5분' in r['wait'] for r in plan if r['key'] in ('10c','235a'))
+    print('SHELL_LANES',len(lanes))
 if __name__=='__main__':check()

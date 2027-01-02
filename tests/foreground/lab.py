@@ -7,7 +7,7 @@ def setup(folder,pc,nums):
     folder.mkdir(mode=0o700)
     for name in ('start.ps1','start.sh'):
         shutil.copyfile(z.HERE/name,folder/name)
-    test=[dict(plan[i-1],stage='lab') for i in nums]
+    test=[dict(plan[i-1],stage='lab',phase='lab') for i in nums]
     assert all(r['pc']==pc for r in test)
     # Only pinned public, non-destructive fixture bodies may appear here.
     assert set(nums)<={14,15,68,11}
