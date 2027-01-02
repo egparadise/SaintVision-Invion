@@ -1,0 +1,63 @@
+name: Synthetic logical move
+on:
+  push:
+    branches: [ci/codex/solo-transition]
+permissions:
+  contents: read
+jobs:
+  move:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal, rollback]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: e3bb533b7185dc32cdc8746c1be666a9450700fa
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: former
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - working-directory: product
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
+          python tools/ci_images.py --github-env postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+          python - <<'PY'
+          import sys,subprocess
+          sys.path.insert(0,'tools')
+          import ci_images
+          src=ci_images.fetch('postgres@sha256:aa6cb33cf4c19c765cefcf48d96176258800870a9a1e930ad126200f9d825139')
+          subprocess.run(['docker','tag',src,'sample:source'],check=True)
+          PY
+      - working-directory: product
+        env:
+          CASE: ${{ matrix.scenario }}
+        run: |
+          set -eu
+          export DRIVER="$GITHUB_WORKSPACE/tests/solo" OLD="$GITHUB_WORKSPACE/former"
+          export PRODUCT=$(git rev-parse HEAD) PRIOR=$(git -C "$OLD" rev-parse HEAD)
+          export GITHUB_WORKSPACE=$PWD
+          export INV_PYTHON_NODE_IMAGE=sha256:$(printf '%064d' 1)
+          sudo chown -R root:root "$OLD" "$PWD" "$DRIVER"
+          sudo -E env HOME=/root PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONPATH=".:src:services/control-plane/src:tools:tests:tests/integration:$DRIVER" PYTHONDONTWRITEBYTECODE=1 bash -euc '
+            umask 077
+            cp -a "$PWD" /root/candidate
+            cd /root/candidate
+            export GITHUB_WORKSPACE=$PWD
+            mkdir -p apps/web/dist
+            python "$DRIVER/launch.py"
+            bash /root/launch full 3>&1 >/root/solo.log 2>&1
+          '
