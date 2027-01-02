@@ -29,10 +29,11 @@ def one(c,q):return c.execute(q).fetchone()[0]
 def revision(c):
  r=c.execute('select version_num from public.alembic_version').fetchall()
  need(len(r)==1,'head');return r[0][0]
-def identity(c):
+def identity(c,online=False):
  need(one(c,"select current_user=session_user and current_user='postgres' and not pg_is_in_recovery() and current_setting('server_version_num')::int/10000=16"),'not dedicated PG16')
- need(not one(c,"select exists(select from pg_prepared_xacts) or exists(select from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and backend_type='client backend')"),'other sessions')
+ need(online or not one(c,"select exists(select from pg_prepared_xacts) or exists(select from pg_stat_activity where datname=current_database() and pid<>pg_backend_pid() and backend_type='client backend')"),'other sessions')
  need(not one(c,"select exists(select from pg_db_role_setting) or exists(select from pg_largeobject_metadata) or exists(select from pg_subscription) or exists(select from pg_replication_slots)"),'unsupported dependencies')
+ need(one(c,"select datconnlimit=-1 and dattablespace=(select oid from pg_tablespace where spcname='pg_default') from pg_database where datname=current_database()"),'db settings')
  return pin(c.execute("select system_identifier::text,current_database(),oid from pg_control_system(),pg_database where datname=current_database()").fetchone())
 def system(c):return pin(one(c,'select system_identifier::text from pg_control_system()'))
 def settings(c):
@@ -82,10 +83,27 @@ def catalog(c):
   q['acl_'+name]=f"select {key}::text,grantor::regrole::text,case when grantee=0 then 'PUBLIC' else grantee::regrole::text end,privilege_type,is_grantable from {src},lateral aclexplode({acl}) where {cond} in (N)"
  return {k:sorted(json.dumps(r,ensure_ascii=False,default=str) for r in c.execute(sql.replace('(N)',"(select oid from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema')"))) for k,sql in q.items()}
 
+def effective(c):
+ # Evaluate inherited and owner rights as well as separately checking raw ACLs.
+ ds={}
+ for fn,rel,key,where,perms in [
+ ('table','pg_class c','c.oid::regclass::text',"c.relkind in ('r','p','v','m','f')","SELECT INSERT UPDATE DELETE TRUNCATE REFERENCES TRIGGER"),
+ ('column','pg_class c join pg_attribute a on a.attrelid=c.oid','c.oid::regclass::text||\'.\'||a.attname',"c.relkind in ('r','p','v','m','f') and a.attnum>0 and not a.attisdropped","SELECT INSERT UPDATE REFERENCES"),
+ ('sequence','pg_class c','c.oid::regclass::text',"c.relkind='S'","SELECT USAGE UPDATE"),
+ ('function','pg_proc c','c.oid::regprocedure::text','true','EXECUTE'),
+ ('schema','pg_namespace c','c.nspname','true','USAGE CREATE')]:
+  ns={'schema':'c.oid','function':'c.pronamespace'}.get(fn,'c.relnamespace')
+  arg='a.attnum,' if fn=='column' else ''
+  q=f"""select r.rolname,{key},p from {rel} cross join pg_roles r cross join unnest(%s::text[]) p
+   where (not r.rolcanlogin or r.rolname='postgres') and r.rolname !~ '^pg_' and {where}
+   and {ns} in (select oid from pg_namespace where nspname !~ '^pg_' and nspname<>'information_schema')
+   and has_{fn}_privilege(r.oid,c.oid,{arg}p)"""
+  ds[fn]=pin(sorted(c.execute(q,(perms.split(),)).fetchall()))
+ return ds
 def shape(c,source=False):
  d=catalog(c)
  del d['role'],d['membership']
- return dict(catalog={k:pin(v) for k,v in d.items()},groups=extras(c,source),props=pc.database_properties(c),acl=pc.db_acl(c),extensions=c.execute("select extname,extversion from pg_extension order by 1").fetchall())
+ return dict(effective=effective(c),catalog={k:pin(v) for k,v in d.items()},groups=extras(c,source),props=pc.database_properties(c),acl=pc.db_acl(c),extensions=c.execute("select extname,extversion from pg_extension order by 1").fetchall())
 def data(c,cols=None):
  inv=pc.inventory(c)
  inv['tables']=[t for t in inv['tables'] if t[:2]!=['public','alembic_version']]
@@ -109,7 +127,12 @@ def ref(c,source=False):
 def baseline(c,r,source=False):
  need(revision(c)==OLD,'source version')
  got=ref(c,source)
- need(pin(got)==pin(r['68']) or (source and pin(got)==pin(r['native'])),'source structure')
+ match(got,r['native' if source else '68'],'source structure')
+ match(r['native']['shape']['effective'],r['68']['shape']['effective'],'effective privileges')
+ for k,v in r['native']['shape'].items():
+  if k!='catalog':match(v,r['68']['shape'][k],'unapproved restore delta')
+ for k,v in r['native']['shape']['catalog'].items():
+  if k not in ('constraint','acl_rel'):match(v,r['68']['shape']['catalog'][k],'unapproved catalog delta')
  return data(c)
 def remove(c):
  for tab in 'projects users project_members workspaces workloads runs'.split():c.execute('drop policy first_workspace_writer_tenant on public.'+tab)
@@ -130,6 +153,7 @@ def inspect(c,r,m):
  got=baseline(c,r);match(got,m['data'],'row or sequence mismatch')
  return pin([target,pin(r),pin(m),got])
 def forward(c,conn,r,m,confirm):
+ need(sha(Path("migrations/versions/0072_slo_reader.py").read_bytes())=="dcce1188b0fe39d4e5ce9416124f480ef2e8112c59e28602df7a922e3c929807","0072 pin")
  locked(c)
  need(confirm==inspect(c,r,m),'confirmation')
  remove(c)
@@ -143,16 +167,30 @@ def forward(c,conn,r,m,confirm):
  need(c.execute('update public.alembic_version set version_num=%s where version_num=%s',(NEXT,OLD)).rowcount==1,'head write')
 def connect():
  return psycopg.connect('',autocommit=False)
+def private(path,folder=False):
+ need(path.is_absolute() and path.resolve()==path,'path')
+ for p in (path,*path.parents):
+  s=p.lstat()
+  need(s.st_uid in (0,os.geteuid()) and not s.st_mode&0o022 and not stat.S_ISLNK(s.st_mode),'unsafe path')
+ s=path.lstat()
+ need((stat.S_ISDIR(s.st_mode) if folder else stat.S_ISREG(s.st_mode) and s.st_nlink==1) and s.st_uid==os.geteuid() and not s.st_mode&0o077,'unsafe input')
 def run(a):
  os.umask(0o077)
  for k in list(os.environ):
   if k.startswith('PG') and k not in ('PGSERVICE','PGSERVICEFILE','PGPASSFILE'):del os.environ[k]
  need(os.environ.get('PGSERVICE'),'private service')
  for k in ('PGSERVICEFILE','PGPASSFILE'):
-  f=Path(os.environ[k]);s=f.lstat()
+  f=Path(os.environ[k]);private(f);s=f.lstat()
   need(f.is_absolute() and stat.S_ISREG(s.st_mode) and s.st_uid==os.geteuid() and not s.st_mode&0o077,'private service files')
+ private(a.reference);private(a.directory.parent,True)
  r=json.loads(a.reference.read_bytes());need(pin(r)==a.refpin,'reference pin')
  path=a.directory;arc=path/'snapshot.dump';meta=path/'manifest.json'
+ if a.action=='precheck':
+  with connect() as c:
+   c.execute('set transaction isolation level repeatable read read only');settings(c)
+   identity(c,online=True);baseline(c,r,True)
+   print('SOURCE_68_OK')
+  return
  if a.action=='backup':
   path.mkdir(mode=0o700)
   with connect() as c:
@@ -162,6 +200,7 @@ def run(a):
    m=dict(origin=system(c),data=d,archive=sha(arc.read_bytes()),ref=a.refpin)
    durable(meta,encode(m));print('BACKUP_68',pin(m))
   return
+ private(path,True);private(meta);private(arc)
  m=json.loads(meta.read_bytes());need(pin(m)==a.manifest and m['ref']==a.refpin,'manifest pin')
  if a.action=='restore':
   need(sha(arc.read_bytes())==m['archive'],'archive pin')
@@ -191,11 +230,11 @@ def run(a):
   else:print('RESTORED_68' if a.action=='restore' else 'CHECK_68',inspect(c,r,m))
 if __name__=='__main__':
  p=argparse.ArgumentParser()
- p.add_argument('action',choices=['backup','restore','empty','check','apply','verify'])
+ p.add_argument('action',choices=['precheck','backup','restore','empty','check','apply','verify'])
  p.add_argument('directory',type=Path)
  p.add_argument('reference',type=Path)
  p.add_argument('refpin')
  p.add_argument('--expect');p.add_argument('--manifest');p.add_argument('--confirm')
  try:run(p.parse_args())
  except Exception as e:
-  print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and len(str(e))<40 else '',file=sys.stderr);sys.exit(1)
+  print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and str(e) in ('source structure','effective privileges','changed rows','confirmation','row or sequence mismatch','base structure','destination structure') else '',file=sys.stderr);sys.exit(1)

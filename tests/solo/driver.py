@@ -28,7 +28,7 @@ def select(name,port,db):
 def start(n,port,db,source=False):
  args=['--network','host','-e','POSTGRES_PASSWORD','-e','POSTGRES_DB='+db]
  if source:args+=['--restart','unless-stopped','-v','solo_sample:/sample','-e','PGDATA=/sample/sub']
- img='sample:source' if source else 'postgres:16-alpine'
+ img='sample:source' if source or n=='cleanold' else 'postgres:16-alpine'
  docker('run','-d','--name',n,*args,img,'postgres','-c','listen_addresses=127.0.0.1','-p',str(port))
  select(n,port,db)
 def up(root,v):
@@ -86,11 +86,21 @@ def trial():
  t=time.monotonic()
  (p/'started').write_text(str(t))
  docker('stop','-t','2','former-api','former-observer')
+ run(sys.executable,str(tool),'precheck',str(p/'backup'),str(p/'ref.json'),m.pin(r))
+ with m.connect() as c:
+  c.execute('alter table public.workloads add constraint probe_check check (version>=0)')
+ # Exercise actual backup mode in an independent empty directory.
+ rejected=sp.run([sys.executable,str(tool),'backup',str(p/'rejected'),str(p/'ref.json'),m.pin(r)],capture_output=True)
+ assert rejected.returncode==1 and b'source structure' in rejected.stderr and not (p/'rejected/manifest.json').exists()
+ with m.connect() as c:c.execute('alter table public.workloads drop constraint probe_check')
  manifest=action('backup')
  log('CONSISTENT_BACKUP_OK')
  start('independent',25435,'saintvision')
  restore()
  log('INDEPENDENT_RESTORE_OK')
+ with m.connect() as c:c.execute('revoke select(version) on public.workloads from inv_kernel')
+ action('check',bad=True)
+ log('SOURCE_CONSTRAINT_AND_RESTORE_GRANT_REFUSED')
  docker('stop','former')
  compose('up','-d','postgres','minio')
  select('dst',5432,'saintvision')
@@ -98,6 +108,11 @@ def trial():
  action('apply','--confirm','0'*64,bad=True)
  assert action('check')==confirm
  log('CONFIRM_REFUSED_UNCHANGED')
+ # Abrupt client death after 0072 SQL, before COMMIT. The server must roll back.
+ child=sp.run([sys.executable,str(tool.with_name('interrupt.py')),str(p),confirm])
+ assert child.returncode==66
+ assert action('check')==confirm
+ log('INTERRUPT_72_ROLLED_BACK')
  with m.connect() as c:c.execute('create table public.extra(i int)')
  action('check',bad=True)
  with m.connect() as c:c.execute('drop table public.extra')
