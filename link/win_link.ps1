@@ -9,7 +9,7 @@ if (-not (Test-Path "$env:SystemRoot\System32\OpenSSH\sshd.exe")) { Add-WindowsC
 $null = New-Item -ItemType Directory C:\keys, $copy\fieldtrial, $screen, $obs, "$env:ProgramData\ssh" -Force
 New-LocalUser 'sv-screen' -Password (ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force) | Out-Null
 function Set-Way([bool]$Open) { if ($Open) { Copy-Item C:\keys\kept C:\keys\sv-screen -Force } else { [IO.File]::WriteAllText('C:\keys\sv-screen', "# closed`n") } }
-[IO.File]::WriteAllText("$env:ProgramData\ssh\sshd_config", "AuthorizedKeysFile C:/keys/%u`nStrictModes no`nPasswordAuthentication no`nAllowTcpForwarding local`nPermitOpen 127.0.0.1:8080`n")
+[IO.File]::WriteAllText("$env:ProgramData\ssh\sshd_config", "AuthorizedKeysFile C:/keys/%u`nStrictModes no`nPasswordAuthentication no`nAllowTcpForwarding local`nPermitOpen 127.0.0.1:8080`nLogLevel VERBOSE`n")
 Restart-Service sshd -Force   # 2025 runs it from the start with its own settings
 [IO.File]::WriteAllText('C:\api.py', @'
 from http.server import *
@@ -49,7 +49,10 @@ $o = Run Start; Check 'PC3가 닫혀 있으면 끄고 알림' ($code -and $o -ma
 Set-Way $true
 $hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 18082); $hold.Start(); $o = Run Start; Check '통로 포트를 남이 쓰면 거절' ($code -and $o -match '다른 프로그램') $o; $hold.Stop()
 $hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 18443); $hold.Start(); $o = Run Start; Check '화면이 열려 있으면 거절' ($code -and $o -match 'NB-199e') $o; $hold.Stop()
+$curl = { param($port) $ErrorActionPreference = 'Continue'; & curl.exe -s -m 8 -o NUL -w '%{http_code} %{errormsg}' -H 'Authorization: Bearer GOODTOKEN' "http://127.0.0.1:$port/v1/projects/$project/nodes" }
+$o = & $curl 8080; Check 'PC3 API의 대역이 답함' ($o -match '^200') "$o $($api.HasExited)"
 $o = Run Start; Check 'Start' (-not $code -and $o -match 'LINK READY') $o; $o
+if ($code) { Start-ScheduledTask SaintVisionObserverLink; Start-Sleep 6; "through the way: $(& $curl 18082)"; Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }; Get-Content "$env:ProgramData\ssh\logs\sshd.log" -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
 Get-ChildItem "$root\state" | ForEach-Object { Get-Content $_.FullName }
 $o = Run Start; Check '두 번째 Start 거절' ($code -and $o -match '이미 켜져') $o
 Check '루프백에만 열림' (-not (Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 18082, 18444 -and $_.LocalAddress -ne '127.0.0.1' }))
