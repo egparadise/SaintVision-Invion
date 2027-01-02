@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           export SV_GUARD_ORIGIN="$RUNNER_TEMP/guard-origin.json"
-          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B tests/continuous/footprint.py origin "$SV_GUARD_ORIGIN" tests/continuous/rehearsal-allow.json
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" HOME=/root python3 -B tests/continuous/footprint.py origin "$SV_GUARD_ORIGIN" tests/continuous/rehearsal-allow.json
       - uses: actions/checkout@v4
         with:
           ref: 825de23c349467ee959921bf426ded0194bdb7a8
@@ -102,4 +102,4 @@ jobs:
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash sparse_wal.sh
           "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
           export SV_GUARD_ORIGIN="$RUNNER_TEMP/guard-origin.json"
-          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" HOME=/root PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py

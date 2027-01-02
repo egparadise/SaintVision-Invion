@@ -7,7 +7,7 @@ HERE=Path(__file__).parent
 sha=lambda b:hashlib.sha256(b).hexdigest()
 PIN='399467963659334293ebe8e2194073cda589efe57d11eab5189f47d5892c518f'
 SIZES={'pc1':(17,7,22),'pc2':(20,7,32),'pc3':(66,8,79),'pc4':(22,7,27)}
-INACTIVE=frozenset('cards/archive-unused.py,cards/seal-status.py,node_return.py,ac12/pins.json,first_start_recovery.py,counts.py,write_restore_records.py,observe_five_nodes.py,s2_narrow.py,cards/01b-proof.py,pin364.py,field_records.py,field-restore-precheck-v4/precheck.py,pitr_records.py,access/Test-NewLogin.ps1,fieldtrial/archive-unused.py,fieldtrial/observer_link.py,fieldtrial/Initialize-Observer.ps1,fieldtrial/copy_backup.py,login-backup/pc5-d.ps1,access/Test-AgentsStopped.ps1,fieldtrial/Initialize-ObserverLink.ps1,login-backup/clone,login-key/pc5-r7.ps1,boot_sign.py,fieldtrial/pc5_trial.py,access/New-SvSsh.ps1,login-backup/offline.py,fieldtrial/observer_start.py'.split(','))
+INACTIVE=frozenset('cards/archive-unused.py,cards/seal-status.py,node_return.py,ac12/pins.json,first_start_recovery.py,counts.py,write_restore_records.py,observe_five_nodes.py,s2_narrow.py,cards/01b-proof.py,pin364.py,field_records.py,field-restore-precheck-v4/precheck.py,pitr_records.py,fieldtrial/archive-unused.py,fieldtrial/observer_link.py,fieldtrial/Initialize-Observer.ps1,fieldtrial/copy_backup.py,login-backup/pc5-d.ps1,access/Test-AgentsStopped.ps1,fieldtrial/Initialize-ObserverLink.ps1,login-backup/clone,login-key/pc5-r7.ps1,boot_sign.py,fieldtrial/pc5_trial.py,access/New-SvSsh.ps1,login-backup/offline.py,fieldtrial/observer_start.py'.split(','))
 EXPECTED=INACTIVE | {'cold-backup-r7/r7.sha256','ac12/SHA256SUMS'}
 def check_rows(original,trial):
     changed=set()

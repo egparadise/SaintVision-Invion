@@ -346,11 +346,11 @@ def main(relay_only=False):
             script=raw.split("$script=@'\n",1)[1].split("\n'@",1)[0]
             again=c.get("pc1_access")=="REMOVED"
             check="again" if again else "first"
-            encoded=base64.b64encode(("PORTS=34501,34502\nCHECK="+check+"\n"+script).encode()).decode()
-            lines=local("pc5","ssh","-F","none","-i","/run/trial-login","-l","trialuser","-T",
-                        "-oBatchMode=yes","-oIdentitiesOnly=yes","-oStrictHostKeyChecking=yes",
-                        "-oHostKeyAlgorithms=ssh-ed25519","-oUserKnownHostsFile=/run/known","-oGlobalKnownHostsFile=none",
-                        "-oConnectTimeout=10",addr("pc1"),"echo "+encoded+" | base64 -d | bash").splitlines()
+            require(script in remote_script,"read text drift")
+            body=preparation.render(remote_script,ADDR=addr("pc1"),HOST_FP=host,CHECK=check)
+            rc,output=c["prompt"]("pc5",body)
+            require(rc==0 and "|DIFF|" not in output and "|UNREAD|" not in output,"PC1 read failure")
+            lines=output.strip().splitlines()
             require(lines[-1]=="END","incomplete")
             rows=[x.split("|",3) for x in lines if x.startswith("R|")]
             require(len(rows)==11 and sorted(int(x[1]) for x in rows)==list(range(11,22)),"row count")
@@ -433,6 +433,15 @@ def main(relay_only=False):
                     return self[k]
                 raise KeyError(k)
         ctx["prepare_inputs"]=Inputs(cfg)
+        key_script=Path("key_screen.bash").read_text("utf8")
+        remote_script=Path("pc1_read.bash").read_text("utf8")
+        guard.blocks.add("225a.1",key_script)
+        guard.blocks.add("225b.1",remote_script)
+        guard.stage("S0-prepare")
+        phase("NB-225a-key-screen")
+        rc,screen=ctx["prompt"]("pc5",key_script)
+        require(rc==0 and screen.split()[1]==key,"key display")
+        ctx["prepare_inputs"]["registration"]["KEY_FP"]=screen.split()[1]
         phase("NB-225a")
         if relay_only:
             import pc1_access,relay_prepare as relay

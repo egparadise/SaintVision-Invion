@@ -1,7 +1,9 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
-import copy, json, unittest
+import copy, importlib.util, json, unittest
+from pathlib import Path
+from unittest import mock
 import footprint
-from footprint import Blocks, Refused, absent, blocks_in, carry, check_allow, compare, empties, excuses, managed, place, plain_hosts, read_all, settings, sha, shown
+from footprint import Blocks, Refused, Window, absent, blocks_in, carry, check_allow, choices, compare, empties, excuses, managed, place, places, plain_hosts, read_all, settings, sha, shown
 
 DOC = """### NB-1
 ```bash
@@ -54,7 +56,7 @@ class Official(unittest.TestCase):
             self.assertIsNone(self.b.read(bad), bad)
 
     def test_a_working_variable_is_not_a_blank(self):
-        text = "PLAN=''\n  CARD='' SHA=''\numask 077; SLOT=''\nSTATE=''\nfor i in 1; do STATE=x; done\nLINE=''\nIFS= read -r LINE </dev/tty\necho \"$PLAN\"\n"
+        text = "PLAN=''\n  CARD='' SHA=''\numask 077; SLOT=''\nSTATE=''\nfor i in 1; do STATE=x; done\nLINE=''\nIFS= read -r LINE </dev/tty\necho \"$PLAN\"\nfor p in repo \"$SHA\" ${CARD}; do :; done\nread -r x <\"$PLAN\"\nEACH=''\nfor EACH in 1; do :; done\n"
         self.assertEqual(empties(text), {"PLAN", "CARD", "SHA"})
         b = Blocks({sha(text): "d#1"})
         b.add("4.1", text)
@@ -105,10 +107,35 @@ class Allow(unittest.TestCase):
             self.refuse("noise", path=bad, reason="long enough reason")
         self.refuse("services", machine="pc3", kind="file", what="/etc/saintvision/x/y", running="container:api", reason="long enough reason")
         self.refuse("services", machine="pc3", kind="file", what="/var/*", running="container:api", reason="long enough reason")
-        self.refuse("reaches", block="1.1", machines=["pc9"], reason="long enough reason")
+        at = dict(kind="file", what="{FAR}/{NAME}", change=["made"])
+        check_allow(dict(self.base, reaches=[dict(block="1.1", machine="pc4", places=[at], reason="long enough reason")]))
+        for machine, places in (("pc9", [at]), ("pc4", []), ("pc4", [dict(at, what="/srv/*")]), ("pc4", [dict(at, what="*")]), ("pc4", [dict(at, what="{FAR}/**")]), ("pc4", [dict(at, what="{FAR}/../x")]),
+                                ("pc4", [dict(at, change=["mode"])]), ("pc4", [dict(at, kind="process", what="*")])):
+            self.refuse("reaches", block="1.1", machine=machine, places=places, reason="long enough reason")
+        box = dict(kind="container", machine="pc3", what="old", runs=dict(image="i", command=["sleep"], network="none"))
+        check_allow(dict(self.base, allow=[dict(self.row, **box)]))
+        for bad in (dict(what="old*"), dict(machine="pc2"), dict(change=["made", "started"]), dict(runs=dict(image="i", command=[], network="none"))):
+            self.refuse("allow", **(box | bad))
+        self.refuse("allow", kind="container", machine="pc3", what="old")
+        self.refuse("allow", change=["mode"])
+        self.refuse("allow", change=["made"], final=dict(mode="755"))
+        check_allow(dict(self.base, allow=[dict(self.row, change=["mode"], final=dict(mode="755"))]))
         self.refuse("joined", blocks=["1.1"], reason="long enough reason")
         doc = dict(self.base, allow=[self.row, self.row])
         self.assertRaises(Refused, check_allow, doc)
+
+
+class Reach(unittest.TestCase):
+    def test_places(self):
+        rows = [dict(block="1.1", machine="pc4", places=[dict(kind="file", what="{<PC4의 폴더>}/base/{NAME}.part*", change=["made"])], reason="")]
+        found = lambda top, name: [("1.1", [(("blank", "<PC4의 폴더>"), top), (("NAME", "NAME='<이름>'"), name)])]
+        w = Window("pc3", places(rows, found("/srv/a", "'b.tar'")), "1.1")
+        for name, what, change, good in (("pc3", "/anything", "mode", True), ("pc4", "/srv/a/base/b.tar.partial", "made", True), ("pc4", "/srv/a/base/b.tar.partial", "mode", False), ("pc4", "/srv/a/base/bxtar.partial", "made", False),
+                                         ("pc4", "/srv/a/base/b.tar.part/x", "made", False), ("pc4", "/srv/a/base/other", "made", False), ("pc5", "/srv/a/base/b.tar.partial", "made", False)):
+            self.assertEqual(w.owns(name, "file", what, (change,)), good, (name, what, change))
+        # A star a person typed is a letter, and an empty blank names nothing.
+        self.assertFalse(Window("pc3", places(rows, found("/srv/*", "b")), "1.1").owns("pc4", "file", "/srv/a/base/b.part", ("made",)))
+        self.assertEqual([places(rows, found(*v)) for v in (("", "b"), ("/srv/..", "b"))], [[], []])
 
 
 class Differences(unittest.TestCase):
@@ -163,8 +190,59 @@ class Differences(unittest.TestCase):
         for path in ("/usr/lib/p/__pycache__", "/usr/lib/p/__pycache__/m.cpython-314.pyc", "/usr/lib/p/m.py"):
             self.assertTrue(ok(path, ("made",)), path)
 
+    def test_a_link_in_a_large_folder_reaches_its_package(self):
+        link = lambda to: ("l", "777", "0", "0", "1", "1", "1", "1", "1", to, "")
+        page, chosen = "/usr/share/man/man1/a.1.gz", "/etc/alternatives/a.1.gz"
+        state = {chosen: link("/usr/share/pg/man/a.1.gz"), "/etc/other": link("/usr/share/pg/man/a.1.gz")}
+        owned = {"/usr/share/pg/man/a.1.gz"}
+        self.assertFalse(excuses({}, {page: link(chosen)}, set(owned), set())(page, ("made",)))
+        self.assertTrue(excuses({}, choices(state) | {page: link(chosen)}, set(owned), set())(page, ("made",)))
+        for to in ("/etc/alternatives/b.1.gz", "/etc/other"):
+            self.assertFalse(excuses({}, choices(state) | {page: link(to)}, set(owned), set())(page, ("made",)), to)
+
+
+class Lists(unittest.TestCase):
+    def test_both_lists_hold_and_the_second_only_adds(self):
+        here = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location("make_s04", here / "guard/make_s04.py")
+        make = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(make)
+        common, s04 = (json.loads((here / n).read_bytes()) for n in ("rehearsal-allow.json", "rehearsal-allow-s04.json"))
+        self.assertEqual(s04, make.build(common))
+        for doc in (common, s04):
+            check_allow(doc)
+        self.assertEqual(s04["allow"][:len(common["allow"])], common["allow"])
+        self.assertTrue(all(r["id"].startswith("s04-") for r in s04["allow"][len(common["allow"]):]))
+
 
 class Reading(unittest.TestCase):
+    def test_a_container_without_a_server_is_waited_for_once(self):
+        """Five of them once cost 160 seconds at every reading."""
+        box = lambda at: {"Id": "a" * 64, "Name": "/x", "Image": "sha256:1", "State": {"Running": True, "Paused": False, "StartedAt": at, "Pid": 7}, "Config": {"Image": "postgres:16", "Env": ["PGDATA=/d"]}, "HostConfig": {}, "Mounts": [], "NetworkSettings": {"Networks": {}}}
+        m, asked, state = footprint.Machine("pc3", [], []), [], {"at": "1", "rc": 7}
+        class P:
+            stdout = b"role\ta\tb\n"
+            def __init__(self):
+                self.returncode = state["rc"]
+        def ask(*a, **k):
+            asked.append(1)
+            return P()
+        m.run = lambda *a, **k: json.dumps([box(state["at"])]).encode() if a[:2] == ("docker", "inspect") else b"a\n" if a[:2] == ("docker", "ps") else b""
+        m.walk = lambda job, limit=120: b"f\t644\t0\t0\t1\t1\t1\t1\t1\t\t/proc/7/root/a\0"
+        def read():
+            asked.clear()
+            out = {}
+            with mock.patch.object(footprint.subprocess, "run", ask), mock.patch.object(footprint.time, "sleep", lambda s: None):
+                m.engine(out)
+            return len(asked), sorted(k[1] for k in out if k[0] == "db-role")
+        self.assertEqual(read(), (5, ["x/server:"]))
+        self.assertEqual(read(), (1, ["x/server:"]))
+        state["rc"] = 0          # a server that starts there later is still read
+        self.assertEqual(read(), (1, ["x/a"]))
+        state.update(at="2", rc=9)
+        self.assertEqual(read(), (30, ["x/unreadable"]))
+        self.assertEqual(read(), (1, ["x/unreadable"]))
+
     def test_own_reading_is_marked(self):
         """The guard's own reading threads are never taken for the trial's work. Once they were, and a run waited for itself."""
         m, seen = footprint.Machine("pc3", [], []), []

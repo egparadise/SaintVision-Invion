@@ -93,7 +93,7 @@ def prepare68(c):
     require(re.fullmatch('postgres@sha256:[a-f0-9]{64}',image),'pinned source')
     import old_db_shape
     require(image==old_db_shape.IMAGE,'source digest')
-    box=old_db_shape.start('fixture-old-db','sample',pw,port=25434,image=image,direct=True)
+    box=old_db_shape.start('fixture-old-db','sample',pw,port=25434,image=image,direct=True,more=('-v','fixture-old-db-empty:/var/lib/postgresql/data'))
     require(docker('exec','-u','postgres',box,'sh','-ec','[ -d /var/lib/postgresql/data ] && contents=$(ls -A /var/lib/postgresql/data) && test -z "$contents" && sed -n "2,5p" /proc/1/cwd/postmaster.pid').splitlines()[::2]==['/keep/cluster','25434'],'source PGDATA and port')
     require(docker('exec','-u','postgres',box,'sed','-n','5p','/proc/1/cwd/postmaster.pid')=='/var/tmp','source socket')
     c['connect']['old']=lambda:psycopg.connect(host='127.0.0.1',port=25434,user='postgres',password=pw,dbname='sample',connect_timeout=5)
