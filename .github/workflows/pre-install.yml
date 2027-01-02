@@ -1,0 +1,29 @@
+name: Read-only check before an installation
+on:
+  push:
+    branches: [ci/claude/pre-install]
+permissions:
+  contents: read
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo PYTHONUTF8=1 LC_ALL=C.UTF-8 python3 t.py linux
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python t.py windows
+        env:
+          PYTHONUTF8: '1'
