@@ -12,7 +12,7 @@ ORIGIN = "https://127.0.0.1:18443"
 PY = "/opt/saintvision/venv/bin/python"
 ORDER = {
     "S5": "@confirm-S4 167:hold 227 @seal @witness 167:release @carry @close-bootstrap",
-    "S6": "199b 199c 157 @idp-enable 166 199d @measure 199e @prepare-enable @sign-enable 157 @enable",
+    "S6": "199b 291:send @carry-auth 291:receive 199c 157 @idp-enable 166 199d @measure 199e 292 @carry-enable 293 @carry-signature 157 294",
     "S7": "158:stop @kill 158:worker 229d:worker 158:after 229d:observer 229d:verify 190c:table 190c:make",
     "S8": "51a 178 191 @inventory 169a 169b 151a",
 }
@@ -50,7 +50,8 @@ def collect(route, sources):
             need(bool(r["parts"]) == (not n.startswith("@")), "route parts")
             for p in r["parts"]:
                 take(n, p["part"], p["shell"], p["sha256"])
-    return out
+    from s6_enable import bind
+    return bind(out)
 
 def render(raw, **values):
     def sub(m):
@@ -282,7 +283,8 @@ class Middle:
         log=self.block("199b","pc3",ISSUER=f["issuer"],LOGIN_CA=f["login_ca"],DIR=c["config_dir"],API_SHA=f["api_pin"],OUT=f["auth_out"])
         auth=one("^("+HEX+")  "+re.escape(str(src))+"$",log)
         root=f["screen"]
-        c["copy"]("pc3",src,"pc5",root/"auth-config.js",auth)
+        import s6_enable
+        s6_enable.screen(self,auth)
         names={"known_hosts","nginx.exe","mime.types","portal-gateway.conf.template","nginx.conf"}
         need(set(f["checks"])==names,"screen inputs")
         for name,expected in f["checks"].items():
@@ -355,33 +357,8 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
             result=field("결과 해시")
             need(time.monotonic()-start<300 and re.fullmatch(HEX,result),"login proof")
             page.close()
-        doc=c["private"]/"enable.json"
-        sig=c["private"]/"enable.sig"
-        got=self.mode("prepare-enable","--user-id",f["user_id"],"--measurement",measurement,
-            "--receipt-spki",f["receipt_spki"],"--decision",f["decision"],"--reason",f["reason"],"--out",doc)
-        digest=pin(doc)
-        data=json.loads(doc.read_bytes())
-        need(digest==got["documentSha256"] and data["tenant"]==c["tenant"] and data["measurementId"]==measurement
-             and data["measurementResultSha256"]==result and data["receiptSpki"]==f["receipt_spki"]
-             and data["decisionSha256"]==pin(f["decision"]),"enable evidence")
-        remote=f["dirs"]["pc5"]/doc.name
-        c["copy"]("pc3",doc,"pc5",remote,digest)
-        with c["spawn"]("pc5",cmd(PY,f["repos"]["pc5"]/"tools/approval_mode.py","sign-enable","--document",remote,"--key",f["owner_key"],"--out",remote.with_suffix(".sig"))) as child:
-            child.expect_exact("Key passphrase: ")
-            child.sendline(c["answer"]("owner"))
-            terminal_end(child)
-        remote_sig=remote.with_suffix(".sig")
-        c["copy"]("pc5",remote_sig,"pc3",sig,self.call("pc5",cmd("sha256sum",remote_sig)).split()[0])
-        self.block("157","pc3","APPROVALS_OPEN 0",TENANT=c["tenant"])
-        enabled=self.mode("enable-single","--document",doc,"--signature",sig,"--confirm",digest)
-        status=self.mode("status")
-        last=status["changes"][-1]
-        need(status["historyIntact"] and status["mode"]==enabled["mode"]=="single-operator"
-             and status["version"]==enabled["version"]==last["version"]==data["previousVersion"]+1
-             and last["documentSha256"]==enabled["documentSha256"]==digest
-             and last["operatorPersonId"]==data["operatorPersonId"] and status["firstCertificatePathClosedAt"],"enable status")
-        c.update(requester=str(UUID(data["operatorPersonId"])),mode_version=status["version"],enable_pin=digest)
-
+        import s6_enable
+        s6_enable.enable(self,measurement,result)
         c["s6_grants"]=grants_pin(c)
 
     def api_only(self):
@@ -586,7 +563,7 @@ echo "OLD_NODES_OFF $n"
 
 def run(ctx):
     need(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted"
-         and os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/new-inputs-s04" and os.geteuid()==0,"hosted only")
+         and os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/s05-link-d1c0" and os.geteuid()==0,"hosted only")
     need(ctx["product"]==BASE and ctx["origin"]==ORIGIN and ctx["cancel_confirmed"] is True,"preview binding")
     need(ctx["trust"]==Path("/etc/saintvision/node-transition-approval") and
          pin(ctx["repo"]/"tools/pc3_restore.py")==RESTORE,"product tree")

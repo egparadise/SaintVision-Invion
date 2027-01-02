@@ -88,7 +88,8 @@ class LinuxScreen(Middle):
         src=f["auth_out"]/"public/auth-config.js"
         log=self.block("199b","pc3",ISSUER=c["issuer"],LOGIN_CA=c["login_ca"],DIR=c["config_dir"],API_SHA=pin(c["config_dir"]/"api.json"),OUT=f["auth_out"])
         auth=one("^("+HEX+")  "+re.escape(str(src))+"$",log)
-        need(c["copy"]("pc3",src,"pc5",HOME/"auth-config.js",auth)==auth,"browser configuration")
+        import s6_enable
+        s6_enable.screen(self,auth)
         from relay_prepare import put
         put(c,"pc5",HOME/"trial.conf",CONF)
         self.call("pc5",r"""set -euo pipefail
@@ -137,13 +138,11 @@ def bind(c,m):
     sp.run(["docker","cp",str(web),ident+":"+str(HOME/"web")],check=True,capture_output=True)
     a=c["s0_inputs"]["admin"]
     f=c["middle"]
-    decision=c["private"]/"s6-decision"
-    with decision.open("x") as stream:stream.write("Disposable rehearsal, simulated approval for single operator mode.\n")
     fp=(c["private"]/"product-key/product.spki-sha256").read_text().strip()
     need(re.fullmatch(HEX,fp) and (c["trust"]/"issuance/product.spki-sha256").read_text().strip()==fp,"receipt public key")
     f.update(screen=HOME,auth_out=c["private"]/"s6-auth",idp_id=c["login_id"],admin=a["ADMIN"],
         idp_fields=dict({k:a[k] for k in ("REALM","REALM_ID","OWNER_ID","IDP_ID")},PRIVATE=c["approval_home"],ORIGIN=ORIGIN),
-        decision=decision,reason="Synthetic owner decision for disposable rehearsal",kill_reason="maintenance",
+        kill_reason="maintenance",
         receipt_spki=fp,legacy_ids=c["old_node_ids"],repos={pc:v["repo"] for pc,v in c["prepared"].items()})
     f.setdefault("dirs",{}).update(pc3=c["private"],pc5=HOME)
     c.update(screen_container=ident,screen_class=LinuxScreen,login=c["realm"].login)

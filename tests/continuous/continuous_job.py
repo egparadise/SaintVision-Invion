@@ -155,7 +155,7 @@ def bind_sites(ctx):
 
 def single_job(manifest,front,finish):
     require(manifest["state"]=="final" and not manifest["pending"] and not manifest["missing"] and manifest["timeoutMinutes"]==180,"unapproved preview")
-    require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/new-inputs-s04" and os.geteuid()==0,"hosted only")
+    require(os.environ.get("GITHUB_ACTIONS")=="true" and os.environ.get("RUNNER_ENVIRONMENT")=="github-hosted" and os.environ.get("GITHUB_REF")=="refs/heads/ci/codex/s05-link-d1c0" and os.geteuid()==0,"hosted only")
     import s5_s8
     begin=time.monotonic()
     ctx,approved=front(manifest)

@@ -34,12 +34,14 @@ ENGINE = re.compile(r"/tmp/runc-process\d+|/(?:var/)?tmp/systemd-private-[0-9a-f
                     r"|/run/systemd/transient(?:/(?:docker-[0-9a-f]{64}|session-\w+)\.scope)?|/run/systemd/transient/docker-[0-9a-f]{64}\.scope\.d(?:/50-Device(?:Allow|Policy)\.conf)?|/run/credentials/getty@tty1\.service")
 # Small system services which are started on a question and leave by themselves when idle. None belongs to the product.
 # The login prompt of the first console is here because every virtual PC opens the same console of the shared kernel, and the last one wins.
+# The login prompt of a screen nobody has is left out in every state. Whether it works is not seen here.
 IDLE = {"getty@tty1.service", "systemd-timedated.service", "systemd-hostnamed.service", "systemd-localed.service", "netavark-dhcp-proxy.service", "packagekit.service", "fwupd.service"}
 # The hosted runner's own programs, and the sudo this runs under.
 RUNNER = re.compile(r"provjobd\d*|Runner\.[A-Za-z]+|sudo")
 # Set anew by the hosted runner or by sudo for every step.
 STEP = ("GITHUB_", "RUNNER_", "ACTIONS_", "SUDO_", "INPUT_")
 FIELDS = ("type", "mode", "owner", "group", "size", "written", "touched", "links", "inode", "target", "xattr")
+REACHED = {"made", "removed", "size", "written", "touched", "inode", "started"}
 ENGINE_KINDS = ("container", "volume", "network", "image", "db-role", "db-grant", "db-rows", "db-schema")
 # What a running database server keeps in its own folder. Its contents are read through the server, its settings as files.
 PGDATA = re.compile(r"(?:.*/)?(?:(?:base|global|pg_[a-z_]+)(?:/.*)?|postmaster\.(?:pid|opts))")
@@ -167,12 +169,12 @@ def official(paths):
 
 
 def empties(text):
-    """Empty settings a person fills in: alone on their line and never set again. Any other NAME='' is the block's own working variable."""
+    """Empty settings a person fills in: alone on their line and never set again. Any other NAME='' is the block's own working variable. Using $NAME after read or for does not set it."""
     out = set()
     for line in text.split("\n"):
         if re.fullmatch(r"\s*(?:[A-Z][A-Z0-9_]*=''[; \t]*)+(?:#.*)?", line):
             for name in re.findall(r"\b([A-Z][A-Z0-9_]*)=''", line):
-                if len(re.findall(r"(?<![\w$])" + name + r"(?:\+?=|\()", text)) == 1 and not re.search(r"\b(?:read|mapfile|readarray|printf -v|for)\b[^\n;|&]*\b" + name + r"\b", text):
+                if len(re.findall(r"(?<![\w$])" + name + r"(?:\+?=|\()", text)) == 1 and not re.search(r"\b(?:read|mapfile|readarray|printf -v|for)\b[^\n;|&]*(?<![\w${#!])" + name + r"\b", text):
                     out.add(name)
     return out
 
@@ -289,12 +291,17 @@ def check_allow(doc):
         need(set(row) == {"machine", "base", "lines", "reason"} and row["machine"] in machines and row["lines"] and len(row["reason"]) >= 10 and
              not any(re.match(r"(?:/bin/sh -c #\(nop\) *)?(?:COPY|ADD)\b", line) for line in row["lines"]), "recipe entry")
     for row in doc["reaches"]:
-        need(set(row) == {"block", "machines", "reason"} and re.fullmatch(r"[A-Za-z0-9.~-]+", row["block"]) and row["machines"] and set(row["machines"]) <= set(machines) and len(row["reason"]) >= 10, "reach entry")
+        need(set(row) == {"block", "machine", "places", "reason"} and re.fullmatch(r"[A-Za-z0-9.~-]+", row["block"]) and row["machine"] in machines and len(row["reason"]) >= 10 and row["places"], "reach entry")
+        for at in row["places"]:
+            # What the block does there, and nothing beside it. A filled blank stands as {its name}.
+            need(set(at) == {"kind", "what", "change"} and at["kind"] in KINDS and at["change"] and set(at["change"]) <= REACHED and not re.search(r"[?\[\]]|\*\*|\.\.", at["what"]), "place of " + row["block"])
+            plain = re.sub(r"\{[^{}]+\}", "x", at["what"])
+            need(len(plain.strip("*./: ")) >= 2 and (at["kind"] != "file" or at["what"].startswith("{") or len([p for p in re.split(r"[*{]", at["what"])[0].split("/") if p]) >= 2), "place of " + row["block"] + " is too broad")
     for row in doc["joined"]:
         need(set(row) == {"blocks", "reason"} and len(row["blocks"]) == 2 and all(re.fullmatch(r"[A-Za-z0-9.~-]+", b) for b in row["blocks"]) and len(row["reason"]) >= 10, "joined entry")
     seen = set()
     for row in doc["allow"]:
-        need(set(row) - {"stage", "hosted"} == {"id", "machine", "kind", "what", "change", "category", "reason"}, "allow entry shape")
+        need(set(row) - {"stage", "hosted", "final", "runs"} == {"id", "machine", "kind", "what", "change", "category", "reason"}, "allow entry shape")
         need(row["id"] not in seen, "duplicate id " + row["id"])
         seen.add(row["id"])
         need(row["category"] in CATEGORIES and row["kind"] in KINDS and len(row["reason"]) >= 10, "allow entry " + row["id"])
@@ -302,6 +309,12 @@ def check_allow(doc):
         need(isinstance(row["change"], list) and row["change"] and "*" not in row["change"], "changes of " + row["id"])
         # Depends on what the hosted machine held already. Only before the first block, only there, and it is printed when it was not needed.
         need("hosted" not in row or row["hosted"] is True and row["machine"] == "pc3" and row.get("stage") == "machines" and row["category"] == "virtual-pc" and row["kind"] in ("file", "package", "sysctl"), "hosted entry " + row["id"])
+        # Whoever may change an access right says what it must be afterwards.
+        rights = set(row["change"]) & {"mode", "owner", "group", "xattr"} if row["kind"] == "file" else set()
+        need(set(row.get("final", ())) == rights and all(isinstance(v, str) for v in row.get("final", {}).values()), "final rights of " + row["id"])
+        # A container is its image and its command, not its name.
+        need((row["kind"] == "container") == ("runs" in row) and ("runs" not in row or row["machine"] == "pc3" and row["change"] == ["made"] and not re.search(r"[*?\[]", row["what"]) and
+             set(row["runs"]) == {"image", "command", "network"} and row["runs"]["command"]), "what runs in " + row["id"])
         if row["kind"] == "file":
             narrow(row["what"], 2, row["id"], row["change"])
         elif row["kind"] == "container-file":
@@ -375,7 +388,7 @@ LOCAL = threading.local()
 class Machine:
     def __init__(self, name, prefix, noise, own=()):
         self.name, self.prefix, self.noise, self.own = name, list(prefix), noise, set(own)
-        self.error, self.timed, self.pg, self.boxes, self.cut = "", None, {}, {}, []
+        self.error, self.timed, self.pg, self.boxes, self.cut, self.waited = "", None, {}, {}, [], set()
 
     def run(self, *args, data=None, ok=(0,), limit=120):
         p = subprocess.run([*self.prefix, *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=limit, env=dict(os.environ, LC_ALL="C"))
@@ -511,7 +524,7 @@ class Machine:
                 for m in mounts:
                     self.pg[m["Source"]] = self.pg.get(m["Source"], False) or up
                 if up and not paused:
-                    running.append(name)
+                    running.append((name, (cid, c["State"]["StartedAt"])))
             if up:
                 walks["/proc/" + str(c["State"]["Pid"]) + "/root/"] = name
             else:
@@ -521,19 +534,24 @@ class Machine:
             for line in self.run("docker", *args).decode().splitlines():
                 name, _, value = line.partition("\t")
                 out[kind, name] = value
-        for name in running:
+        for name, start in running:
             raw, idle = None, 0
-            for attempt in range(30):
+            # One start of a container is waited for once. Later readings ask it again every time, but only once each.
+            known = start in self.waited
+            for attempt in range(1 if known else 30):
                 try:
                     p = subprocess.run([*self.prefix, "docker", "exec", "-i", name, "sh", "-s"], input=READ_DB.encode(), capture_output=True, timeout=90)
                     idle = idle + 1 if p.returncode == 7 else 0
-                    if p.returncode == 0 or idle == 5:
+                    if p.returncode == 0 or idle == (1 if known else 5):
                         # A container made from the database image may run something else. Then it holds no server to ask.
                         raw = p.stdout if p.returncode == 0 else b"role\tserver:\tnone\n"
                         break
                 except subprocess.TimeoutExpired:
                     pass
-                time.sleep(1)
+                if not known:
+                    time.sleep(1)
+            if raw is None or idle:
+                self.waited.add(start)
             if raw is None:
                 out["db-role", name + "/unreadable"] = "unreadable"
                 continue
@@ -745,7 +763,32 @@ def mount_name(m):
 
 class Window:
     def __init__(self, machine, reach, label):
-        self.machine, self.machines, self.label, self.paused = machine, {machine, *reach}, label, False
+        self.machine, self.reach, self.machines, self.label, self.paused = machine, reach, {machine, *(m for m, _ in reach)}, label, False
+
+    def owns(self, name, kind, what, change):
+        """On its own machine a block may do anything. On another only what its entry names."""
+        return name == self.machine or any(name == m and fits(at, kind, what, change) for m, at in self.reach)
+
+
+def places(rows, found):
+    """The places of these blocks on other machines, with the blanks as the person filled them."""
+    out, filled = [], {}
+    for label, blanks in found:
+        for (name, blank), value in blanks:
+            value = value[1:-1] if value[:1] == "'" else value
+            filled[label, name] = filled[label, blank] = value
+    for row in rows:
+        for at in row["places"]:
+            # Without a value it names no place at all.
+            parts = [filled.get((row["block"], part[1:-1]), "") if part[:1] == "{" else part for part in re.findall(r"\{[^{}]+\}|[^{}]+", at["what"])]
+            if all(parts) and ".." not in "".join(parts).split("/"):
+                text = re.findall(r"\{[^{}]+\}|[^{}]+", at["what"])
+                out.append((row["machine"], dict(at, what="".join(re.escape(v) if t[:1] == "{" else "[^/]*".join(map(re.escape, t.split("*"))) for t, v in zip(text, parts)))))
+    return out
+
+
+def fits(at, kind, what, change):
+    return at["kind"] == kind and re.fullmatch(at["what"], what) is not None and set(change) <= set(at["change"])
 
 
 class Guard:
@@ -758,8 +801,9 @@ class Guard:
         self.lock, self.local = threading.RLock(), LOCAL
         self.machines, self.state, self.active, self.changes = {}, None, [], 0
         self.found, self.used, self.windows, self.labels = [], set(), 0, set()
+        self.strays = {}
         self.stage_name, self.last, self.sites, self.seen = "begin", "-", [], []
-        self.sealed = {}
+        self.sealed, self.chosen, self.took = {}, {}, []
         self.ids, self.reached, self.sources, self.cooked, self.lists0 = {}, set(), {}, set(), None
         self.env0, self.done, self.slow, self.fds, self.named = None, False, None, set(), set()
         self.pid, self.watcher, self.clock = os.getpid(), None, None
@@ -775,10 +819,23 @@ class Guard:
             self.found.append(key)
         self.say("GUARD_VIOLATION", kind, machine, json.dumps(what, ensure_ascii=False), key[3], "stage=" + self.stage_name, "after=" + self.last, "near=" + ",".join(self.sites[-3:]))
 
-    def judge(self, kind, machine, what, change, rest=None):
+    def ran(self, name, runs):
+        """Whether the container of this name is the one the entry describes."""
+        quiet, self.local.quiet = getattr(self.local, "quiet", False), True
+        try:
+            done = subprocess.run(["docker", "inspect", "--type", "container", name], capture_output=True, text=True, timeout=60)
+            c = json.loads(done.stdout)[0] if done.returncode == 0 else None
+        finally:
+            self.local.quiet = quiet
+        return c is not None and runs == dict(image=c["Config"]["Image"], command=[c["Path"], *c["Args"]], network=c["HostConfig"]["NetworkMode"])
+
+    def judge(self, kind, machine, what, change, rest=None, files=None, note=()):
         for row in self.doc["allow"]:
+            if "final" in row and (files is None or what not in files or any(dict(zip(FIELDS, files[what]))[k] != v for k, v in row["final"].items() if k in change)):
+                continue
             if (row["machine"], row["kind"]) == (machine, kind) and fnmatchcase(what, row["what"]) and set(change) <= set(row["change"]) \
-                    and ("stage" not in row or fnmatchcase(self.stage_name, row["stage"])) and not (kind == "file" and any(inside(what, p) for p in PROTECTED)):
+                    and ("stage" not in row or fnmatchcase(self.stage_name, row["stage"])) and not (kind == "file" and any(inside(what, p) for p in PROTECTED)) \
+                    and ("runs" not in row or self.ran(what, row["runs"])):
                 self.used.add(row["id"])
                 return True
         for row in self.doc["services"] if rest else ():
@@ -787,7 +844,7 @@ class Guard:
                 value = rest.get((how, name), "")
                 if value.split(" ")[2:3] == ["true"] if how == "container" else value == "active":
                     return True
-        self.violation(kind, machine, what, change)
+        self.violation(kind, machine, what, (*change, *note))
         return False
 
     # -- what the trial's own process does while a block is running
@@ -869,6 +926,7 @@ class Guard:
 
     # -- readings
     def snapshot(self):
+        began = time.monotonic()
         def one(m):
             self.local.quiet = True
             try:
@@ -879,22 +937,30 @@ class Guard:
             out = dict(pool.map(one, list(self.machines.values())))
         for name, found in processes(self.ids, {m.name: m.boxes for m in self.machines.values()}).items():
             if name in out:
-                out[name]["rest"].update({("process", what): began for what, began in found.items()})
+                out[name]["rest"].update({("process", what): since for what, since in found.items()})
+        self.took.append(time.monotonic() - began)
         return out
 
     def settle(self):
-        """Read everything. A change belongs to a block only on a machine where one was at work since the last reading."""
+        """Read everything. A change belongs to a block only on a machine where one was at work since the last reading.
+
+        While a program the trial left there is still alive, nobody can tell whose change it is. Then it belongs to no block and is named `shared`."""
         quiet, self.local.quiet = getattr(self.local, "quiet", False), True
         try:
             now = self.snapshot()
             self.readable(now)
-            busy = {name for w in self.active if not w.paused for name in w.machines}
             for name, state in now.items():
                 carry(self.state[name], state)
+                there = self.state[name]["rest"]
+                strays = {(what, one) for what, one in self.strays.get(name, ()) if one in there.get(("process", what), ())}
                 for kind, what, change in compare(self.state[name], state):
                     self.changes += 1
-                    if name not in busy:
-                        self.judge(kind, name, what, change, state["rest"])
+                    mine = any(w.owns(name, kind, what, change) for w in self.active if not w.paused)
+                    if mine and not strays:
+                        continue
+                    if not self.judge(kind, name, what, change, state["rest"], state["files"], ("shared",) if mine else ()) and kind == "process" and not mine:
+                        strays |= {(what, one) for one in set(state["rest"][kind, what]) - set(there.get((kind, what), ()))}
+                self.strays[name] = strays
             self.state = now
             self.environment()
         finally:
@@ -1055,7 +1121,8 @@ class Guard:
                         if state["files"][what][0] == "f":
                             copies.append((what, change))
                         continue   # a file is judged by its content below. a folder's or a link's own fields are all equal
-                    self.judge(kind, name, what, change, state["rest"])
+                    if not self.judge(kind, name, what, change, state["rest"], state["files"]) and kind == "process":
+                        self.strays.setdefault(name, set()).update((what, one) for one in state["rest"][kind, what])
                 # The engine copies a file of a lower layer when it is touched. Only the same content is a copy.
                 a, b = self.contents(plain[starts[name]] if copies else None, copies), self.contents(self.machines[name], copies)
                 for what, change in copies:
@@ -1070,8 +1137,9 @@ class Guard:
             owned = self.packaged("pc3", dict(files=self.slow, rest=(self.origin or self.state["pc3"])["rest"]), dict(files=large, rest=self.state["pc3"]["rest"]), self.origin_lists)
             for what, change in differ(self.slow, large):
                 if not owned(what, change):
-                    self.judge("file", "pc3", what, change, self.state["pc3"]["rest"])
+                    self.judge("file", "pc3", what, change, self.state["pc3"]["rest"], large)
             self.slow, self.lists0, self.sealed = large, packages, self.state["pc3"]["rest"]
+            self.chosen = choices(self.state["pc3"]["files"])
             # The guard's own readers and images go before the last reading. Anything else that changed meanwhile is judged.
             for m in plain.values():
                 subprocess.run(["docker", "rm", "-f", "-v", m.prefix[-1]], capture_output=True, check=True, timeout=60)
@@ -1079,6 +1147,7 @@ class Guard:
             for base in pulled:
                 subprocess.run(["docker", "image", "rm", base], capture_output=True, check=True, timeout=120)
             self.settle()
+            self.stage_name = "sealed"     # what is allowed for building the machines ends here
         finally:
             for m in plain.values():
                 subprocess.run(["docker", "rm", "-f", "-v", m.prefix[-1]], capture_output=True, timeout=60)
@@ -1189,7 +1258,7 @@ class Guard:
             return
         labels = [label for label, _ in found]
         rows = [r for r in self.doc["reaches"] if r["block"] in labels]
-        token = Window(machine, {m for r in rows for m in r["machines"]}, labels[-1])
+        token = Window(machine, places(rows, found), labels[-1])
         with self.lock:
             self.settle()
             self.held()
@@ -1287,7 +1356,8 @@ class Guard:
             finally:
                 self.local.quiet = False
             # Packages that came with the trial itself were judged at the seal.
-            owned = self.packaged("pc3", dict(files=self.slow, rest=self.sealed), dict(files=last, rest=self.state["pc3"]["rest"]), self.origin_lists)
+            owned = self.packaged("pc3", dict(files=self.chosen | self.slow, rest=self.sealed),
+                                  dict(files=choices(self.state["pc3"]["files"]) | last, rest=self.state["pc3"]["rest"]), self.origin_lists)
             # Large system folders are read at the two ends and around the blocks that name them.
             for what, change in differ(self.slow, last):
                 if not owned(what, change):
@@ -1314,6 +1384,7 @@ class Guard:
         self.done = True
         for label, where in sorted(self.sources.items()):
             self.say("GUARD_SOURCE", label, "from", where)
+        self.say("GUARD_TIME readings=" + str(len(self.took)), "total=" + str(round(sum(self.took), 1)), "longest=" + str(round(max(self.took, default=0), 1)))
         good = complete and not self.found
         self.say("GUARD_" + ("PASS" if good else "FAIL"), "blocks=" + str(len(self.labels)), "windows=" + str(self.windows), "changes=" + str(self.changes),
                  "allowed=" + str(len(self.used)), "violations=" + str(len(self.found)), "allow=" + self.allow_pin, "official=" + self.known_pin, "complete=" + str(int(complete)))
@@ -1344,6 +1415,11 @@ def recipe(image, base):
         return [json.loads(line) for line in raw.splitlines()][::-1]
     a, b = steps(image), steps(base)
     return a[len(b):] if a[:len(b)] == b else None
+
+
+def choices(files):
+    """The chosen-program links. A link in a large folder reaches its package through one of them."""
+    return {k: v for k, v in files.items() if k.startswith("/etc/alternatives/")}
 
 
 def slow_only(files):

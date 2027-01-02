@@ -1,7 +1,7 @@
-name: TEST ONLY S0 to S4 reviewed capacity
+name: TEST ONLY S0 through S5-S8 diagnostic
 on:
   push:
-    branches: [ci/codex/new-inputs-s04]
+    branches: [ci/codex/s05-link-d1c0]
 permissions:
   contents: read
   actions: read
@@ -44,7 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           export SV_GUARD_ORIGIN="$RUNNER_TEMP/guard-origin.json"
-          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B tests/continuous/footprint.py origin "$SV_GUARD_ORIGIN" tests/continuous/rehearsal-allow.json
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" HOME=/root python3 -B tests/continuous/footprint.py origin "$SV_GUARD_ORIGIN" tests/continuous/rehearsal-allow.json
       - uses: actions/checkout@v4
         with:
           ref: 825de23c349467ee959921bf426ded0194bdb7a8
@@ -93,7 +93,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$RUNNER_ENVIRONMENT" = github-hosted
-          test "$GITHUB_REF" = refs/heads/ci/codex/new-inputs-s04
+          test "$GITHUB_REF" = refs/heads/ci/codex/s05-link-d1c0
           python3 -m venv "$RUNNER_TEMP/tty"
           "$RUNNER_TEMP/tty/bin/pip" -q install --no-cache-dir pexpect==4.9.0 playwright -r product-source/requirements-backend.txt
           export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
@@ -102,4 +102,4 @@ jobs:
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash sparse_wal.sh
           "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
           export SV_GUARD_ORIGIN="$RUNNER_TEMP/guard-origin.json"
-          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" HOME=/root PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py

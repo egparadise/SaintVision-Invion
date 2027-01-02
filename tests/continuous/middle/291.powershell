@@ -1,0 +1,41 @@
+& {
+$ErrorActionPreference='Stop'
+$Root=Join-Path $env:USERPROFILE 'SaintVisionIssuance\handover'
+function Check-LocalItem($p,$directory) {
+  $x=Get-Item -Force -LiteralPath $p
+  if ($x.PSIsContainer -ne $directory -or ($x.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw '경로 또는 형식'}
+  $acl=Get-Acl -LiteralPath $p
+  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) {throw '소유자'}
+  foreach ($a in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+    if ($a.AccessControlType -eq 'Allow' -and $a.IdentityReference.Value -notin @($sid,'S-1-5-18','S-1-5-32-544')) {throw '접근 권한'}
+  }
+}
+function Check-Received($p,$hash) {
+  Check-LocalItem $p $false
+  if ($hash -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ne $hash) {throw '파일 지문'}
+}
+Check-LocalItem (Split-Path $Root) $true
+Check-LocalItem $Root $true
+$Auth='<NB-199b의 64자>'
+$dir=Join-Path $Root 'screen'
+$H=Join-Path $env:LOCALAPPDATA 'SaintVisionScreen'
+Check-LocalItem $dir $true
+Check-LocalItem $H $true
+$src=Join-Path $dir 'auth-config.js'
+$dest=Join-Path $H 'auth-config.js'
+Check-Received $src $Auth
+if (-not (Test-Path -LiteralPath $dest)) {
+  $tmp=Join-Path $H ('.s6-'+[guid]::NewGuid().ToString('N'))
+  $stream=[IO.File]::Open($tmp,'CreateNew','Write','None')
+  try {
+    $data=[IO.File]::ReadAllBytes($src)
+    $stream.Write($data,0,$data.Length)
+    $stream.Flush($true)
+  } finally {$stream.Dispose()}
+  Check-Received $tmp $Auth
+  [IO.File]::Move($tmp,$dest)
+}
+Check-Received $dest $Auth
+"AUTH_SCREEN_READY $Auth"
+}

@@ -1,0 +1,72 @@
+& {
+$ErrorActionPreference='Stop'
+$Py=Join-Path $env:LOCALAPPDATA 'SaintVisionFieldVenv\Scripts\python.exe'
+$Root=Join-Path $env:USERPROFILE 'SaintVisionIssuance\handover'
+function Check-LocalItem($p,$directory) {
+  $x=Get-Item -Force -LiteralPath $p
+  if ($x.PSIsContainer -ne $directory -or ($x.Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw '경로 또는 형식'}
+  $acl=Get-Acl -LiteralPath $p
+  $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid) {throw '소유자'}
+  foreach ($a in $acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+    if ($a.AccessControlType -eq 'Allow' -and $a.IdentityReference.Value -notin @($sid,'S-1-5-18','S-1-5-32-544')) {throw '접근 권한'}
+  }
+}
+function Check-Received($p,$hash) {
+  Check-LocalItem $p $false
+  if ($hash -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash -ne $hash) {throw '파일 지문'}
+}
+Check-LocalItem (Split-Path $Root) $true
+Check-LocalItem $Root $true
+$Repo='<NB-146에서 쓴 제품 저장소 절대 경로>'
+$EnableHash='<ENABLE_READY의 64자>'
+$DecisionHash='<DECISION_SHA의 64자>'
+$OwnerPin='<NB-146 ENABLE_KEY_READY의 64자>'
+if (-not [IO.Path]::IsPathRooted($Repo) -or $Repo -match '[<>]') {throw '저장소'}
+$rev=git -C $Repo rev-parse HEAD
+$rc=$LASTEXITCODE
+if ($rc -or $rev -cne '825de23c349467ee959921bf426ded0194bdb7a8') {throw '제품 번호'}
+$dirty=git -C $Repo status --porcelain --untracked-files=all --ignored -- tools deploy/lan
+$rc=$LASTEXITCODE
+if ($rc -or $dirty) {throw '도구 목록'}
+$D=Join-Path $Root 'mode-enable'
+Check-LocalItem $D $true
+$Doc=Join-Path $D 'enable.json'
+$Sig=Join-Path $D 'enable.sig'
+$Key=Join-Path $env:USERPROFILE 'SaintVisionIssuance\approval-mode\writer-operator\operator.pk8'
+Check-Received $Doc $EnableHash
+$verify=@'
+import sys,base64,hashlib
+from pathlib import Path
+sys.path.insert(0,str(Path(sys.argv[1])/'tools'))
+import approval_mode as m
+from node_bootstrap_windows import secure,TRUST
+from cryptography.hazmat.primitives import serialization as ser
+from datetime import datetime,timezone
+raw=secure(Path(sys.argv[2])).read_bytes()
+doc=m.parse(raw)
+m.need(m.digest(raw)==sys.argv[4] and doc['decisionSha256']==sys.argv[5] and m.utc(doc['expires'])>datetime.now(timezone.utc),'document')
+key=secure(Path(sys.argv[3]),owner_only=True)
+pub=ser.load_pem_public_key(secure(key.with_name('operator.pub')).read_bytes())
+m.need(m.digest(pub.public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo))==sys.argv[6],'owner')
+m.need(secure(TRUST/'issuance'/'product.spki-sha256').read_text().strip()==doc['receiptSpki'],'receipt')
+if sys.argv[7]=='check':
+    s=secure(Path(sys.argv[2]).with_suffix('.sig')).read_bytes()
+    pub.verify(base64.b64decode(s,validate=True),m.DOMAIN+raw)
+    m.need(len(s)==88,'length')
+    print('SIGNATURE_READY',hashlib.sha256(s).hexdigest())
+'@
+& $Py -IB -c $verify $Repo $Doc $Key $EnableHash $DecisionHash $OwnerPin before
+$rc=$LASTEXITCODE
+if ($rc) {throw '문서 또는 키 대조'}
+if (-not (Test-Path -LiteralPath $Sig)) {
+  $tmp=Join-Path $D ('.s6-'+[guid]::NewGuid().ToString('N'))
+  & $Py -IB (Join-Path $Repo 'tools\approval_mode.py') sign-enable --document $Doc --key $Key --out $tmp
+  $rc=$LASTEXITCODE
+  if ($rc) {throw '서명 실패'}
+  [IO.File]::Move($tmp,$Sig)
+}
+& $Py -IB -c $verify $Repo $Doc $Key $EnableHash $DecisionHash $OwnerPin check
+$rc=$LASTEXITCODE
+if ($rc) {throw '서명 대조 실패'}
+}

@@ -5,6 +5,24 @@ import preparation, job_channels, trial_firewall, prepare_fixture as fx
 import contextlib,os
 from continuity import require
 
+def checkout_sample(repo,point,report):
+    """Emit counts only. No names, command output, or automatic cleanup."""
+    import stat
+    def read(*args):
+        return sp.check_output(["git","--no-optional-locks","-C",str(repo),*args],stderr=sp.DEVNULL)
+    paths={p for sub in ("tools","services/control-plane/src","contracts/proposed/fleet5-node-ca-founding")
+           for p in (repo/sub,*(repo/sub).parents)}
+    info=[p.lstat() for p in paths]
+    status=read("status","--porcelain","-z","--untracked-files=all","--ignored","--",".",":(top,exclude)fieldtrial")
+    rows=[x for x in status.split(b"\0") if x]
+    tracked=read("ls-files","-v","-z").split(b"\0")
+    print("EXPLORE_CHECKOUT",point,"head",int(read("rev-parse","HEAD").decode().strip()==preparation.BASE),
+          "wrong-owner",sum(i.st_uid!=0 for i in info),"writable",sum(bool(i.st_mode&0o022) for i in info),
+          "not-dir",sum(not stat.S_ISDIR(i.st_mode) for i in info),
+          "flags",sum(bool(x) and not x.startswith(b"H ") for x in tracked),
+          "ignored",sum(x.startswith(b"!! ") for x in rows),"untracked",sum(x.startswith(b"?? ") for x in rows),
+          "bytecode",sum(b"__pycache__/" in x for x in rows),"status-records",len(rows),file=report,flush=True)
+
 def wal_sample(c,point,report):
     require(point in ("before-move","after-move","before-0091","after-0091","capacity"),"sample")
     with c["connect"]["new"]() as db:
@@ -171,7 +189,7 @@ def main(relay_only=False):
         now=time.monotonic()
         print("EXPLORE_DONE",step,round(now-start,3),flush=True,file=report)
         step=name
-        if name.startswith(("S0-","S1-","S2-","S3-","S4-")):guard.stage(name)
+        guard.stage(name)
         start=now
     try:
         if relay_only:print("RELAY_ONLY_LINUX_FIXTURE",flush=True)
@@ -284,7 +302,7 @@ def main(relay_only=False):
             return local(src,"ssh-keygen","-lf",stem+".pub").split()[1]
         host=pub("pc1","/etc/ssh/ssh_host_ed25519_key","pc5","/run/known",addr("pc1")+" ")
         key=pub("pc5","/run/trial-login","pc1","/etc/trial-register.pub")
-        cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/new-inputs-s04",
+        cfg=dict(sha=preparation.BASE,tree=Path("tree").read_text().strip(),branch="ci/codex/s05-link-d1c0",
                  registration=dict(KEY_FILE="/etc/trial-register.pub",KEY_FP=key,HOST_FP=host,FROM=addr("pc5")))
         cfg["firewall"]=dict(pc3=docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private"),ports="34501,34502")
         ctx=dict(pc1_firewall_review=trial_firewall.check,users=dict(fx.USERS),preparation=blocks,prepare_inputs=cfg)
@@ -615,6 +633,52 @@ def main(relay_only=False):
         require(isinstance(result,tuple) and result[0] is ctx,"S4 handoff")
         require(ctx["capacity_confirm"] and ctx["install_step"]=="close","S4 completion")
         print("S04_SEQUENCE_ENDED SYNTHETIC_DAY LINUX_PC5 CARRY",file=report,flush=True)
+        phase("S5-input")
+        checkout_sample(ctx["repo"],"S5-input",report)
+        import continuous_job,s5_s8,trial_screen
+        from snapshot_gate import bind_backup
+        require(ctx["owner_kit"]==Path("/root/SaintVisionIssuance") and ctx["relay_tables_ready"] is True,"S4 relay")
+        ctx["middle_blocks"]={tuple(n.split(".")):pinned(base/"middle"/n,h).decode() for n,h in manifest["middle"].items()}
+        for (label,language),raw in ctx["middle_blocks"].items():
+            if fp.sha(raw.rstrip("\n")+"\n") in known:
+                guard.blocks.add(label+"."+language,raw)
+            else:print("GUARD_UNREGISTERED",label,language,fp.sha(raw),file=report,flush=True)
+        ctx["job_deadline"]=deadline
+        for pc in ("pc1","pc2","pc4"):
+            ctx["middle"].setdefault("dirs",{})[pc]=Path("/root/continuous-middle")
+            local(pc,"mkdir","-m","0700","/root/continuous-middle")
+        resources=ctx["s0_result"]["resources"]
+        capacity={"NODE"+str(i):resources["node"+str(i)] for i in range(1,6)}
+        ctx.setdefault("later",{}).update(capacity=dict(capacity))
+        def review_limits(text,pin):
+            rows=[x for x in text.splitlines() if re.match(r"^node[1-5] [|]",x)]
+            require(len(rows)==5 and all(row.startswith(k.lower()+" | "+v+" | ") for row,(k,v) in zip(rows,capacity.items())),"S0 resource drift")
+            args=dict(capacity,PUBLIC=ctx["config_dir"]/"renewal-public.json",STEP="table",TABLE_SHA="none",OUT="none")
+            again=s5_s8.Middle(ctx).block("190c","pc3","NODE_LIMITS_OK table",**args)
+            return re.findall(r"(?m)^TABLE_SHA256 ([a-f0-9]{64})$",again)==[pin] and rows==[x for x in again.splitlines() if re.match(r"^node[1-5] [|]",x)]
+        ctx["approve_limits"]=review_limits
+        ctx["surrogates"].append("Synthetic limits review against S0 resources and a second reading")
+        bind_backup(ctx)
+        evidence=dict(zip(result[1][1],result[1][2],strict=True))
+        for path,digest in ctx["s0_result"]["originals"].values():
+            require(evidence.setdefault(path,digest)==digest,"inconsistent S0 and S3 pins")
+        import s9_s13
+        requests=["CP.csr","chain.pem",*(s+".csr" for s in s9_s13.SLOTS)]
+        for name in requests:
+            source=ctx["public"]/name
+            require(source.resolve(strict=True)==source and source.is_file(),"S3 issuance input")
+            digest=s5_s8.pin(source)
+            require(evidence.setdefault(source,digest)==digest,"inconsistent issuance pins")
+        require(ctx["chain_sha"]==evidence[ctx["public"]/"chain.pem"],"S3 chain drift")
+        ctx["middle"].update(postgres=ctx["pg_ids"]["pc4"],pg_digest=ctx["pg_digest"],pins=evidence)
+        gate=ctx["workspace_gate"]
+        gate.check(gate.version)
+        with trial_screen.browser(ctx,m) as current:
+            require(current is ctx,"browser context")
+            phase("S5-S8")
+            continuous_job.connect(ctx,s5_s8.run,result[1])
+            gate.after_kill()
+            print("S5_S8_SEGMENT_END BEFORE_OWNER DIAGNOSTIC_ONLY NOT_ACCEPTANCE",file=report,flush=True)
     except Exception as exc:
         import traceback
         frames=[]
