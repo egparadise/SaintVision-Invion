@@ -49,8 +49,10 @@ subprocess.run(["systemctl", "start", "docker.service"], check=True)
 aside = keys / "aside"; f.rename(aside)  # root follows no link of another account and waits for no pipe
 for name, make in (("dangling link", lambda: f.symlink_to("/nowhere")), ("link", lambda: f.symlink_to(aside)), ("pipe", lambda: os.mkfifo(f))):
     make(); see("keys are a " + name, run(), "못 읽음: runner의 열쇠", "SITE_READ_PARTIAL PC3", "종료 코드 3", without=("runner 3 2",)); f.unlink()
-aside.rename(f); moved = keys.with_name("ssh-aside"); keys.rename(moved); keys.symlink_to(moved)
-see("the folder is a link", run(), "못 읽음: runner의 열쇠", "종료 코드 3", without=("runner 3 2",)); keys.unlink(); moved.rename(keys)
+aside.rename(f); moved = keys.with_name("ssh-aside"); keys.rename(moved); empty = keys.with_name("ssh-empty"); empty.mkdir()
+for name, make in (("link", lambda: keys.symlink_to(moved)), ("dangling link", lambda: keys.symlink_to("/nowhere")), ("link to an empty folder", lambda: keys.symlink_to(empty)), ("file", lambda: keys.write_text("x")), ("pipe", lambda: os.mkfifo(keys))):
+    make(); see("the folder is a " + name, run(), "못 읽음: runner의 열쇠 폴더", "SITE_READ_PARTIAL PC3", "종료 코드 3", without=("runner 3 2", "SITE_READ_OK")); keys.unlink()
+empty.rename(keys); see("a folder without the file", run(), "SITE_READ_OK PC3", "종료 코드 0", without=("runner",)); keys.rmdir(); moved.rename(keys); see("put back", run(), "runner 3 2", "SITE_READ_OK PC3")
 conf = Path("/etc/ssh/sshd_config.d/00-trial.conf"); conf.write_text("ForceCommand /bin/echo hidden-word\nAuthorizedKeysCommand /bin/echo hidden-word\nAuthorizedKeysCommandUser nobody\n")
 see("commands are not shown", run(), "forcecommand 있음", "authorizedkeyscommand 있음", without=("hidden-word",)); conf.unlink()
 p = Path("/etc/cron.d/trial"); p.write_text("0 4 * * * root /sbin/reboot\n"); see("planned restart", run(), "있음: /etc/cron.d/trial"); p.unlink()

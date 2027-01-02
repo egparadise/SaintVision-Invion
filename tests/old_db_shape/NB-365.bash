@@ -34,8 +34,10 @@ v="$(lsblk -e 7 -o NAME,TYPE,SIZE,FSTYPE,LABEL,MOUNTPOINTS 2>/dev/null)" && [ -n
 echo "== 7 계정마다 .ssh/authorized_keys의 주석이 아닌 줄 수와 그 가운데 from=이 있는 줄 수(어림. 다른 자리의 열쇠는 보지 않음)"
 if P="$(getent passwd 2>/dev/null)" && [ -n "$P" ]; then
   n=0; while IFS=: read -r who _ uid _ _ home _; do [ "$uid" = 0 ] || [[ $uid -ge 1000 && $uid -lt 60000 ]] || continue
-    f="$home/.ssh/authorized_keys"; [ -e "$f" ] || [ -L "$f" ] || continue; n=1
-    [ -f "$f" ] && [ ! -L "$f" ] && [ ! -L "$home/.ssh" ] && v="$(cat -- "$f" 2>/dev/null)" || { miss "$who의 열쇠"; continue; }
+    d="$home/.ssh"; [ -e "$d" ] || [ -L "$d" ] || continue
+    [ -d "$d" ] && [ ! -L "$d" ] || { n=1; miss "$who의 열쇠 폴더"; continue; }
+    f="$d/authorized_keys"; [ -e "$f" ] || [ -L "$f" ] || continue; n=1
+    [ -f "$f" ] && [ ! -L "$f" ] && v="$(cat -- "$f" 2>/dev/null)" || { miss "$who의 열쇠"; continue; }
     echo "  $who $(grep -cE '^[[:space:]]*[^#[:space:]]' <<<"$v") $(grep -cE '^[[:space:]]*([^#[:space:]][^[:space:]]*,)?from="' <<<"$v")"; done <<<"$P"
   [ $n = 1 ] || echo '  그 파일이 있는 계정이 없음'
 else miss '계정 목록'; fi
