@@ -176,8 +176,13 @@ def matches(place, args, one, row):
             need((m["Type"], m["Source"]) == ("bind", str(source)), "mount is not this node's folder")
 
 
+def overlap(a, b):
+    a, b = Path(os.path.normpath(a)), Path(os.path.normpath(b))
+    return a == b or a in b.parents or b in a.parents
+
+
 def others(place, args, node):
-    """No other container may use these folders or this identity; such a one is never touched, only reported."""
+    """No other container may reach these folders, from above or below, or hold this identity; it is never touched, only reported."""
     ids = docker("container", "ls", "-aq", "--no-trunc").decode().split()
     for other in ids:
         if other == args.container:
@@ -186,9 +191,14 @@ def others(place, args, node):
         if place.pc5 and args.run and (row["Config"]["Labels"] or {}).get(LABEL) == args.run:
             continue
         for m in row["Mounts"]:
-            source = m.get("Source") or ""
-            need(m.get("Name") != VOLUME if place.pc5 else not (source + "/").startswith((str(place.base) + "/", str(place.keep) + "/")),
-                 "another container uses this node's folders")
+            sources = [m.get("Source")]
+            if m["Type"] == "volume":  # a local volume may itself stand for a folder of the host
+                sources.append((json.loads(docker("volume", "inspect", m["Name"]))[0].get("Options") or {}).get("device"))
+            for source in filter(None, sources):
+                # On PC5 the engine's own paths are only compared as they are written: this process cannot follow their links.
+                seen = {source} if place.pc5 else {source, os.path.realpath(source)}
+                need(not (place.pc5 and m.get("Name") == VOLUME) and not any(s.startswith("/") and overlap(s, mine) for s in seen for mine in (place.base, place.keep)),
+                     "another container uses this node's folders")
         command = row["Config"]["Cmd"] or []
         need("--node" not in command or node not in command, "another container has this node's number")
     return args.container in ids

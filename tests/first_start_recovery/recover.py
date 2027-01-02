@@ -67,8 +67,11 @@ def documents(self, doc, cli, leaves):
     return fn.documents(self, doc, cli, leaves)
 
 
-def pwsh(name, values, wanted="", good=True):
+def pwsh(name, values, wanted="", good=True, lost=None):
     text = block(name, values).replace("npipe:////./pipe/dockerDesktopLinuxEngine", fs.SOCKET)
+    if lost:  # the process is gone right before this line of the block
+        assert text.count(lost) == 1, lost
+        text = text.replace(lost, "[Environment]::Exit(137)\n" + lost)
     script = fs.WORK / (name + ".ps1")
     script.write_text(text, encoding="utf-8")
     got = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, stdin=subprocess.DEVNULL, timeout=600,
@@ -149,6 +152,12 @@ def conditions(self, doc, number):
             docker("start", "saintvision-control-plane")
             t.no("the server runs", "NB-206", given, "서버 정지가 맞지", 3)
             docker("stop", "saintvision-control-plane")
+            for name in ("saintvision-worker", "saintvision-observer", "control-plane-approval-only"):  # each alone, by a stand-in with its name
+                docker("rename", name, name + "-kept")
+                docker("run", "-d", "--name", name, "--network", "none", "--entrypoint", "sleep", "postgres:16", "300")
+                t.no(name + " runs", "NB-206", given, "STOP writer missing or not stopped", 3)
+                docker("rm", "-f", name)
+                docker("rename", name + "-kept", name)
         rows = fs.ledger(self)
         if number == 1:
             t.no("another founding hash", "NB-206", {**given, NOW_SHA: "0" * 64}, "해시가 적은 값과", 2)
@@ -214,6 +223,18 @@ def put_away(self, doc, number):
             t.no("another image", "NB-207", linux(self, doc, "node1", "stop", **{IMAGE: self.job_image}), "STOP address, port or image", 3)
             docker("create", "--name", "foreign", "-v", f"{TOP}/node1/config:/x", self.job_image)
             t.no("a foreign container on the folder", "NB-207", linux(self, doc, "node1", "stop"), "STOP another container uses", 3)
+            docker("rm", "foreign")
+            for label, mount in (("the folder above all nodes", f"{TOP}:/x"), ("the disk's own root", "/:/x:ro"), ("a folder deep inside", f"{TOP}/node1/config/state:/x")):
+                docker("create", "--name", "foreign", "-v", mount, self.job_image)
+                t.no(label, "NB-207", linux(self, doc, "node1", "stop"), "STOP another container uses", 3)
+                docker("rm", "foreign")
+            docker("volume", "create", "--driver", "local", "-o", "type=none", "-o", "o=bind", "-o", f"device={TOP}", "foreign-folder")
+            docker("create", "--name", "foreign", "-v", "foreign-folder:/x", self.job_image)
+            t.no("a volume that stands for the folder", "NB-207", linux(self, doc, "node1", "stop"), "STOP another container uses", 3)
+            docker("rm", "foreign")
+            docker("volume", "rm", "foreign-folder")
+            docker("create", "--name", "foreign", "-v", "/var/lib/docker:/x:ro", self.job_image)
+            pwsh("NB-208", pc5(self, doc, "stop"), "STOP another container uses", good=False)
             docker("rm", "foreign")
             t.no("a changed tool", "NB-207", linux(self, doc, "node1", "stop", **{TOOLPATH: HERE / "cut.py"}), "검토된 파일과", 2)
         else:  # the first founding's number, and its containers' numbers, no longer fit
@@ -478,9 +499,29 @@ def again(self, doc, number, slot=None, mode=None):
              "이 PC에서 만든 node-key.pem의 절대 경로": key, "이 노드용으로 승인된 limits.json의 절대 경로": self.limits / "node5.json",
              "따로 적어 둔 limits.json의 SHA-256 64자": digest((self.limits / "node5.json").read_bytes()), "따로 적어 둔 승계 원문의 SHA-256 64자": digest(canonical(doc)),
              IMAGE: self.node_image, "승인된 작업 이미지의 sha256: ID": self.job_image, "서버 설정과 같은 실행 프로필 이름": fn.PROFILE, "작업 이미지 안의 실행 파일 절대 경로": "/probe"}
+    if number == 1:  # lost at every step that lasts; the same paste goes on, or says what it found
+        home, half = WIN / "SaintVisionIssuance/node5", "  Copy-Item -Force -LiteralPath $limits"
+        before = docker("ps", "-aq", "--no-trunc")
+        pwsh("NB-209", given, good=False, lost=half)
+        assert not home.exists()
+        pwsh("NB-209", given, good=False, lost="  [IO.Directory]::Move($ready, $node)")
+        assert not home.exists()
+        pwsh("NB-209", given, good=False, lost="Push-Location $repo")
+        assert len(list(home.iterdir())) == 7 and not (VOLUME / "config").exists()
+        (home / "limits.json").rename(WIN / "limits.json")
+        pwsh("NB-209", given, "node5 폴더가 이 승계의 것이 아니거나 모자랍니다", good=False)
+        (WIN / "limits.json").rename(home / "limits.json")
+        pwsh("NB-209", given, good=False, lost="    New-Item -ItemType Directory -Path $imported")
+        assert (VOLUME / "config/node-key.pem").exists()
+        name = "saintvision-" + self.ids["node5"].lower()
+        docker("create", "--name", name, "--network", "none", self.job_image)  # the product stops after it marked the folders
+        pwsh("NB-209", given, "컨테이너를 만들지 못했습니다", good=False)
+        docker("rm", name)
+        assert docker("ps", "-aq", "--no-trunc") == before
+        note("OK NB-209 lost half filled, before and after its folder was placed, after the import, and inside the creation; the same paste goes on")
     shown = pwsh("NB-209", given, "NODE_CREATED node5")
     self.field["cid"]["node5"] = re.search(r"(?m)^([0-9a-f]{64})\r?$", shown)[1]
-    pwsh("NB-209", given, "node5 폴더가 이미 있습니다", good=False)
+    assert "CONTAINER " + self.field["cid"]["node5"] in pwsh("NB-209", given, "컨테이너가 이미 있습니다", good=False)
     assert not set(self.field["cid"].values()) & set(self.gone["cid"].values())
     start152(self, doc, self.values152, slot, mode)
 
