@@ -74,6 +74,12 @@ $id.Name
                       APPDATA=str(Path(home)/'AppData/Roaming'),LOCALAPPDATA=str(tmp.parent))
     require(Path.home()==Path(home))
     os.environ['PATH']=str(Path(sys.executable).parent)+os.pathsep+os.environ['PATH']
+    modules=Path(os.environ['SystemRoot'])/'System32/WindowsPowerShell/v1.0/Modules'
+    require(modules.is_dir())
+    os.environ['PSModulePath']=str(modules)
+    subprocess.run([str(modules.parent/'powershell.exe'),'-NoProfile','-NonInteractive','-Command',
+                    "$ErrorActionPreference='Stop'; Get-Command Get-Acl -CommandType Cmdlet | Out-Null; Get-Acl -LiteralPath $env:USERPROFILE | Out-Null"],
+                   check=True,timeout=20,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     root=Path.home()/'SaintVisionIssuance'
     keys=root/'writer-operator'
     exchange=root/'exchange'
