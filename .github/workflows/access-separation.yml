@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   setup:
-    if: ${{ !contains(github.event.head_commit.message, '[windows only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[windows only]') && !contains(github.event.head_commit.message, '[section only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -19,7 +19,7 @@ jobs:
           persist-credentials: false
       - run: python3 setup_test.py node3
   windows:
-    if: ${{ !contains(github.event.head_commit.message, '[linux only]') }}
+    if: ${{ !contains(github.event.head_commit.message, '[linux only]') && !contains(github.event.head_commit.message, '[section only]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,3 +43,28 @@ jobs:
         run: |
           Copy-Item -Recurse (Split-Path (Get-Command python).Source) C:\Py
           & .\link\win_link.ps1
+  section:
+    if: ${{ !contains(github.event.head_commit.message, '[linux only]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - shell: powershell
+        run: |
+          Copy-Item -Recurse (Split-Path (Get-Command python).Source) C:\Py
+          & .\link\win_section.ps1
