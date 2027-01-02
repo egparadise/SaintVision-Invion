@@ -192,9 +192,9 @@ def main():
     proof = (ex / op / "approval.json").read_bytes()
     assert secret not in out and r.digest(proof) in out and "Leaf seconds 518400 Overlap seconds 14400" in out
     no("NB-274", "a second confirmation", step("confirm"), "이미 확인을 시작했습니다")
-    (ex / op / "approval.json").rename(TEMP / "kept")
+    shutil.move(ex / op / "approval.json", TEMP / "kept")  # the two may be on different drives
     no("NB-274", "a confirmation that is spent and lost", step("confirm"), "이미 확인을 시작했습니다")
-    (TEMP / "kept").rename(ex / op / "approval.json")
+    shutil.move(TEMP / "kept", ex / op / "approval.json")
     no("NB-273a", "another value after the confirmation", pin(b="0" * 64), "already confirmed with another value")
 
     def sign(good=True):

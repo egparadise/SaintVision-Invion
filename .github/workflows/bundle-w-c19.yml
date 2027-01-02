@@ -1,0 +1,56 @@
+name: Field checks w c19
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [.github/workflows/bundle-w-c19.yml]
+permissions:
+  contents: read
+jobs:
+  before_windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [before_stop]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 407b71f22507df8da5637df2356edcd8863da033
+          path: custody
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q . ./services/control-plane pywinpty paramiko
+      - run: python tests/field_c19/${{ matrix.part }}_windows.py
+        env:
+          PYTHONUTF8: '1'
+  folders_windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [papers]
+    steps:
+      - run: git config --global core.autocrlf false  # the site copies are byte for byte the approved files
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 407b71f22507df8da5637df2356edcd8863da033
+          path: custody
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q . ./services/control-plane pywinpty paramiko
+      - run: python tests/field_c19/${{ matrix.part }}_windows.py
+        env:
+          PYTHONUTF8: '1'
+# Run on product number 825de23c.

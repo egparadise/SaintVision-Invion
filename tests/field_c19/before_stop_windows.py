@@ -21,13 +21,19 @@ def main():
         print("REFUSED NB-276b", label, flush=True)
     ps("Stop-Service W32Time -Force")
     no("the time service stopped", "Windows Time")
-    ps("Set-Service W32Time -StartupType Manual; Start-Service W32Time; w32tm /config /manualpeerlist:'time.windows.com,0x8' /syncfromflags:manual /update")
+    # The runner is a virtual machine whose host gives the time and whose service stays in "Hold".
+    # The block wants "Sync", so this machine asks a time server as a real PC does. The block is not changed.
+    base = "HKLM:\\SYSTEM\\CurrentControlSet\\Services\\W32Time\\"
+    ps(f"Set-ItemProperty '{base}TimeProviders\\VMICTimeProvider' Enabled 0; Set-ItemProperty '{base}TimeProviders\\NtpClient' SpecialPollInterval 16; "
+       f"Set-ItemProperty '{base}Config' HoldPeriod 1; Set-Service W32Time -StartupType Manual; Start-Service W32Time; "
+       "w32tm /config /manualpeerlist:'time.windows.com,0x9' /syncfromflags:manual /update; Restart-Service W32Time")
     TRUST.mkdir(exist_ok=True)
-    for _ in range(20):
+    for _ in range(40):
         ps("w32tm /resync /force")
         out = paste("NB-276b", {})[1]
         if "BEFORE_STOP_OK PC5 2" in out:
             break
+        print("STATE", [x for x in ps("w32tm /query /status /verbose").stdout.splitlines() if x.startswith(("State", "Source:", "Last Sync"))], flush=True)
         time.sleep(6)
     else:
         raise AssertionError((out[-1200:], ps("w32tm /query /status /verbose").stdout))
