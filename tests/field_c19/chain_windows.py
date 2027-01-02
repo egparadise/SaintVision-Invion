@@ -49,13 +49,20 @@ def main():
     no("a chain that is over", v(late, name="d"), "invalid chain")
     no("a tenant that is a path", v(doc=paper(ca, "../../x"), name="e"), "STOP")
     values = v()
+    # The limit itself is taken, one byte more is not. Zeros after the end of a tar change nothing in it.
+    full = TEMP / "full.tar"
+    full.write_bytes(Path(values[TAR]).read_bytes().ljust(1 << 20, b"\0"))
+    over = TEMP / "over.tar"
+    over.write_bytes(full.read_bytes() + b"\0")
+    no("one byte over the limit", {**values, TAR: over, TARSHA: sha(over.read_bytes())}, "bundle is larger than 1 MiB")
+    no("one byte over, with the hash of what fits", {**values, TAR: over, TARSHA: sha(full.read_bytes())}, "bundle is larger than 1 MiB")
     home = TRUST / "issuance/regular" / TENANT
     home.mkdir(parents=True)
     (home / "ca.pem.part-0123456789ab").write_bytes(ca[:100])  # what a stop in the middle leaves
-    for _ in range(2):
-        code, out = paste("NB-270a", values)
+    for given in (values, {**values, TAR: full, TARSHA: sha(full.read_bytes())}):
+        code, out = paste("NB-270a", given)
         assert code == 0 and f"RENEWAL_CA_READY node5 {TENANT} {sha(ca)}" in out.replace("\r\n", ""), (code, out[-1200:])
-        print("OK NB-270a", flush=True)
+        print("OK NB-270a", given[TAR].stat().st_size, flush=True)
     assert (home / "ca.pem").read_bytes() == ca and sorted(p.name for p in home.iterdir()) == ["ca.pem", "ca.pem.part-0123456789ab"]
     sys.path.insert(0, str(REPO / "tools"))
     import node_offline_renewal as product

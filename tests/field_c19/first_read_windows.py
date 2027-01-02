@@ -7,6 +7,7 @@ import re
 import socket
 import subprocess
 import threading
+import time
 
 import paramiko
 
@@ -61,7 +62,8 @@ class Side:
             way.start_server(server=end)
             channel = way.accept(20)
             if channel and end.ran.wait(20):
-                channel.sendall(self.answer.encode())
+                self.gave = self.answer.replace("NOW", str(int(time.time())))  # the clock of the moment it is asked
+                channel.sendall(self.gave.encode())
                 channel.send_exit_status(0)
                 channel.close()
                 way.join(5)
@@ -84,9 +86,8 @@ def finger(path):
 
 
 def rows(skip=(), **change):
-    import time
     states = {**STATES, **{int(k[1:]): v for k, v in change.items()}}
-    return "".join(f"R|{n}|{s}|{'epoch=%d zone=UTC' % time.time() if n == 17 else 'value %d | with a bar' % n}\n" for n, s in states.items() if n not in skip)
+    return "".join(f"R|{n}|{s}|{'epoch=NOW zone=UTC' if n == 17 else 'value %d | with a bar' % n}\n" for n, s in states.items() if n not in skip)
 
 
 def main():
@@ -127,8 +128,11 @@ def main():
     sent = re.fullmatch(r"echo ([A-Za-z0-9+/=]+) \| base64 -d \| bash", side.asked[-1])
     assert base64.b64decode(sent[1]).decode() == "PORTS=18443,18447\nCHECK=first\n" + script
     print("OK the other end received the block's own script, byte for byte", len(sent[1]), flush=True)
-    assert (kept / files()[-1]).read_text(encoding="utf-8-sig").replace("\r\n", "\n") == side.answer
+    assert (kept / files()[-1]).read_text(encoding="utf-8-sig").replace("\r\n", "\n") == side.gave
     print("OK the record holds every line of the answer", flush=True)
+    side.answer = rows().replace("NOW", str(int(time.time()) - 3600)) + "END\n"
+    flat = turn("a clock an hour behind", True, v(), calls=1)
+    assert 3590 < int(re.search(r"시각 차이 (\d+) 초", flat)[1]) < 3700
     side.answer = rows(n15="OK", n19="PLACED") + "END\n"
     turn("again", True, v(CHECK="again"), "재점검에서 막는 것 없음", "19번 PC1 앞에서 NB-254로 대조", calls=1)
     assert base64.b64decode(side.asked[-1].split()[1]).decode() == "PORTS=18443,18447\nCHECK=again\n" + script

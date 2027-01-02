@@ -1,18 +1,18 @@
-name: Field checks p c19
+name: Field checks q c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [.github/workflows/bundle-p-c19.yml]
+    paths: [.github/workflows/bundle-q-c19.yml]
 permissions:
   contents: read
 jobs:
-  first_read:
+  paste:
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        part: [first_read]
+        part: [first_read, chain]
     steps:
       - uses: actions/checkout@v4
         with:
