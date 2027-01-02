@@ -1,0 +1,28 @@
+name: Isolated round dialogue
+on:
+  push:
+    branches: [ci/codex/round-dialog-6d33]
+permissions:
+  contents: read
+jobs:
+  dialogue:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 49e5a276addb337a8a88b668e457f13f1e26c84d
+          path: access-trial
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -euo pipefail
+          echo '745e752f7e7e44c4f4d43e03e417064e09dd5af2dc1389e9ca36bf6f0449b7e8  tests/founding_blocks/NB-174.ps1' | sha256sum -c
+          echo '5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68  access-trial/step/departure_note.py' | sha256sum -c
+          python -m pip install . ./services/control-plane pexpect
+          sudo env PATH="$PATH" python tests/round_dialogue.py
