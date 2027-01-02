@@ -62,7 +62,7 @@ def listeners():
     if not outside or any(not names or addr.endswith(":8080") for addr,names in outside):
         raise SystemExit("STOP LISTEN")
     return hashlib.sha256(json.dumps(outside,sort_keys=True).encode()).hexdigest()
-import shlex,tempfile,psycopg
+import shlex,psycopg
 f=dict(zip("LISTEN_PIN MANIFEST_SHA256 NEW_ENV ENV_PIN OLD_API OLD_API_PIN SPACE_RECORD SPACE_PIN OLD_FOLDERS_SHA NEW_FOLDERS_SHA OLD_RUNS_PIN SCREEN_KEY_PIN MOVE_SYSTEM MOVE_OID TEMP_OPERATION INSTALL_PIN TEMP_PIN HISTORY_PIN CP_FILE CP_PIN FROZEN_DIR FROZEN_PIN DIR RECEIPT".split(),sys.argv[1:],strict=True))
 for k,v in f.items():
     need(v and v.isascii() and v.isprintable() and not set("<>")&set(v),k)
@@ -112,15 +112,14 @@ print(card,flush=True)
 print("목록과 승인 기록이 모두 같으면 MAKE 입력: ",end="",flush=True)
 with open("/dev/tty") as tty:
     need(tty.readline()=="MAKE\n","cancel")
+tools=Path.cwd()/"tools"
+pinned(tools/"node_founding_backup.py","7372c9f791a28ef209741e7e105ba84b827f3f65497d941e51db9f12685ed2fc")
+sys.path.insert(0,str(tools))
+from node_founding_backup import store
 for name,data in files.items():
     path=root/name
-    if not os.path.lexists(path):
-        with tempfile.NamedTemporaryFile(dir=root) as tmp:
-            tmp.write(data.encode());tmp.flush();os.fsync(tmp.fileno())
-            os.link(tmp.name,path)
+    store(path,data.encode())
     need(safe(path,True)==data.encode(),name)
-fd=os.open(root,os.O_DIRECTORY)
-os.fsync(fd);os.close(fd)
 print("CARD_READY",root/"candidate.card",sha(card.encode()))
 PY
 )

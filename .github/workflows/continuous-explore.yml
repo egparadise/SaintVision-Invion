@@ -1,7 +1,7 @@
 name: TEST ONLY S0 to S4 reviewed capacity
 on:
   push:
-    branches: [ci/codex/s4-grants]
+    branches: [ci/codex/s4-grants, ci/codex/s4-cut]
 permissions:
   contents: read
   actions: read
@@ -9,7 +9,25 @@ env:
   PACKAGE_KIND: rehearsal
   REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
 jobs:
+  cuts:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product-source
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/test"
+          "$RUNNER_TEMP/test/bin/pip" -q install cryptography 'psycopg[binary]'
+          sudo --preserve-env=GITHUB_REF,RUNNER_ENVIRONMENT "$RUNNER_TEMP/test/bin/python" -IB tests/continuous/test_card_cuts.py
   explore:
+    if: github.ref == 'refs/heads/ci/codex/s4-grants'
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
