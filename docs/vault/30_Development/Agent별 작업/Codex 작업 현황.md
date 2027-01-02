@@ -11,6 +11,7 @@ active_card_status: "Train79 pre/post exact lanes passed; independent PG16 tool 
 active_card_next: "Validate candidate migration and Docs at exact head, land with a normal fast-forward and verify all lanes; finish reviewed attended renewal context while preserving OS/physical blockers"
 ---
 
+2027-01-02 10:36 KST · [[2027-01-02-pc5-manager]] · task_d0c583fdc05a · Linux 일회용 환경에서 원문 여섯 건과 관측 직전 확인이 통과했다. 현장 확인은 별도다.
 2027-01-02 09:58 KST · [[2027-01-02-pc5-manager]] · task_618b17d1b590 · 현장 원문 기록 20건을 대조했다. 최종 예행과 실제 장비 확인은 별도다.
 
 2027-01-02 09:11 KST · [[2027-01-02-pc5-manager]] · task_0bebe22afb29 · 931decce 네 자리 갱신과 외부 예행 d99b4dd5 통과. 준비일에 실제 Desktop 확인이 남았다.
