@@ -6,6 +6,7 @@ assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.geteuid() == 0
 import terminal
 USER, PW = "pc1user", secrets.token_hex(12)
 PORTS = "34501,34502"
+CHECK = "first 또는 again. 준비일은 first, 준비일 도구를 놓은 뒤의 재점검은 again"
 W = Path("/run/first-read")
 say = lambda *a: print(*a, flush=True)
 def root(*a, **k): return sp.run(list(map(str, a)), check=True, capture_output=True, text=True, timeout=300, **k).stdout.strip()
@@ -67,7 +68,7 @@ def main():
         want = normal | {int(k[1:]): v for k, v in other.items()}
         f = d / "b.ps1"
         f.write_text(terminal.block("NB-225b", {"PC1의 내부망 IPv4 주소": "127.0.0.1", "NB-225a 화면의 계정": USER, "PC5 접속 열쇠(개인키) 파일의 절대 경로": d / "mine",
-            "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known, "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": PORTS}), "utf-8")
+            "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known, "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": PORTS, CHECK: "first"}), "utf-8")
         r = sp.run(["pwsh", "-NoProfile", "-File", str(f)], capture_output=True, text=True, timeout=100, stdin=sp.DEVNULL,
                    env=dict(os.environ, HOME=str(d), SystemRoot=str(win), LOCALAPPDATA=str(d / "local")))
         got = {int(a): words[b] for a, b in re.findall(r"(?m)^(\d\d)번 (.+)$", r.stdout) if b in words}
@@ -87,6 +88,7 @@ def main():
     ss.chmod(0); read("ss cannot run", n16="UNREAD"); ss.chmod(mode)
     for top in ("/srv", "/opt"):
         os.chmod(top, 0o750); read("closed parent folder " + top, n19="UNREAD"); os.chmod(top, 0o755)
+    Path("/opt/saintvision").mkdir(); read("our folder is already there at the first reading", n19="DIFF"); Path("/opt/saintvision").rmdir()
     os.chmod("/srv", 0o777); read("open parent folder", n19="DIFF"); os.chmod("/srv", 0o755)
     sock = Path("/var/run/docker.sock"); m = sock.stat().st_mode & 0o777
     sock.chmod(0o600); read("docker refuses", n12="UNREAD", n13="UNREAD", n18="UNREAD"); sock.chmod(m)
