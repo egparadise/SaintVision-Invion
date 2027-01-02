@@ -249,8 +249,11 @@ def lost(t, away, values):
             assert got == 2 and "읽지 못했습니다" in out and "PROJECT_" not in out and "GiB" not in out, (got, out[-600:])
             note("REFUSED NB-249", label, got)
         got, out = once("checked", old=True)
-        assert got == 0 and "PROJECT_QUOTA" in out, (got, out[-600:])
-        note("OK the earlier text gave numbers of this PC in the same case, so the test does see it")
+        shown, here, there = re.search(r"PC4 보관 디스크 빈 공간 ([0-9.]+)GiB", out), free(away.parent) / GIB, free(real) / GIB
+        note("FACT the earlier text", got, shown and shown[1], f"this PC {here:.2f} the restore PC {there:.2f}", [x for x in out.splitlines() if "중단" in x][-1:])
+        # Whether it then gives a quota depends on how large this machine's own disk is. That it took this disk for the restore PC's does not.
+        assert got in (0, 3) and shown and abs(float(shown[1]) - here) < 1 < abs(float(shown[1]) - there)
+        note("OK the earlier text took this PC's disk for the restore PC's in the same case, so the test does see it")
     finally:
         run("umount", str(real))
         real.rmdir()
