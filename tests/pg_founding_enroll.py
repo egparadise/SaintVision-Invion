@@ -48,8 +48,10 @@ def database():
                 runtime = psycopg.conninfo.make_conninfo(owner, user=role, password=password)
                 yield setup, runtime, epoch
         finally:
-            db.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
-            db.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
+            db.close()  # the power loss cases restart the server, which ends this early connection
+            with psycopg.connect(os.environ["INV_TEST_ADMIN_DSN"], autocommit=True) as last:
+                last.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+                last.execute(sql.SQL("DROP ROLE IF EXISTS {}").format(sql.Identifier(role)))
 
 
 def test_first_renewal_without_a_previous_batch(database, tmp_path):

@@ -2,7 +2,7 @@ name: Field boot c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/boot_field.py, tests/field_c19/boot_sign.py, tests/field_c19/node_return.py, tests/first_founding_real.py, .github/workflows/boot-field-c19.yml]
+    paths: [tests/field_c19/boot_field.py, tests/field_c19/boot_sign.py, tests/field_c19/node_return.py, tests/first_founding_real.py, tests/pg_founding_enroll.py, .github/workflows/boot-field-c19.yml]
 permissions:
   contents: read
 jobs:
