@@ -1,5 +1,6 @@
 """The temporary acceptance address through the administrator's login inside the login server: NB-200t, 264, 71, 72, 81, 166.
 A real Keycloak 26.8.4 with its own TLS. NB-70's comparison of the tool folder is a stand-in here."""
+import base64
 import hashlib
 import json
 import os
@@ -76,7 +77,8 @@ def main():
     uid, foreign = first["sv-portal"]["id"], first["other"]["id"]
     tools = Path("/opt/saintvision/acceptance")
     tools.mkdir(mode=0o700)
-    source = Path(__file__).with_name("callback.py").read_bytes()
+    source = base64.b64decode(Path(__file__).with_name("callback.b64").read_bytes())
+    assert hashlib.sha256(source).hexdigest() == "45ff6f0175a63830cbdbf375bb838c7dbabc25b9f2ea81ee49264bfe7132b7a9"
     assert hashlib.sha256(source).hexdigest() == "45ff6f0175a63830cbdbf375bb838c7dbabc25b9f2ea81ee49264bfe7132b7a9"
     (tools / "callback.py").write_bytes(source)
     t = Site(pc3=True, hide=[secret, second, cid, REALM], login=True)

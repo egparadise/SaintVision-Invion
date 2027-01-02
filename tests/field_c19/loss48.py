@@ -8,7 +8,7 @@ import sys
 BODY = '''
 
 def close_by_four(linux, cycle):
-    """NB-41b and NB-48 as written. The installer is typed at the product's own questions."""
+    """NB-41b and NB-48 as written. The installer's connection is read from the three files NB-256 leaves; nothing is typed."""
     assert os.getenv("GITHUB_ACTIONS") == "true" and os.geteuid() == 0
     r, central = linux.r, cycle.field_proofs
     journal = linux.state/"leaf-rotation-batch.json"
@@ -19,8 +19,17 @@ def close_by_four(linux, cycle):
     access = psycopg.conninfo.conninfo_to_dict(r.owner)
     proofs = [central/(s+".json") for s in ("node1","node2","node3","node4")]
 
-    def paste(receipts, *, asked=True):
-        raw = "".join((BLOCKS/("NB-"+n+".bash")).read_text() for n in ("T0","T1","41b","48"))
+    home = Path("/run/sv-install-db")
+    assert access["user"] == "postgres" and access["dbname"] == "saintvision" and not home.exists()
+
+    def place(word=access["password"]):  # NB-256 itself is tested elsewhere
+        home.mkdir(mode=0o700, exist_ok=True)
+        r.put(home/"service.conf", b"")
+        r.put(home/"pass", f"127.0.0.1:5432:saintvision:postgres:{access['password']}\\n".encode())
+        r.put(home/"login", f"postgres\\n{word}\\n".encode())
+
+    def paste(receipts):
+        raw = "".join((BLOCKS/("NB-"+n+".bash")).read_text() for n in ("T0now","T1now","41b","48"))
         data = dict(linux.svc.args, GONE=linux.ids["node5"])
         import re
         raw = re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python|)'",
@@ -36,21 +45,24 @@ def close_by_four(linux, cycle):
         child = pexpect.spawn("/bin/bash", [str(script)], env=env, encoding="utf8", timeout=195, echo=False)
         out = ""
         try:
-            if asked:
-                for words, value in (("Installation user: ", access["user"]), ("Installation password: ", access["password"])):
-                    child.expect_exact(words)
-                    out += child.before
-                    child.sendline(value)
             child.expect(pexpect.EOF)
             out += child.before
         except (pexpect.EOF, pexpect.TIMEOUT):
-            raise RuntimeError("NB48 did not ask or end") from None
+            raise RuntimeError("NB48 did not end") from None
         finally:
             child.close(force=True)
-        assert access["password"] not in out
+        assert access["password"] not in out and "Installation password" not in out and "Installation user" not in out
         return child.exitstatus, out
 
-    code, out = paste([*proofs[:3], central/"missing.json"], asked=False)
+    code, out = paste(proofs)
+    assert code and "INSTALL_LOGIN_OK" not in out and "STEP=open" in "".join(out.split("\\r\\n")) and journal.read_bytes() == before, out[-800:]
+    print("NB48_CLOSED_LOGIN_REFUSED", code, flush=True)
+    place("0"*64)
+    code, out = paste(proofs)
+    assert code and "INSTALL_LOGIN_OK" not in out and "STOPPED_NODE" not in out and journal.read_bytes() == before, out[-800:]
+    print("NB48_OTHER_LOGIN_REFUSED", code, flush=True)
+    place()
+    code, out = paste([*proofs[:3], central/"missing.json"])
     assert code and "missing.json" in out and journal.read_bytes() == before
     print("NB48_MISSING_RECEIPT_REFUSED", code, flush=True)
     for label, receipts in (("TWICE", [*proofs[:3], proofs[0]]), ("GONE_NODE", [*proofs[:3], central/"node5.json"])):
@@ -61,7 +73,10 @@ def close_by_four(linux, cycle):
     lines = [x.strip() for x in out.splitlines() if "WARNING" in x or "Recovery ledger" in x or "Error" in x or "failed" in x]
     if code or not lines or not any(x.startswith("Recovery ledger closed ") for x in lines) or json.loads(journal.read_bytes())["phase"] != "finalized":
         raise RuntimeError("NB48", code, json.loads(journal.read_bytes())["phase"], lines[-5:])
-    assert "finalized" in out
+    assert "finalized" in out and "INSTALL_LOGIN_OK" in out
+    for name in ("service.conf", "pass", "login"):
+        (home/name).unlink()
+    home.rmdir()
     print("NB48_FINALIZED_BY_FOUR_OK", lines[-1].split()[3], flush=True)
 '''
 
@@ -77,6 +92,8 @@ def change(name, *pairs):
 
 def main():
     blocks = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["blocks"]
+    for name in ("NB-T0", "NB-T1"):  # the pages of today, beside the ones the rest of that test uses
+        (Path("tests/founding_blocks") / (name + "now.bash")).write_text(blocks[name]["text"], encoding="utf-8", newline="\n")
     for name in ("NB-41b", "NB-48"):
         (Path("tests/founding_blocks") / (name + ".bash")).write_text(blocks[name]["text"], encoding="utf-8", newline="\n")
     change("field_first.py", ('        linux.svc.block(144,**args,PROOFS=central/"proofs")\n', '        cycle.field_proofs=central/"proofs"\n'))

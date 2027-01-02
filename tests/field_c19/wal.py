@@ -2,6 +2,7 @@
 
 Less than a day of statistics is what a new server really has. A server that ran for a day does not exist here: where a test needs one, a
 copy of the product's tool with another threshold stands in, and the note says so. No clock and no statistics are changed."""
+import datetime
 import json
 import os
 from pathlib import Path
@@ -14,8 +15,9 @@ from common import PRIVATE, REPO, Site, block, note, run
 
 CONTAINER, IMAGE = "saintvision-postgres", os.environ.get("PG_IMAGE", "")
 BASE, CONFIG = Path("/srv/wal"), Path("/etc/saintvision/pitr.json")
-NAME, STAGE = "운영 PostgreSQL 컨테이너 이름", "S1, S2, S3, S4, 01b, confirm 중 하나"
+NAME, STAGE = "운영 PostgreSQL 컨테이너 이름", "S1, S2, S3, S4, 01b, open, confirm 중 하나"
 EVERY, SINCE = "기준 백업을 며칠마다 만드는지. NB-91과 같은 값", "S1이 낸 SINCE. S1이면 none"
+FROM = "시작할 때는 none, 끝날 때는 시작 때 나온 DAY_START의 = 뒤"
 OLD, MOVED = "S0의 NB-267a가 낸 OLD_DAILY의 = 뒤", "NB-229c 바로 뒤 NB-213이 낸 쌓인 WAL의 GiB 숫자. 예: 0.42"
 
 
@@ -160,6 +162,44 @@ def rates(t, at, usual):
     t.no("too little room for what moved", "NB-214", at("S1", moved="9.00"), "DB 디스크가", 3)
 
 
+def days(out, wal, away):
+    """How long the free room lasts. What is stored already is no room, and what NB-214 calls room is more."""
+    near, far, short = map(float, re.search(r"남은 날 WAL 보관 디스크 ([0-9.]+) 복원 PC ([0-9.]+) 짧은 쪽 ([0-9.]+)", out).groups())
+    rate = float(re.search(r"큰 쪽 ([0-9.]+)GiB", out)[1])
+    one, copies = re.search(r"기준 백업 ([0-9.]+)GiB x (\d+)", out).groups()
+    gib = 1 << 30
+    assert abs(far - shutil.disk_usage(away).free / gib / rate) < 0.3 and short == min(near, far), out[-900:]
+    assert abs(near - max(0, shutil.disk_usage(wal).free / gib - float(one) * int(copies)) / rate) < 0.3, out[-900:]
+    note("FACT days left", near, far)
+    return near
+
+
+def measured(t):
+    """NB-268: only what was written between two readings a day apart. The day itself is a stand-in: the first reading is given an earlier time."""
+    v = lambda start: {NAME: CONTAINER, FROM: start}
+    t.no("no such container", "NB-268", {NAME: "absent", FROM: "none"}, "통계를 읽지 못했습니다", 2)
+    for bad in ("yes", "1:2:3:4", "DAY_START=none"):
+        t.no("no first reading", "NB-268", v(bad), "FROM은", 2)
+    line = re.search(r"DAY_START=(\S+)", t.ok("NB-268", v("none"), "DAY_START="))[1]
+    db, reset, at, was = map(int, line.split(":"))
+    t.no("less than a day", "NB-268", v(line), "DAY_SHORT", 3)
+    make = lambda **kw: "%d:%016d:%010d:%d" % tuple(kw.get(k, x) for k, x in zip(("db", "reset", "at", "was"), (db, reset, at - 2 * 86400, was)))
+    sql("CREATE TABLE later AS SELECT g, repeat('y', 200) AS t FROM generate_series(1, 50000) g")
+    sql("SELECT pg_switch_wal()")
+    time.sleep(2)
+    t.no("another database", "NB-268", v(make(db=db + 1)), "다른 DB", 3)
+    t.no("statistics started again", "NB-268", v(make(reset=reset - 1)), "처음부터 다시 쌓였습니다", 3)
+    t.no("fewer bytes than before", "NB-268", v(make(was=10 ** 15)), "처음부터 다시 쌓였습니다", 3)
+    t.no("one minute short of a day", "NB-268", v(make(at=int(time.time()) - 86400 + 60)), "DAY_SHORT", 3)
+    now = lambda: int(sql("SELECT wal_bytes::bigint FROM pg_stat_wal"))
+    low = now()
+    out = t.ok("NB-268", v(make()), "DAY_MEASURED")
+    day, high = int(re.search(r"OLD_DAILY=(\d+)", out)[1]), now()
+    assert (low - was) / 2 * 0.99 <= day <= (high - was) / 2 + 1 and low > was, (day, low, high, was)
+    note("STAND-IN the first reading of NB-268 was given a time two days earlier; the amount is the real difference", day)
+    return str(day)
+
+
 def main():
     os.chdir("/")
     import store_trial
@@ -237,6 +277,7 @@ def main():
         for stage in ("S2", "S3", "S4", "01b"):
             t.ok("NB-214", at(stage, since), "CAPACITY_STILL_OK " + stage)
         t.no("more than the days", "NB-214", at("S3", "2026-01-01T00:00:00Z"), "7일이 지났습니다", 3)
+        t.no("about to open before the restart", "NB-214", at("open", since), "보관 상태가 on-after-restart", 3)
         t.no("confirmed before the restart", "NB-214", at("confirm", since), "보관 상태가 on-after-restart", 3)
         run("umount", str(away))
         out = t.no("the restore PC is gone", "NB-214", at("S4", since), "복원 PC의 보관 폴더 실제 여유 읽지 못함", 3)
@@ -264,6 +305,15 @@ def main():
         note("FACT a clean stop and a new container on the same volume keep the WAL statistics")
         t.no("started before the upgrade", "NB-214", at("01b", since), "보관 상태가 on입니다", 3)
         t.no("on, and no base backup yet", "NB-214", at("confirm", since), "NO_BASE_BACKUP", 3)
+        days(t.ok("NB-214", at("open", since), "CAPACITY_STILL_OK open"), wal, away)
+        t.no("about to open, without S1", "NB-214", at("open"), "STAGE와 SINCE", 2)
+        t.no("about to open, more than the days", "NB-214", at("open", "2026-01-01T00:00:00Z"), "7일이 지났습니다", 3)
+        early = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        t.no("about to open, the statistics began after S1", "NB-214", at("open", early), "통계가 처음부터 다시 쌓였습니다", 3)
+        filler = fill(wal, 300 << 20)
+        out = t.no("about to open, the archive disk filled since", "NB-214", at("open", since), "보관 디스크가", 3)
+        assert days(out, wal, away) == 0, out[-800:]  # what is free now is less than the base backups still to come
+        filler.unlink()
         # A base backup the product accepts as one, then the confirmation.
         sql("SELECT pg_switch_wal()")
         run(*tool, "verify", "--switch")
@@ -275,6 +325,8 @@ def main():
         run("age", "-r", config["recipient"], "-o", str(wal / "bases/base-1.tar.age"), str(db / "data/PG_VERSION"))
         run(*tool, "verify", "--switch")
         t.ok("NB-214", at("confirm", since), "CAPACITY_CONFIRMED enough=true")
+        t.ok("NB-214", at("confirm", since, old=measured(t)), "CAPACITY_CONFIRMED enough=true")
+        t.no("the measured day asks for more than there is", "NB-214", at("confirm", since, old=str(6 << 30)), "보관 디스크가", 3)
         import project_limits
         project_limits.trial(t, base=BASE, config=config, disk=disk, seen=seen, tool=tool, container=CONTAINER, image=IMAGE)
         source.write_text(original, encoding="utf-8")
