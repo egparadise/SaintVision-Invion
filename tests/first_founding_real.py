@@ -375,8 +375,17 @@ def run(linux, doc):
     assert linux.initial and len(linux.ids) == 5
     package(Path("baseline").resolve(), home / "regular.tar")
     normal = Path("/opt/saintvision/normal")
-    with tarfile.open(home / "regular.tar") as tar:
-        tar.extractall(normal, filter="data")
+    # Create the installed package under the same restrictive umask as the field shell.
+    old = os.umask(0o077)
+    try:
+        with tarfile.open(home / "regular.tar") as tar:
+            tar.extractall(normal, filter="data")
+    finally:
+        os.umask(old)
+    from node_transition_approval import secure
+    for target in (normal/"tools/lan_pilot.py", normal/"deploy/lan/worker_leaf_rotation.py"):
+        secure(target)
+    print("FIELD_PACKAGE_SECURE", oct(old), flush=True)
     handover = getattr(r, "handover", None)
     if handover:
         stop_dsn = handover.stop_login("create")

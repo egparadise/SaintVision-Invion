@@ -31,6 +31,15 @@ def step(linux,action,batch="-",secret=None):
         child.close(force=True)
     out=child.before
     if child.exitstatus!=0 or "ROUND_STEP_OK "+action not in out:
+        # Do not publish paths, host identities, nonces or child output.
+        for reason in ("operator files require a root-owned protected path",
+                       "the node refused the observation", "renewals are not open here yet",
+                       "unexpected observation", "public file required", "the fleet check refused",
+                       "PermissionError", "FileNotFoundError", "ModuleNotFoundError", "ValueError"):
+            if reason in out:
+                print("ROUND_REFUSAL", reason, flush=True)
+        if action == "observe":
+            diagnose_source(linux)
         raise RuntimeError("NB174",action,re.findall(r"node[1-5] [a-z]+|[A-Za-z]+Error|[가-힣 ]{5,}",out)[-10:])
     print("FIELD_174",action,flush=True)
     if action=="observe":
@@ -44,3 +53,31 @@ def distribute(linux,cycle):
     checked=Path("/etc/saintvision/s14")/batch/"checked.json"
     assert checked.is_file()
     return checked
+
+def diagnose_source(linux):
+    """On failed source observation only, locate the failing read without exposing the record."""
+    import subprocess
+    import secrets
+    from handover_second import LAB
+    code = """
+import os, sys, traceback
+from pathlib import Path
+from types import SimpleNamespace
+sys.path.insert(0, '/opt/saintvision/normal/deploy/lan')
+try:
+    from node_fixed_host import dispatch
+    dispatch(SimpleNamespace(command='inspect-source',worker_root=Path(sys.argv[1]),nonce=sys.argv[2]))
+except Exception as exc:
+    for frame in traceback.extract_tb(exc.__traceback__)[-5:]:
+        print(Path(frame.filename).name, frame.name, frame.lineno)
+    sys.exit(1)
+"""
+    for n in range(1,5):
+        slot = "node"+str(n)
+        pid = int((LAB/slot/"sshd.pid").read_text())
+        probe = subprocess.run(["nsenter", "-m", "-t", str(pid), "/opt/saintvision/venv/bin/python",
+                                "-IB", "-c", code, str(linux.workers[slot]), secrets.token_hex(32)],
+                               capture_output=True, timeout=90, env={"PATH":"/usr/bin:/bin"})
+        frames = [line for line in probe.stdout.decode("ascii","replace").splitlines()
+                  if re.fullmatch(r"[a-z_]+[.]py [a-z_]+ [0-9]+",line)]
+        print("SOURCE_DIAGNOSTIC",slot,probe.returncode,frames,flush=True)
