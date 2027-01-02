@@ -29,6 +29,7 @@ def session(key,body,marker,answers=(),reject=False):
 if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {throw '5.1'}
 if ($HOME -cne $PSScriptRoot) {throw 'unexpected HOME'}
 if ($env:USERPROFILE -cne $PSScriptRoot -or $env:LOCALAPPDATA -cne $PSScriptRoot) {throw 'scope'}
+if ((New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole('Administrators')) {throw 'ordinary only'}
 [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
 """+body+"\nif ($LASTEXITCODE) {throw 'exit'}\n'CHAIN_END'\n",encoding='utf-8-sig')
     args=['powershell.exe','-NoProfile','-File',str(script)]
