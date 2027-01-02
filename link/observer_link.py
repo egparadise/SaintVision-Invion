@@ -114,6 +114,12 @@ class Gate(BaseHTTPRequestHandler):
         self.request = self.server.tls.wrap_socket(self.request, server_side=True)
         super().setup()
 
+    def finish(self):
+        try:
+            super().finish()
+        finally:
+            self.request.close()          # the TLS socket made in setup. The server itself only knows the one below it
+
     def log_message(self, *args):
         pass
 

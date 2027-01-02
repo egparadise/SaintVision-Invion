@@ -14,7 +14,7 @@ param(
     [string]$Screen = (Join-Path $env:LOCALAPPDATA 'SaintVisionScreen')
 )
 $ErrorActionPreference = 'Stop'
-$program = '55e2aacf3f290a79172767b13d004546afd28b0a850c734c3d3ec23142b5a851'
+$program = '13ff72b1158b82ef76fb6ffa5d2c24115e88688d9241219fd61d6dd8037ef83b'
 $name = 'SaintVisionObserverLink'
 $root = Join-Path $env:ProgramData $name
 $state = Join-Path $root 'state'
