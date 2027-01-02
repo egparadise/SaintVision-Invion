@@ -105,7 +105,7 @@ def main():
         for name in ("close","flow","password","otp","client","enable"):trial.stage(name)
         trial.renew()
         def verifier(issuer=ISSUER,audience="sv-api",path=trial.path):
-            return AccessTokens(tenant_id="test",issuer=issuer,audience=audience,
+            return AccessTokens(tenant_id="00000000-0000-4000-8000-000000000001",issuer=issuer,audience=audience,
                                 client_ids=["sv-portal"],jwks_file=path)
         v=verifier()
         p=page()
