@@ -370,7 +370,9 @@ def case_questions():
     # A number stays used after the window was opened again, and a permit that may be alive is not given twice.
     w = window()
     assert raw(dict(good, at=time.time()))["ok"] is False and raw(question())["ok"] is False
-    j.write_text(j.read_text().replace('"staging"', '"switched"'))
+    new = j.with_suffix(".part")            # whole or not at all, as the product writes it
+    put(new, j.read_text().replace('"staging"', '"switched"'))
+    new.replace(j)
     w.expect("중단: this renewal is no longer")
     w.expect(pexpect.EOF)
 
