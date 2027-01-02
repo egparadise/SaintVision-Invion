@@ -208,7 +208,7 @@ def stop_login(dsn, secret, epoch, tenant):
             t.no("the stop login can do more than its work", "NB-256", placed("open", OWNER + " " + READER), "권한이 큽니다")
             c.execute(sql.SQL("REVOKE inv_app FROM {}").format(sql.Identifier(named["worker"])))
         t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
-        t.no("closed", "NB-181", values("check"), "NB-256을 open으로 먼저", 2)
+        t.no("closed", "NB-181", values("check"), "먼저 NB-256을 붙입니다. STEP=open", 2)
         t.ok("NB-256", placed("open", OWNER + " " + READER), "INSTALL_DB_OPEN")
         limits(t, tenant)
     scopes(dsn, secret, epoch, tenant, weak)
@@ -237,8 +237,18 @@ def reading(t, dsn, secret):
         if code or "ROAD [" + ROAD + "]" not in out or asked:
             note("FAIL usedb", code, out[-600:])
             raise AssertionError("usedb")
-    no("before the files", "NB-256을 open으로 먼저")
-    t.ok("NB-256", placed("open", OWNER + " " + READER), "INSTALL_DB_OPEN")
+    no("before the files", "먼저 NB-256을 붙입니다. STEP=open")
+    both = placed("open", OWNER + " " + READER)
+    with psycopg.connect(dsn, autocommit=True) as c:  # NB-138 made this login; the block knows it only by this database's number
+        made, = c.execute("SELECT rolname FROM pg_roles WHERE rolcanlogin AND rolname='sv_overlap_operator_'||(SELECT oid::text FROM pg_database WHERE datname=current_database())").fetchone()
+        name = sql.Identifier(made)
+        c.execute("CREATE ROLE sv_overlap_operator_1 LOGIN")
+        t.no("the overlap login of another database", "NB-256", both, "정하지 않은 로그인 계정")
+        c.execute("DROP ROLE sv_overlap_operator_1")
+        c.execute(sql.SQL("GRANT inv_kernel TO {}").format(name))
+        t.no("the overlap login can do more than its work", "NB-256", both, "권한이 큽니다")
+        c.execute(sql.SQL("REVOKE inv_kernel FROM {}").format(name))
+    t.ok("NB-256", both, "INSTALL_DB_OPEN")
     ok()
     t.paste("env; set; ps -ef")  # the screen check of this test fails if the password is in any of them
     t.paste("export PGHOST=203.0.113.9 PGSERVICE=none PGOPTIONS='-c role=field_reader' PGPASSWORD=x INV_PROVISION_DSN=other")
@@ -262,7 +272,7 @@ def reading(t, dsn, secret):
     file.symlink_to("/run/aside")
     no("a link", "소유자나 권한이 다릅니다")
     file.unlink()
-    no("no password file", "NB-256을 open으로 먼저")
+    no("no password file", "먼저 NB-256을 붙입니다. STEP=open")
     Path("/run/aside").rename(file)
     for label, raw in (("another database in the file", kept.replace(b":saintvision:", b":*:")), ("two lines", kept + kept), ("not a password of this form", kept[:-2] + b"\n")):
         file.write_bytes(raw)

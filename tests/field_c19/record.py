@@ -79,7 +79,7 @@ def main():
                 note("FAIL usedb", label, code, out[-600:])
                 raise AssertionError(label)
             note("REFUSED usedb", kind, label)
-        o.no("before the file", "NB-82a", take, "NB-256을 record로 먼저", 2)
+        o.no("before the file", "NB-82a", take, "먼저 NB-256을 붙입니다. STEP=record", 2)
         t.no("an account this PC does not have", NB, placed("record", who="nobody-here"), "읽지 못했습니다")
         for label, text, wanted in (("no business login in the settings", env, "정한 모양이 아닙니다"), ("two of them", env + line + line, "정한 모양이 아닙니다"),
                                     ("the login of the server instead", env + line.replace("sv_business", "sv_runtime"), "정한 모양이 아닙니다"),
@@ -93,7 +93,7 @@ def main():
         t.cut(NB, placed("record", who=WHO), path="/usr/bin:/bin")
         assert [p.name for p in HOME.iterdir()] == [".pass.part"]
         t.no("a file half written", NB, placed("record-close", who=WHO), "쓰다 만 파일이 남았습니다")
-        no(o, "record", "a file half written", "NB-256을 record로 먼저")
+        no(o, "record", "a file half written", "먼저 NB-256을 붙입니다. STEP=record")
         t.ok(NB, placed("record", who=WHO), "RECORD_DB_OPEN " + WHO)
         t.ok(NB, placed("record", who=WHO), "RECORD_DB_OPEN " + WHO)
         file = HOME / "pass"
@@ -125,7 +125,7 @@ def main():
         t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
         t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
         assert not HOME.exists() and not Path("/run/sv-install-db").exists()
-        no(o, "record", "closed", "NB-256을 record로 먼저")
+        no(o, "record", "closed", "먼저 NB-256을 붙입니다. STEP=record")
     note("record PASS")
 
 

@@ -1,4 +1,4 @@
-"""NB-213 and NB-214 on a disposable PostgreSQL 16 with its disk, the archive and the off-site folder on three file systems.
+"""NB-213, NB-267a, NB-267b and NB-214 on a disposable PostgreSQL 16 with its disk, the archive and the off-site folder on three file systems.
 
 Less than a day of statistics is what a new server really has. A server that ran for a day does not exist here: where a test needs one, a
 copy of the product's tool with another threshold stands in, and the note says so. No clock and no statistics are changed."""
@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import time
 
-from common import PRIVATE, REPO, Site, note, run
+from common import PRIVATE, REPO, Site, block, note, run
 
 CONTAINER, IMAGE = "saintvision-postgres", os.environ.get("PG_IMAGE", "")
 BASE, CONFIG = Path("/srv/wal"), Path("/etc/saintvision/pitr.json")
@@ -54,12 +54,87 @@ def seen():
     return sql("SELECT string_agg(name || setting, ',' ORDER BY name) FROM pg_file_settings"), sorted(str(p) for p in BASE.rglob("*") if "db" not in p.parts), CONFIG.read_bytes()
 
 
+PC3 = dict(box="지금 쓰는 운영 PostgreSQL 컨테이너 이름", every="기준 백업을 며칠마다 만드는지. 예: 7", floor="설정 파일에 적을 minFreeGiB. 정수",
+           wal="PC3의 WAL 보관 폴더를 둘 자리. 이미 있는 폴더", base="PC3의 기준 백업 폴더를 둘 자리. 이미 있는 폴더")
+PC4 = dict(at="PC4의 WAL 보관 폴더를 둘 자리. 이미 있는 폴더", need="NB-267a가 낸 FAR_NEED의 = 뒤")
+ROOM = re.compile(r"^(.+?) 실제 여유 (-?[0-9.]+)GiB 필요 ([0-9.]+)GiB", re.M)
+
+
+def fill(place, leave):
+    filler = place / "filler"
+    run("fallocate", "-l", str(shutil.disk_usage(place).free - leave), str(filler))
+    return filler
+
+
+def early(t, db, wal, away):
+    """NB-267a and NB-267b before anything is prepared. Returns what the archive disk needs, to compare with NB-214."""
+    def a(**kw):
+        return {PC3[k]: v for k, v in {**dict(box=CONTAINER, every="7", floor="1", wal=wal, base=wal), **kw}.items()}
+
+    def b(need, at=away):
+        return {PC4["at"]: at, PC4["need"]: need}
+
+    def rows(out, *names):
+        found = {m[0]: (float(m[1]), float(m[2])) for m in ROOM.findall(out)}
+        assert set(found) == set(names), (names, out[-600:])
+        return found
+    both, disks = "PC3 보관 디스크(WAL과 기준 백업)", "PC3 DB 디스크"
+    out = t.no("less than a day, seen early", "NB-267a", a(), "PREP_CAPACITY_UNMEASURED", 4)
+    least = re.search(r"FAR_NEED=(least:\d+)", out)[1]
+    assert rows(out, both, disks)[both][1] > 113.4 and int(least[6:]) > 113.4 * 2 ** 30, out[-600:]
+    out = t.no("only the least, on PC4", "NB-267b", b(least), "PREP_CAPACITY_UNMEASURED", 4)
+    rows(out, "PC4 WAL 보관 디스크")
+    for label, change in (("no such container", dict(box="absent")), ("no such folder", dict(wal=wal / "absent")), ("a relative folder", dict(base="srv")), ("another way to the folder", dict(wal=str(wal) + "/../archive")),
+                          ("no number of days", dict(every="0")), ("no whole number", dict(floor="0.5"))):
+        t.no(label, "NB-267a", a(**change), "중단", 2)
+    for label, need in (("nothing from PC3", "none"), ("another word", "OK:" + least[6:]), ("a number alone", least[6:]), ("a number too small to be one", "full:1000")):
+        t.no(label, "NB-267b", b(need), "FAR_NEED가 아닙니다", 2)
+    t.no("no such folder on PC4", "NB-267b", b(least, away / "absent"), "이미 있는 폴더", 2)
+    # A day of statistics does not exist here: the same block with what was written so far taken for one day.
+    real = block("NB-267a", a())
+
+    def day(**kw):
+        text = block("NB-267a", a(**kw))
+        for old, new in (("clock_timestamp()-stats_reset >= interval '1 day'", "true"), ("/extract(epoch FROM clock_timestamp()-stats_reset)*86400", ""), ('"$AGE" -ge 86400', '"$AGE" -ge 0')):
+            assert text.count(old) == 1, old
+            text = text.replace(old, new)
+        code, out, _ = t.paste(text)
+        return code, out
+    note("STAND-IN NB-267a takes what the statistics hold so far for one day")
+    code, out = day()
+    assert code == 0 and "PREP_CAPACITY_OK PC3" in out, (code, out[-600:])
+    full, wanted = re.search(r"FAR_NEED=(full:\d+)", out)[1], rows(out, both, disks)
+    assert int(full[5:]) > int(least[6:])
+    t.ok("NB-267b", b(full), "PREP_CAPACITY_OK PC4")
+    code, out = day(base=away)
+    assert code == 0 and len(rows(out, "PC3 WAL 보관 디스크", "PC3 기준 백업 디스크", disks)) == 3, (code, out[-600:])
+    code, out = day(wal=db)
+    assert code == 3 and "PREP_CAPACITY_SHORT PC3" in out and "FAR_NEED=full:" in out, (code, out[-600:])
+    note("REFUSED NB-267a the archive on the database disk", code)
+    for label, place, leave in (("the archive disk", wal, 3 << 30), ("the database disk", db, 250 << 20)):
+        filler = fill(place, leave)
+        code, out = day()
+        assert code == 3 and "PREP_CAPACITY_SHORT PC3" in out and "OK" not in out and out.count("부족") == 1 and "FAR_NEED=full:" in out, (label, code, out[-600:])
+        rows(out, both, disks)
+        out = t.no("too little even for the least: " + label, "NB-267a", a(), "PREP_CAPACITY_SHORT PC3", 3)
+        assert "FAR_NEED=least:" in out
+        filler.unlink()
+        note("REFUSED NB-267a too little room:", label, code)
+    filler = fill(away, 3 << 30)
+    for need in (full, least):
+        out = t.no("too little room on PC4", "NB-267b", b(need), "PREP_CAPACITY_SHORT PC4", 3)
+        rows(out, "PC4 WAL 보관 디스크")
+    filler.unlink()
+    assert real == block("NB-267a", a())
+    return wanted[both][1]
+
+
 def main():
     os.chdir("/")
     import store_trial
     store_trial.main()
     BASE.mkdir(mode=0o700)
-    db, wal, away = disk("db", 1500), disk("archive", 200000), disk("away", 1000000)
+    db, wal, away = disk("db", 6000), disk("archive", 200000), disk("away", 1000000)
     (db / "data").mkdir()
     for path in (wal / "wal", wal / "bases", away / "wal"):
         path.mkdir(mode=0o700)
@@ -87,7 +162,9 @@ def main():
         before = seen()
         t.no("a new server", "NB-213", {NAME: CONTAINER}, "WAL_STATS_SHORT 2", 3)
         t.no("no such container", "NB-213", {NAME: "absent"}, "읽지 못했습니다", 2)
+        early_need = early(t, db, wal, away)
         out = t.no("statistics of less than a day", "NB-214", at("S1"), "시간 더 기다려야 합니다", 3)
+        assert len(re.findall(r"실제 여유 \S+GiB 필요 \S+GiB 이상", out)) == 3, out[-800:]
         assert re.search(r"통계가 0\.\d시간째입니다\. 2[34]\.\d시간 더", out), out[-400:]
         t.no("a later stage without S1", "NB-214", at("S2"), "STAGE와 SINCE", 2)
         assert seen() == before
@@ -97,6 +174,9 @@ def main():
         out = t.ok("NB-214", at("S1"), "CAPACITY_PROVISIONAL_OK SINCE=")
         assert "NULL_REASON 기준 백업이 아직 없음" in out and "DB 디스크와 다름" in out
         note("FACT", *[line for line in out.splitlines() if "GiB" in line])
+        need = {m[0]: float(m[2]) for m in ROOM.findall(out)}
+        assert set(need) == {"보관 디스크", "복원 PC의 보관 폴더", "DB 디스크"} and abs(need["보관 디스크"] - early_need) < 0.02 * early_need, (need, early_need)
+        note("FACT the early look and NB-214 ask for the same room", early_need, need["보관 디스크"])
         since = re.search(r"SINCE=(\S+)", out)[1]
         assert seen() == before
         # Another reason for the same null.
@@ -115,7 +195,8 @@ def main():
             free = shutil.disk_usage(place).free
             leave = 250 << 20 if place == db else 3 << 30
             run("fallocate", "-l", str(free - leave), str(filler))
-            t.no("too little room: " + name, "NB-214", at("S1"), wanted, 3)
+            out = t.no("too little room: " + name, "NB-214", at("S1"), wanted, 3)
+            assert len(ROOM.findall(out)) == 3, out[-800:]  # the other two are seen as well
             filler.unlink()
         t.no("before it was turned on", "NB-214", at("S2", since), "보관 상태가 off", 3)
         run(*tool, "enable")
@@ -124,7 +205,8 @@ def main():
         t.no("more than the days", "NB-214", at("S3", "2026-01-01T00:00:00Z"), "7일이 지났습니다", 3)
         t.no("confirmed before the restart", "NB-214", at("confirm", since), "보관 상태가 on-after-restart", 3)
         run("umount", str(away))
-        t.no("the restore PC is gone", "NB-214", at("S4", since), "", 3)
+        out = t.no("the restore PC is gone", "NB-214", at("S4", since), "복원 PC의 보관 폴더 실제 여유 읽지 못함", 3)
+        assert len(ROOM.findall(out)) == 2, out[-800:]
         run("mount", "-o", "loop", str(BASE / "away.img"), str(away))
         # NB-96 with RESTART=no needs no restart while the setting only waits.
         started = sql("SELECT pg_postmaster_start_time()")
@@ -166,7 +248,8 @@ def main():
         source.write_text(shorter, encoding="utf-8")
         filler = wal / "filler"
         run("fallocate", "-l", str(shutil.disk_usage(wal).free - (3 << 30)), str(filler))
-        t.no("enough is false", "NB-214", at("confirm", since), "enough가 false", 3)
+        out = t.no("enough is false", "NB-214", at("confirm", since), "enough가 false", 3)
+        assert len(ROOM.findall(out)) == 3 and "보관 디스크가" in out, out[-800:]
         filler.unlink()
         kept = stats()
         run("docker", "kill", "-s", "KILL", CONTAINER)
