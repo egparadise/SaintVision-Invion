@@ -152,3 +152,46 @@ def snapshot(c):
     tool,db=[re.search(pattern+"[a-f0-9]{32}",answer)[0] for pattern in ("pc4-verify-","sv-independent-restore-")]
     paste(c,"pc4-user","165",dict(WORK=work,TOOL_NAME=tool,DB_NAME=db,PIN=manifest),"PC4_COPY_REMOVED")
     c["founding_restore"]=dest
+def freeze74(c):
+    import pexpect,json
+    from db_stages import pin
+    from s5_s8 import RESTORE
+    c["phase"]("S4-frozen-backup")
+    backup=c["private"]/"frozen74"
+    values=backup_fields(c)
+    args=iter([values["SERVICE"],values["SERVICE_FILE"],values["PASS_FILE"],"",c["restore_repo"],c["python"],backup])
+    body=c["parts"]["54a",1]
+    require(body.count("{{C19_PC3_RESTORE_SHA256}}")==1 and pin(c["repo"]/"tools/pc3_restore.py")==RESTORE,"restore tool")
+    body,count=re.subn(r"'<[^'\n]+>'",lambda m:shlex.quote(str(next(args))),body.replace("{{C19_PC3_RESTORE_SHA256}}",RESTORE))
+    require(count==7,"backup parameters")
+    b=c["db_blocks"]
+    prefix=b["T0"]+"\n"+render(b["T1"],REPO=c["repo"],APPROVED_SHA=BASE,PRIVATE=c["private"])+"\n"
+    rc,out=c["prompt"]("pc3",prefix+body,())
+    manifest=backup/"manifest.json"
+    digest=pin(manifest)
+    require(rc==0 and digest in out and "transferSha256" in out,"frozen manifest")
+    tools=c["restore_tools"]
+    body=c["parts"]["178",1]
+    body,count=re.subn(r"OWNER='<[^'\n]+>'","OWNER=''",body)
+    require(count==1,"0074 no ledger owner")
+    script=b["T0"]+"\n"+render(body,PROFILE="0074",TOOLS=tools["image"],POSTGRES=c["pg_ids"]["pc4"],
+        DIGEST=c["pg_digest"],TAR_SHA=tools["files"]["verify.tar"],LAUNCHER_SHA=tools["files"]["pc4_restore.py"],PIN=digest)
+    c["phase"]("S4-frozen-restore")
+    with c["spawn"]("pc4-user",script) as child:
+        child.expect(r"WORK (/\S+/saintvision-share/pc4-check\.\w{8})\r?\n")
+        work=Path(child.match[1])
+        child.expect(r"번호 ([0-9]{4}): ")
+        reply="COPIED "+child.match[1]
+        transfer(c,work,"S1",backup)
+        child.sendline(reply)
+        child.expect(r"([a-f0-9]{64})  pc4-restore.json\r?\nPC4_RESTORE_OK")
+        result=child.match[1]
+        child.expect_exact("PC3 화면에 나온 해시를 적으세요: ")
+        returned=transfer(c,work,"S1",seen={"pc4-restore.json":result})/"pc4-restore.json"
+        require(pin(returned)==result and pin(manifest)==digest and json.loads(returned.read_bytes())["manifestSha256"]==digest,"wrong transfer")
+        child.sendline(result)
+        child.expect_exact("PC4_COPY_REMOVED")
+        child.expect(pexpect.EOF)
+        child.close()
+        require(child.exitstatus==0,"PC4 cleanup")
+    c.update(frozen_manifest=manifest,frozen_pin=digest,pc4_result=returned)

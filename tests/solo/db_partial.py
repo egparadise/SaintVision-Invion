@@ -110,6 +110,10 @@ def main():
     short.attach(c,log)
     move(c)
     short.finish(c,log)
+    env.update(dict(x.split('=',1) for x in c['env_file'].read_text().splitlines()))
+    env.update(PRIVATE=str(p),FIXTURE_TENANT=c['tenant'],INV_MIGRATION_DSN=c['installer']().replace('postgresql:','postgresql+psycopg:'),INV_RELEASE_BACKUP_RECEIPT=str(c['receipt']),INV_RELEASE_SOURCE_SHA=c['product'],INV_RELEASE_EXECUTE='1',INV_RELEASE_APPROVED_SHA=c['product'])
+    sp.run([sys.executable,'-B',kit/'real_s3.py'],pass_fds=(3,),check=True)
+    short.frozen(c,log)
 if __name__=='__main__':
     try:main()
     except BaseException as e:

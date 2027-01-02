@@ -45,11 +45,17 @@ def block(c,n,values,marker,ask=False):
             name,=re.findall(r'(?m)^\s*대상: ([a-zA-Z0-9_.-]+)\r?$',first)
             require(name==cmd('hostname'),'PC3 host')
             child.sendline(name+' '+number);child.expect(pexpect.EOF)
-            text=first+child.before;child.close();rc=child.exitstatus
+            # With terminal echo disabled, the first result immediately follows the prompt.
+            text=child.before;child.close();rc=child.exitstatus
+    elif 'prompt' in c:rc,text=c['prompt']('pc3',script,())
     else:rc,text=c['run'](script,'')
-    require(rc==0 and marker in text and '종료 코드 0' in text and 'event not found' not in text,'NB-'+n+' '+marker)
+    text=text.replace('\r','')
+    lines=text.splitlines()
+    matches=[x for x in lines if x==marker or x.startswith(marker+' ')]
+    require(rc==0 and len(matches)==1 and [x for x in lines if x.startswith('종료 코드 ')]==['종료 코드 0']
+            and lines.index(matches[0])<lines.index('종료 코드 0') and 'event not found' not in text,'NB-'+n+' '+marker)
     log(c,n,marker)
-    return text.replace('\r','')
+    return text
 def target(c,role,port,db,password):
     p=c['private']/'move'/role;p.mkdir(mode=0o700,parents=True)
     f,g=(c['service_file'],c['pass_file']) if role=='new' else (p/'service',p/'pass')

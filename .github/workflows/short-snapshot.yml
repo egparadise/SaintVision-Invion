@@ -84,5 +84,5 @@ jobs:
             install -m600 "$DRIVER/approved-ref.json" /root/approved-ref.json
             python -B "$DRIVER/db_partial.py" 3>/root/marks >/root/solo.log 2>&1 || { cat /root/marks; exit 1; }
             cat /root/marks
-            grep -q "^S3_SNAPSHOT_RETURN_VERIFIED" /root/marks
+            grep -q "^FROZEN_74_RETURN_VERIFIED" /root/marks
           '

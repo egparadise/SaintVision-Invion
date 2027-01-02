@@ -23,7 +23,12 @@ def attach(c,log):
             log("SNAP_EXIT",pc,r.returncode,[x for x in ("not found","No such file","Permission denied","Traceback","not permitted","Connection refused","docker:","invalid reference","already exists","checksum did NOT match","Host key verification failed","not a git repository","invalid argument","File exists","failed to solve","failed to fetch","operation not permitted","connection failed","not running","could not translate","could not connect","timeout","Stopped","중단:") if x in r.stdout],
                 re.findall(r"(?:line |: line )(\d+)",r.stdout)[-6:])
         return r.returncode,r.stdout
-    c.update(prompt=prompt,paste=prompt)
+    import pexpect
+    def challenge(pc,script):
+        require(pc=="pc3","challenge role")
+        return pexpect.spawn("/bin/bash",["-c",script],encoding="utf8",timeout=330,echo=False)
+    c.pop("sure_run")
+    c.update(prompt=prompt,paste=prompt,spawn=challenge)
     blocks={n:data[n][0] for n in ("T0","191b","240a")}
     snapshot_gate.attach(c,blocks,{n:hashlib.sha256(raw.encode()).hexdigest() for n,raw in blocks.items()})
     log("SHORT_ATTACHED")
@@ -47,3 +52,16 @@ def finish(c,log):
     s1_s4.snapshot(c)
     require(job.check_live(c,"0074_device_withdrawal")==c["move_live"],"changed db")
     log("S3_SNAPSHOT_RETURN_VERIFIED")
+
+def frozen(c,log):
+    import pexpect
+    def spawn(pc,script):
+        require(pc=="pc4-user","frozen role")
+        return pexpect.spawn("/usr/bin/unshare",["--mount","--propagation","private","bash","-ec",
+           'mount --bind /run/trial4/docker.sock /run/docker.sock; exec runuser -u trialrestore -- /bin/bash -c "$1"',
+           "job",script],cwd="/",encoding="utf8",timeout=450,echo=False,
+           env={"PATH":"/usr/bin:/bin","LC_ALL":"C.UTF-8"})
+    c["spawn"]=spawn
+    s1_s4.freeze74(c)
+    require(job.check_live(c,"0074_device_withdrawal")==c["move_live"],"frozen DB changed")
+    log("FROZEN_74_RETURN_VERIFIED")
