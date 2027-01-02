@@ -20,7 +20,7 @@ def attach(c,log):
         r=sp.run(pre,input=body,text=True,stdout=sp.PIPE,stderr=sp.STDOUT,timeout=480,cwd="/",
                  env={"PATH":os.environ["PATH"],"HOME":"/root","LC_ALL":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"})
         if r.returncode:
-            log("SNAP_EXIT",pc,r.returncode,[x for x in ("not found","No such file","Permission denied","Traceback","not permitted","Connection refused","docker:","invalid reference","already exists","checksum did NOT match","Host key verification failed","not a git repository","invalid argument","File exists","failed to solve","failed to fetch","operation not permitted","connection failed","not running","could not translate","could not connect","timeout","Stopped","중단:") if x in r.stdout],
+            log("SNAP_EXIT",pc,r.returncode,[x for x in ("not found","No such file","Permission denied","Traceback","not permitted","Connection refused","docker:","invalid reference","already exists","checksum did NOT match","Host key verification failed","not a git repository","invalid argument","File exists","failed to solve","failed to fetch","Temporary failure resolving","No matching distribution","not resolve","Could not resolve","not reachable","does not have a Release file","failed to authorize","failed to do request","not enough space","not available","502 Bad Gateway","TLS handshake","Unable to locate package","network is unreachable","operation not permitted","connection failed","not running","could not translate","could not connect","timeout","Stopped","중단:") if x in r.stdout],
                 re.findall(r"(?:line |: line )(\d+)",r.stdout)[-6:])
         return r.returncode,r.stdout
     import pexpect
@@ -35,10 +35,15 @@ def attach(c,log):
 def finish(c,log):
     require(job.check_live(c,"0074_device_withdrawal")==c["move_live"],"moved db")
     log("MOVED_74")
-    cmd("bash",kit/"short_host.sh")
+    started=False
     def run4(body,data):
+        nonlocal started
+        if not started:
+            cmd("bash",kit/"short_host.sh")
+            started=True
         return c["prompt"]("pc4-user",body,())
     c["channels"]["pc4"]=run4
+    s1_s4.restore_tools(c)
     digest="sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
     pg="postgres@"+digest
     rc,id4=run4("set -eu\ndocker pull "+pg+" >/dev/null\ndocker image inspect -f '{{.Id}}' "+pg,"")
@@ -48,7 +53,6 @@ def finish(c,log):
     settings=dict(P4="trial4",KNOWN=home/".ssh/known_hosts",KEY=home/".ssh/transfer",OUT=home/"outbox",DEST=str(Path(pwd.getpwnam("trialrestore").pw_dir)/"saintvision-share"))
     c.update(users={"pc3":"trialout"},prepare_inputs={"transfer":settings},approved_outbox=("trialout",settings["OUT"]),
              pg_ids={"pc4":id4.strip()},pg_digest=digest)
-    s1_s4.restore_tools(c)
     s1_s4.snapshot(c)
     require(job.check_live(c,"0074_device_withdrawal")==c["move_live"],"changed db")
     log("S3_SNAPSHOT_RETURN_VERIFIED")
