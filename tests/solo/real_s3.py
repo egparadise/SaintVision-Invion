@@ -54,10 +54,9 @@ def trial():
  pwd=secrets.token_hex(28);keyfile=private/'key'
  append(keyfile,keys['bootstrap'].private_bytes(ser.Encoding.PEM,ser.PrivateFormat.PKCS8,ser.BestAvailableEncryption(pwd.encode())))
  layout=private/'layout';append(layout,can(['--client-ca','/config/client-ca.pem','--tls-cert','/config/node-cert.pem','--tls-key','/config/node-key.pem','--peer-policy','/state/peer-policy.json']))
- ip=sp.check_output(['hostname','-I'],text=True).split()[0]
  for i,slot in enumerate(fp.ROLES):
   state=private/slot
-  fp.local_identity(NS(command='node' if i else 'server',slot=slot,out=state,ip=ip,port=8010+i,executable=layout,layout=layout,local=public if i in (2,3,5) else None))
+  fp.local_identity(NS(command='node' if i else 'server',slot=slot,out=state,ip='192.0.2.'+str(i+1),port=8010+i,executable=layout,layout=layout,local=public if i in (2,3,5) else None))
   for path in (state/'public').iterdir():
    if (public/path.name).exists():assert (public/path.name).read_bytes()==path.read_bytes()
    else:shutil.copyfile(path,public/path.name)
@@ -70,6 +69,7 @@ def trial():
  terminal([prep,'installation',*common,'--out',ins],[('Confirm '+s+' SHA256: ',fp.bundle(public,s)) for s in sorted(fp.SLOTS)])
  def sign(action,raw,out,*extra):
   terminal(['contracts/proposed/fleet5-node-ca-founding/sign_issuance.py',action,'--plan',raw,'--reviewed-sha256',digest(raw.read_bytes()),'--key',keyfile,'--output',out,*extra],[('Key passphrase: ',pwd)])
+ print('INSTALLATION_OK',file=os.fdopen(3,'w',closefd=False),flush=True)
  sign('installation',grant,ins/'installation.sig')
  for base in (witness,TRUST):
   home=base/'issuance/bootstrap'/tenant;home.mkdir(parents=True)
@@ -92,6 +92,7 @@ def trial():
  raw=(tmp/'plan.json').read_bytes();op=json.loads(raw)['operation']
  ph=TRUST/'founding'/op;ph.parent.mkdir();shutil.copytree(tmp,ph)
  sign('control',ph/'plan.json',ph/'plan-signatures.json','--installation',grant)
+ print('TEMP_SIGNED_OK',file=os.fdopen(3,'w',closefd=False),flush=True)
  cp=private/'CP.pem'
  append(cp,leaf.issue_checked(keys['issuer'],'CP',(public/'CP.csr').read_bytes(),chain,raw,(ph/'plan-signatures.json').read_bytes(),TRUST,now(),initial_01b=True))
  h=history('after')

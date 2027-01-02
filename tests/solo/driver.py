@@ -47,6 +47,7 @@ def action(act,*args,bad=False):
   return
  if res.returncode:
   log('STOP',act,res.stderr.decode()[-115:]);raise RuntimeError(act)
+ if act=='base':return
  return res.stdout.decode().split()[-1]
 def restore():
  global target
