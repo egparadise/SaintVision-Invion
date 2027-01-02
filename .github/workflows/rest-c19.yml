@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [store, use]  # access, tools and window passed in run 53272720774
+        part: [store]  # use passed in 53281128570 with the same text; access, tools and window in 53272720774
     steps:
       - uses: actions/checkout@v4
         with:

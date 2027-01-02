@@ -363,7 +363,9 @@ def old_store():
         run("sh", str(REPO / "deploy/intranet/storage/provision-minio.sh"), env={**os.environ, "SV_STORAGE_CONFIG_DIR": str(home / "config"), "SV_STORAGE_DATA_DIR": str(home / "data"), "SV_STORAGE_BIND_ADDRESS": bind})
 
     def state():
-        return run("docker", "inspect", "-f", "{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}} {{json .Mounts}}", name)
+        # Docker gives the mounts in no fixed order.
+        head, mounts = run("docker", "inspect", "-f", "{{.Id}} {{.State.Running}} {{.HostConfig.RestartPolicy.Name}} |{{json .Mounts}}", name).split("|", 1)
+        return head + json.dumps(sorted(json.loads(mounts), key=lambda m: m["Destination"]))
 
     def health():
         import urllib.request
@@ -382,6 +384,8 @@ def old_store():
         t.no("a store only this PC reaches", nb, {**look, step: "stop", pin: "0" * 64, used: "no"}, "사내망에 열린 채", 3)
         made(lan)
         first = state()
+        orders = [run("docker", "inspect", "-f", "{{json .Mounts}}", name) for _ in range(200)]
+        note("FACT the same store, read 200 times, shows its mounts in", len(set(orders)), "orders; the rarer one", 200 - max(map(orders.count, set(orders))), "times")
         out = t.ok(nb, look, "OLD_STORE_OPEN", limit=200)
         number = re.search(r"OLD_STORE_PIN ([0-9a-f]{64})", out)[1]
         assert f"9000/tcp {lan} 9000" in out and "unless-stopped:0" in out
@@ -431,7 +435,9 @@ def old_store():
         t.no("a wrong answer", nb, stop, "대상이나 번호가", 2, answer=lambda code: "yes", limit=200)
         assert state() == first and not (said / "record").exists()
         t.cut(nb, stop, at=1, target=host, limit=200)
-        assert state() == first and not (said / "record").exists()
+        assert not (said / "record").exists(), "a record after the cut"
+        now = state()
+        assert now == first, ("the store changed", now[64:110], first[64:110])
         run("docker", "update", "--restart", "always", name)
         t.no("another restart setting than look saw", nb, stop, "look 뒤에", 3)
         run("docker", "update", "--restart", "unless-stopped", name)
