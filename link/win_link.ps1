@@ -10,7 +10,7 @@ $null = New-Item -ItemType Directory C:\keys, $copy\fieldtrial, $screen, $obs, "
 New-LocalUser 'sv-screen' -Password (ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force) | Out-Null
 function Set-Way([bool]$Open) { if ($Open) { Copy-Item C:\keys\kept C:\keys\sv-screen -Force } else { [IO.File]::WriteAllText('C:\keys\sv-screen', "# closed`n") } }
 [IO.File]::WriteAllText("$env:ProgramData\ssh\sshd_config", "AuthorizedKeysFile C:/keys/%u`nStrictModes no`nPasswordAuthentication no`nAllowTcpForwarding local`nPermitOpen 127.0.0.1:8080`n")
-Start-Service sshd
+Restart-Service sshd -Force   # 2025 runs it from the start with its own settings
 [IO.File]::WriteAllText('C:\api.py', @'
 from http.server import *
 class H(BaseHTTPRequestHandler):

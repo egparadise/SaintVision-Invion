@@ -199,11 +199,11 @@ import http.client, json, ssl, sys
 root, project = sys.argv[1:]
 def ask(path):
     c = http.client.HTTPSConnection('127.0.0.1', 18444, timeout=10, context=ssl.create_default_context(cafile=root + r'\ca.pem'))
-    c.request('GET', path, headers={'Authorization': 'Bearer check', 'Accept': 'application/json'}); r = c.getresponse(); return r.status, bool(r.read())
-print(ask(f'/v1/projects/{project}/nodes') == (401, True), ask('/readyz') == (404, False))
+    c.request('GET', path, headers={'Authorization': 'Bearer ' + 'check-only.' * 4, 'Accept': 'application/json'}); r = c.getresponse(); return f'{r.status}/{len(r.read()) > 0}'
+print(ask(f'/v1/projects/{project}/nodes'), ask('/readyz'))
 '@
         $seen = & $python -I -B -c $code $observer $reader.projectId
-        if ($LASTEXITCODE -or $seen -cne 'True True') { $why = "통로는 이어졌지만 PC3의 API가 예상한 답을 하지 않았습니다: $seen" }
+        if ($LASTEXITCODE -or $seen -cne '401/True 404/False') { $why = "통로는 이어졌지만 PC3의 API가 예상한 답을 하지 않았습니다: $seen" }
     }
     if ($why) {
         Stop-ScheduledTask -TaskName $name -TaskPath '\'
