@@ -196,9 +196,12 @@ def run(args):
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.bundle)
     roster = {n["nodeId"] for n in pilot.active_configured_nodes(state)}
     staged = set(journal["stagedNodeIds"])
-    if getattr(args, "departure", None) or getattr(args, "revocations", None):
-        require(args.departure and args.revocations, "incomplete departure evidence")
-        with pilot.leaf_writer(path / "leaf-rotation.lock"), pilot.psycopg.connect(state["adminDSN"]) as conn:
+    if any(getattr(args, name, None) is not None for name in
+           ("departure", "revocations", "installation_login", "stopped_node")):
+        from node_departure_session import departure_connection
+        args.command = "fleet-preflight"
+        require(getattr(args, "departure", None) and getattr(args, "revocations", None), "incomplete departure evidence")
+        with pilot.leaf_writer(path / "leaf-rotation.lock"), departure_connection(args, state, journal, bundles, pilot) as conn:
             require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal,
                     "installation changed during preflight")
             pilot._authorized_installation(conn, args, path, state, journal, raw, batch, bundles, roster)
@@ -231,6 +234,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     for name in ("state", "bundle", "proofs", "checked", "departure", "revocations"):
         parser.add_argument("--" + name, type=Path, required=name in ("state", "bundle"))
+    parser.add_argument("--installation-login", type=Path)
+    parser.add_argument("--stopped-node")
     parser.add_argument("--node")
     parser.add_argument("--nonce")
     print(json.dumps(run(parser.parse_args())))
