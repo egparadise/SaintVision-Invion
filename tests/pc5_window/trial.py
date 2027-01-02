@@ -183,7 +183,7 @@ def create(e):
     again = len(manager.calls()); good(N, "pasted again: looks only", "NODE_CREATED node5", v); assert len(manager.calls()) == again
     for label, change in (("more memory than allowed", dict(HostConfig=row["HostConfig"] | dict(Memory=1 << 30))), ("it was started before", dict(State=dict(Status="exited", StartedAt="2027-01-02T00:00:00Z"))), ("another image", dict(Image=WORK))):
         rules("made", row | change); no(label, "이번 창설의 것이 아니거나")
-    rules("made"); mark.rename(TEMP / "mark"); no("a container without the note of the import", "자료를 넣었다는 기록이 없습니다"); mark.write_text("0" * 64); no("a note of another founding", "깨졌습니다"); mark.write_text(S)
+    rules("made"); mark.unlink(); no("a container without the note of the import", "자료를 넣었다는 기록이 없습니다"); mark.write_text("0" * 64); no("a note of another founding", "깨졌습니다"); mark.write_text(S)
     rules(); no("the volume is gone", "노드 볼륨이나 node5 폴더가 없습니다"); rules("ours"); (node / "extra").write_text("x"); no("one file more in the folder", "이 창설의 것이 아니거나"); (node / "extra").unlink()
     shutil.rmtree(node); shutil.rmtree(mark.parent); mark.parent.parent.mkdir(exist_ok=True); rules(); good(N, "in one go", "NODE_CREATED node5", v)
 
@@ -251,7 +251,7 @@ def observe():
     no("another tool", "도구가 승인본과 다릅니다"); swap(N, t.path); took(t, N, "paths with a space and a last backslash", "종료 코드 0", v, ["api", "--run", "run-1", "--candidate", repo, "--site", site, "--out", out])
     no("a blank", "Run 값을 채우세요", {K["R"]: ""}); no("capitals", "Sha는 소문자", {K["S"]: head.upper()}); no("no checkout", "Candidate가 후보 저장소 폴더가 아닙니다", {K["C"]: site}); no("another commit", "후보 폴더의 커밋이 승인 SHA와 다릅니다", {K["S"]: "0" * 40}); extra = repo / "left behind.txt"; extra.write_text("x"); no("one file more", "후보 폴더에 바뀐 파일이 있습니다"); extra.unlink()
     t.ends(3); took(t, N, "the tool's own end is shown", "종료 코드 3", v, ["api", "--run", "run-1", "--candidate", repo, "--site", site, "--out", out]); t.ends(0)
-    got = real(N, "observe_five_nodes.py", t.path, v, code=0, want="종료 코드 ")
+    real(N, "observe_five_nodes.py", t.path, v, code=0, want="종료 코드 "); say("SEEN", N, hide(" ".join(paste(N, v)[1].split()))[:400])
 def observer():
     C, H, I = AT, "승인 기록에 적힌 채운 사전 등록 사본의 SHA-256 64자", "python.org 꾸러미 세 개가 든 폴더의 절대 경로. 관측용 Python이 이미 있으면 -"; tool, seen, end = COPY / "fieldtrial/Initialize-Observer.ps1", TEMP / "observer.json", TEMP / "observer.end"; v = {C: COPY, H: "9" * 64, I: "-"}
     tool.write_text(f"param($Registration,$Sha,$Copy,$Installer)\n[IO.File]::WriteAllText('{seen}', (ConvertTo-Json @($Registration,$Sha,$Copy,$Installer)))\n'{KO}'\nif (Test-Path -LiteralPath '{end}') {{ exit 1 }}\n", encoding="utf-8-sig"); N = "NB-201"; bad(N, "another tool", "검토된 파일과 다릅니다", v); assert not seen.exists(); swap(N, tool)
