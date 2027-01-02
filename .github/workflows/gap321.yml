@@ -52,8 +52,18 @@ jobs:
         run: |
           if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell required' }
           git config --global core.autocrlf false
-          git worktree add -q "$env:USERPROFILE\repo" 825de23c349467ee959921bf426ded0194bdb7a8
+          git worktree add -q C:\gap321repo 825de23c349467ee959921bf426ded0194bdb7a8
+          Copy-Item -Recurse tests\gap321 C:\gap321
           python -m pip install -q cryptography==50.0.1
-          Get-FileHash tests/gap321/NB-321.ps1
+          Get-FileHash C:\gap321\NB-321.ps1
           $python = (Get-Command python).Source
-          & .\tests\gap321\trial321.ps1 -Python $python -Repo "$env:USERPROFILE\repo" -Part ${{ matrix.part }} -Of 3
+          # The owner's window is not an administrator one, so the trial runs as an ordinary account of this machine.
+          $word = ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          New-LocalUser -Name owner321 -Password $word | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member owner321
+          New-Item -ItemType Directory C:\gap321out | Out-Null
+          $who = New-Object Management.Automation.PSCredential('owner321', $word)
+          $run = Start-Process powershell.exe -Credential $who -LoadUserProfile -WorkingDirectory C:\gap321 -Wait -PassThru -RedirectStandardOutput C:\gap321out\out.txt -RedirectStandardError C:\gap321out\err.txt `
+            -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File C:\gap321\trial321.ps1 -Python `"$python`" -Repo C:\gap321repo -Part ${{ matrix.part }} -Of 3"
+          Get-Content C:\gap321out\out.txt, C:\gap321out\err.txt
+          if ($run.ExitCode -or -not (Select-String -Quiet '^NB321_PASS' C:\gap321out\out.txt)) { throw 'NB-321 trial failed' }

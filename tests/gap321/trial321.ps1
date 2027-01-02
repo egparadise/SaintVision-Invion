@@ -2,7 +2,8 @@ param([string]$Python, [string]$Repo, [int]$Part = 0, [int]$Of = 1)  # the cases
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell 5.1 required' }
 "PowerShell $($PSVersionTable.PSVersion)"
-$here = $PSScriptRoot; $real = $env:USERPROFILE
+$here = $PSScriptRoot; $real = [Environment]::GetFolderPath('UserProfile')
+$env:TEMP = $env:TMP = Join-Path $real 'AppData\Local\Temp'
 $source = [IO.File]::ReadAllText((Join-Path $here 'NB-321.ps1'), [Text.Encoding]::UTF8)
 $hold = ([regex]::Matches($source, "'(<[^'\r\n]+>)'") | ForEach-Object { $_.Groups[1].Value })
 if ($hold.Count -ne 3) { throw 'inputs of the block changed' }
