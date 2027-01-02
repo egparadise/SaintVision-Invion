@@ -101,12 +101,52 @@ host.inspect_target = lambda *a, **k: now[0](*a, **k)
 """
 
 
+# The stop itself is played, so that the real node keeps running and every later failure can be tried on it.
+PLAYED = """
+import contextlib
+t.modules()
+import fixed_worker_leaf_rotation as worker, node_fixed_host as host, node_fixed_runtime as runtime
+look, off = host.inspect_target, []
+def inspect(*a, **k):
+    binding, entry = look(*a, **k)
+    return binding, dict(entry, running=entry["running"] and not off)
+runtime.docker_action = lambda *a: off.append(a)
+host.inspect_target = inspect
+def failing(held, error):
+    @contextlib.contextmanager
+    def lock(*a, **k):
+        try:
+            with held(*a, **k):
+                yield
+        finally:
+            raise error
+    return lock
+class Out:
+    def write(self, text):
+        raise KeyboardInterrupt
+    def flush(self):
+        pass
+"""
+INNER = "worker._exclusive = failing(worker._exclusive, OSError('release'))"
+OUTER = "runtime.exclusive = failing(runtime.exclusive, KeyboardInterrupt())"
+AFTER = (("nothing fails", "", 0), ("the inner lock is not released", INNER, 3), ("interrupted at the outer lock", OUTER, 3),
+         ("the output is full", "sys.stdout = open('/dev/full', 'w')", 3), ("interrupted at the output", "sys.stdout = Out()", 3))
+
+
 def unseen(linux, cycle, slot, more, running):
     """The time runs out between the second reading and the stop; then a stop whose outcome is not seen."""
     args = ["node", slot, allowed(linux, cycle, slot), *arguments(cycle, linux.ids[slot], more)]
     code, out = patched(LATE, *args)
     assert code == 4 and "older than two minutes" in str(out) and running(slot), out
     say("CUT_STOP refused right before the stop", *out)
+    for name, change, want in AFTER:
+        code, out = patched(PLAYED + change, *args)
+        assert code == want and running(slot) and str(out).count("상태 미확인" if want else "CUT_STOPPED") == 1, (name, code, out)
+        say("CUT_STOP after the stop:", name, code)
+    old = " ".join([*args[2].split()[:-1], str(int(args[2].split()[-1]) - 121)])
+    code, out = patched(PLAYED + INNER, *args[:2], old, *args[3:])
+    assert code == 4 and "중단" in str(out) and running(slot), (code, out)
+    say("CUT_STOP before the stop: the lock is not released", code)
     code, out = patched(BLIND, *args)
     assert code == 3 and out[0].startswith("상태 미확인") and not running(slot), (code, out)
     say("CUT_STOP unseen outcome", *out)
@@ -136,7 +176,7 @@ def manager():
                 found = type(error).__name__
             finally:
                 cut_stop.subprocess.run = real
-            assert found == want, (ends, found)
+            assert found == want and cut_stop.asked is (ends != "exit 4"), (ends, found)
     say("CUT_STOP manager endings", "ok")
 
 

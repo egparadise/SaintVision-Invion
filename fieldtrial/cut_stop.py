@@ -11,7 +11,8 @@ cut_stop.py pc5 REPO BATCH LINE      the same for node5, inside the product's ow
 Every condition must be seen. A failed read or any other state ends here without a stop. It starts, changes and deletes nothing.
 The line of PC3 is no permit and proves nothing about where it came from: the owner carries it by hand and compares it with the
 screen of PC3, and nobody changes the assignments or the renewal from that line until the stop. The signed permit is the closing's own.
-"중단" means that no stop was asked. "상태 미확인" means that one was, or may have been: the node may be off.
+"중단" means that no stop was asked. "상태 미확인" means that one was, or may have been: the node may be off. From right before the
+stop until the last line is written, every failure ends as the second.
 """
 import json
 import os
@@ -34,6 +35,7 @@ class Unsure(Exception):
     """A stop was asked, or may have been, and its outcome was not seen."""
 
 
+asked = False               # true from right before the stop, and never false again unless the manager says that it asked none
 UNSURE, REFUSED = 3, 4      # exit codes. 4 only from here, before any stop; 1 and the rest can also come from Docker or Python
 
 
@@ -93,6 +95,7 @@ def fresh(found):
 
 
 def node(slot, line, root, bundle, manifest, commit, release, signature):
+    global asked
     modules()
     import fixed_worker_leaf_rotation as worker
     import fixed_worker_plain_rotation as rotation
@@ -144,14 +147,11 @@ def node(slot, line, root, bundle, manifest, commit, release, signature):
         time.sleep(1)
         require(seen() == first, "the node changed while it was read")
         fresh(found)            # the second reading took its time as well
-        try:
-            runtime.docker_action("stop", first[0])
-            off = inspect_target(root)[1]["running"] is False
-        except BaseException:
-            raise Unsure from None
-        if not off:
+        asked = True
+        runtime.docker_action("stop", first[0])
+        if inspect_target(root)[1]["running"] is not False:
             raise Unsure
-    print("CUT_STOPPED", slot, first[0][:12])
+    print("CUT_STOPPED", slot, first[0][:12], flush=True)
 
 
 def pc5(repo, batch, line):
@@ -164,6 +164,7 @@ def pc5(repo, batch, line):
 
 
 def inside(cfg, home, batch, line, manager, base, fingerprint, source):
+    global asked
     require(re.fullmatch("[0-9a-f]{64}", batch), "batch required")
     folder = home / "renewal-node5" / batch / "finalize"
     key = fingerprint({n: (folder / n).read_bytes() for n in ("commit-receipt.json", "first-release.json", "first-release.sig")})
@@ -171,12 +172,14 @@ def inside(cfg, home, batch, line, manager, base, fingerprint, source):
     *cmd, image = manager(cfg)
     call = [*cmd, "--entrypoint", "/usr/local/bin/python", image, "-B", "-", "node", "node5", line, base + "/worker", rounds + "/inspect-install",
             rounds + "/inspect-install/batch.json", *(f"{rounds}/finalize/{key}/{n}" for n in ("commit-receipt.json", "first-release.json", "first-release.sig"))]
+    asked = True
     try:
         code = subprocess.run(call, input=source, timeout=150).returncode
     except BaseException:
         raise Unsure from None          # the manager may go on without us
     if code not in (0, REFUSED):
         raise Unsure
+    asked = code == 0
     require(code == 0, "no stop was asked. Read the line above")
 
 
@@ -187,10 +190,12 @@ def main(what, *args):
         else:
             require(os.geteuid() == 0, "root only")
             {"server": server, "node": node}[what](*args)
-    except Unsure:
-        print("상태 미확인: 이미 꺼졌을 수 있습니다. 다시 하거나 손으로 켜고 끄지 말고, 도는지 읽어 본 뒤 알리세요", file=sys.stderr)
-        sys.exit(UNSURE)
-    except (Exception, KeyboardInterrupt) as error:
+    except BaseException as error:
+        if asked:
+            try:
+                print("상태 미확인: 이미 꺼졌을 수 있습니다. 다시 하거나 손으로 켜고 끄지 말고, 도는지 읽어 본 뒤 알리세요", file=sys.stderr, flush=True)
+            finally:
+                os._exit(UNSURE)        # an output that cannot be written must not change the code
         print("중단: " + (str(error) if type(error) is Told else type(error).__name__), file=sys.stderr)
         sys.exit(REFUSED)
 
