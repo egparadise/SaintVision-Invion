@@ -1,0 +1,20 @@
+{
+  "services/control-plane/src/inv/build_preparations.py": "2e584ae12db97117e6909ec3dd2020ba70becc3b42db8567384756183cbf22b4",
+  "src/saintvision/adapters/conformance.py": "a12bbde6badae1c198405495ad7e1388d877245cd407cefa120a09f96be9526b",
+  "src/saintvision/adapters/tracking.py": "fe60fca114fa0223b588809b2e228a6b23ebf0a6de37287d9d63f38c89cc15dc",
+  "src/saintvision/identity/node_auth.py": "9b670227f01011ac1947b411c6459692bacaaeff49f7918f83eec89f1bdc026d",
+  "tools/check_kernel_docker.py": "dd9c2ee6b1cc1f7a75546b807a8eb74a3a673803e39abc5ee762c3344c933bac",
+  "tools/dev_studio.py": "da210e728f46ff4fafd9fa985ffca43ef39c7d55c538786b607adb181f45e3aa",
+  "tools/generate_tls_cert.py": "66ca3b668df3f10a4b42402cdbbdf3a773a8ae97a96a288edcdf0068466981a4",
+  "tools/intranet_pki.py": "00862aa47c5338294f095ab781ece3fd8307ffc7e0b3b784d63ff8fa43cdd187",
+  "tools/node_five_fleet_harness.py": "1651c5083e1c9bc84c36402eaf31477e3e88ef4c797cd427730db7da69be69e4",
+  "tools/node_issuance_authority.py": "a62cdb958020474af8b449bef727e4bc849e02e0b3e2b636e087dbc4200fb12e",
+  "tools/node_layout_fleet.py": "07fe3d9c33619b34652281d2a6852eea22ee0e7424c251b5cefd004ebe7ac46b",
+  "tools/node_writer_evidence.py": "22c1acf11cac981145ceedb8a10561804b0452beb81cd20a536555c999b1ea0f",
+  "tools/run_browser_smoke.mjs": "256976c42a510ff1f201077d9a06fa5f0aee689329f9ca5f702847f83f19bb27",
+  "tools/run_s04_fe_matrix.py": "8d6df98f149ebc6ff2b9f87cba4a2e7597dd16acc87de0bec07f7913196e4941",
+  "tools/test_c271_mutations.py": "acb6b68ba69ad8609e95eb11c48058734ca94a1c1db163846104697e0c857e9d",
+  "tools/test_sync.py": "b3a3fadd283fde28be236c7f21a5990910d9c6ac38cacf0b92832acdba29e4a1",
+  "tools/verify_two_pc_distributed_execution.mjs": "08a0768dff0c620a71d59890a0561c082e4c1f8b187a554642fefa47f62469b7",
+  "tools/verify_vf_gm_02_resource_explorer_browser.py": "e4e9dff82a10a620271b3d6ef078cf19239be258b6b8f9c8647e45d975525bfe"
+}
