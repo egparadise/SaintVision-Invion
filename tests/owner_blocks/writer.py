@@ -12,21 +12,26 @@ own_files()
 os.environ.pop("PSModulePath",None)
 sys.path.insert(0,str(Path("tools").resolve()))
 import node_writer_evidence as tool
-from node_bootstrap_windows import TRUST, secure
+from node_bootstrap_windows import TRUST, secure, CHECK
 assert not TRUST.exists()
 B=json.loads(Path(__file__).with_name("blocks.json").read_bytes())["136c"]
-subprocess.run(["powershell.exe","-NoProfile","-Command",r"""
-$r=Join-Path $env:USERPROFILE 'SaintVisionIssuance'
-$me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-New-Item -ItemType Directory $r | Out-Null
-icacls $r /inheritance:r /grant:r "*$($me):(OI)(CI)F" | Out-Null
-if ($LASTEXITCODE) {throw 'ACL'}
-"""],check=True)
 home=TRUST/tool.OPERATOR
 folder=TRUST/"transfer"
-home.mkdir()
-folder.mkdir()
-secure(home,owner_only=True)
+for target in (TRUST,home,folder):
+    target.mkdir()
+    subprocess.run(["powershell.exe","-NoProfile","-Command",r"""
+    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    icacls $env:TRIAL_DIR /inheritance:r /grant:r "*$($me):(OI)(CI)F" | Out-Null
+    if ($LASTEXITCODE) {throw 'ACL'}
+    icacls $env:TRIAL_DIR /setowner "*$me" | Out-Null
+    if ($LASTEXITCODE) {throw 'owner'}
+    """],check=True,env=dict(os.environ,TRIAL_DIR=str(target)))
+    try:secure(target,owner_only=True)
+    except ValueError:
+        err=subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",CHECK],
+             env=dict(os.environ,SV_CHECK_PATH=str(target),SV_OWNER_ONLY="1"),capture_output=True).stderr
+        print("TRIAL_CHECK",target.name,[s for s in ("owner","ACL","NTFS","point","Get-Acl") if s.encode() in err])
+        raise
 pwd=secrets.token_hex(16)
 def paste(text,answers,success=True):
     script=Path(os.environ["RUNNER_TEMP"])/"trial.ps1"

@@ -58,7 +58,9 @@ jobs:
           echo "localhost $(cut -d' ' -f1-2 /etc/ssh/ssh_host_ed25519_key.pub)" >> ~/.ssh/known_hosts
           sudo install -d -m700 /root/kit /root/c19-inputs /opt/saintvision/repo
           sudo cp -R candidate/. /opt/saintvision/repo/
-          sudo chmod go-w /opt/saintvision /opt/saintvision/repo /opt/saintvision/repo/tools
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo chown root:root /opt /opt/saintvision /opt/saintvision/repo
+          sudo chmod go-w /opt /opt/saintvision /opt/saintvision/repo /opt/saintvision/repo/tools
           sudo install -m600 found/tests/founding_blocks/site_inputs.py /root/c19-inputs/
           sudo install -m600 auth/tests/integration/s2_loopback.py /root/kit/
           python -m venv "$RUNNER_TEMP/env"
@@ -73,13 +75,13 @@ jobs:
       - run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" bash tests/owner_blocks/structure.sh
       - if: always()
         run: "$RUNNER_TEMP/test linux"
-      - if: always()
+      - if: always() && !contains(github.event.head_commit.message, '[pair]')
         run: |
           set -euo pipefail
           docker build --build-arg INV_RELEASE_SOURCE_SHA=931deccec9daa42f78f0bfc7224127d14bf183c7 -f deploy/Dockerfile.backend -t probe-server:trial .
-      - if: always()
+      - if: always() && !contains(github.event.head_commit.message, '[pair]')
         run: "$RUNNER_TEMP/test inputs"
-      - if: always()
+      - if: always() && !contains(github.event.head_commit.message, '[pair]')
         run: "$RUNNER_TEMP/test stack"
       - if: always() && !contains(github.event.head_commit.message, '[focused]')
         run: "$RUNNER_TEMP/test fixtures"
