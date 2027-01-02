@@ -73,7 +73,7 @@ def pwsh(name, values, wanted="", good=True):
     script.write_text(text, encoding="utf-8")
     got = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, stdin=subprocess.DEVNULL, timeout=600,
                          env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "ProgramFiles": str(fs.WORK / "program"), "USERPROFILE": str(WIN),
-                              "SystemRoot": str(WIN), "PYTHONPATH": str(REPO / "deploy/lan"), "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1"})
+                              "SystemRoot": str(WIN), "PYTHONPATH": str(REPO / "deploy/lan"), "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "PYTHONDONTWRITEBYTECODE": "1"})
     out = (got.stdout + got.stderr).decode(errors="replace")
     if (got.returncode == 0) != good or fs.flat(wanted) not in fs.flat(out):
         note("FAIL", name, got.returncode, re.sub(r"[0-9a-f]{32,}", "<hex>", out)[-1200:])
@@ -311,6 +311,15 @@ def names(self, doc, number):
     note("OK the fixed hand-over names are free, nothing was deleted by the blocks")
 
 
+def clean(where):
+    """NB-220 wants a product copy with nothing added outside fieldtrial. Say at once which step added something."""
+    got = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "--untracked-files=all", "--ignored", "--", ".", ":(top,exclude)fieldtrial"],
+                         capture_output=True, text=True, check=True).stdout.splitlines()
+    if got:
+        note("FAIL the product copy has other files", where, *got[:12])
+    assert not got, where
+
+
 def plan47(self, previous):
     path = REPO.parent / "plan47.py"
     self.r.put(path, (HERE / "plan47.py").read_bytes())
@@ -480,15 +489,22 @@ def node(self, slot, doc, nonce):
     if not hasattr(self, "field"):
         fn.start = first
         began = time.monotonic()
+        clean("before the blocks")
         fn.prepare(self, doc)
+        clean("after the first start")
         for number, lost in ((1, ("node1", "empty")), (2, ())):
             conditions(self, doc, number)
+            clean("after conditions")
             put_away(self, doc, number)
+            clean("after put_away")
             names(self, doc, number)
+            clean("after names")
             succeed(self, doc, number)
+            clean("after succeed")
             if number == 1:
                 old_refused(self, doc)
             again(self, doc, number, *lost)
+            clean("after again")
             note("FACT round", number, f"ends at {time.monotonic() - began:.0f}s")
         fn.close(self, doc)
     return (self.state / "founding" / doc["operation"] / "observations" / (self.ids[slot] + ".json")).read_bytes()
