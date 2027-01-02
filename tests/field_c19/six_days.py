@@ -2,6 +2,7 @@
 of six days. The machine starts four and a half days in the past; before the second renewal the clock goes forward to the present, as if the
 days had passed with everything running. Installing, switching and closing stay with the rehearsal's own code."""
 import contextlib
+from datetime import datetime, timedelta, timezone
 import getpass
 import io
 import json
@@ -55,6 +56,10 @@ def split(linux, cycle, csrs, number, secret):
         r.put(regular / "ca.pem", (cycle.state / "ca.pem").read_bytes())
         r.put(ISSUER, (r.tmp / "ca.key").read_bytes())
         r.put(key, r.bootstrap.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.PKCS8, ser.BestAvailableEncryption(secret)))
+        from cryptography import x509
+        ends = [c.not_valid_after_utc for c in x509.load_pem_x509_certificates((cycle.state / "ca.pem").read_bytes())]
+        assert len(GRANTED) == 1 and GRANTED[0] <= min(ends), (GRANTED, ends)
+        say("NODE_GRANT_DAYS 30")
         layout = TRUST / "layout-state"
         if not layout.exists():
             r.put(layout, str(cycle.state).encode())
@@ -171,6 +176,21 @@ def split(linux, cycle, csrs, number, secret):
     say("SIX_DAY_IMPORTED", number)
 
 
+GRANTED = []
+
+
+def longer(run):
+    """NB-152 ends the permission of the nodes after a year or with the issuing CA. The rehearsal ends it with the plan, after four hours,
+    which no node outlives by days. Here it ends after thirty days; split() checks that the CA lasts at least as long."""
+    def start(doc, nodes, commands, image, expires, **kw):
+        end = datetime.now(timezone.utc) + timedelta(days=30)
+        GRANTED.append(end)
+        return run(doc, nodes, commands, image, end.strftime("%Y-%m-%dT%H:%M:%SZ"), **kw)
+    return start
+
+
 def pytest_configure(config):
     import first_founding_real
+    import node_layout_fleet
     first_founding_real.split = split
+    node_layout_fleet.run = longer(node_layout_fleet.run)
