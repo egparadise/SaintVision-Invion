@@ -18,7 +18,7 @@
   - 따라서 CSP는 `connect-src 'self' https://idp.sv.lan;`으로 한정됩니다 (`'self'`는 포털 API/WS, `https://idp.sv.lan`은 Keycloak OIDC 토큰 엔드포인트).
   - `style-src 'self'`, `form-action 'self'`, `frame-ancestors 'none'`, `object-src 'none'`, `base-uri 'self'`.
 - **보안 헤더 상속 무결성 (Inheritance Safety)**:
-  - Nginx 1.27의 특성상 location 블록에서 `add_header`를 선언하면 상위 server/http 블록의 헤더가 상속되지 않습니다.
+  - Nginx 1.30.9의 기본 설정에서는 location 블록에서 `add_header`를 선언하면 상위 server/http 블록의 헤더가 상속되지 않습니다.
   - 공통 보안 헤더를 [`security-headers.conf`](security-headers.conf) 스니펫으로 분리하고, server 블록 및 `add_header`를 선언하는 모든 location 블록(`/auth-config.js`, `/index.html`, `/assets/`, `/callback`, `/v1/` 등)에 빠짐없이 `include`하여 HSTS/CSP 누락을 원천 방지합니다.
 - **개인정보 및 토큰 로그 보호 (Log Privacy)**:
   - 로그 포맷 `privacy`는 `$request_method $uri $server_protocol`만을 기록하며, 쿼리 스트링(`$request`)과 `$http_referer`를 일체 기록하지 않습니다.
@@ -37,7 +37,7 @@
 
 ```
 deploy/intranet/portal/
-├── Dockerfile                  # Multi-stage 비root Nginx 이미지 (node:22/nginx:1.27 레지스트리 실재 sha256 고정)
+├── Dockerfile                  # Multi-stage 비root Nginx 이미지 (node:22/nginx:1.30.9 레지스트리 실재 sha256 고정)
 ├── Dockerfile.dockerignore      # 포털 빌드 전용 ignore (루트 python .dockerignore 오버라이드)
 ├── nginx.conf                  # 동일 origin 리버스 프록시 및 정적 서빙 설정 (^~ /assets/, Host cp.sv.lan)
 ├── security-headers.conf       # HSTS/CSP/nosniff 공통 헤더 스니펫
