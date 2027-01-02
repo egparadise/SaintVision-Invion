@@ -1,7 +1,7 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
 import copy, json, unittest
 import footprint
-from footprint import Blocks, Refused, Window, absent, blocks_in, carry, check_allow, compare, empties, excuses, managed, place, places, plain_hosts, read_all, settings, sha, shown
+from footprint import Blocks, Refused, Window, absent, blocks_in, carry, check_allow, choices, compare, empties, excuses, managed, place, places, plain_hosts, read_all, settings, sha, shown
 
 DOC = """### NB-1
 ```bash
@@ -187,6 +187,16 @@ class Differences(unittest.TestCase):
             self.assertFalse(ok(path, change), path)
         for path in ("/usr/lib/p/__pycache__", "/usr/lib/p/__pycache__/m.cpython-314.pyc", "/usr/lib/p/m.py"):
             self.assertTrue(ok(path, ("made",)), path)
+
+    def test_a_link_in_a_large_folder_reaches_its_package(self):
+        link = lambda to: ("l", "777", "0", "0", "1", "1", "1", "1", "1", to, "")
+        page, chosen = "/usr/share/man/man1/a.1.gz", "/etc/alternatives/a.1.gz"
+        state = {chosen: link("/usr/share/pg/man/a.1.gz"), "/etc/other": link("/usr/share/pg/man/a.1.gz")}
+        owned = {"/usr/share/pg/man/a.1.gz"}
+        self.assertFalse(excuses({}, {page: link(chosen)}, set(owned), set())(page, ("made",)))
+        self.assertTrue(excuses({}, choices(state) | {page: link(chosen)}, set(owned), set())(page, ("made",)))
+        for to in ("/etc/alternatives/b.1.gz", "/etc/other"):
+            self.assertFalse(excuses({}, choices(state) | {page: link(to)}, set(owned), set())(page, ("made",)), to)
 
 
 class Reading(unittest.TestCase):

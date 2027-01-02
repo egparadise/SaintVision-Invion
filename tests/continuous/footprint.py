@@ -798,7 +798,7 @@ class Guard:
         self.found, self.used, self.windows, self.labels = [], set(), 0, set()
         self.strays = {}
         self.stage_name, self.last, self.sites, self.seen = "begin", "-", [], []
-        self.sealed = {}
+        self.sealed, self.chosen = {}, {}
         self.ids, self.reached, self.sources, self.cooked, self.lists0 = {}, set(), {}, set(), None
         self.env0, self.done, self.slow, self.fds, self.named = None, False, None, set(), set()
         self.pid, self.watcher, self.clock = os.getpid(), None, None
@@ -1132,6 +1132,7 @@ class Guard:
                 if not owned(what, change):
                     self.judge("file", "pc3", what, change, self.state["pc3"]["rest"], large)
             self.slow, self.lists0, self.sealed = large, packages, self.state["pc3"]["rest"]
+            self.chosen = choices(self.state["pc3"]["files"])
             # The guard's own readers and images go before the last reading. Anything else that changed meanwhile is judged.
             for m in plain.values():
                 subprocess.run(["docker", "rm", "-f", "-v", m.prefix[-1]], capture_output=True, check=True, timeout=60)
@@ -1348,7 +1349,8 @@ class Guard:
             finally:
                 self.local.quiet = False
             # Packages that came with the trial itself were judged at the seal.
-            owned = self.packaged("pc3", dict(files=self.slow, rest=self.sealed), dict(files=last, rest=self.state["pc3"]["rest"]), self.origin_lists)
+            owned = self.packaged("pc3", dict(files=self.chosen | self.slow, rest=self.sealed),
+                                  dict(files=choices(self.state["pc3"]["files"]) | last, rest=self.state["pc3"]["rest"]), self.origin_lists)
             # Large system folders are read at the two ends and around the blocks that name them.
             for what, change in differ(self.slow, last):
                 if not owned(what, change):
@@ -1405,6 +1407,11 @@ def recipe(image, base):
         return [json.loads(line) for line in raw.splitlines()][::-1]
     a, b = steps(image), steps(base)
     return a[len(b):] if a[:len(b)] == b else None
+
+
+def choices(files):
+    """The chosen-program links. A link in a large folder reaches its package through one of them."""
+    return {k: v for k, v in files.items() if k.startswith("/etc/alternatives/")}
 
 
 def slow_only(files):
