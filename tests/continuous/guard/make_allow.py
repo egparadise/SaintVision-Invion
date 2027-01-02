@@ -3,7 +3,7 @@ import json, sys
 from pathlib import Path
 doc = json.loads((Path(__file__).resolve().parents[1] / "rehearsal-allow.json").read_bytes())
 e = lambda id, machine, kind, what, *change: dict(id=id, machine=machine, kind=kind, what=what, change=list(change), category="virtual-pc", reason="needed by the small trial of the guard")
-doc["reaches"], doc["joined"] = [], []
+doc["recipes"], doc["reaches"], doc["joined"] = [], [], []
 if sys.argv[2] == "closed":
     doc["channels"] = "0" * 64
 doc["standins"], doc["services"] = [], []

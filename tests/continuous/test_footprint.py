@@ -1,6 +1,6 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
 import copy, json, unittest
-from footprint import Blocks, Refused, absent, blocks_in, carry, check_allow, compare, empties, managed, place, plain_hosts, read_all, settings, sha, shown
+from footprint import Blocks, Refused, absent, blocks_in, carry, check_allow, compare, empties, excuses, managed, place, plain_hosts, read_all, settings, sha, shown
 
 DOC = """### NB-1
 ```bash
@@ -74,7 +74,7 @@ class Official(unittest.TestCase):
 
 
 class Allow(unittest.TestCase):
-    base = dict(format="sv-rehearsal-allow/2", channels="0" * 64, noise=[], services=[], standins=[], reaches=[], joined=[], allow=[])
+    base = dict(format="sv-rehearsal-allow/2", channels="0" * 64, noise=[], services=[], standins=[], recipes=[], reaches=[], joined=[], allow=[])
     row = dict(id="a", machine="pc2", kind="file", what="/etc/ssh/ssh_host_*", change=["made"], category="virtual-pc", reason="the trial PC needs its own key")
 
     def refuse(self, field, **change):
@@ -140,6 +140,19 @@ class Differences(unittest.TestCase):
         again = dict(files={}, rest={("unit", "container engine"): "on", ("network", "firewall rules"): "2"}, held={"c": {}})
         carry(off, again)
         self.assertIn(("volume", "v", ("removed",)), list(compare(off, again)))
+
+
+    def test_only_a_package_s_own(self):
+        f, l = ("f",) + ("",) * 10, lambda to: ("l",) + ("",) * 8 + (to, "")
+        before = {"/usr/share/pg/a.7.gz": f, "/etc/alternatives/a.7.gz": l("/usr/share/pg/a.7.gz"), "/usr/share/man/a.7.gz": l("/etc/alternatives/a.7.gz"), "/usr/x": f, "/usr/other": l("/usr/share/pg/a.7.gz")}
+        after = {"/usr/lib/p": ("d",) + ("",) * 10, "/usr/lib/p/m.py": f}
+        ok = excuses(before, after, {"/usr/lib/p", "/usr/lib/p/m.py"}, {"/usr/share/pg/a.7.gz"})
+        for path in list(before)[:3]:
+            self.assertTrue(ok(path, ("removed",)), path)
+        for path, change in (("/usr/x", ("removed",)), ("/usr/other", ("removed",)), ("/usr/share/pg/a.7.gz", ("made",)), ("/usr/lib/p/__pycache__/n.cpython-314.pyc", ("made",)), ("/usr/lib/p/new", ("made",))):
+            self.assertFalse(ok(path, change), path)
+        for path in ("/usr/lib/p/__pycache__", "/usr/lib/p/__pycache__/m.cpython-314.pyc", "/usr/lib/p/m.py"):
+            self.assertTrue(ok(path, ("made",)), path)
 
 
 class Reading(unittest.TestCase):

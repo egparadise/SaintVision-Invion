@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from hashlib import sha256
 from pathlib import Path
-import json, os, re, subprocess, sys, threading, time
+import json, os, posixpath, re, subprocess, sys, threading, time
 
 CATEGORIES = ("virtual-pc", "human-stand-in", "time-shortened")
 KINDS = ("file", "account", "package", "container", "volume", "network", "image", "unit",
@@ -70,7 +70,8 @@ def names_now():
 def label(argv):
     """What a process is, without the rest of its command line."""
     more = [Path(a).name for a in argv[1:2] if re.fullmatch(r"[\w./-]+\.(py|sh|js|mjs|cjs)", a)]
-    return " ".join([Path(argv[0]).name or "?", *more])
+    # Some servers write what they are doing into their name.
+    return " ".join([Path(re.split(r"[ :]", argv[0])[0] or "?").name, *more])
 
 
 def clock():
@@ -251,7 +252,7 @@ class Blocks:
 # ---- allow list ------------------------------------------------------------------------------
 
 def check_allow(doc):
-    need(set(doc) == {"format", "channels", "noise", "services", "standins", "reaches", "joined", "allow"} and doc["format"] == "sv-rehearsal-allow/2" and
+    need(set(doc) == {"format", "channels", "noise", "services", "standins", "recipes", "reaches", "joined", "allow"} and doc["format"] == "sv-rehearsal-allow/2" and
          re.fullmatch("[0-9a-f]{64}", doc["channels"]), "allow list shape")
     machines = ("pc1", "pc2", "pc3", "pc4", "pc5", "ubuntu24")
     def literal(path):
@@ -280,6 +281,10 @@ def check_allow(doc):
     for row in doc["standins"]:
         need(set(row) == {"block", "template", "category", "reason"} and row["category"] in CATEGORIES and
              re.fullmatch("[0-9a-f]{64}", row["template"]) and len(row["reason"]) >= 10, "stand-in entry")
+    for row in doc["recipes"]:
+        # Nothing from outside the text may come in. What is copied in is not explained by the command.
+        need(set(row) == {"machine", "base", "lines", "reason"} and row["machine"] in machines and row["lines"] and len(row["reason"]) >= 10 and
+             not any(re.match(r"(?:/bin/sh -c #\(nop\) *)?(?:COPY|ADD)\b", line) for line in row["lines"]), "recipe entry")
     for row in doc["reaches"]:
         need(set(row) == {"block", "machines", "reason"} and re.fullmatch(r"[A-Za-z0-9.~-]+", row["block"]) and row["machines"] and set(row["machines"]) <= set(machines) and len(row["reason"]) >= 10, "reach entry")
     for row in doc["joined"]:
@@ -308,6 +313,16 @@ def check_allow(doc):
 # ---- reading one machine ---------------------------------------------------------------------
 
 READ_DB = r"""
+found=
+for p in /proc/[0-9]*; do
+ [ "$(cat "$p/comm" 2>/dev/null)" = postgres ] || continue
+ found=1; d="$(readlink "$p/cwd" 2>/dev/null)" || continue
+ if [ -s "$d/postmaster.pid" ]; then
+  # Neither the port nor the socket folder has to be the usual one.
+  PGPORT="$(sed -n 4p "$d/postmaster.pid")"; PGHOST="$(sed -n 5p "$d/postmaster.pid")"; [ -n "$PGHOST" ] || PGHOST=127.0.0.1; export PGPORT PGHOST; break
+ fi
+done
+[ -n "$found" ] || exit 7
 T="$(printf '\t')"; export PGOPTIONS='-c lock_timeout=20s -c statement_timeout=50s'
 q() { printf '%s\n' "$2" | psql -XAtqw -F "$T" -v ON_ERROR_STOP=1 -U "${POSTGRES_USER:-postgres}" -d "$1" -f -; }
 OURS="nspname !~ '^(pg_|information_schema)'"
@@ -449,6 +464,17 @@ class Machine:
         inner = self.engine(out) if state == "on" else {}
         return out, inner
 
+    def lists(self):
+        """Every package with its files."""
+        out, name = {}, None
+        for line in self.run("sh", "-c", 'cd /var/lib/dpkg/info; for p in *.list; do echo "= $p"; cat "$p"; echo; done').decode("utf8", "backslashreplace").splitlines():
+            if line.startswith("= "):
+                name = line[2:-5]
+                out[name] = []
+            elif line:
+                out[name].append(line)
+        return out
+
     def engine(self, out):
         ids = self.run("docker", "ps", "-aq", "--no-trunc").decode().split()
         running, walks, still = [], {}, []
@@ -487,13 +513,19 @@ class Machine:
                 name, _, value = line.partition("\t")
                 out[kind, name] = value
         for name in running:
+            raw, idle = None, 0
             for attempt in range(30):
                 try:
-                    raw = self.run("docker", "exec", "-i", name, "sh", "-s", data=READ_DB.encode(), limit=90)
-                    break
-                except (Refused, subprocess.TimeoutExpired):
-                    time.sleep(1)
-            else:
+                    p = subprocess.run([*self.prefix, "docker", "exec", "-i", name, "sh", "-s"], input=READ_DB.encode(), capture_output=True, timeout=90)
+                    idle = idle + 1 if p.returncode == 7 else 0
+                    if p.returncode == 0 or idle == 5:
+                        # A container made from the database image may run something else. Then it holds no server to ask.
+                        raw = p.stdout if p.returncode == 0 else b"role\tserver:\tnone\n"
+                        break
+                except subprocess.TimeoutExpired:
+                    pass
+                time.sleep(1)
+            if raw is None:
                 out["db-role", name + "/unreadable"] = "unreadable"
                 continue
             for line in raw.decode().splitlines():
@@ -706,7 +738,7 @@ class Guard:
         self.machines, self.state, self.active, self.changes = {}, None, [], 0
         self.found, self.used, self.windows, self.labels = [], set(), 0, set()
         self.stage_name, self.last, self.sites, self.seen = "begin", "-", [], []
-        self.ids, self.reached, self.sources = {}, set(), {}
+        self.ids, self.reached, self.sources, self.cooked, self.lists0 = {}, set(), {}, set(), None
         self.env0, self.done, self.slow, self.fds, self.named = None, False, None, set(), set()
         self.pid, self.watcher, self.clock = os.getpid(), None, None
         sys.addaudithook(self.hook)
@@ -887,13 +919,16 @@ class Guard:
                 doc, pin = json.loads(raw), sha(raw)
                 rest = {tuple(k.split("\0", 1)): set(v) if k.startswith("process\0") else v for k, v in doc["rest"].items()}
                 self.origin = dict(files={k: tuple(v) for k, v in doc["files"].items()}, rest=rest, held={})
-                self.env0, self.slow, self.clock = doc["env"], {k: tuple(v) for k, v in doc["slow"].items()}, doc["clock"]
+                self.lists0, self.env0, self.slow, self.clock = doc["lists"], doc["env"], {k: tuple(v) for k, v in doc["slow"].items()}, doc["clock"]
             except (OSError, ValueError, KeyError):
                 self.violation("file", "pc3", "origin", ("removed",))
                 self.slow, self.clock = slow_only(host.files(True)), clock()
         finally:
             self.local.quiet = False
         self.say("GUARD_BEGIN allow=" + self.allow_pin, "official=" + self.known_pin, "origin=" + pin)
+
+    def origin_lists(self):
+        return self.lists0 or {}
 
     def seal(self, ids, bases):
         """The machines are built. What they hold beyond a plain system must be on the list."""
@@ -914,7 +949,21 @@ class Guard:
             made = {name: look("inspect", cid)[0] for name, cid in ids.items()}
             images = {name: look("image", "inspect", c["Image"])[0] for name, c in made.items()}
             floor = {base: look("image", "inspect", base)[0] for base in set(bases.values())}
-            for base in sorted(floor):
+            # A virtual PC's disk is explained by the exact commands that made it, or file by file.
+            starts = dict(bases)
+            for name, c in made.items():
+                lines = recipe(c["Image"], bases[name])
+                if lines == []:
+                    continue
+                for row in self.doc["recipes"]:
+                    if row["machine"] == name and row["base"] == bases[name] and row["lines"] == lines:
+                        starts[name] = c["Image"]
+                        self.cooked.add(name)
+                        break
+                else:
+                    self.say("GUARD_RECIPE", name, bases[name], json.dumps(lines, ensure_ascii=False))
+                    self.violation("setting", name, "recipe", ("changed",))
+            for base in sorted(set(starts.values())):
                 # A plain image, started only to be read.
                 cid = subprocess.run(["docker", "run", "-d", "--rm", "--network", "none", "--entrypoint", "sleep", base, "1800"], capture_output=True, text=True, check=True, timeout=300).stdout.strip()
                 plain[base] = m = Machine("base", ["docker", "exec", "-i", cid], noise)
@@ -927,16 +976,16 @@ class Guard:
                 if any(bases[name] == base and images[name]["RootFS"]["Layers"][:len(layers)] == layers for name in ids):
                     origins.setdefault(i["Id"], "@base")
             for name, state in self.state.items():
-                start = self.origin if name == "pc3" else plain[bases[name]].first
+                start = self.origin if name == "pc3" else plain[starts[name]].first
                 if start is None:
                     continue
-                owned, mounts = self.packaged(name, start["rest"], state["rest"]), set()
+                owned, mounts = self.packaged(name, start, state, self.origin_lists if name == "pc3" else plain[starts[name]].lists), set()
                 if name != "pc3":
                     c = made[name]
                     mounts = {m["Destination"] for m in c["Mounts"]}
                     for m in sorted(c["Mounts"], key=mount_name):
                         self.judge("mount", name, mount_name(m), ("made",))
-                    for what in sorted(set(settings(c, floor[bases[name]]))):
+                    for what in sorted(set(settings(c, images[name] if name in self.cooked else floor[bases[name]]))):
                         self.judge("setting", name, what, ("made",))
                 copies = []
                 for kind, what, change in compare(start, state):
@@ -949,7 +998,7 @@ class Guard:
                         continue   # the engine named it for a disk which is judged at its machine
                     if kind == "file" and (what in mounts and state["files"].get(what, "?")[0] == "d" or any(inside(what, p) for p in PROTECTED) and what not in PROTECTED):
                         continue   # the mount is judged above, a field path below
-                    if kind == "file" and (what in owned or state["files"].get(what, "?")[0] == "d" and what + "/" in owned):
+                    if kind == "file" and owned(what, change):
                         continue   # the package itself needs an entry
                     if kind == "file" and name != "pc3" and what == "/etc/hosts":
                         nets = made[name]["NetworkSettings"]["Networks"].values()
@@ -962,7 +1011,7 @@ class Guard:
                         continue   # a file is judged by its content below. a folder's or a link's own fields are all equal
                     self.judge(kind, name, what, change, state["rest"])
                 # The engine copies a file of a lower layer when it is touched. Only the same content is a copy.
-                a, b = self.contents(plain[bases[name]] if copies else None, copies), self.contents(self.machines[name], copies)
+                a, b = self.contents(plain[starts[name]] if copies else None, copies), self.contents(self.machines[name], copies)
                 for what, change in copies:
                     if a.get(what) is None or a[what] != b.get(what):
                         self.judge("file", name, what, ("content",), state["rest"])
@@ -985,21 +1034,31 @@ class Guard:
         raw = machine.run("xargs", "-0", "-r", "sha256sum", "-z", "--", data="\0".join(p for p, _ in rows).encode(), ok=(0, 123))
         return {row[66:]: row[:64] for row in raw.decode("utf8", "backslashreplace").split("\0")[:-1]}
 
-    def packaged(self, name, before, after):
-        """Files of the packages that came or changed between two readings, as the package holds them. A file of any other package has no excuse."""
-        changed = sorted(k[1] for k, v in after.items() if k[0] == "package" and before.get(k) != v)
-        if not changed:
-            return set()
+    def packaged(self, name, before, after, lists):
+        """Files of the packages that came, changed or went between two readings. A file of any other package has no excuse.
+
+        Returns a test for one change. The package itself always needs an entry."""
+        mine, theirs = before["rest"], after["rest"]
+        changed = sorted(k[1] for k, v in theirs.items() if k[0] == "package" and mine.get(k) != v)
+        left = sorted(k[1] for k, v in mine.items() if k[0] == "package" and theirs.get(k) != v)
+        owned, gone = set(), set()
         quiet, self.local.quiet = getattr(self.local, "quiet", False), True
         try:
             m = self.machines[name]
-            raw = m.run("sh", "-c", 'cd /var/lib/dpkg/info; for p; do cat "$p.list" 2>/dev/null || cat "${p%:*}.list"; done', "sh", *changed).decode()
-            other = m.run("dpkg", "--verify", *changed, ok=(0, 1), limit=600).decode("utf8", "replace")
+            if changed:
+                raw = m.run("sh", "-c", 'cd /var/lib/dpkg/info; for p; do cat "$p.list" 2>/dev/null || cat "${p%:*}.list"; done', "sh", *changed).decode("utf8", "backslashreplace")
+                other = m.run("dpkg", "--verify", *changed, ok=(0, 1), limit=600).decode("utf8", "backslashreplace")
+                # Changed after it was installed: no longer the package's work.
+                owned = set(raw.splitlines()) - {re.sub(r"^\S+\s+(?:c\s+)?", "", line) for line in other.splitlines() if line[2:3] == "5"}
+            if left:
+                table = lists()
+                for p in left:
+                    gone |= set(table.get(p) or table.get(p.rsplit(":", 1)[0]) or [])
         finally:
             self.local.quiet = quiet
-        rows = set(raw.splitlines()) - {re.sub(r"^\S+\s+(?:c\s+)?", "", line) for line in other.splitlines() if line[2:3] == "5"}
-        rows |= {"/usr" + p for p in rows if p.startswith(("/lib", "/bin/", "/sbin/"))}
-        return rows | {p + "/" for p in rows}
+        for rows in (owned, gone):
+            rows |= {"/usr" + p for p in rows if p.startswith(("/lib", "/bin/", "/sbin/"))}
+        return excuses(before["files"], after["files"], owned, gone)
 
     # -- blocks
     def environment(self):
@@ -1167,10 +1226,10 @@ class Guard:
             finally:
                 self.local.quiet = False
             # Packages that came with the trial itself were judged at the seal.
-            owned = self.packaged("pc3", (self.origin or self.state["pc3"])["rest"], self.state["pc3"]["rest"])
+            owned = self.packaged("pc3", dict(files=self.slow, rest=(self.origin or self.state["pc3"])["rest"]), dict(files=last, rest=self.state["pc3"]["rest"]), self.origin_lists)
             # Large system folders are read at the two ends and around the blocks that name them.
             for what, change in differ(self.slow, last):
-                if what not in owned and what + "/" not in owned:
+                if not owned(what, change):
                     self.judge("file", "pc3", what, change, self.state["pc3"]["rest"])
         else:
             self.violation("file", "pc3", "seal", ("removed",))
@@ -1178,6 +1237,9 @@ class Guard:
             for row in self.doc["allow"]:
                 if row["id"] not in self.used:
                     self.violation(row["kind"], row["machine"], "unused entry " + row["id"], ("removed",))
+            for row in self.doc["recipes"]:
+                if row["machine"] not in self.cooked:
+                    self.violation("setting", row["machine"], "unused recipe", ("removed",))
             for row in self.doc["reaches"]:
                 if row["block"] not in self.reached:
                     self.violation("action", "pc3", "unused reach " + row["block"], ("removed",))
@@ -1193,6 +1255,32 @@ class Guard:
         self.say("GUARD_" + ("PASS" if good else "FAIL"), "blocks=" + str(len(self.labels)), "windows=" + str(self.windows), "changes=" + str(self.changes),
                  "allowed=" + str(len(self.used)), "violations=" + str(len(self.found)), "allow=" + self.allow_pin, "official=" + self.known_pin, "complete=" + str(int(complete)))
         return good
+
+
+def excuses(before, after, owned, gone):
+    """Whether one change is a package's own: its files, the compiled copies of them, and the chosen-program links to them."""
+    links = [(p, files[p][9]) for files, other in ((after, before), (before, after)) for p in files if files[p][0] == "l" and other.get(p) != files[p]]
+    for rows, side, other in ((owned, after, before), (gone, before, after)):
+        for _ in range(3):
+            for path, target in links:
+                target = posixpath.normpath(posixpath.join(posixpath.dirname(path), target))
+                if path in side and target in rows and (path.startswith("/etc/alternatives/") or target.startswith("/etc/alternatives/")):
+                    rows.add(path)
+    compiled = re.compile(r"(.*)/__pycache__(?:/([^/]+)\.cpython-\d+(?:\.opt-\d)?\.pyc)?")
+    def test(path, change):
+        rows = gone if change == ("removed",) else owned
+        m = compiled.fullmatch(path)
+        return path in rows or bool(m) and (m[1] + "/" + m[2] + ".py" in rows if m[2] else m[1] in rows)
+    return test
+
+
+def recipe(image, base):
+    """The commands which made `image` from `base`, oldest first. None when it was not made from it."""
+    def steps(name):
+        raw = subprocess.run(["docker", "history", "--no-trunc", "--format", "{{json .CreatedBy}}", name], capture_output=True, text=True, check=True, timeout=60).stdout
+        return [json.loads(line) for line in raw.splitlines()][::-1]
+    a, b = steps(image), steps(base)
+    return a[len(b):] if a[:len(b)] == b else None
 
 
 def slow_only(files):
@@ -1215,7 +1303,7 @@ def origin(path, allow):
         state = host.read()
         slow = slow_only(large.result())
     rest = {"\0".join(k): v for k, v in state["rest"].items()} | {"process\0" + k: sorted(v) for k, v in processes({}, {"pc3": host.boxes})["pc3"].items()}
-    raw = json.dumps(dict(files=state["files"], rest=rest, slow=slow, env=names_now(), clock=clock())).encode()
+    raw = json.dumps(dict(files=state["files"], rest=rest, slow=slow, env=names_now(), clock=clock(), lists=host.lists())).encode()
     Path(path).write_bytes(raw)
     print("GUARD_ORIGIN", len(state["files"]), len(slow), "sha256=" + sha(raw), "stopped", *timers)
 
