@@ -109,7 +109,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         )
 
     ids = {s: "nod_" + s[-1] * 26 for s in e.SLOTS}
-    hosts = {s: "127.0.0." + s[-1] for s in e.SLOTS}
+    hosts = {s: ("10.235.246." if handover else "127.0.0.") + s[-1] for s in e.SLOTS}
     servers = {}
 
     def listener(slot):
@@ -245,7 +245,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (tenant,))
         return conn
 
-    assert db.info.host == "127.0.0.1" and db.info.dbname.startswith("inv_test_")
+    assert db.info.host == "127.0.0.1" and (db.info.dbname.startswith("inv_test_") or (containers and handover and db.info.dbname == "saintvision"))
     actor, person, kill, req = (str(uuid4()) for _ in range(4))
     if mode:
         from pg_founding_restricted import Recovery
@@ -261,15 +261,26 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
                 rows = snapshot(conn, tenant)
             doc, leaves = material(1)
             recovery.linux = Linux(recovery, state, keys, root, issuer, ids, hosts, servers)
-            recovery.handover = handover(recovery, recovery.linux)
             recovery.linux.seed(doc)
+            print('SYNTHETIC_PRE_S5_HISTORY', flush=True)
+            recovery.handover = handover(recovery, recovery.linux)
             db.close()
+            from receipt_trial import receipt
+            receipt(recovery.handover,"S4")
             runtime = recovery.handover.install()
+            recovery.linux.deploy()
+            recovery.linux.api_only()
+            print("API_ONLY_BEFORE_SEAL",flush=True)
             with psycopg.connect(recovery.owner, autocommit=True) as installer:
                 recovery.logins = node_writer_evidence.logins(installer)
                 recovery.handover.enable(installer)
-            recovery.linux.deploy()
+            recovery.linux.api_only()
+            print("API_ONLY_AFTER_ENABLE",flush=True)
             kill = recovery.handover.kill()
+            recovery.linux.api_only()
+            with psycopg.connect(recovery.owner, autocommit=True) as verify:
+                assert verify.execute("SELECT kill_switch,approval_mode FROM inv.tenant_controls WHERE tenant_id=%s",(recovery.tenant,)).fetchall()==[(True,"single-operator")]
+            print("API_ONLY_KILL_DB_TRUE",flush=True)
             doc["kill"] = [1, kill]
         else:
             actor, person = recovery.setup(db, mode)
@@ -487,6 +498,9 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         if handover:
             recovery.linux.backup(before_plan=True)
             recovery.handover.check()
+            from sealed_trial import check
+            check(recovery.linux)
+            return
         approval_path = recovery.linux.documents(doc, cli, leaves)
         recovery.linux.backup()
         cli("begin")
@@ -563,6 +577,8 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         assert snapshot_db() == (uses, [(new, "switched")], 6, 0)
     version = 2 if expired and not initial else 1
     if initial:
+        from field_start import carry
+        carry(recovery.linux)
         for slot in doc["members"]:
             recovery.linux.create_fixed(slot, doc)
         recovery.linux.sign_layouts(doc)
@@ -616,7 +632,7 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
             assert recovery.linux.count == 1
             if handover:
                 recovery.handover.check()
-                print("S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK", flush=True)
+                print("FRESH_0091_S5_FIRST_RENEWAL_OK", flush=True)
             else:
                 print("FOUR_FOUNDED_RELAY_OK" if os.getenv("INV_FOUR_RELAY") == "1" else "FIVE_FOUNDING_TWO_RENEWALS_OK", flush=True)
         elif containers:
