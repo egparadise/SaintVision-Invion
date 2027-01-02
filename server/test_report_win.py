@@ -42,7 +42,7 @@ BLOCK = (HERE / "founding_blocks/NB-309.ps1").read_text("utf-8-sig"); W = Window
 holes = re.findall(r"= ('<[^']*>')", BLOCK); assert len(holes) == 5, holes
 def paste(step, window="-", key="C:\\keys\\read"): return W.paste(BLOCK, list(zip(holes, (f"'{v}'" for v in (step, window, key, PY, "C:\\repo")))))
 saved = lambda: sorted(p.relative_to(keep).as_posix() for p in keep.rglob("*")) if keep.exists() else []
-def no(name, why, *a, **k): was = saved(); good, out = paste(*a, **k); check("거절: " + name, not good and re.search(why, out) and saved() == was, out)
+def no(name, why, *a, **k): was = saved(); good, out = paste(*a, **k); check("거절: " + name, not good and re.search(rf"(?m)^중단: .*(?:{why})", out) and saved() == was, out)
 no("틀린 낱말", "빈칸을", "start"); no("before에 창 번호", "창 번호를", "before", WINDOW); no("after에 창 번호가 없음", "창 번호를", "after"); no("없는 열쇠", "조회 열쇠", "before", key="C:\\keys\\none"); no("맞지 않는 열쇠", "읽지 못했습니다", "before", key="C:\\keys\\other")
 ps("Start-ScheduledTask SaintVisionObserver"); time.sleep(2); no("관측 중", "관측이 돌고", "before"); ps("Stop-ScheduledTask SaintVisionObserver")
 for mode, name in (("fail", "읽지 못함"), ("node", "다른 노드"), ("more", "항목이 더 있음"), ("two", "두 줄")):
