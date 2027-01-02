@@ -1,0 +1,8 @@
+& {
+$ErrorActionPreference='Stop'
+$H=Join-Path $env:LOCALAPPDATA SaintVisionScreen
+$Leaf=''
+if ($Leaf -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash "$H\localhost.cer").Hash -ne $Leaf) {throw '인증서 지문'}
+$added=Import-Certificate -FilePath "$H\localhost.cer" -CertStoreLocation Cert:\CurrentUser\Root -ErrorAction Stop
+$added | Select-Object Thumbprint,NotAfter
+}
