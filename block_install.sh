@@ -31,7 +31,7 @@ ENTRY="$HOME_DIR/$NAME"; RULE="/etc/sudoers.d/saintvision-$NAME"; MORE=()
 if [ "$ROLE" = s14-install ]; then
   [ "$TOOLS $PY" = '/opt/saintvision/repo/tools /opt/saintvision/venv/bin/python' ] || { echo '중단: 접속 관문이 쓰는 TOOLS나 PY와 다릅니다' >&2; exit 2; }
   STEP="$TREE/fieldtrial/renewal_step.py"; files "$STEP" "$TOOLS/renewal_endpoint.py"; owned "$STEP"; owned "$TOOLS/renewal_endpoint.py"
-  [ "$(sha256sum <"$STEP")" = 'e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe  -' ] || { echo '중단: renewal_step.py가 승인된 파일과 다릅니다' >&2; exit 2; }
+  [ "$(sha256sum <"$STEP")" = 'a540d4748c08c00a87019bd8e0caecdd321ce59a89915093dadba2483ef5c9a6  -' ] || { echo '중단: renewal_step.py가 승인된 파일과 다릅니다' >&2; exit 2; }
   MORE=("$HOME_DIR/renewal-endpoint" "$HOME_DIR/renewal-step"); ALL="${LIB/PYTHONPATH=/PYTHONPATH=$TREE:}"
 fi
 for f in "$ENTRY" "$RULE" "${MORE[@]}"; do [ ! -e "$f" ] && [ ! -L "$f" ] || { echo "중단: 이미 있습니다: $f" >&2; exit 2; }; done

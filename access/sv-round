@@ -475,7 +475,7 @@ def observe(kind, nonce, batch=None):
         home = prepared(batch)[1] if slot == "node3" else BUNDLES / batch
         args = ["inspect-install", "--bundle", str(secure(home / "nodes" / scope["nodes"][slot]))]
     script = secure(NORMAL / "deploy/lan/worker_leaf_rotation.py")
-    out = subprocess.run([sys.executable, str(script), *args, "--worker-root", str(worker(slot)), "--nonce", nonce],
+    out = subprocess.run([sys.executable, "-B", str(script), *args, "--worker-root", str(worker(slot)), "--nonce", nonce],
                          stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
     require(out.returncode == 0, "the node refused the observation")
     give(floor(out.stdout, scope["nodes"][slot]))
@@ -504,7 +504,7 @@ def proofs(kind, nonce, batch=None):
         require(set(doc) == rows - {gone["node"]}, "the remaining nodes differ")
         out = ask("fleet", batch, nonce)
     else:
-        done = subprocess.run([sys.executable, str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
+        done = subprocess.run([sys.executable, "-B", str(secure(NORMAL / "tools/node_fleet_preflight.py")), "--state", str(state), "--bundle", str(home),
                                "--proofs", str(top), "--nonce", nonce], stdin=subprocess.DEVNULL, capture_output=True, timeout=120)
         require(done.returncode == 0, "the fleet check refused")
         out = done.stdout
@@ -563,7 +563,7 @@ def first_send(kind, slot, batch):
                     best, files = until, one
     elif kind == "proof" and os.path.lexists(worker(slot) / "first-fixed-finalized.json"):
         home = prepared(batch)[1] if slot == "node3" else BUNDLES / batch
-        out = subprocess.run([sys.executable, str(secure(NORMAL / "deploy/lan/worker_leaf_rotation.py")), "attest-finalized", "--worker-root", str(worker(slot)),
+        out = subprocess.run([sys.executable, "-B", str(secure(NORMAL / "deploy/lan/worker_leaf_rotation.py")), "attest-finalized", "--worker-root", str(worker(slot)),
                               "--bundle", str(secure(home / "nodes" / node))], stdin=subprocess.DEVNULL, capture_output=True, timeout=90)
         require(out.returncode == 0, "the node has not proved its finalize")
         files = {"proof.json": out.stdout}

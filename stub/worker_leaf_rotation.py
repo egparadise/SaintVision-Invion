@@ -1,6 +1,7 @@
 """Stand-in. Answers with the nonce it was given, from the node that owns the fixed root."""
 import json, sys
 from pathlib import Path
+assert sys.dont_write_bytecode, "started without -B: the real program would leave __pycache__ in the package"
 a = sys.argv[1:]
 root = Path(a[a.index("--worker-root") + 1])
 at = lambda k: a[a.index(k) + 1]

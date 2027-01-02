@@ -137,7 +137,7 @@ def linux(role, slot, batch, node):
                 require(node != left["node"], "node left during this renewal")
                 raw = ask("permit", batch, slot, wait=13)
             else:
-                raw = run([sys.executable, secure(NORMAL/"tools/node_fleet_preflight.py"),
+                raw = run([sys.executable, "-B", secure(NORMAL/"tools/node_fleet_preflight.py"),
                            "--state", secure(Path(plan["state"])), "--bundle", bundle,
                            "--checked", secure(Path(plan["checked"])), "--node", node])
             sys.stdout.buffer.write(permit(raw, proposal, count=(4,) if left else (5,)))
@@ -152,7 +152,7 @@ def linux(role, slot, batch, node):
             with tempfile.TemporaryDirectory(dir=folder) as stage:
                 check = Path(stage) / "fleet-check.json"
                 publish(check, raw)
-                result = subprocess.run([sys.executable, secure(NORMAL/"deploy/lan/worker_leaf_rotation.py"),
+                result = subprocess.run([sys.executable, "-B", secure(NORMAL/"deploy/lan/worker_leaf_rotation.py"),
                                          "install", "--worker-root", root, "--bundle", target,
                                          "--fleet-check", check], stdin=subprocess.DEVNULL,
                                         capture_output=True, check=True)

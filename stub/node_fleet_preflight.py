@@ -1,6 +1,7 @@
 """Stand-in. Needs every proof of the batch."""
 import hashlib, json, sys, time
 from pathlib import Path
+assert sys.dont_write_bytecode, "started without -B: the real program would leave __pycache__ in the package"
 a = sys.argv[1:]
 at = lambda k: Path(a[a.index(k) + 1])
 raw = (at("--bundle") / "batch.json").read_bytes()

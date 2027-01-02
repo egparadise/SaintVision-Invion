@@ -270,7 +270,7 @@ def linux(role,slot,h,step,node):
                 from departure_note import ask
                 raw=canonical(relay.decode(ask("permit",h,slot,wait=17)))
             elif step=="install":
-                raw=canonical(relay.decode(run([sys.executable,secure(NORMAL/"tools/node_fleet_preflight.py"),
+                raw=canonical(relay.decode(run([sys.executable,"-B",secure(NORMAL/"tools/node_fleet_preflight.py"),
                     "--state",state,"--bundle",bundle,"--checked",secure(ROOT/h/"checked.json"),"--node",node])))
             else:raw=read(ROOT/h/"commits"/(node+".json"))
             verify_file(raw,step,part,rows,node,count=(fewer or len(rows),))
@@ -359,7 +359,7 @@ def worker_result(role,d,p,q,part,step):
         sys.stdout.buffer.write(b"pending")
         return
     require(read(d/"completed")==q["attempt"].encode(),"other attempt")
-    cmd=[sys.executable,secure(NORMAL/"deploy/lan/worker_leaf_rotation.py")]
+    cmd=[sys.executable,"-B",secure(NORMAL/"deploy/lan/worker_leaf_rotation.py")]
     root=secure(Path(p["worker-root"]))
     if role=="floor":
         nonce=sys.stdin.buffer.read(65).decode("ascii")
@@ -406,7 +406,7 @@ def finish(role,slot,h,step,node,state,bundle,j,d,p,q,fewer,until):
                 if fewer:
                     from departure_note import ask
                     ask("stage",h,slot,digest(raw),wait=17)
-                else:run([sys.executable,secure(NORMAL/"tools/lan_pilot.py"),"--state",state,
+                else:run([sys.executable,"-B",secure(NORMAL/"tools/lan_pilot.py"),"--state",state,
                      "stage-leaf-rotation-batch","--bundle",bundle,"--node-receipt",target])
             print(digest(raw))
             return

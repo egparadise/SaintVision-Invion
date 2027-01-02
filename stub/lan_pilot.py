@@ -1,6 +1,7 @@
 """Stand-in for the controller's own record of an installed node."""
 import json, sys
 from pathlib import Path
+assert sys.dont_write_bytecode, "started without -B: the real program would leave __pycache__ in the package"
 a = sys.argv[1:]
 at = lambda k: Path(a[a.index(k) + 1])
 assert "stage-leaf-rotation-batch" in a

@@ -690,4 +690,9 @@ code, out = copy("/home/owner/backup/b2", answers=[(r"결과를 기다립니다"
 check("다른 백업의 결과는 제어 서버에 놓지 않음", code and "이 백업의 결과가 아닙니다" in out and "No such" in at("node3", "ls /home/owner/backup/b2.pc4-restore.json"), out)
 left = at("node4", "pgrep -u owner -af 'python3 -I' ; true") + at("node3", "pgrep -u owner -af 'python3 -I' ; true")
 check("끝나면 남는 프로그램이 없음", not left.strip(), left)
+starts = [(name, line) for name in ("access/sv-round", "step/s14.py", "step/renewal_step.py") for line in Path(name).read_text().splitlines()
+          if re.search(r"\[sys\.executable, ?", line) and "pc5_manager.py" not in line]
+check("갱신 묶음의 프로그램은 모두 -B로 시작", len(starts) == 9 and all(re.search(r'\[sys\.executable, ?"-B",', line) for _, line in starts), str(starts))
+left = "".join(at(s, "find /opt/saintvision -path /opt/saintvision/venv -prune -o -name __pycache__ -print") for s in LINUX)
+check("코드 폴더에 남은 __pycache__가 없음", not left.strip(), left)
 check.done("round")
