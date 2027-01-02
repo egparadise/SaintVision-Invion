@@ -87,9 +87,14 @@ def login(c,first):
     for p in fields["PRIVATE"],record:p.mkdir(mode=0o700)
     c["login_inputs"]=dict(public=fields,record=record,first=first,admin=a["ADMIN"],direct=c["s0_inputs"]["login"],
         review=c["s0_result"]["login_review"],needs_open=True)
+    import time
+    trial_realm.readiness(c,"post_upgrade")
     admin=cold_login.admin
     def step(ctx,name):
+        before=time.monotonic()
         ctx["phase"]("S2-"+name)
+        began=time.monotonic()
+        trial_realm.event("STEP",name,"guard_s",round(began-before,3))
         direct=ctx["login_inputs"]["direct"]
         require(direct["IDP_ID"]==direct["S0_LOGIN_ID"]==ctx["login_id"] and direct["S0_LOGIN_PORT"]=="8443"
                 and direct["S0_LOGIN_HOST"]==ctx["issuer"].split("/")[2],"approval endpoint changed")
@@ -97,6 +102,7 @@ def login(c,first):
                  S0_LOGIN_HOST=direct["S0_LOGIN_HOST"],S0_LOGIN_ID=direct["S0_LOGIN_ID"],S0_LOGIN_PORT=direct["S0_LOGIN_PORT"])
         if name!="inspect":env["IMPACT_ACCEPTED"]="yes"
         result=cmd("bash","deploy/intranet/idp-approval-client.sh",name,cwd=c["repo"],env=env)
+        trial_realm.event("STEP_END",name,"duration_s",round(time.monotonic()-began,3))
         if name=="inspect":require("others_pending False" in result and "owner_registered False" in result,"OTP baseline")
         return result
     def dns(ctx):
@@ -104,6 +110,7 @@ def login(c,first):
         return ctx["s0_inputs"]["login"]["S0_DNS_SHA256"]
     def enroll(ctx):
         import trial_tls
+        trial_realm.readiness(ctx,"pre_enroll")
         folder=ctx["private"]/"s2-tls"
         folder.mkdir(mode=0o700)
         trial_tls.prepare(folder,Path(ctx["login_ca"]))

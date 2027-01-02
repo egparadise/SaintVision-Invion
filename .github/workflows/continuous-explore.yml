@@ -10,6 +10,13 @@ env:
   REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
 jobs:
   explore:
+    strategy:
+      fail-fast: false
+      matrix:
+        observation: [guarded, diagnostic]
+    name: S2 comparison ${{ matrix.observation }}
+    env:
+      S2_OBSERVATION: ${{ matrix.observation }}
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
@@ -29,7 +36,7 @@ jobs:
             printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
           done
           cd tests/continuous
-          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B footprint.py origin "$RUNNER_TEMP/rehearsal-origin.json" rehearsal-allow.json
+          if [[ "$S2_OBSERVATION" == guarded ]]; then sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B footprint.py origin "$RUNNER_TEMP/rehearsal-origin.json" rehearsal-allow.json; else echo "S2_DIAGNOSTIC_ONLY NOT_ACCEPTANCE NOT_PASS_EVIDENCE"; fi
       - uses: actions/checkout@v4
         with:
           ref: 825de23c349467ee959921bf426ded0194bdb7a8
@@ -178,3 +185,12 @@ jobs:
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash sparse_wal.sh
           "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
           sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py
+
+      - name: Record comparison scope
+        if: always()
+        run: |
+          if [[ "$S2_OBSERVATION" == diagnostic ]]; then
+            echo "S2_RESULT GUARD_OFF DIAGNOSTIC_ONLY NOT_ACCEPTANCE NOT_PASS_EVIDENCE" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "S2_RESULT GUARD_ON EXPLORATION_ONLY" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

@@ -192,7 +192,10 @@ def main(relay_only=False):
     import sys
     report=sys.stdout
     import guard_link
-    guard=guard_link.create(report)
+    mode=os.environ["S2_OBSERVATION"]
+    require(mode in ("guarded","diagnostic"),"mode")
+    guard=guard_link.create(report) if mode=="guarded" else None
+    print("S2_COMPARISON",mode,os.environ["GITHUB_SHA"],flush=True,file=report)
     complete=False
     start=time.monotonic()
     deadline=start+10800
@@ -204,14 +207,17 @@ def main(relay_only=False):
             print("EXPLORE_ENROLL_DIAG",flush=True,file=report)
             return
         require(not details and isinstance(name,str) and re.fullmatch(r"[A-Za-z0-9_-]{1,60}",name),"phase label")
-        guard.stage(name)
+        before=time.monotonic()
+        if guard is not None:guard.stage(name)
+        print("S2_TIMING",step,"work_s",round(before-start,3),"guard_s",round(time.monotonic()-before,3),flush=True,file=report)
+        if name=="S2-complete":print("S2_REACHED_END CONTINUE_SAME_JOB",mode,flush=True,file=report)
         now=time.monotonic()
         print("EXPLORE_DONE",step,round(now-start,3),flush=True,file=report)
         step=name
         start=now
     try:
-        guard.begin(Path(os.environ["RUNNER_TEMP"])/"rehearsal-origin.json")
-        guard_link.register(guard,Path.cwd())
+        if guard is not None:guard.begin(Path(os.environ["RUNNER_TEMP"])/"rehearsal-origin.json")
+        if guard is not None:guard_link.register(guard,Path.cwd())
         if relay_only:print("RELAY_ONLY_LINUX_FIXTURE",flush=True)
         else:print("EXPLORATION_ONLY",preparation.BASE,"PC5_LINUX","26_4_7_TO_26_8_4_NB251",flush=True)
         pins=json.loads(Path("pins.json").read_bytes())
@@ -324,7 +330,7 @@ def main(relay_only=False):
         ctx=dict(pc1_firewall_review=trial_firewall.check,users=dict(fx.USERS),preparation=blocks,prepare_inputs=cfg)
         phase("channels")
         job_channels.attach(ctx,ids)
-        guard_link.seal(guard,ctx,ids,fx.RELEASE)
+        if guard is not None:guard_link.seal(guard,ctx,ids,fx.RELEASE)
         print("EXPLORE_PC1_ONLY",fx.RELEASE["pc1"],flush=True,file=report)
         def enters(c):
             if not c.get("s0_result"):phase("NB-225a-key-test" if step=="NB-242" else "NB-225a-revocation")
@@ -737,6 +743,9 @@ def main(relay_only=False):
         complete=not relay_only
     finally:
         # A partial run (including relay-only) cannot claim an acceptance pass.
+        if guard is None:
+            print("S2_RESULT GUARD_OFF DIAGNOSTIC_ONLY NOT_ACCEPTANCE NOT_PASS_EVIDENCE",flush=True,file=report)
+            raise SystemExit(1) from None
         if guard.finish(complete=complete) is not True:
             raise SystemExit(1) from None
 

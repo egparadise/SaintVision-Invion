@@ -5,9 +5,9 @@ import os
 from pathlib import Path
 
 PINS={
-    "footprint.py":"a4abf3bd1d9e2f323eb614883806997f7924b533e26ce515c963fb32b99315a8",
-    "rehearsal-allow.json":"76e345c2f0fb99b32517491a64e7609eb25fda21d0f9e57590f19a19e67398ba",
-    "test_footprint.py":"3a28a51ed0946e9c33a7922faf2e039fc7872cfe318da547a25947172b2a3e80",
+    "footprint.py":"684335b4211f84f01412e5a51d7ffb524525e085f989d77d0fcb7237775330f4",
+    "rehearsal-allow.json":"9612ab76c5201ced25595fbafe79ec2cfaa1e0339366cdfea32c25cd12bf8d10",
+    "test_footprint.py":"074e4044087088ac2124460118b4c6755966badc3d7aa5df8c7039eddfd3abfc",
 }
 def check(ok):
     if not ok:raise ValueError("guard input mismatch")
