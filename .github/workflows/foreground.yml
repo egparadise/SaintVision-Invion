@@ -1,0 +1,35 @@
+name: Foreground source trial
+on:
+  push:
+    branches: [ci/codex/foreground-stage]
+permissions:
+  contents: read
+jobs:
+  trial:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -eu
+          cd tests/foreground
+          for f in *; do git show "HEAD:tests/foreground/$f" > "$f"; done
+          sha256sum *
+          python -IB -X utf8 test_fields.py
+          if [ "$RUNNER_OS" = Linux ]; then python -IB -X utf8 pty_linux.py; fi
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Set-Location tests/foreground
+          if ($PSVersionTable.PSVersion.ToString() -notlike '5.1.*') { throw 'PS5.1' }
+          foreach($p in 'start.ps1','console-test.ps1') {
+            $null = [scriptblock]::Create([IO.File]::ReadAllText((Resolve-Path $p)))
+          }
+          'PS51_PARSE_OK'

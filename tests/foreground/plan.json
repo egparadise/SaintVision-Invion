@@ -1,0 +1,3700 @@
+[
+ {
+  "action": "서버 설정 기준 확인·설치·연결",
+  "expected": "CHECKED preview 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "STATE",
+   "IMAGES",
+   "IMAGES_SHA",
+   "SELECTED"
+  ],
+  "fixed": {
+   "STEP": "preview"
+  },
+  "key": "197",
+  "manual": "",
+  "mode": "preview",
+  "pc": 3,
+  "seq": 1,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S13|NB-197 (35:180)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "서버 설정 기준 확인·설치·연결",
+  "expected": "CHECKED install 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "STATE",
+   "IMAGES",
+   "IMAGES_SHA",
+   "SELECTED",
+   "TENANT",
+   "EPOCH",
+   "BASE"
+  ],
+  "fixed": {
+   "STEP": "install"
+  },
+  "key": "197",
+  "manual": "",
+  "mode": "install",
+  "pc": 3,
+  "seq": 2,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S13|NB-197 (35:180)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "BASE": "설치할 기준 지문 대조"
+  },
+  "word": ""
+ },
+ {
+  "action": "다섯 노드의 연결 정보 기록",
+  "expected": "BINDINGS_READY 및 종료 코드 0",
+  "fields": [
+   "IMAGES",
+   "IMAGES_SHA",
+   "LOGIN"
+  ],
+  "fixed": {},
+  "key": "159",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 3,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S13|NB-159 (27:86)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53312528227에서 거절과 첫 기동 통과, 승인. 도중에 끊긴 경우는 시험 안 함|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "새 서버 설정과 볼륨 준비",
+  "expected": "SERVER_CONFIG_READY 및 종료 코드 0",
+  "fields": [
+   "USE",
+   "APPROVAL",
+   "STATE",
+   "DIR",
+   "BINDINGS",
+   "DSN_FILE",
+   "IMAGE",
+   "API_VOLUME",
+   "WORKER_VOLUME"
+  ],
+  "fixed": {
+   "USE": "first"
+  },
+  "key": "154",
+  "manual": "",
+  "mode": "first",
+  "pc": 3,
+  "seq": 4,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S13|NB-154 (25:400)|프로필·설정·영수증 일부 또는 서버 일부만 실행|25에서 실패한 설정 폴더·볼륨 재사용 금지. 새 이름으로 준비한 뒤 197 source. 둘째 재기동 제외|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": "CREATE"
+ },
+ {
+  "action": "서버 설정 기준 확인·설치·연결",
+  "expected": "CHECKED source 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "STATE",
+   "IMAGES",
+   "IMAGES_SHA",
+   "SELECTED",
+   "TENANT",
+   "EPOCH",
+   "BASE",
+   "DIR",
+   "API_SHA",
+   "WORKER_SHA",
+   "BINDINGS",
+   "BINDINGS_SHA",
+   "OLD"
+  ],
+  "fixed": {
+   "STEP": "source"
+  },
+  "key": "197",
+  "manual": "",
+  "mode": "source",
+  "pc": 3,
+  "seq": 5,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S13|NB-197 (35:180)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "배정을 닫고 서버 기동",
+  "expected": "FOUNDED_SERVER_READY 및 종료 코드 0",
+  "fields": [
+   "ENV_FILE",
+   "RECEIPT",
+   "RECEIPT_SHA",
+   "NB193",
+   "NB193_SHA",
+   "TENANT",
+   "GATE",
+   "API_VOLUME",
+   "WORKER_VOLUME"
+  ],
+  "fixed": {
+   "GATE": "closed"
+  },
+  "key": "155",
+  "manual": "",
+  "mode": "closed",
+  "pc": 3,
+  "seq": 6,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S13|NB-155 (25:551)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": "START"
+ },
+ {
+  "action": "화면 접속 자료 대조",
+  "expected": "auth-config.js의 SHA-256 및 종료 코드 0",
+  "fields": [
+   "ISSUER",
+   "LOGIN_CA",
+   "DIR",
+   "API_SHA",
+   "OUT"
+  ],
+  "fixed": {},
+  "key": "199b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 7,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "|S6/S13/S17|NB-199b (38:50)|고정 자료·터널·화면 일부|서버 공개 설정과 사본 대조 후 199e로 닫고 199d로 재시작|화면|2시간 후 새 창|53222565905 Windows 접속 종료·재시작만|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "화면 접속 시작",
+  "expected": "SCREEN OPEN",
+  "fields": [],
+  "fixed": {},
+  "key": "199d",
+  "manual": "별도 PC3 화면 계정",
+  "mode": "",
+  "pc": 3,
+  "seq": 8,
+  "setup": "PC3 console",
+  "stage": "S13",
+  "stop": "|S6/S13/S17|NB-199d (38:111)|고정 자료·터널·화면 일부|서버 공개 설정과 사본 대조 후 199e로 닫고 199d로 재시작|화면|2시간 후 새 창|53222565905 Windows 접속 종료·재시작만|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "화면을 별도 창에서 유지",
+  "expected": "SCREEN READY",
+  "fields": [],
+  "fixed": {},
+  "key": "199d.ps",
+  "manual": "별도 화면 유지 창과 두 무명 입력",
+  "mode": "",
+  "pc": 5,
+  "seq": 9,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "|S6/S13/S17|NB-199d (38:111)|고정 자료·터널·화면 일부|서버 공개 설정과 사본 대조 후 199e로 닫고 199d로 재시작|화면|2시간 후 새 창|53222565905 Windows 접속 종료·재시작만|",
+  "target": 0,
+  "wait": "PC3 #8 NB-199d  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "화면 접속 종료",
+  "expected": "SCREEN CLOSED",
+  "fields": [],
+  "fixed": {},
+  "key": "199e",
+  "manual": "별도 PC3 화면 계정",
+  "mode": "",
+  "pc": 3,
+  "seq": 10,
+  "setup": "PC3 console",
+  "stage": "S13",
+  "stop": "|S6/S13/S17|NB-199e (38:131)|고정 자료·터널·화면 일부|서버 공개 설정과 사본 대조 후 199e로 닫고 199d로 재시작|화면|2시간 후 새 창|53222565905 Windows 접속 종료·재시작만|",
+  "target": 0,
+  "wait": "PC5 SCREEN READY와 다섯 연결, 배정 차단 확인 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "로컬 화면 포트 종료 확인",
+  "expected": "SCREEN LOCAL CLOSED",
+  "fields": [],
+  "fixed": {},
+  "key": "199e.ps",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 11,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "|S6/S13/S17|NB-199e (38:131)|고정 자료·터널·화면 일부|서버 공개 설정과 사본 대조 후 199e로 닫고 199d로 재시작|화면|2시간 후 새 창|53222565905 Windows 접속 종료·재시작만|",
+  "target": 0,
+  "wait": "PC3 #10 NB-199e  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "look"
+  },
+  "key": "261",
+  "manual": "",
+  "mode": "look",
+  "pc": 5,
+  "seq": 12,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": " 기존 컨테이너 목록을 직접 적을 준비 후",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS_NONE",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "look"
+  },
+  "key": "261",
+  "manual": "",
+  "mode": "look",
+  "pc": 5,
+  "seq": 13,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "목록에 적은 다른 컨테이너를 본인이 멈춘 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC5 노드 정지 또는 기동",
+  "expected": "PC5_NODE_OFF",
+  "fields": [
+   "STEP",
+   "PYTHON",
+   "REPO",
+   "NODE"
+  ],
+  "fixed": {
+   "STEP": "stop"
+  },
+  "key": "235c",
+  "manual": "",
+  "mode": "stop",
+  "pc": 5,
+  "seq": 14,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 1,
+  "seq": 15,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC5 #14 NB-235c stop 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 16,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC1 #15 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node1"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 17,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC3 #16 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 1,
+  "seq": 18,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC5 #17 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 19,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC1 #18 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 20,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC2 #19 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node2"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 21,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC3 #20 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 22,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC5 #21 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 23,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC2 #22 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 24,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node3"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 25,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC3 #24 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 26,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC5 #25 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 27,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC3 #26 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 28,
+  "setup": "T0 T1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC4 #27 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node4"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 29,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC3 #28 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 30,
+  "setup": "T0 T4",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC5 #29 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "PC5 노드 정지 또는 기동",
+  "expected": "PC5_NODE_ON",
+  "fields": [
+   "STEP",
+   "PYTHON",
+   "REPO",
+   "NODE"
+  ],
+  "fixed": {
+   "STEP": "start"
+  },
+  "key": "235c",
+  "manual": "",
+  "mode": "start",
+  "pc": 5,
+  "seq": 31,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 0,
+  "wait": "PC4 #30 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS_BACK",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "back"
+  },
+  "key": "261",
+  "manual": "공백이 든 기존 컨테이너 목록",
+  "mode": "back",
+  "pc": 5,
+  "seq": 32,
+  "setup": "PS5.1",
+  "stage": "S13",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "PC3의 PC5 새 신호를 보고 적어 둔 컨테이너만 복귀한 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "다섯 대 시각 확인",
+  "expected": "CLOCK_OK 5",
+  "fields": [
+   "KEY"
+  ],
+  "fixed": {},
+  "key": "279",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 33,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S3/S9/S14|NB-279 (62), NB-320 (82)|읽기만 하므로 남는 것이 없음|처음부터 다시 붙인다. NB-320은 PC3의 창이 닫혔으면 PC3부터 다시 한다|다음 단계|시각을 본 뒤 재부팅이나 시각 보정이 없어야 함|담당 시험 53319972309, 53322843880 통과|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "alone"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "alone",
+  "pc": 1,
+  "seq": 34,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC5 #33 NB-279  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "alone"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "alone",
+  "pc": 2,
+  "seq": 35,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC1 #34 NB-235b alone 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "alone"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "alone",
+  "pc": 3,
+  "seq": 36,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC2 #35 NB-235b alone 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "alone"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "alone",
+  "pc": 4,
+  "seq": 37,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC3 #36 NB-235b alone 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "OBSERVED 5 대 및 ROUND_STEP_OK observe",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "BATCH": "-",
+   "STEP": "observe",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "observe",
+  "pc": 5,
+  "seq": 38,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 0,
+  "wait": "PC4 #37 NB-235b alone 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "빈 폐기 목록 준비",
+  "expected": "REVOCATIONS_READY 0 및 종료 코드 0",
+  "fields": [],
+  "fixed": {},
+  "key": "246",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 39,
+  "setup": "T0",
+  "stage": "request",
+  "stop": "|S14|NB-246 (04)|파일이 없거나 빈 목록|같은 값으로 다시 붙인다. 다른 내용이 있으면 바꾸지 않고 알린다|서버·노드|요청을 만들지 않는다|53288439817에서 빈 목록 만들기 통과|",
+  "target": 0,
+  "wait": "PC5 #38 NB-174 observe 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 요청 생성 또는 반입",
+  "expected": "RENEWAL_REQUEST 및 currentSHA256 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "TURN",
+   "FLOORS",
+   "NONCE",
+   "JOB"
+  ],
+  "fixed": {
+   "JOB": "-",
+   "STEP": "new",
+   "TURN": "first"
+  },
+  "key": "272",
+  "manual": "",
+  "mode": "new",
+  "pc": 3,
+  "seq": 40,
+  "setup": "T0 T1 T2 P",
+  "stage": "request",
+  "stop": "|S14|NB-272 (04)|요청은 만들어졌으나 교환 폴더에 없거나, 묶음이 만들어지다 끊김|new는 다시 붙이지 않고 place로 본다. import는 관측을 새로 한 뒤 같은 작업 번호로 다시 붙인다|정기 갱신|요청 뒤 4시간|6일 시험을 다시 하는 중|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "FLOORS": "PC5 관측 폴더 대조",
+   "NONCE": "PC5 관측과 이번 요청 연결"
+  },
+  "word": "RENEW"
+ },
+ {
+  "action": "겹침과 기한 확인",
+  "expected": "OVERLAP_OK 및 만료 시각 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "BUNDLE",
+   "SERVICE",
+   "SERVICE_FILE",
+   "PASS_FILE",
+   "UNTIL"
+  ],
+  "fixed": {
+   "BUNDLE": "none"
+  },
+  "key": "179",
+  "manual": "",
+  "mode": "request",
+  "pc": 3,
+  "seq": 41,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "|S14/정기|NB-179 (04:48)|관측 일부·요청 또는 기한 표만 생성|observe를 요청·반입 직전 각각 새 nonce로 전원 재측정. 179로 요청·반입 전후 시각 대조|한 자리 누락도 전체 정지|요청 4시간. 반입 전 만료하면 새 요청|대조|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "look"
+  },
+  "key": "261",
+  "manual": "",
+  "mode": "look",
+  "pc": 5,
+  "seq": 42,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": " 기존 컨테이너 목록을 직접 적을 준비 후",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS_NONE",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "look"
+  },
+  "key": "261",
+  "manual": "",
+  "mode": "look",
+  "pc": 5,
+  "seq": 43,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "목록에 적은 다른 컨테이너를 본인이 멈춘 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC5 노드 정지 또는 기동",
+  "expected": "PC5_NODE_OFF",
+  "fields": [
+   "STEP",
+   "PYTHON",
+   "REPO",
+   "NODE"
+  ],
+  "fixed": {
+   "STEP": "stop"
+  },
+  "key": "235c",
+  "manual": "",
+  "mode": "stop",
+  "pc": 5,
+  "seq": 44,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC5에 현재 구성 배치",
+  "expected": "CURRENT_READY node5",
+  "fields": [
+   "PYTHON",
+   "JOB",
+   "CURRENT"
+  ],
+  "fixed": {},
+  "key": "273a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 45,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14|NB-273a, NB-273b (04)|교환 폴더만 있거나 현재 구성 해시가 아직 옛값|같은 값으로 다시 붙인다. 확인이나 서명이 시작된 뒤 다른 값이면 거절하는 것이 맞다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "CURRENT": "PC3 현재 구성 지문",
+   "JOB": "PC3 화면의 이번 작업 번호"
+  },
+  "word": ""
+ },
+ {
+  "action": "요청 대조·발급 왕복·반입 전달",
+  "expected": "RENEWAL_STEP_OK request",
+  "fields": [
+   "PYTHON",
+   "STEP",
+   "JOB"
+  ],
+  "fixed": {
+   "STEP": "request"
+  },
+  "key": "274",
+  "manual": "",
+  "mode": "request",
+  "pc": 5,
+  "seq": 46,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14|NB-274, NB-275 (04)|확인서, 서명 결과 가운데 일부만 있음|같은 단계를 다시 붙인다. 이미 있는 결과는 다시 만들지 않는다. PC2에서 암호를 틀려 사용 표시만 남았으면 그 요청은 버리고 관측부터 새로 한다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "JOB": "PC3 화면의 이번 작업 번호"
+  },
+  "word": ""
+ },
+ {
+  "action": "요청 대조·발급 왕복·반입 전달",
+  "expected": "RENEWAL_STEP_OK confirm",
+  "fields": [
+   "PYTHON",
+   "STEP",
+   "JOB"
+  ],
+  "fixed": {
+   "STEP": "confirm"
+  },
+  "key": "274",
+  "manual": "",
+  "mode": "confirm",
+  "pc": 5,
+  "seq": 47,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14|NB-274, NB-275 (04)|확인서, 서명 결과 가운데 일부만 있음|같은 단계를 다시 붙인다. 이미 있는 결과는 다시 만들지 않는다. PC2에서 암호를 틀려 사용 표시만 남았으면 그 요청은 버리고 관측부터 새로 한다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": "CONFIRM"
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "clear"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "clear",
+  "pc": 2,
+  "seq": 48,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC5 #47 NB-274 confirm 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 49,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 50,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC2 #49 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node2"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 51,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC3 #50 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 52,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC5 #51 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_PAUSED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "pause"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "pause",
+  "pc": 2,
+  "seq": 53,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "키 작업 시작 또는 종료",
+  "expected": "KEY_USE_CLEAR 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "ACCESS"
+  ],
+  "fixed": {
+   "STEP": "hold"
+  },
+  "key": "167",
+  "manual": "",
+  "mode": "hold",
+  "pc": 2,
+  "seq": 54,
+  "setup": "T0",
+  "stage": "request",
+  "stop": "|S3/S5/S9/S14|NB-167 (29:34)|타이머가 멈추거나 일부만 재개|키를 열기 전 hold→별도 창 check, 키를 닫은 뒤 release와 활성 확인|PC2|허가·계획 시계 계속|53227590080 hold 뒤 별도 셸 확인과 두 번 release. 전원 단절 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "발급 도구 검증",
+  "expected": "PC2_FILES_MATCH 및 종료 코드 0",
+  "fields": [
+   "T",
+   "CHECK",
+   "OPERATOR"
+  ],
+  "fixed": {},
+  "key": "227",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 55,
+  "setup": "T0",
+  "stage": "request",
+  "stop": "PC2 도구 불일치. 키를 쓰지 말고 중단 표 NB-167 참조.",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC2에 현재 구성 배치",
+  "expected": "CURRENT_READY node2 및 종료 코드 0",
+  "fields": [
+   "JOB",
+   "CURRENT"
+  ],
+  "fixed": {},
+  "key": "273b",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 56,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "|S14|NB-273a, NB-273b (04)|교환 폴더만 있거나 현재 구성 해시가 아직 옛값|같은 값으로 다시 붙인다. 확인이나 서명이 시작된 뒤 다른 값이면 거절하는 것이 맞다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "CURRENT": "PC3 현재 구성 지문",
+   "JOB": "PC3 화면의 이번 작업 번호"
+  },
+  "word": ""
+ },
+ {
+  "action": "요청 대조·발급 왕복·반입 전달",
+  "expected": "RENEWAL_STEP_OK issue",
+  "fields": [
+   "PYTHON",
+   "STEP",
+   "JOB"
+  ],
+  "fixed": {
+   "STEP": "issue"
+  },
+  "key": "274",
+  "manual": "",
+  "mode": "issue",
+  "pc": 5,
+  "seq": 57,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14|NB-274, NB-275 (04)|확인서, 서명 결과 가운데 일부만 있음|같은 단계를 다시 붙인다. 이미 있는 결과는 다시 만들지 않는다. PC2에서 암호를 틀려 사용 표시만 남았으면 그 요청은 버리고 관측부터 새로 한다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "PC2 #56 NB-273b  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "인증서 발급 서명",
+  "expected": "RENEWAL_SIGNED 및 response.json 해시 및 종료 코드 0",
+  "fields": [
+   "JOB"
+  ],
+  "fixed": {},
+  "key": "275",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 58,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "|S14|NB-274, NB-275 (04)|확인서, 서명 결과 가운데 일부만 있음|같은 단계를 다시 붙인다. 이미 있는 결과는 다시 만들지 않는다. PC2에서 암호를 틀려 사용 표시만 남았으면 그 요청은 버리고 관측부터 새로 한다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "PC5 issue 창에 PC2 ready가 보인 뒤",
+  "why": {
+   "JOB": "PC3 화면의 이번 작업 번호"
+  },
+  "word": "ISSUE"
+ },
+ {
+  "action": "키 작업 시작 또는 종료",
+  "expected": "RELEASED 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "ACCESS"
+  ],
+  "fixed": {
+   "STEP": "release"
+  },
+  "key": "167",
+  "manual": "",
+  "mode": "release",
+  "pc": 2,
+  "seq": 59,
+  "setup": "T0",
+  "stage": "request",
+  "stop": "|S3/S5/S9/S14|NB-167 (29:34)|타이머가 멈추거나 일부만 재개|키를 열기 전 hold→별도 창 check, 키를 닫은 뒤 release와 활성 확인|PC2|허가·계획 시계 계속|53227590080 hold 뒤 별도 셸 확인과 두 번 release. 전원 단절 아님|",
+  "target": 0,
+  "wait": "PC5에서 GET을 넣고 issue가 성공한 뒤 키를 닫은 다음",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_RESUMED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "resume"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "resume",
+  "pc": 2,
+  "seq": 60,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC5 노드 정지 또는 기동",
+  "expected": "PC5_NODE_ON",
+  "fields": [
+   "STEP",
+   "PYTHON",
+   "REPO",
+   "NODE"
+  ],
+  "fixed": {
+   "STEP": "start"
+  },
+  "key": "235c",
+  "manual": "",
+  "mode": "start",
+  "pc": 5,
+  "seq": 61,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 0,
+  "wait": "PC2 #60 NB-235b resume 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "NODE_UNSUPERVISED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "alone"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "alone",
+  "pc": 2,
+  "seq": 62,
+  "setup": "T0 T4",
+  "stage": "request",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC2와 PC5의 새 신호 확인 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS_BACK",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "back"
+  },
+  "key": "261",
+  "manual": "공백이 든 기존 컨테이너 목록",
+  "mode": "back",
+  "pc": 5,
+  "seq": 63,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "PC2 alone 뒤 PC5 기존 컨테이너만 직접 복귀한 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "요청 대조·발급 왕복·반입 전달",
+  "expected": "RENEWAL_STEP_OK import",
+  "fields": [
+   "PYTHON",
+   "STEP",
+   "JOB"
+  ],
+  "fixed": {
+   "STEP": "import"
+  },
+  "key": "274",
+  "manual": "",
+  "mode": "import",
+  "pc": 5,
+  "seq": 64,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14|NB-274, NB-275 (04)|확인서, 서명 결과 가운데 일부만 있음|같은 단계를 다시 붙인다. 이미 있는 결과는 다시 만들지 않는다. PC2에서 암호를 틀려 사용 표시만 남았으면 그 요청은 버리고 관측부터 새로 한다|정기 갱신|요청 뒤 4시간|53324579103, 53325273407 통과|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "OBSERVED 5 대 및 ROUND_STEP_OK observe",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "BATCH": "-",
+   "STEP": "observe",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "observe",
+  "pc": 5,
+  "seq": 65,
+  "setup": "PS5.1",
+  "stage": "request",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "겹침과 기한 확인",
+  "expected": "OVERLAP_OK 및 만료 시각 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "BUNDLE",
+   "SERVICE",
+   "SERVICE_FILE",
+   "PASS_FILE",
+   "UNTIL"
+  ],
+  "fixed": {
+   "BUNDLE": "none"
+  },
+  "key": "179",
+  "manual": "",
+  "mode": "before",
+  "pc": 3,
+  "seq": 66,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "|S14/정기|NB-179 (04:48)|관측 일부·요청 또는 기한 표만 생성|observe를 요청·반입 직전 각각 새 nonce로 전원 재측정. 179로 요청·반입 전후 시각 대조|한 자리 누락도 전체 정지|요청 4시간. 반입 전 만료하면 새 요청|대조|",
+  "target": 0,
+  "wait": "PC5 #65 NB-174 observe 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 요청 생성 또는 반입",
+  "expected": "RENEWAL_IMPORTED 및 BUNDLE 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "TURN",
+   "FLOORS",
+   "NONCE",
+   "JOB"
+  ],
+  "fixed": {
+   "STEP": "import",
+   "TURN": "first"
+  },
+  "key": "272",
+  "manual": "",
+  "mode": "import",
+  "pc": 3,
+  "seq": 67,
+  "setup": "T0 T1 T2 P",
+  "stage": "request",
+  "stop": "|S14|NB-272 (04)|요청은 만들어졌으나 교환 폴더에 없거나, 묶음이 만들어지다 끊김|new는 다시 붙이지 않고 place로 본다. import는 관측을 새로 한 뒤 같은 작업 번호로 다시 붙인다|정기 갱신|요청 뒤 4시간|6일 시험을 다시 하는 중|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "FLOORS": "PC5 관측 폴더 대조",
+   "NONCE": "PC5 관측과 이번 요청 연결"
+  },
+  "word": "IMPORT"
+ },
+ {
+  "action": "현재 창에 갱신 경로 설정",
+  "expected": "오류 없이 변수 설정 완료",
+  "fields": [
+   "NORMAL",
+   "STATE",
+   "BUNDLE"
+  ],
+  "fixed": {},
+  "key": "T2",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 68,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "|S0~17|NB-T2 (00:53)|창의 변수·함수와 현재 경로만 유실. 백그라운드 작업은 별개|00-terminal 해당 셸부터 재설정하고 P로 후보·묶음 대조. 저장 실패본 제외|자리·한 셸|기존 승인은 연장되지 않음|대조|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "겹침과 기한 확인",
+  "expected": "OVERLAP_OK 및 만료 시각 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "BUNDLE",
+   "SERVICE",
+   "SERVICE_FILE",
+   "PASS_FILE",
+   "UNTIL"
+  ],
+  "fixed": {},
+  "key": "179",
+  "manual": "",
+  "mode": "after",
+  "pc": 3,
+  "seq": 69,
+  "setup": "T0 T1",
+  "stage": "request",
+  "stop": "|S14/정기|NB-179 (04:48)|관측 일부·요청 또는 기한 표만 생성|observe를 요청·반입 직전 각각 새 nonce로 전원 재측정. 179로 요청·반입 전후 시각 대조|한 자리 누락도 전체 정지|요청 4시간. 반입 전 만료하면 새 요청|대조|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "ROUND READY 및 ROUND_STEP_OK round",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "STEP": "round",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "round",
+  "pc": 5,
+  "seq": 70,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 1,
+  "wait": "PC3 #69 NB-179 after 완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "FIRST FILES DONE 및 ROUND_STEP_OK first",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "STEP": "first",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "first",
+  "pc": 5,
+  "seq": 71,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 0,
+  "wait": "",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "Linux 설치 시간 확인",
+  "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
+  "fields": [
+   "HOURS",
+   "CONTAINER"
+  ],
+  "fixed": {
+   "HOURS": "4"
+  },
+  "key": "236a",
+  "manual": "",
+  "mode": "",
+  "pc": 1,
+  "seq": 72,
+  "setup": "T0",
+  "stage": "install",
+  "stop": "|S14|NB-236a·b (04)|읽기만 하므로 바뀐 것 없음|같은 값으로 다시 붙인다. INSTALL_WINDOW_OK 전에는 설치하지 않는다|한 자리|설치 바로 전마다|236a 53270876311 통과. 236b는 현장 첫 실행|",
+  "target": 1,
+  "wait": "PC5 별도 first 창이 준비된 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "해당 노드 인증서 설치",
+  "expected": "NODE_INSTALLED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH"
+  ],
+  "fixed": {
+   "SLOT": "node1"
+  },
+  "key": "139",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 73,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14|NB-139 (04:192)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 1,
+  "wait": "해당 자리 시간 검사 통과, first 창 유지, ROUND READY 3분 이내 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "INSTALL"
+ },
+ {
+  "action": "영수증 해시 대조 후 설치 기록",
+  "expected": "\"staged\": true 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "SLOT"
+  ],
+  "fixed": {
+   "SLOT": "node1"
+  },
+  "key": "140",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 74,
+  "setup": "T0 T1 T2 P",
+  "stage": "install",
+  "stop": "|S14|NB-140 (04:217)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 1,
+  "wait": "PC5 #73 NB-139  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "Linux 설치 시간 확인",
+  "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
+  "fields": [
+   "HOURS",
+   "CONTAINER"
+  ],
+  "fixed": {
+   "HOURS": "4"
+  },
+  "key": "236a",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 75,
+  "setup": "T0",
+  "stage": "install",
+  "stop": "|S14|NB-236a·b (04)|읽기만 하므로 바뀐 것 없음|같은 값으로 다시 붙인다. INSTALL_WINDOW_OK 전에는 설치하지 않는다|한 자리|설치 바로 전마다|236a 53270876311 통과. 236b는 현장 첫 실행|",
+  "target": 2,
+  "wait": "PC3 #74 NB-140  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "ROUND READY 및 ROUND_STEP_OK round",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "STEP": "round",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "round",
+  "pc": 5,
+  "seq": 76,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 2,
+  "wait": "PC2 #75 NB-236a  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "해당 노드 인증서 설치",
+  "expected": "NODE_INSTALLED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH"
+  ],
+  "fixed": {
+   "SLOT": "node2"
+  },
+  "key": "139",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 77,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14|NB-139 (04:192)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 2,
+  "wait": "해당 자리 시간 검사 통과, first 창 유지, ROUND READY 3분 이내 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "INSTALL"
+ },
+ {
+  "action": "영수증 해시 대조 후 설치 기록",
+  "expected": "\"staged\": true 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "SLOT"
+  ],
+  "fixed": {
+   "SLOT": "node2"
+  },
+  "key": "140",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 78,
+  "setup": "T0 T1 T2 P",
+  "stage": "install",
+  "stop": "|S14|NB-140 (04:217)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 2,
+  "wait": "PC5 #77 NB-139  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "Linux 설치 시간 확인",
+  "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
+  "fields": [
+   "HOURS",
+   "CONTAINER"
+  ],
+  "fixed": {
+   "HOURS": "4"
+  },
+  "key": "236a",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 79,
+  "setup": "T0",
+  "stage": "install",
+  "stop": "|S14|NB-236a·b (04)|읽기만 하므로 바뀐 것 없음|같은 값으로 다시 붙인다. INSTALL_WINDOW_OK 전에는 설치하지 않는다|한 자리|설치 바로 전마다|236a 53270876311 통과. 236b는 현장 첫 실행|",
+  "target": 3,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "ROUND READY 및 ROUND_STEP_OK round",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "STEP": "round",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "round",
+  "pc": 5,
+  "seq": 80,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 3,
+  "wait": "PC3 #79 NB-236a  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "해당 노드 인증서 설치",
+  "expected": "NODE_INSTALLED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH"
+  ],
+  "fixed": {
+   "SLOT": "node3"
+  },
+  "key": "139",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 81,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14|NB-139 (04:192)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 3,
+  "wait": "해당 자리 시간 검사 통과, first 창 유지, ROUND READY 3분 이내 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "INSTALL"
+ },
+ {
+  "action": "영수증 해시 대조 후 설치 기록",
+  "expected": "\"staged\": true 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "SLOT"
+  ],
+  "fixed": {
+   "SLOT": "node3"
+  },
+  "key": "140",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 82,
+  "setup": "T0 T1 T2 P",
+  "stage": "install",
+  "stop": "|S14|NB-140 (04:217)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 3,
+  "wait": "PC5 #81 NB-139  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "Linux 설치 시간 확인",
+  "expected": "INSTALL_WINDOW_OK 및 종료 코드 0",
+  "fields": [
+   "HOURS",
+   "CONTAINER"
+  ],
+  "fixed": {
+   "HOURS": "4"
+  },
+  "key": "236a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 83,
+  "setup": "T0",
+  "stage": "install",
+  "stop": "|S14|NB-236a·b (04)|읽기만 하므로 바뀐 것 없음|같은 값으로 다시 붙인다. INSTALL_WINDOW_OK 전에는 설치하지 않는다|한 자리|설치 바로 전마다|236a 53270876311 통과. 236b는 현장 첫 실행|",
+  "target": 4,
+  "wait": "PC3 #82 NB-140  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "ROUND READY 및 ROUND_STEP_OK round",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "STEP": "round",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "round",
+  "pc": 5,
+  "seq": 84,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 4,
+  "wait": "PC4 #83 NB-236a  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "해당 노드 인증서 설치",
+  "expected": "NODE_INSTALLED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH"
+  ],
+  "fixed": {
+   "SLOT": "node4"
+  },
+  "key": "139",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 85,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14|NB-139 (04:192)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 4,
+  "wait": "해당 자리 시간 검사 통과, first 창 유지, ROUND READY 3분 이내 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "INSTALL"
+ },
+ {
+  "action": "영수증 해시 대조 후 설치 기록",
+  "expected": "\"staged\": true 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "SLOT"
+  ],
+  "fixed": {
+   "SLOT": "node4"
+  },
+  "key": "140",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 86,
+  "setup": "T0 T1 T2 P",
+  "stage": "install",
+  "stop": "|S14|NB-140 (04:217)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 4,
+  "wait": "PC5 #85 NB-139  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC5 설치 시간 확인",
+  "expected": "INSTALL_WINDOW_OK",
+  "fields": [
+   "HOURS",
+   "CONTAINER"
+  ],
+  "fixed": {
+   "HOURS": "4"
+  },
+  "key": "236b",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 87,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14|NB-236a·b (04)|읽기만 하므로 바뀐 것 없음|같은 값으로 다시 붙인다. INSTALL_WINDOW_OK 전에는 설치하지 않는다|한 자리|설치 바로 전마다|236a 53270876311 통과. 236b는 현장 첫 실행|",
+  "target": 5,
+  "wait": "PC3 #86 NB-140  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "갱신 파일 중계",
+  "expected": "ROUND READY 및 ROUND_STEP_OK round",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "STEP",
+   "BATCH",
+   "WITHOUT"
+  ],
+  "fixed": {
+   "STEP": "round",
+   "WITHOUT": "-"
+  },
+  "key": "174",
+  "manual": "",
+  "mode": "round",
+  "pc": 5,
+  "seq": 88,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14/정기|NB-174 (04:141)|일부 계획·창·증명만 생성|같은 묶음 round로 전체 확인 갱신. 첫 회 first 창 유실은 같은 값으로 재개. 기존 공개 파일이 있어도 140·144로 확인. 별도 허가 중복 발급 금지|전체|600초 전체·60초 개별. 요청 종료 시 새 설치 중지|대조|",
+  "target": 5,
+  "wait": "",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "해당 노드 인증서 설치",
+  "expected": "NODE_INSTALLED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH"
+  ],
+  "fixed": {
+   "SLOT": "node5"
+  },
+  "key": "139",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 89,
+  "setup": "PS5.1",
+  "stage": "install",
+  "stop": "|S14|NB-139 (04:192)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 5,
+  "wait": "해당 자리 시간 검사 통과, first 창 유지, ROUND READY 3분 이내 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "INSTALL"
+ },
+ {
+  "action": "영수증 해시 대조 후 설치 기록",
+  "expected": "\"staged\": true 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "SLOT"
+  ],
+  "fixed": {
+   "SLOT": "node5"
+  },
+  "key": "140",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 90,
+  "setup": "T0 T1 T2 P",
+  "stage": "install",
+  "stop": "|S14|NB-140 (04:217)|설치 진행 중·설치 영수증만 있음·stage 응답 유실|04 중단표. 살아 있는 작업은 기다림. 영수증 있으면 같은 것으로 140. 작업 종료·영수증 없으면 허가 만료 뒤 139. 노드 정지 시 resume-publication은 보고 선행|한 자리→전체|허가 60초·전체 600초 갱신. 요청 한도 유지|대조. 창설 PC5에서 해당 원문 경유 강제 중단은 미확인|",
+  "target": 5,
+  "wait": "PC5 #89 NB-139  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "다섯 노드의 서버 인증서 전환",
+  "expected": "\"committed\": true, nodeCount 5, nodeOverlapFinalizationRequired true 및 종료 코드 0",
+  "fields": [
+   "COMMITS"
+  ],
+  "fixed": {},
+  "key": "141",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 91,
+  "setup": "T0 T1 T2 P",
+  "stage": "install",
+  "stop": "|S14/정기|NB-141 (04:230)|서버 인증서 전환 또는 커밋 사본 일부|전원 stage 확인 후 동일 COMMITS로 재호출. 한 자리 무응답이면 전환 중지|전체 채널 전환, 이전 인증서로 임의 복귀 금지|겹침 종료 전|대조|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": "SWITCH"
+ },
+ {
+  "action": "PC4 복구 자료 확인",
+  "expected": "LAYOUTS_READY 및 종료 코드 0",
+  "fields": [
+   "BACKUPS",
+   "IDENTITY",
+   "OUT"
+  ],
+  "fixed": {},
+  "key": "176",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 92,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-176 (04:244)|배치 추출·호스트 핀·접속 키·임시 허용 일부|PC4 배치와 PC3 핀 확인. 모호하면 접속 회수 175d→175e→175f. 신뢰 불일치 중지|PC3·PC4|허가 요청 전 준비, 접근 종료 확인|대조|",
+  "target": 0,
+  "wait": "PC3 #91 NB-141  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3 호스트 공개키 확인",
+  "expected": "HOST_KEY_SHOWN 및 종료 코드 0",
+  "fields": [],
+  "fixed": {},
+  "key": "175a",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 93,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-175a (30:28)|배치 추출·호스트 핀·접속 키·임시 허용 일부|PC3 HOST_KEY_SHOWN을 다시 읽고 PC4의 독립 지문과 대조|PC3·PC4|허가 요청 전 준비, 접근 종료 확인|대조|",
+  "target": 0,
+  "wait": "PC4 #92 NB-176  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC4 임시 공개키 준비",
+  "expected": "RELEASE_KEY_READY 및 종료 코드 0",
+  "fields": [
+   "HOST_LINE",
+   "HOST_PIN",
+   "BATCH"
+  ],
+  "fixed": {},
+  "key": "175b",
+  "manual": "공백을 포함한 호스트 공개키",
+  "mode": "",
+  "pc": 4,
+  "seq": 94,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-175b (30:40)|배치 추출·호스트 핀·접속 키·임시 허용 일부|PC4 RELEASE_KEY_READY와 지문 대조. 같은 키 경로 임의 교체 금지|PC3·PC4|허가 요청 전 준비, 접근 종료 확인|대조|",
+  "target": 0,
+  "wait": "PC3 #93 NB-175a  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC3 임시 측정 접속 허용",
+  "expected": "MEASURE_ACCESS_OPEN 및 종료 코드 0",
+  "fields": [
+   "ACCOUNT",
+   "PC4_ADDR",
+   "KEY_LINE",
+   "KEY_PIN",
+   "BATCH",
+   "EXPIRES",
+   "STATE",
+   "BUNDLE",
+   "TREE",
+   "PY"
+  ],
+  "fixed": {},
+  "key": "175c",
+  "manual": "공개키 한 줄과 경로 안의 지문",
+  "mode": "",
+  "pc": 3,
+  "seq": 95,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-175c (30:62)|배치 추출·호스트 핀·접속 키·임시 허용 일부|등록 중단이면 먼저 175d, 이후 PC4의 175e와 PC3의 175f. 허용 상태 추측 금지|PC3·PC4|허가 요청 전 준비, 접근 종료 확인|대조|",
+  "target": 0,
+  "wait": "PC4 #94 NB-175b  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "OPEN"
+ },
+ {
+  "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "expected": "permit 및 signature 경로 및 종료 코드 0",
+  "fields": [
+   "NODE",
+   "OPERATION",
+   "BATCH",
+   "LAYOUT",
+   "BACKUPS",
+   "IDENTITY",
+   "ISOLATED",
+   "CP_HOST",
+   "CP_PORT",
+   "CP_USER",
+   "PY"
+  ],
+  "fixed": {
+   "ISOLATED": "none"
+  },
+  "key": "142a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 96,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-142a (04:267)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 1,
+  "wait": "PC3 #95 NB-175c  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "NODE": "마감 허가 대상 노드 대조"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC4 화면과 대조하고 마감 서명",
+  "expected": "SIGNED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH",
+   "REQUEST"
+  ],
+  "fixed": {
+   "SLOT": "node1"
+  },
+  "key": "142b",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 97,
+  "setup": "PS5.1",
+  "stage": "close",
+  "stop": "|S14|NB-142b (04:293)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 1,
+  "wait": "PC4의 142a가 요청 해시를 표시하고 기다리는 동안",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "REQUEST": "요청을 보낸 PC 화면 원본"
+  },
+  "word": "SIGN"
+ },
+ {
+  "action": "이 노드의 옛 인증서 사용 종료",
+  "expected": "저장: 및 증명 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "OPERATION"
+  ],
+  "fixed": {},
+  "key": "142c",
+  "manual": "",
+  "mode": "finalize",
+  "pc": 1,
+  "seq": 98,
+  "setup": "T0 T4",
+  "stage": "close",
+  "stop": "|S14|NB-142c (04:318)|마감 사용 기록·최종 저널·완료 표식·반출 사이|Linux는 first 증명 확인 전 finish 금지. 143은 진단. PC5는 export-finalize 먼저, 완료 표식이 없으면 성공으로 처리 금지. node_finalization_release.py:196~212, pc5_renewal.py:first_result|한 자리, 마감 후 옛 채널 복귀 금지|5분 허가 재발급은 142a. 기완료분 재소비 금지|대조|",
+  "target": 1,
+  "wait": "PC4 허가 생성 완료와 first 창의 이번 허가 배치 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "FINALIZE"
+ },
+ {
+  "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "expected": "permit 및 signature 경로 및 종료 코드 0",
+  "fields": [
+   "NODE",
+   "OPERATION",
+   "BATCH",
+   "LAYOUT",
+   "BACKUPS",
+   "IDENTITY",
+   "ISOLATED",
+   "CP_HOST",
+   "CP_PORT",
+   "CP_USER",
+   "PY"
+  ],
+  "fixed": {
+   "ISOLATED": "none"
+  },
+  "key": "142a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 99,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-142a (04:267)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 2,
+  "wait": "앞 노드의 마감 증명을 보고 해당 관문 finish의 archived 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "NODE": "마감 허가 대상 노드 대조"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC4 화면과 대조하고 마감 서명",
+  "expected": "SIGNED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH",
+   "REQUEST"
+  ],
+  "fixed": {
+   "SLOT": "node2"
+  },
+  "key": "142b",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 100,
+  "setup": "PS5.1",
+  "stage": "close",
+  "stop": "|S14|NB-142b (04:293)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 2,
+  "wait": "PC4의 142a가 요청 해시를 표시하고 기다리는 동안",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "REQUEST": "요청을 보낸 PC 화면 원본"
+  },
+  "word": "SIGN"
+ },
+ {
+  "action": "이 노드의 옛 인증서 사용 종료",
+  "expected": "저장: 및 증명 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "OPERATION"
+  ],
+  "fixed": {},
+  "key": "142c",
+  "manual": "",
+  "mode": "finalize",
+  "pc": 2,
+  "seq": 101,
+  "setup": "T0 T4",
+  "stage": "close",
+  "stop": "|S14|NB-142c (04:318)|마감 사용 기록·최종 저널·완료 표식·반출 사이|Linux는 first 증명 확인 전 finish 금지. 143은 진단. PC5는 export-finalize 먼저, 완료 표식이 없으면 성공으로 처리 금지. node_finalization_release.py:196~212, pc5_renewal.py:first_result|한 자리, 마감 후 옛 채널 복귀 금지|5분 허가 재발급은 142a. 기완료분 재소비 금지|대조|",
+  "target": 2,
+  "wait": "PC4 허가 생성 완료와 first 창의 이번 허가 배치 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "FINALIZE"
+ },
+ {
+  "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "expected": "permit 및 signature 경로 및 종료 코드 0",
+  "fields": [
+   "NODE",
+   "OPERATION",
+   "BATCH",
+   "LAYOUT",
+   "BACKUPS",
+   "IDENTITY",
+   "ISOLATED",
+   "CP_HOST",
+   "CP_PORT",
+   "CP_USER",
+   "PY"
+  ],
+  "fixed": {
+   "ISOLATED": "none"
+  },
+  "key": "142a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 102,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-142a (04:267)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 3,
+  "wait": "앞 노드의 마감 증명을 보고 해당 관문 finish의 archived 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "NODE": "마감 허가 대상 노드 대조"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC4 화면과 대조하고 마감 서명",
+  "expected": "SIGNED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH",
+   "REQUEST"
+  ],
+  "fixed": {
+   "SLOT": "node3"
+  },
+  "key": "142b",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 103,
+  "setup": "PS5.1",
+  "stage": "close",
+  "stop": "|S14|NB-142b (04:293)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 3,
+  "wait": "PC4의 142a가 요청 해시를 표시하고 기다리는 동안",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "REQUEST": "요청을 보낸 PC 화면 원본"
+  },
+  "word": "SIGN"
+ },
+ {
+  "action": "이 노드의 옛 인증서 사용 종료",
+  "expected": "저장: 및 증명 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "OPERATION"
+  ],
+  "fixed": {},
+  "key": "142c",
+  "manual": "",
+  "mode": "finalize",
+  "pc": 3,
+  "seq": 104,
+  "setup": "T0 T4",
+  "stage": "close",
+  "stop": "|S14|NB-142c (04:318)|마감 사용 기록·최종 저널·완료 표식·반출 사이|Linux는 first 증명 확인 전 finish 금지. 143은 진단. PC5는 export-finalize 먼저, 완료 표식이 없으면 성공으로 처리 금지. node_finalization_release.py:196~212, pc5_renewal.py:first_result|한 자리, 마감 후 옛 채널 복귀 금지|5분 허가 재발급은 142a. 기완료분 재소비 금지|대조|",
+  "target": 3,
+  "wait": "PC4 허가 생성 완료와 first 창의 이번 허가 배치 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "FINALIZE"
+ },
+ {
+  "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "expected": "permit 및 signature 경로 및 종료 코드 0",
+  "fields": [
+   "NODE",
+   "OPERATION",
+   "BATCH",
+   "LAYOUT",
+   "BACKUPS",
+   "IDENTITY",
+   "ISOLATED",
+   "CP_HOST",
+   "CP_PORT",
+   "CP_USER",
+   "PY"
+  ],
+  "fixed": {
+   "ISOLATED": "none"
+  },
+  "key": "142a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 105,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-142a (04:267)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 4,
+  "wait": "앞 노드의 마감 증명을 보고 해당 관문 finish의 archived 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "NODE": "마감 허가 대상 노드 대조"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC4 화면과 대조하고 마감 서명",
+  "expected": "SIGNED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH",
+   "REQUEST"
+  ],
+  "fixed": {
+   "SLOT": "node4"
+  },
+  "key": "142b",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 106,
+  "setup": "PS5.1",
+  "stage": "close",
+  "stop": "|S14|NB-142b (04:293)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 4,
+  "wait": "PC4의 142a가 요청 해시를 표시하고 기다리는 동안",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "REQUEST": "요청을 보낸 PC 화면 원본"
+  },
+  "word": "SIGN"
+ },
+ {
+  "action": "이 노드의 옛 인증서 사용 종료",
+  "expected": "저장: 및 증명 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "OPERATION"
+  ],
+  "fixed": {},
+  "key": "142c",
+  "manual": "",
+  "mode": "finalize",
+  "pc": 4,
+  "seq": 107,
+  "setup": "T0 T4",
+  "stage": "close",
+  "stop": "|S14|NB-142c (04:318)|마감 사용 기록·최종 저널·완료 표식·반출 사이|Linux는 first 증명 확인 전 finish 금지. 143은 진단. PC5는 export-finalize 먼저, 완료 표식이 없으면 성공으로 처리 금지. node_finalization_release.py:196~212, pc5_renewal.py:first_result|한 자리, 마감 후 옛 채널 복귀 금지|5분 허가 재발급은 142a. 기완료분 재소비 금지|대조|",
+  "target": 4,
+  "wait": "PC4 허가 생성 완료와 first 창의 이번 허가 배치 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "FINALIZE"
+ },
+ {
+  "action": "PC4 허가 요청을 열고 PC5 서명 기다림",
+  "expected": "permit 및 signature 경로 및 종료 코드 0",
+  "fields": [
+   "NODE",
+   "OPERATION",
+   "BATCH",
+   "LAYOUT",
+   "BACKUPS",
+   "IDENTITY",
+   "ISOLATED",
+   "CP_HOST",
+   "CP_PORT",
+   "CP_USER",
+   "PY"
+  ],
+  "fixed": {
+   "ISOLATED": "none"
+  },
+  "key": "142a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 108,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-142a (04:267)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 5,
+  "wait": "앞 노드의 마감 증명을 보고 해당 관문 finish의 archived 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "NODE": "마감 허가 대상 노드 대조"
+  },
+  "word": ""
+ },
+ {
+  "action": "PC4 화면과 대조하고 마감 서명",
+  "expected": "SIGNED",
+  "fields": [
+   "PYTHON",
+   "COPY",
+   "SLOT",
+   "BATCH",
+   "REQUEST"
+  ],
+  "fixed": {
+   "SLOT": "node5"
+  },
+  "key": "142b",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 109,
+  "setup": "PS5.1",
+  "stage": "close",
+  "stop": "|S14|NB-142b (04:293)|PC4 요청 대기 또는 PC5 서명 사용 후 응답 일부|04 중단표. PC4가 대기 중이고 온전한 응답이 유효하면 같은 142b 재전송. 아니면 이전 요청 종료 후 142a 새 해시|한 자리→전체|5분 후 새 요청. 백업 만료 시 중지|대조|",
+  "target": 5,
+  "wait": "PC4의 142a가 요청 해시를 표시하고 기다리는 동안",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문",
+   "REQUEST": "요청을 보낸 PC 화면 원본"
+  },
+  "word": "SIGN"
+ },
+ {
+  "action": "PC5의 옛 인증서 사용 종료",
+  "expected": "PC5_RENEWAL_STEP_OK finalize",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "STEP",
+   "BATCH",
+   "NONCE"
+  ],
+  "fixed": {
+   "NONCE": "-",
+   "STEP": "finalize"
+  },
+  "key": "173",
+  "manual": "",
+  "mode": "finalize",
+  "pc": 5,
+  "seq": 110,
+  "setup": "PS5.1",
+  "stage": "close",
+  "stop": "|S14|NB-173 (04:383)|마감 사용 기록·최종 저널·완료 표식·반출 사이|Linux는 first 증명 확인 전 finish 금지. 143은 진단. PC5는 export-finalize 먼저, 완료 표식이 없으면 성공으로 처리 금지. node_finalization_release.py:196~212, pc5_renewal.py:first_result|한 자리, 마감 후 옛 채널 복귀 금지|5분 허가 재발급은 142a. 기완료분 재소비 금지|대조|",
+  "target": 5,
+  "wait": "PC4 허가 생성 완료와 first 창의 이번 허가 배치 확인 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": "FINALIZE"
+ },
+ {
+  "action": "임시 접속 닫기",
+  "expected": "MEASURE_ACCESS_REMOVED 및 종료 코드 0",
+  "fields": [],
+  "fixed": {},
+  "key": "175d",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 111,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-175d (30:117)|한쪽 키·권한 잔류|PC3에서 이번 등록만 제거. MEASURE_ACCESS_REMOVED 또는 MEASURE_ACCESS_ABSENT 확인|임시 접속|마감 직후 회수|대조|",
+  "target": 0,
+  "wait": "첫 창 FIRST FILES DONE과 각 자리 증명 확인 뒤. 실패해도 175d·e 정리",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "임시 열쇠 제거",
+  "expected": "RELEASE_KEY_REMOVED 및 종료 코드 0",
+  "fields": [],
+  "fixed": {},
+  "key": "175e",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 112,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-175e (30:146)|한쪽 키·권한 잔류|PC4에서 키 회수. 이미 지웠으면 기존 RELEASE_KEY_REMOVED와 ABSENT 대조. 출력 보존|임시 접속|마감 직후 회수|대조|",
+  "target": 0,
+  "wait": "PC3 #111 NB-175d  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "잔여 접속 확인",
+  "expected": "NO_MEASURE_ACCESS 및 종료 코드 0",
+  "fields": [
+   "BATCH",
+   "PC4_LINE"
+  ],
+  "fixed": {},
+  "key": "175f",
+  "manual": "공백을 포함한 PC4 제거 영수증",
+  "mode": "",
+  "pc": 3,
+  "seq": 113,
+  "setup": "T0",
+  "stage": "close",
+  "stop": "|S14|NB-175f (30:170)|한쪽 키·권한 잔류|S15 직전 이번 묶음과 175e 기록으로 NO_MEASURE_ACCESS 재확인|임시 접속|마감 직후 회수|대조|",
+  "target": 0,
+  "wait": "PC4 #112 NB-175e  완료 뒤",
+  "why": {
+   "BATCH": "PC3에서 확인한 이번 묶음 지문"
+  },
+  "word": ""
+ },
+ {
+  "action": "전체 마감과 복구 원장 닫기",
+  "expected": "finalized 및 Recovery ledger closed 및 종료 코드 0",
+  "fields": [
+   "PROOFS"
+  ],
+  "fixed": {},
+  "key": "144",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 114,
+  "setup": "T0 T1 T2 P",
+  "stage": "close",
+  "stop": "|S14/정기|NB-144 (04:353)|서명 증명 일부 또는 retire 응답 유실|PC3 단계와 전체 증명, 원래 승인 명단 확인. 끝난 회차는 재발급 금지. 판정 불명은 보고|전체|겹침 내 완료 필요. 이후 한계 참조|대조|",
+  "target": 0,
+  "wait": "다섯 증명과 네 finish archived, first 창 정상 종료 뒤",
+  "why": {},
+  "word": "CLOSE"
+ },
+ {
+  "action": "새 서버 설정과 볼륨 준비",
+  "expected": "SERVER_CONFIG_READY 및 종료 코드 0",
+  "fields": [
+   "USE",
+   "APPROVAL",
+   "STATE",
+   "DIR",
+   "BINDINGS",
+   "DSN_FILE",
+   "IMAGE",
+   "API_VOLUME",
+   "WORKER_VOLUME"
+  ],
+  "fixed": {
+   "USE": "renewed"
+  },
+  "key": "154",
+  "manual": "",
+  "mode": "renewed",
+  "pc": 3,
+  "seq": 115,
+  "setup": "T0 T1",
+  "stage": "close",
+  "stop": "|S13|NB-154 (25:400)|프로필·설정·영수증 일부 또는 서버 일부만 실행|25에서 실패한 설정 폴더·볼륨 재사용 금지. 새 이름으로 준비한 뒤 197 source. 둘째 재기동 제외|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "마감 순번과 해시를 밖에 적고 세 서버 정지 뒤",
+  "why": {},
+  "word": "CREATE"
+ },
+ {
+  "action": "서버 설정 기준 확인·설치·연결",
+  "expected": "CHECKED source 및 종료 코드 0",
+  "fields": [
+   "STEP",
+   "STATE",
+   "IMAGES",
+   "IMAGES_SHA",
+   "SELECTED",
+   "TENANT",
+   "EPOCH",
+   "BASE",
+   "DIR",
+   "API_SHA",
+   "WORKER_SHA",
+   "BINDINGS",
+   "BINDINGS_SHA",
+   "OLD"
+  ],
+  "fixed": {
+   "STEP": "source"
+  },
+  "key": "197",
+  "manual": "",
+  "mode": "source",
+  "pc": 3,
+  "seq": 116,
+  "setup": "T0 T1",
+  "stage": "close",
+  "stop": "|S13|NB-197 (35:180)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "배정을 닫고 서버 기동",
+  "expected": "FOUNDED_SERVER_READY 및 종료 코드 0",
+  "fields": [
+   "ENV_FILE",
+   "RECEIPT",
+   "RECEIPT_SHA",
+   "NB193",
+   "NB193_SHA",
+   "TENANT",
+   "GATE",
+   "API_VOLUME",
+   "WORKER_VOLUME"
+  ],
+  "fixed": {
+   "GATE": "closed"
+  },
+  "key": "155",
+  "manual": "",
+  "mode": "closed",
+  "pc": 3,
+  "seq": 117,
+  "setup": "T0 T1",
+  "stage": "close",
+  "stop": "|S13|NB-155 (25:551)|프로필·설정·영수증 일부 또는 서버 일부만 실행|35 preview/install/source와 27 자원, 25 설정을 재대조. S12 영수증 유효성 확인 후 첫 기동 GATE=closed. 부분 기동은 중지|서버 전체|로그인 키·영수증 재확인. 둘째 재기동 제외|53220038042 구판 closed 첫 기동, 중단 아님|",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": "START"
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "look"
+  },
+  "key": "261",
+  "manual": "",
+  "mode": "look",
+  "pc": 5,
+  "seq": 118,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "서버 정상과 파일 올리기 꺼짐 확인 뒤 기존 컨테이너 목록을 직접 적을 준비 후",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS_NONE",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "look"
+  },
+  "key": "261",
+  "manual": "",
+  "mode": "look",
+  "pc": 5,
+  "seq": 119,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "목록에 적은 다른 컨테이너를 본인이 멈춘 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC5 노드 정지 또는 기동",
+  "expected": "PC5_NODE_OFF",
+  "fields": [
+   "STEP",
+   "PYTHON",
+   "REPO",
+   "NODE"
+  ],
+  "fixed": {
+   "STEP": "stop"
+  },
+  "key": "235c",
+  "manual": "",
+  "mode": "stop",
+  "pc": 5,
+  "seq": 120,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 0,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "clear"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "clear",
+  "pc": 1,
+  "seq": 121,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC5 #120 NB-235c stop 완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 1,
+  "seq": 122,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 123,
+  "setup": "T0 T1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC1 #122 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node1"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 124,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC3 #123 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 1,
+  "seq": 125,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 1,
+  "wait": "PC5 #124 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "clear"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "clear",
+  "pc": 2,
+  "seq": 126,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC1 #125 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 127,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 128,
+  "setup": "T0 T1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC2 #127 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node2"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 129,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC3 #128 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 2,
+  "seq": 130,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 2,
+  "wait": "PC5 #129 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "clear"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "clear",
+  "pc": 3,
+  "seq": 131,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC2 #130 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 132,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 133,
+  "setup": "T0 T1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node3"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 134,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC3 #133 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 135,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 3,
+  "wait": "PC5 #134 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "노드 감독 상태 전환",
+  "expected": "BOOT_MARK_CLEARED 및 종료 코드 0",
+  "fields": [
+   "STEP"
+  ],
+  "fixed": {
+   "STEP": "clear"
+  },
+  "key": "235b",
+  "manual": "",
+  "mode": "clear",
+  "pc": 4,
+  "seq": 136,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC3 #135 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "부팅 요청 생성",
+  "expected": "BOOT_REQUEST_SHA 및 종료 코드 0",
+  "fields": [
+   "LINEAGE",
+   "SLOT"
+  ],
+  "fixed": {
+   "LINEAGE": "founding",
+   "SLOT": "none"
+  },
+  "key": "10a",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 137,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "PC3에서 5분 허가 발행",
+  "expected": "BOOT_GRANT_SHA 및 종료 코드 0",
+  "fields": [
+   "REQUEST",
+   "REQUEST_SHA",
+   "NODE",
+   "DSN_FILE",
+   "TOOL"
+  ],
+  "fixed": {},
+  "key": "10b",
+  "manual": "",
+  "mode": "",
+  "pc": 3,
+  "seq": 138,
+  "setup": "T0 T1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC4 #137 NB-10a  완료 뒤",
+  "why": {
+   "REQUEST": "요청을 보낸 PC 화면 원본",
+   "REQUEST_SHA": "요청 화면의 해시"
+  },
+  "word": ""
+ },
+ {
+  "action": "화면의 노드와 컨테이너를 보고 부팅 서명",
+  "expected": "BOOT_SIGNATURE 및 BOOT_SIGNED",
+  "fields": [
+   "PYTHON",
+   "REPO",
+   "TOOL",
+   "SLOT",
+   "TENANT",
+   "EPOCH",
+   "NODE",
+   "CONTAINER",
+   "GRANT",
+   "SHA"
+  ],
+  "fixed": {
+   "SLOT": "node4"
+  },
+  "key": "235a",
+  "manual": "",
+  "mode": "",
+  "pc": 5,
+  "seq": 139,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC3 #138 NB-10b  완료 뒤",
+  "why": {
+   "CONTAINER": "서명 대상의 실행 번호",
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "NODE": "서명할 노드 원본",
+   "SHA": "서명할 허가 지문"
+  },
+  "word": "BOOT"
+ },
+ {
+  "action": "부팅 등록 적용",
+  "expected": "BOOT_REGISTERED 및 종료 코드 0",
+  "fields": [
+   "GRANT",
+   "GRANT_SHA",
+   "SIGNATURE"
+  ],
+  "fixed": {},
+  "key": "10c",
+  "manual": "",
+  "mode": "",
+  "pc": 4,
+  "seq": 140,
+  "setup": "T0 T4",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 4,
+  "wait": "PC5 #139 NB-235a  완료 뒤",
+  "why": {
+   "GRANT": "PC3에서 발행한 이번 허가 원문",
+   "GRANT_SHA": "PC3의 허가 지문",
+   "SIGNATURE": "PC5 서명 원본"
+  },
+  "word": "REGISTER"
+ },
+ {
+  "action": "PC5 노드 정지 또는 기동",
+  "expected": "PC5_NODE_ON",
+  "fields": [
+   "STEP",
+   "PYTHON",
+   "REPO",
+   "NODE"
+  ],
+  "fixed": {
+   "STEP": "start"
+  },
+  "key": "235c",
+  "manual": "",
+  "mode": "start",
+  "pc": 5,
+  "seq": 141,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "부팅 등록 중단. 52번 문서에서 새 신호·감독 상태와 허가 기한 확인. 자동으로 켜거나 다시 서명하지 않는다.",
+  "target": 0,
+  "wait": "PC4 #140 NB-10c  완료 뒤",
+  "why": {},
+  "word": ""
+ },
+ {
+  "action": "기존 컨테이너 목록 확인",
+  "expected": "PC5_OTHERS_BACK",
+  "fields": [
+   "STEP",
+   "NODE",
+   "LINE"
+  ],
+  "fixed": {
+   "LINE": "none",
+   "STEP": "back"
+  },
+  "key": "261",
+  "manual": "공백이 든 기존 컨테이너 목록",
+  "mode": "back",
+  "pc": 5,
+  "seq": 142,
+  "setup": "PS5.1",
+  "stage": "register",
+  "stop": "|S13·S14·정기|NB-261과 소유자의 직접 정지 (52)|원래 쓰던 컨테이너가 멈춘 채 남음. PC5 노드도 멈춰 있을 수 있음|PC5의 새 신호가 온 것을 PC3에서 본 뒤, look에서 적어 둔 PC5_OTHERS 목록에 있는 것만 소유자가 다시 켜고 같은 줄로 back을 붙여 돌아왔는지 본다. 목록을 잃었거나 새 신호를 알 수 없으면 켜지 않고 중단해 알린다. 첫 마감의 서명 다섯 번에서는 멈추지 않으므로 해당 없음|PC5의 원래 프로그램|새 신호를 본 뒤에만|53284579443은 읽기만 하는 블록. 직접 멈추고 켜기는 대역|",
+  "target": 0,
+  "wait": "PC3에서 PC5 새 신호를 본 뒤 기존 컨테이너만 복귀한 뒤",
+  "why": {},
+  "word": ""
+ }
+]
