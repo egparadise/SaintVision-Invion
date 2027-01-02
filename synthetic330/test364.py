@@ -37,4 +37,18 @@ stop(lambda:p.publish(folder,tenant,'0'*64))
 assert (folder/tenant).read_bytes()==(pin+'\n').encode()
 os.link(folder/tenant,folder/other)
 stop(lambda:p.publish(folder,tenant,pin))
+new=str(uuid.uuid4())
+part=folder/('.'+new+'.part')
+part.write_bytes(b'short')
+stop(lambda:p.publish(folder,new,pin))
+assert part.read_bytes()==b'short' and not (folder/new).exists()
+part.write_bytes((pin+'\n').encode())
+from unittest.mock import patch
+with patch('os.fsync',side_effect=OSError):
+    try:p.publish(folder,new,pin)
+    except OSError:pass
+    else:raise AssertionError
+assert part.read_bytes()==(pin+'\n').encode() and not (folder/new).exists()
+assert p.publish(folder,new,pin)=='PLACED'
+assert not part.exists() and (folder/new).read_bytes()==(pin+'\n').encode()
 print('PIN_IO_OK')

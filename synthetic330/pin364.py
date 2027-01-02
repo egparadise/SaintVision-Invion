@@ -36,8 +36,10 @@ def publish(folder,tenant,pin):
                 os.fchmod(f.fileno(),0o600)
                 f.write(data)
                 f.flush()
-                os.fsync(f.fileno())
         need(read(part,True)==data)
+        with part.open('rb') as f:
+            need(f.read()==data and os.path.samestat(os.fstat(f.fileno()),part.lstat()))
+            os.fsync(f.fileno())
         need(ctypes.CDLL(None).renameat2(-100,bytes(part),-100,bytes(final),1)==0)
         os.fsync(lock)
         need(read(final,True)==data)

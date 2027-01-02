@@ -77,6 +77,8 @@ for bad,stream in [('0'*64,cmd),(pin,['bash','-c','cat archive.tar; exit 1'])]:
 print('STREAM_REFUSED',flush=True)
 try: data,restored=m.clone(version,iid,tool,cmd,pin,'sample',cut,expected,fprs)
 except s.CalledProcessError as e:
+    import re
+    print(re.findall(rb'STEP [0-9 ]+',e.stderr or b''))
     print('phase',e.stdout in (b'',None),b'PLAIN_OK' in (e.stdout or b''),b'BOOTSTRAP_OK' in (e.stdout or b''),e.returncode)
     raise SystemExit(2)
 assert restored==m.sha(folder/'h2/keycloakdb.mv.db')

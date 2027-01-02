@@ -63,9 +63,11 @@ if($ApprovalHash -cnotmatch '^[0-9a-f]{64}$' -or (Get-FileHash -LiteralPath "$fo
 if(@(Get-CimInstance Win32_PageFileUsage).Count -or (Get-CimInstance Win32_ComputerSystem).AutomaticManagedPagefile){throw 'Paging'}
 if((Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Power').HibernateEnabled -ne 0){throw 'Hibernation'}
 Check-Media
-$py=(Get-Command python.exe -CommandType Application).Source
+$py=(Get-Command py.exe -CommandType Application).Source
+& $py -3.14 -IB -c "import sys;sys.exit(0 if sys.version_info[:2]==(3,14) else 2)"
+if($LASTEXITCODE -ne 0){throw 'Python 3.14 required'}
 if((Get-FileHash -LiteralPath "$PSScriptRoot\offline.py").Hash -ne 'c39a5b2feda01857cef4c5cbd0e4c8c2c882498825d8eb90e0d11d20d10b6bc8'){throw 'Tool'}
-& $py -IB "$PSScriptRoot\offline.py" $Mode $folder $keys $ApprovalHash
+& $py -3.14 -IB "$PSScriptRoot\offline.py" $Mode $folder $keys $ApprovalHash
 if($LASTEXITCODE -ne 0){throw 'Offline check incomplete'}
 Check-Media
 Check-PathTree $keys

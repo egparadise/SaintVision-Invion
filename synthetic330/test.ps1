@@ -17,17 +17,20 @@ Assert-Stop {Check-Media}
 $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User
 $dir=New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\acl-sample"
 Assert-Stop {Check-PathTree $dir.FullName}
-$acl=Get-Acl $dir.FullName
+$acl=New-Object Security.AccessControl.DirectorySecurity
 $acl.SetAccessRuleProtection($true,$false)
 $acl.SetOwner($sid)
 $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow'))
-Set-Acl -LiteralPath $dir.FullName -AclObject $acl
+$dir.SetAccessControl($acl)
+$actual=Get-Acl -LiteralPath $dir.FullName
+Write-Output @($actual.GetOwner([Security.Principal.SecurityIdentifier]).Value -eq $sid.Value)
+foreach($a in $actual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])){ Write-Output ($a.IdentityReference.Value -eq $sid.Value) }
 'DIRECTORY_CHECK'
 Check-PathTree $dir.FullName
 $f=New-Item -ItemType File -Path "$dir\test"
 $fileAcl=Get-Acl -LiteralPath $f.FullName
 $fileAcl.SetOwner($sid)
-Set-Acl -LiteralPath $f.FullName -AclObject $fileAcl
+$f.SetAccessControl($fileAcl)
 'FILE_CHECK'
 Check-PathTree $dir.FullName
 $null=New-Item -ItemType HardLink -Path "$dir\second" -Target $f.FullName
