@@ -150,7 +150,7 @@ def reference():
     code = ("import json,sys,runpy,psycopg;from pathlib import Path;k,d=sys.argv[1:];sys.path[:0]=[str(Path.cwd()/x) for x in ('tools','src','services/control-plane/src')];m=runpy.run_path(k+'/move68.py');f=Path(k)/'ref.json';r=json.loads(f.read_bytes());c=psycopg.connect(d)\n"
             "c.execute('set transaction isolation level repeatable read read only');m['settings'](c);got=json.loads(json.dumps(m['ref'](c,True),default=str));want=r['native']\n"
             "def diff(a,b,at=''):\n    return [x for n in sorted(set(a)|set(b)) for x in diff(a.get(n),b.get(n),at+'/'+n)] if isinstance(a,dict) and isinstance(b,dict) else ([at] if a!=b else [])\n"
-            "print('REFERENCE differs at',diff(got,want) or 'nothing');r['native']=got;f.write_text(json.dumps(r))")
+            "print('REFERENCE differs at',diff(got,want) or 'nothing');r['native']=got;f.write_bytes(m['encode'](r))")
     ask_ = dict(os.environ, PATH="/usr/lib/postgresql/16/bin:/usr/bin:/bin", PGHOST="127.0.0.1", PGPORT=str(PORT), PGUSER="postgres", PGPASSWORD=WORD, PGDATABASE=BASE)
     seen = subprocess.run([PY, "-IB", "-c", code, KIT, DSN], cwd=PRODUCT, env=ask_, capture_output=True, text=True); assert seen.returncode == 0, seen.stderr[-2500:]
     print(seen.stdout.strip(), "|", sh("/usr/lib/postgresql/16/bin/pg_dump", "--version"), flush=True)
