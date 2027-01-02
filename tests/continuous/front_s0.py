@@ -1,0 +1,77 @@
+"""Single hosted trial. Carry one 0068 database and one login service into S0."""
+import json
+from pathlib import Path
+from continuity import require
+
+def review_db(c, path, seen, inspect):
+    from hashlib import sha256
+    raw=Path(path).read_bytes()
+    doc=json.loads(raw)
+    box,=json.loads(inspect("inspect","fixture-old-db"))
+    a=c["old_args"]
+    return (sha256(raw).hexdigest()==seen and box["Id"]==a["DB"]
+            and box["State"]["Running"] is True and doc["imageId"]==box["Image"]
+            and c["source_image"]=="postgres@"+doc["digest"]
+            and doc["mount"][1]=="fixture_source_data"
+            and any(x.get("Type")=="volume" and x.get("Name")=="fixture_source_data"
+                    and x.get("Destination")=="/sample" for x in box["Mounts"])
+            and doc["revision"]=="0068_first_workspace_intent")
+
+def run(c,m,address,phase):
+    from job_channels import hosted
+    hosted()
+    import db_stages,old_runs,s0,s0_fixture as g
+    require(c["prepared"]["pc3"]["repo"]==c["repo"] and c["source_image"]==g.OLD_DB,"source setup")
+    require(not any(k in c for k in ("targets","login_id","s0_result","old_runs_pin")),"front repeated")
+    phase("S0-login-fixture")
+    g.ROOT.mkdir(mode=0o700)
+    login=g.login(c["repo"],address)
+    c["login_id"]=login[0]["IDP_ID"]
+    phase("source-0068")
+    g.docker("pull","-q",g.OLD_DB)
+    db_stages.prepare68(c)
+    require(c["old_args"]["LOGIN"]==c["login_id"],"different login")
+    phase("NB-158-show-save")
+    old_runs.preserve(c)
+    phase("S0-inputs")
+    old=dict(PG="fixture-old-db",DB=c["old_args"]["DB_NAME"],read="/root/s0/old-base.json",checked="/root/s0/old-checked.json")
+    cfg,password,_=g.inputs(m,c["repo"],c["legacy_repo"],c["python"],address,old_db=old,login_result=login)
+    require(cfg["old_db"] is old and cfg["login"] is login[0],"S0 sources replaced")
+    def review(ctx,name,*facts):
+        if name=="NB-222":return review_db(ctx,*facts,g.docker)
+        return g.review(ctx,name,*facts)
+    def answer(key):
+        require(key=="login-admin","unknown S0 question")
+        return password
+    c.update(s0_inputs=cfg,answer=answer,s0_review=review,pc5_resource=g.pc5_resource(m),pc5_login_dns=g.pc5_names(m,address))
+    phase("S0")
+    previous=c["pc5_surrogate"]
+    def pc5(ctx,n,raw):
+        if n!="199a":return previous(ctx,n,raw)
+        import re
+        home="/root/continuous-screen"
+        if raw==c["s0"]["199a",1]:
+            items=re.findall(r"'([a-z_5]+\.py)'='([0-9a-f]{64})'",raw)
+            require(len(items)==4 and len(dict(items))==4,"PC5 screen kit")
+            m.sh("pc5","umask 077; mkdir "+home)
+            for name,pin in items:
+                dst=home+"/"+name
+                m.give("pc5",Path(__file__).parent/"portal"/name,dst)
+                require(m.sh("pc5","sha256sum "+dst).split()[0]==pin,"PC5 kit pin")
+            m.sh("pc5","cd "+home+"; umask 077; ssh-keygen -q -t ed25519 -N '' -C sv-screen -f screen.identity; /root/issuance/venv/bin/python -B -c 'import screen_setup as s; s.keys()'")
+            c["screen_key_pin"]=m.sh("pc5","cd "+home+"; ssh-keygen -lf screen.identity.pub").split()[1]
+            c["screen_leaf"]=m.sh("pc5","cd "+home+"; sha256sum localhost.cer").split()[0]
+            return bool(re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}",c["screen_key_pin"]))
+        require(raw==c["s0"]["199a",2],"unexpected screen step")
+        leaf=m.sh("pc5","cd "+home+"; openssl verify -CAfile ca.pem -verify_ip 127.0.0.1 -purpose sslserver localhost.pem >/dev/null; openssl x509 -in localhost.pem -outform DER | sha256sum").split()[0]
+        require(leaf==c["screen_leaf"],"PC5 leaf mismatch")
+        c["surrogates"].append("Linux local trust file only, no Windows certificate import")
+        return True
+    c["pc5_surrogate"]=pc5
+    require(s0.run(c) is c,"S0 context")
+    result=c["s0_result"]
+    require(result["login_tls_strict"] is True and result["admin_cleared"] is True
+            and len(result["records"])==4 and len(result["resources"])==5,"S0 evidence")
+    old_runs.intact(c)
+    require(review_db(c,old["read"],result["old_db"]["sha256"],g.docker),"S0 database changed")
+    return c
