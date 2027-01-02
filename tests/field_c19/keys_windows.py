@@ -113,18 +113,37 @@ def relay(at):
     """Synthetic addresses and keys only. The product's own route check reads the finished file."""
     import hashlib
     ids = {f"node{n}": "nod_" + "0" * 25 + str(n) for n in range(1, 6)}
+    import io
+    import tarfile
     founding, known, hosts = TRUST / "founding.json", TRUST / "known.txt", TRUST / "hosts.json"
     founding.write_bytes(json.dumps(dict(members={s: dict(id=i) for s, i in ids.items()})).encode())
     known.write_text("synthetic-host ssh-ed25519 AAAAsynthetic\n", encoding="ascii")
     site = dict(host="127.0.0.1", user="synthetic", port=22, alias="synthetic-host", knownHosts=str(known), identity=str(TRUST / "id"))
     hosts.write_text(json.dumps({s: site for s in list(ids)[:4]}), encoding="ascii")
-    values = {**at, "SaintVisionIssuance 아래 founding.json의 절대 경로": founding, "따로 적어 둔 창설 원문의 SHA-256 64자": "0" * 64,
+    def bundle(name, parts=("ca.pem", "founding.json", "node-cert.pem", "peer-policy.json", "signer.pub")):
+        made = TRUST / name
+        with tarfile.open(made, "w") as out:
+            folder = tarfile.TarInfo("node5/")
+            folder.type, folder.mode = tarfile.DIRTYPE, 0o700
+            out.addfile(folder)
+            for part in parts:
+                raw = founding.read_bytes() if part == "founding.json" else b"synthetic"
+                one = tarfile.TarInfo("node5/" + part)
+                one.size, one.mode = len(raw), 0o600
+                out.addfile(one, io.BytesIO(raw))
+        return {"옮겨 온 node5.tar의 절대 경로": made, "PC3 화면에서 적은 이 묶음의 해시": hashlib.sha256(made.read_bytes()).hexdigest()}
+    approved, sent = TRUST / "founding-approved", bundle("node5.tar")
+    values = {**at, **sent, "따로 적어 둔 창설 원문의 SHA-256 64자": "0" * 64,
               "SaintVisionIssuance 아래 hosts.json의 절대 경로": hosts, "승인된 PC5 관리 이미지의 sha256: ID": "sha256:" + "1" * 64}
+    for change in ({"PC3 화면에서 적은 이 묶음의 해시": "0" * 64}, bundle("more.tar", ("ca.pem", "founding.json", "node-cert.pem", "other", "peer-policy.json", "signer.pub"))):
+        code, out = paste("NB-151b", {**values, **change})
+        assert code and not approved.exists() and not (TRUST / "relay.json").exists(), out[-800:]
     code, out = paste("NB-151b", values)
-    assert code and not (TRUST / "relay.json").exists(), out[-800:]
+    assert code and not (TRUST / "relay.json").exists() and "RELAY_READY" not in out, out[-800:]
     values["따로 적어 둔 창설 원문의 SHA-256 64자"] = hashlib.sha256(founding.read_bytes()).hexdigest()
     code, out = paste("NB-151b", values)
-    assert code == 0 and "RELAY_READY node1=" + ids["node1"] in out.replace("\r\n", ""), out[-1500:]
+    assert code == 0 and "RELAY_READY node1=" + ids["node1"] in out.replace("\r\n", "") and "FOUNDING_COPY" in out, out[-1500:]
+    assert [p.name for p in (approved / "node5").iterdir()] == ["founding.json"] and (approved / "node5/founding.json").read_bytes() == founding.read_bytes()
     code, out = paste("NB-151b", values)
     assert code, out[-800:]
     assert json.loads((TRUST / "relay.json").read_bytes())["nodes"] == ids
@@ -179,10 +198,22 @@ if sys.argv[1] == "renew":
         code, out = paste(name, values)
         assert code and len(calls()) == before, out[-800:]
 
-    ready = {**at, "승인된 PC5 관리 이미지의 sha256: ID": image, "승인된 node5의 외부 포트": "18555"}
-    good("NB-170a", ready, "", ["ready", "--image", image, "--port", "18555"])
+    copy, node_image = Path(os.environ["RUNNER_TEMP"]) / "copy", "sha256:" + "2" * 64
+    (copy / "fieldtrial").mkdir(parents=True)
+    (copy / "fieldtrial/pc5_trial.py").write_text(body, encoding="ascii")
+    ready = {**at, "fieldtrial이 든 배포 사본 폴더의 절대 경로": copy, "승인된 PC5 관리 이미지의 sha256: ID": image,
+             "승인된 노드 이미지의 sha256: ID": node_image, "승인된 node5의 외부 포트": "18555"}
+    bad("NB-170a", ready)  # the stand-in is not the reviewed tool
+    import re
+    block = BLOCKS["NB-170a"]
+    block["text"], n = re.subn("-ne '[0-9a-f]{64}'", "-ne '" + hashlib.sha256((copy / "fieldtrial/pc5_trial.py").read_bytes()).hexdigest() + "'", block["text"])
+    assert n == 1
+    good("NB-170a", ready, "", ["--image", image, "--node-image", node_image, "--port", "18555"])
     for port in ("0", "70000", "18555x"):
         bad("NB-170a", {**ready, "승인된 node5의 외부 포트": port})
+    bad("NB-170a", {**ready, "승인된 노드 이미지의 sha256: ID": image})
+    (copy / ".git").mkdir()
+    bad("NB-170a", ready)
 
     public = TRUST / "approval-mode/writer-operator/operator.pub"
     operator = {**at, "정지 운영자 공개키 operator.pub의 절대 경로": public, "키를 만들 때 따로 적어 둔 공개키 지문 64자": "4" * 64}

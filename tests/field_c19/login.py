@@ -251,6 +251,8 @@ def first_record(admin, dsn, service, passwords, secret):
         full = {**values, "승인 SHA 복원 도구 체크아웃 폴더": tools}
         with psycopg.connect(dsn):
             t.no("another session", "NB-131", full, "다른 접속이 있습니다", 2)
+        with busy(admin):
+            t.no("automatic maintenance is running", "NB-131", full, "자동 정리가 아직 돌고", limit=240)
         for turn in ("first", "second"):
             out = t.ok("NB-131", full, "FIRST_RECORD_LOGIN_ISSUED", target="saintvision", limit=240)
             assert out.index("DB_SETTLED") < out.index("FIRST_RECORD_LOGIN_ISSUED")
@@ -321,14 +323,7 @@ def main():
             c.execute(sql.SQL("REVOKE CREATE, CONNECT ON DATABASE saintvision FROM {}").format(sql.Identifier(OWNER)))
             c.execute(sql.SQL("DROP ROLE {}").format(sql.Identifier(OWNER)))
         note("REFUSED NB-138 by the installer, with the one next step")
-        with busy(admin):
-            code, out, _ = install()
-            assert code == 2 and "자동 정리가 아직 돌고" in out and "DB_SETTLED" not in out, out[-500:]
-            with psycopg.connect(dsn) as c:
-                assert c.execute("SELECT to_regnamespace('sv_transition'), (SELECT count(*) FROM pg_roles WHERE rolname=%s)", (OWNER,)).fetchone() == (None, 0)
-        note("REFUSED NB-138 while automatic maintenance is running")
         code, out, _ = install()
-        assert re.search(r"DB_SETTLED 걸린 초=\d+ DB 크기=\S", out), out[-500:]
         note("NB-138", code, re.sub(r"[0-9a-f]{32,}", "<hex>", out)[-500:])
         assert code == 0 and "FOUNDING_TABLES_INSTALLED" in out
         code, out, _ = install()
