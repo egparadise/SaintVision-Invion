@@ -49,6 +49,37 @@ def tree(folder):
     return {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
+def sealed(dsn):
+    """NB-241: the closure of the first certificate path, as noted, as installed and as recorded."""
+    import psycopg
+    from common import Site
+    place, sha, slot = "조직 번호 UUID", "S5에서 적은 close-bootstrap의 ledgerSha256 64자", "node3 또는 node2"
+    file = ROOT / "node-transition-approval/issuance/bootstrap" / TENANT / "closure.json"
+    file.parent.mkdir(parents=True, mode=0o700)
+    file.touch(0o600)
+    file.write_bytes(b'{"body":{"history":[]},"signature":"synthetic"}')
+    pin = hashlib.sha256(file.read_bytes()).hexdigest()
+    given = lambda s="node3", h=pin: {slot: s, place: TENANT, sha: h}
+    with Site(pc3=True) as t, psycopg.connect(dsn, autocommit=True) as c:
+        t.ok("NB-241", given("node2"), "SEALED_HISTORY_SAME node2 " + pin)
+        t.no("PC3 never recorded it", "NB-241", given(), "DB의 봉인 기록이 없거나", 3)
+        c.execute("INSERT INTO inv.bootstrap_closures(tenant_id,plan_sha256,ledger_sha256,closed_by) VALUES(%s,%s,%s,'synthetic')", (TENANT, "1" * 64, "2" * 64))
+        t.no("another seal was recorded", "NB-241", given(), "DB의 봉인 기록이 없거나", 3)
+        with c.transaction():
+            c.execute("SET LOCAL session_replication_role=replica")
+            c.execute("UPDATE inv.bootstrap_closures SET ledger_sha256=%s WHERE tenant_id=%s", (pin, TENANT))
+        t.no("another number was noted", "NB-241", given(h="0" * 64), "S5에서 적은 값과 다릅니다", 3)
+        for s in ("node3", "node2"):
+            t.ok("NB-241", given(s), f"SEALED_HISTORY_SAME {s} {pin}")
+        file.chmod(0o666)
+        t.no("others can change the file", "NB-241", given(), "root만 바꿀 수 있는", 2)
+        file.chmod(0o600)
+        file.write_bytes(file.read_bytes() + b" ")
+        for s in ("node3", "node2"):
+            t.no("the file changed on " + s, "NB-241", given(s), "S5에서 적은 값과 다릅니다", 3)
+    shutil.rmtree(ROOT / "node-transition-approval/issuance/bootstrap")
+
+
 def archive(dsn):
     import psycopg
     from common import Site
@@ -285,5 +316,6 @@ if __name__ == "__main__":
         else:
             assert os.environ["GITHUB_ACTIONS"] == "true" and os.geteuid() == 0
             dsn = database()
+            sealed(dsn)
             archive(dsn)
             revoke(dsn)
