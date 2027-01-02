@@ -1,0 +1,42 @@
+name: PC5 blocks in an open Windows PowerShell 5.1 window
+# Test branch only. Product files are unchanged; docker.exe and outside programs are stand-ins.
+on:
+  push:
+    branches: [ci/claude/pc5-window-51]
+permissions:
+  contents: read
+jobs:
+  window:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [engine, renewal, founding, owner]
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        id: field
+        with:
+          python-version: '3.14.7'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The approved Python, in a folder with a space
+        shell: bash
+        env:
+          FIELD: ${{ steps.field.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          "$FIELD" -m venv "$RUNNER_TEMP/approved python"
+          "$RUNNER_TEMP/approved python/Scripts/python.exe" -m pip -q install --only-binary=:all: -r requirements-backend.txt
+          echo "FIELD_PYTHON=$RUNNER_TEMP\\approved python\\Scripts\\python.exe" >> "$GITHUB_ENV"
+          python -m pip -q install pywinpty==2.0.15
+      - name: Paste the blocks
+        shell: powershell
+        run: python -u -B tests/pc5_window/trial.py ${{ matrix.part }}
