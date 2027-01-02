@@ -25,7 +25,7 @@
 "A0": "$F = '<Test-NewLogin.ps1의 경로>'; if ((Get-FileHash -LiteralPath $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $F -List '<접속 목록 파일>' -ReadKey '<조회 열쇠 파일>'"
 },
 "sources": {
-"73-owner-disk.md": "3be3cf9a93a55191f04fb43a458b8c1c2bf329e0ae7226433885fd9be5041484",
+"73-owner-disk.md": "49638d4d02a134bed3d0046907b69a1f757107b9d12ff889e54885d4d847ed3d",
 "00-terminal.md": "c0399a0982130a2bade0545435fe3654ab3a1ffb910d72d6e6f147a4bde4d31b",
 "04-renewal.md": "ed0eee37eb226604b249923b3ff161111c69657ac922dd75b40fe4681815d9c7",
 "INSTALL.md": "a2bac4c6a0145c6f3a7c1a6796a80e7207e3900825681f4a41202c218ff76c73",

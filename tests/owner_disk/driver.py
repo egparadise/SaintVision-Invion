@@ -70,7 +70,7 @@ def fill(name, **values):
     return text
 
 
-T1 = dict(REPO="/opt/saintvision/repo", PYTHON_BIN="/opt/saintvision/venv/bin/python", APPROVED_SHA="825de23c349467ee959921bf426ded0194bdb7a8", PRIVATE="/root")
+T1 = dict(REPO="/opt/saintvision/repo", APPROVED_SHA="825de23c349467ee959921bf426ded0194bdb7a8", PRIVATE="/root")
 
 
 def linux(slot, *pastes, user="root", ready=True):
