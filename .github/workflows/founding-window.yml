@@ -1,12 +1,12 @@
-name: Disposable field seams
+name: Six field evidence checks
 on:
   push:
-    branches: [ci/codex/field-seams]
+    branches: [ci/codex/c19-owner-real]
 permissions:
   contents: read
 jobs:
   rehearsal:
-    if: github.ref == 'refs/heads/ci/codex/field-seams'
+    if: github.ref == 'refs/heads/ci/codex/c19-owner-real'
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
@@ -108,9 +108,89 @@ jobs:
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py | tee "$RUNNER_TEMP/founding.log"
-          grep -F S3_READER_S4_INSTALLER_S9_FOUNDING_FIRST_RENEWAL_OK "$RUNNER_TEMP/founding.log"
-          test "$(grep -Fc NB142C_OK "$RUNNER_TEMP/founding.log")" = 4
-          test "$(grep -Fc NB179_14400 "$RUNNER_TEMP/founding.log")" = 3
-          for mark in "THREE_REAL_SERVERS_OK 1" "THREE_REAL_SERVERS_OK 2" "OVERLAP_SECONDS_OK 1 14400" "COLD_RESTORE_OK" "FIVE_LIVE_LIMITS_MATCH" "OVER_LIMIT_REFUSED" "AT_LIMIT_V2_OK" "SIGNED_PROBE_OK" "FIELD_174 first" "FIRST_FIELD_ROUND_OK" "RENEWAL_LOGIN_LIFECYCLE_OK"; do
-            test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
+          for block in 137a 137b; do
+            grep -Fx "OWNER_OK $block $(sha256sum tests/founding_blocks/NB-$block.bash | cut -d' ' -f1)" "$RUNNER_TEMP/founding.log"
           done
+          grep -F 'ROLLBACK_PHASE_OK interrupt' "$RUNNER_TEMP/founding.log"
+          grep -F 'ROLLBACK_PHASE_OK restore' "$RUNNER_TEMP/founding.log"
+  quiet:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: d55b41b814e5838f13bfb8ea1725f75313945091
+          path: keytime
+      - run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" python3 tests/owner_keytime.py
+  base-backup:
+    # PostgreSQL with WAL archiving, age, OpenSSH, SSHFS and the actual backup tools.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      INV_S12_POSTGRES: inv-s12-postgres
+      INV_S12_POSTGRES_IMAGE: postgres:16
+      INV_S12_POSTGRES_USER: invowner
+      INV_TEST_ADMIN_DSN: postgresql://invowner:ci_local_only@127.0.0.1:5432/invdev
+      INV_RUN_NODE_TESTS: '1'
+      OUT_DIR: evidence/s12-acceptance
+      SOURCE_HEAD_SHA: ${{ github.sha }}
+      INV_S12_REACHABLE_REF: origin/${{ github.ref_name }}
+      PYTHONPATH: tools:services/control-plane/src:src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 tools/ci_images.py postgres:16
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements-test.txt
+      - run: python -m pip install -r requirements-test.txt pexpect
+      - name: age, sshfs and an ssh server on this host in place of the restore host
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age sshfs openssh-server
+          sudo systemctl start ssh
+          mkdir -p ~/.ssh; chmod 700 ~/.ssh; ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519
+          cat ~/.ssh/id_ed25519.pub >> ~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys
+          echo "localhost $(cut -d' ' -f1-2 /etc/ssh/ssh_host_ed25519_key.pub)" >> ~/.ssh/known_hosts
+          ssh -o BatchMode=yes localhost true
+      - name: Start PostgreSQL with the archive settings of docker-compose.pitr.yml
+        # A service container cannot take a command, and archive_mode needs one. The settings are
+        # read from the file an operator would compose, so this lane measures that file. Data,
+        # archive and backups are host folders owned by the runner, because the recovery reads them.
+        run: |
+          mkdir -p .work/s12/data .work/s12/archive .work/s12/backups .work/s12/away "$OUT_DIR"
+          sudo mount -t tmpfs -o "size=1g,mode=0700,uid=$(id -u),gid=$(id -g)" tmpfs .work/s12/away
+          chmod 700 .work/s12/data
+          python - <<'PY'
+          import os, subprocess, yaml
+          service = yaml.safe_load(open("docker-compose.pitr.yml", encoding="utf-8"))["services"]["postgres"]
+          here = os.path.abspath(".work/s12")
+          environment = [f"POSTGRES_USER={os.environ['INV_S12_POSTGRES_USER']}", "POSTGRES_PASSWORD=ci_local_only",
+                         "POSTGRES_DB=invdev", *service["environment"]]
+          subprocess.run(["docker", "run", "-d", "--name", os.environ["INV_S12_POSTGRES"],
+                          "--user", f"{os.getuid()}:{os.getgid()}", "-p", "127.0.0.1:5432:5432",
+                          *[part for item in environment for part in ("-e", item)],
+                          "-v", f"{here}/data:/var/lib/postgresql/data", "-v", f"{here}/archive:/wal_archive",
+                          "-v", f"{here}/backups:/backups", os.environ["INV_S12_POSTGRES_IMAGE"], *service["command"]],
+                         check=True)
+          PY
+          for _ in $(seq 60); do
+            # Over TCP: the first start of the image answers on its socket only.
+            if docker exec "$INV_S12_POSTGRES" pg_isready -h 127.0.0.1 -U "$INV_S12_POSTGRES_USER" -d invdev; then exit 0; fi
+            sleep 1
+          done
+          docker logs "$INV_S12_POSTGRES" | tail -50
+          exit 1
+      - name: Base backup and interruption checks
+        run: |
+          set -euo pipefail
+          export INV_MIGRATION_DSN="postgresql+psycopg://invowner:ci_local_only@127.0.0.1:5432/invdev"
+          python -m alembic upgrade 0074_device_withdrawal
+          python -Bu tests/owner_base.py

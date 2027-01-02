@@ -494,6 +494,10 @@ def exercise(database, tmp_path, monkeypatch, request, expired, mode=None, *, of
         cli("begin")
         recovery.mark("begin committed")
         assert cli("prepared")["ok"]
+        if handover:
+            from owner_restore import restore
+            restore(recovery.handover)
+            return
         cli("enroll")
         recovery.mark("enroll committed")
         assert cli("switched")["ok"]
