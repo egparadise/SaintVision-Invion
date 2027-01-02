@@ -265,11 +265,22 @@ class Servers:
         run("docker","start",*WRITERS)
         assert all(info(k)["State"]["Running"] for k in WRITERS)
         self.online(3)
+        # Only the running worker may settle this run through the emergency barrier.
+        with psycopg.connect(self.r.owner,autocommit=True) as db:
+            for _ in range(90):
+                cancelled=db.execute("""SELECT state,version FROM inv.runs JOIN inv.outbox USING(tenant_id,run_id)
+                    WHERE tenant_id=%s AND run_id=%s AND event_type='inv.containment.run_cancelled'
+                    AND payload->>'reason'='kill_switch'""",(self.r.tenant,trial)).fetchall()
+                if cancelled:
+                    break
+                time.sleep(.5)
+            assert cancelled==[("cancelled",2)]
+            assert db.execute("""SELECT count(*) FROM inv.evidence WHERE tenant_id=%s AND run_id=%s""",
+                              (self.r.tenant,trial)).fetchone()[0]>=1
+            assert not db.execute("SELECT FROM inv.run_attempts WHERE tenant_id=%s AND run_id=%s",
+                                  (self.r.tenant,trial)).fetchall()
+        self.mark("worker-emergency-cancelled-no-attempt")
         run("docker","stop",*WRITERS)
-        with psycopg.connect(self.r.owner) as db:
-            assert db.execute("""UPDATE inv.runs SET state='cancelled',version=version+1
-                               WHERE tenant_id=%s AND run_id=%s AND state='draft' AND version=1""",
-                              (self.r.tenant,trial)).rowcount==1
         journal=self.l.state/"leaf-rotation-batch.json"
         saved=journal.read_bytes()
         for label,reason in (("expired","the overlap has ended"),("missing","the first renewal keeps the closed gate")):
