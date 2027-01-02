@@ -1,0 +1,28 @@
+(
+set -euo pipefail
+umask 077
+TOOL='<승인한 plan47.py의 절대 경로>'
+DSN='<관리 DSN 파일의 절대 경로>'
+PUBLIC='<공개 자료 폴더의 절대 경로>'
+EVIDENCE='<근거 폴더의 절대 경로>'
+REQUESTER='<요청자 UUID>'
+PREVIOUS='<최초이면 none, 승계이면 앞 founding.json의 절대 경로>'
+test "$(id -u)" = 0 || { echo "PLAN47_STOP ROOT 중단: PC3의 root 셸에서 실행하세요." >&2; exit 1; }
+[[ $APPROVED_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "PLAN47_STOP REVISION 중단: 승인한 제품 커밋 40자를 확인하세요." >&2; exit 1; }
+[[ $PYTHON_BIN = /* && -x $PYTHON_BIN ]] || { echo "PLAN47_STOP PYTHON 중단: Python 경로와 실행 권한을 확인하세요." >&2; exit 1; }
+tooldir "$REPO"
+test "$(git rev-parse --show-toplevel)" = "$PWD" || { echo "PLAN47_STOP CHECKOUT 중단: 현재 위치가 제품 저장소 최상위 폴더가 아닙니다." >&2; exit 1; }
+git diff --quiet HEAD -- || { echo '중단: 제품 원문이 승인본과 다릅니다' >&2; exit 2; }
+git diff --cached --quiet HEAD -- || { echo '중단: 등록 대기 중인 변경이 있습니다' >&2; exit 2; }
+dirty="$(git status --porcelain --untracked-files=all --ignored -- . ':(top,exclude)fieldtrial')"
+test -z "$dirty" || { echo '중단: fieldtrial 밖에 변경 또는 추가 파일이 있습니다' >&2; exit 2; }
+tracked="$(git ls-files -v)"
+[[ -n $tracked ]] || { echo "PLAN47_STOP TRACKED_EMPTY 중단: 제품 저장소에서 추적 파일을 찾지 못했습니다." >&2; exit 1; }
+if [[ $tracked =~ (^|$'\n')[^H] ]]; then echo "PLAN47_STOP TRACKED_FLAGS 중단: 일반 상태가 아닌 추적 파일이 있습니다." >&2; exit 2; fi
+test -f "$TOOL" && test ! -L "$TOOL" || { echo "PLAN47_STOP TOOL_FILE 중단: plan47.py가 없거나 일반 파일이 아니거나 심볼릭 링크입니다." >&2; exit 2; }
+test "$(stat -c %u:%a:%h "$TOOL")" = 0:600:1 || { echo "PLAN47_STOP TOOL_MODE 중단: plan47.py는 root 소유, 권한 0600, 링크 하나여야 합니다." >&2; exit 1; }
+test "$(sha256sum -- "$TOOL" | cut -d' ' -f1)" = '4e86538097bbcc714ea76eeefba4ea00720986667ce4e473e22902919a7d4b77' || { echo "PLAN47_STOP TOOL_SHA 중단: plan47.py의 SHA-256이 승인값과 다릅니다." >&2; exit 1; }
+extra=()
+if [[ "$PREVIOUS" != none ]]; then extra=(--previous "$PREVIOUS"); fi
+"$PYTHON_BIN" -I -B "$TOOL" make --repo "$REPO" --dsn-file "$DSN" --public "$PUBLIC" --evidence "$EVIDENCE" --requester "$REQUESTER" "${extra[@]}"
+)

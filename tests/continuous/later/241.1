@@ -1,0 +1,19 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+SLOT='<node3 또는 node2>'
+TENANT='<조직 번호 UUID>'
+CLOSURE_SHA='<S5에서 적은 close-bootstrap의 ledgerSha256 64자>'
+[[ $SLOT =~ ^node[23]$ && $TENANT =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $CLOSURE_SHA =~ ^[0-9a-f]{64}$ ]] || { echo '중단: SLOT, 조직 번호, 해시를 고치세요' >&2; exit 2; }
+HERE=/etc/saintvision/sv-approval/slot; files "$HERE"
+[ "$(cat -- "$HERE")" = "$SLOT" ] || { echo "중단: 이 PC의 자리는 $SLOT이 아닙니다. 어느 PC인지 다시 봅니다" >&2; exit 2; }
+F="/etc/saintvision/node-transition-approval/issuance/bootstrap/$TENANT/closure.json"; files "$F"
+for p in "$HERE" "$F"; do while [ "$p" != / ]; do p="$(dirname -- "$p")"
+  [ ! -L "$p" ] && [ "$(stat -c %u -- "$p")" = 0 ] && [ $(( 8#$(stat -c %a -- "$p") & 8#022 )) = 0 ] || { echo "중단: root만 바꿀 수 있는 폴더가 아닙니다: $p" >&2; exit 2; }; done; done
+[ "$(stat -c '%u %h' -- "$F")" = '0 1' ] && [ $(( 8#$(stat -c %a -- "$F") & 8#022 )) = 0 ] || { echo "중단: root만 바꿀 수 있는 파일이 아닙니다: $F" >&2; exit 2; }
+[ "$(sha256sum <"$F")" = "$CLOSURE_SHA  -" ] || { echo '중단: 봉인한 파일이 S5에서 적은 값과 다릅니다. 고치거나 다시 나르지 말고 알립니다' >&2; exit 3; }
+if [ "$SLOT" = node3 ]; then
+  ROW="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "SELECT ledger_sha256 FROM inv.bootstrap_closures WHERE tenant_id='$TENANT'")" || { echo '중단: DB의 봉인 기록을 읽지 못했습니다' >&2; exit 2; }
+  [ "$ROW" = "$CLOSURE_SHA" ] || { echo '중단: DB의 봉인 기록이 없거나 다릅니다. S5를 마치지 않은 것입니다' >&2; exit 3; }
+fi
+echo "SEALED_HISTORY_SAME $SLOT $CLOSURE_SHA"
+)
