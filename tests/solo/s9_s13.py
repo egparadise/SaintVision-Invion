@@ -209,8 +209,12 @@ class Later(Middle):
         for name in ("plan.json","legacy.json","use01b.json","plan-signatures.json"):
             raw=(out/name).read_bytes()
             install(home/name,raw)
-            install(c["public"]/name,raw)
-            self.call("pc2",cmd(PY,"-I","-c",INSTALL,out/name,home/name,digest(raw)))
+            install(c["public"]/name,raw)  # NB-282 full
+        self.leaves_refused("310a","pc2","FileNotFoundError")
+        for name in ("plan.json","legacy.json","use01b.json","plan-signatures.json"):
+            self.call("pc2",cmd(PY,"-I","-c",INSTALL,out/name,home/name,digest((out/name).read_bytes())))  # NB-282 full
+        self.nb("310a","pc2","PLAN_INSTALLED "+self.op)
+        c["db_log"]("CHECK_310A_PRODUCT_GATE")
         self.nb("167","pc2","KEY_USE_CLEAR",STEP="hold",ACCESS=self.f["access"])
         try:
             self.nb("227","pc2",**self.f["code_check"])
@@ -219,9 +223,9 @@ class Later(Middle):
                      "--csr",l["csr"][slot],"--chain",l["chain"],"--issuer-key",self.f["issuer_key"],"--output",out/(slot+".pem")),
                      [("Key passphrase: ",c["answer"]("issuer"))],"Founding leaf issued.")
         finally:self.nb("167","pc2","RELEASED",STEP="release",ACCESS=self.f["access"])
+        self.leaves_refused("310b","pc3","FileNotFoundError")
         self.carry()
-        for slot in ("CP",*SLOTS):
-            install(c["public"]/(self.op+"-"+slot+".pem"),(out/(slot+".pem")).read_bytes())
+        self.leaves(out)
         time.sleep(1.05)
         need(time.time()+600<self.until,"plan expiry")
         self.call("pc3",cmd(PY,c["repo"]/"tools/founding_prepare.py","assemble","--public",c["public"],"--dsn-file",c["dsn_file"],
@@ -236,6 +240,69 @@ class Later(Middle):
         need(second["documentId"]!=reg["documentId"] and second["requestId"]!=reg["requestId"],"reused approval")
         self.approve(self.path,second,False)
         c.update(founding_pin=self.sha,founding_file=self.path,founding_operation=self.op)
+
+    def leaves_refused(self,n,pc,words):
+        before=self.leaf_state()
+        rc,text=self.invoke(pc,n,{})
+        need(rc!=0 and words in text and "LEAVES_READY" not in text and "PLAN_INSTALLED" not in text and self.leaf_state()==before,"NB-"+n+" must refuse: "+words)
+        self.c["db_log"]("CHECK_310_REFUSED",n,self.seen)
+        self.seen+=1
+    seen=0
+    def leaf_state(self):
+        roots=[self.c["public"],Path("/etc/saintvision/founding-public-successor-"+self.op)]
+        return {str(p):(digest(p.read_bytes()),p.stat().st_mode,p.stat().st_ino) for r in roots if r.exists() for p in r.iterdir() if p.is_file()}
+    def leaves(self,out):
+        """NB-310b in the place of the copying this test did by itself, with the product's own six certificates."""
+        import os,shutil
+        c=self.c
+        public=c["public"]
+        slots=("CP",*SLOTS)
+        name=lambda s:self.op+"-"+s+".pem"
+        def change(path,raw,words):
+            old=path.read_bytes()
+            path.write_bytes(raw)
+            try:self.leaves_refused("310b","pc3",words)
+            finally:path.write_bytes(old)
+        cp,one=(out/"CP.pem").read_bytes(),(out/"node1.pem").read_bytes()
+        change(out/"CP.pem",one,"CP.pem에 node1의 인증서가 들어 있습니다")
+        change(out/"node5.pem",(out/"node4.pem").read_bytes(),"node5.pem에 node4의 인증서가 들어 있습니다")
+        end=b"-----END CERTIFICATE-----\n"
+        change(out/"node2.pem",(out/"node2.pem").read_bytes().split(end)[0]+end,"node2.pem의 모양이나 발급자가 다릅니다")
+        change(out/"node3.pem",b"\n"+(out/"node3.pem").read_bytes(),"node3.pem의 모양이나 발급자가 다릅니다")
+        chain=public/"chain.pem"
+        change(chain,cp,"chain.pem이 이 계획의 것이 아닙니다")
+        change(public/"plan-signatures.json",b"{}","공개 폴더의 계획이 나른 것과 다릅니다")
+        change(out/"legacy.json",b"{}","이 PC의 NB-220a가 만든 계획이 아닙니다")
+        other=public/name("node5")
+        install(other,b"another")
+        self.leaves_refused("310b","pc3","내용이 다른 파일이 이미 있습니다")
+        other.unlink()
+        other.symlink_to(out/"node5.pem")
+        self.leaves_refused("310b","pc3","중단: 인증서를 확인하거나 놓지 못했습니다")
+        other.unlink()
+        # A successor folder of this very operation, without the signatures, is used instead.
+        after=Path("/etc/saintvision/founding-public-successor-"+self.op)
+        shutil.copytree(public,after)
+        (after/"plan-signatures.json").unlink()
+        kept={p.name:pin(p) for p in public.iterdir()}
+        text=self.nb("310b",marker="LEAVES_READY "+self.op+" 6")
+        need("PUBLIC "+str(after) in text.splitlines() and {p.name:pin(p) for p in public.iterdir()}==kept and
+             all(pin(after/name(s))==pin(out/(s+".pem")) for s in slots) and pin(after/"plan-signatures.json")==pin(out/"plan-signatures.json"),"successor folder")
+        shutil.rmtree(after)
+        c["db_log"]("CHECK_310B_SUCCESSOR")
+        text=self.nb("310b",marker="LEAVES_READY "+self.op+" 6")
+        rows=text.splitlines()
+        need("PUBLIC "+str(public) in rows and rows.count("종료 코드 0")==1,"public line")
+        for s in slots:
+            p=public/name(s)
+            st=p.stat()
+            need(" ".join((s,pin(out/(s+".pem")),name(s))) in rows and pin(p)==pin(out/(s+".pem")) and (st.st_uid,st.st_nlink,st.st_mode&0o7777)==(0,1,0o600),"leaf "+s)
+        before=self.leaf_state()
+        os.unlink(public/name("node3"))
+        self.nb("310b",marker="LEAVES_READY "+self.op+" 6")
+        again=self.leaf_state()
+        need({k:v[:2] for k,v in again.items()}=={k:v[:2] for k,v in before.items()} and sum(again[k]!=before[k] for k in before)<=1,"only the missing one is placed again")
+        c["db_log"]("CHECK_310B_SIX_LEAVES")
 
     def stop_and_backup(self):
         c,l=self.c,self.l

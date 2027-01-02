@@ -28,6 +28,9 @@ def setup(c):
     c['phase']=lambda label:c['db_log']('CHECK_PHASE',label)
     parts={(name,int(i)):body for name,i,body in json.loads((HERE/'originals.json').read_bytes())}
     c.update(surrogates=[],parts=parts,later_blocks=parts,state=Path('/etc/saintvision/founding-server'),restore_repo=Path('/root/restore-source'))
+    for n,b in json.loads((HERE/'nb310.json').read_text('utf-8')).items():
+        assert hashlib.sha256(b['text'].encode()).hexdigest()==b['sha256']
+        parts[n,1]=b['text']
     c['dsn_file']=c['state']/'admin.dsn'
     def prompt(pc,script,steps):
         assert pc=='pc3'
@@ -110,6 +113,11 @@ def stages(c,m):
     mid.room(c)
     c['read_registered']=lambda reg:mid.registered(c,reg)
     c['approval_screen']=m.screen
+    import shutil
+    full=Path('/etc/saintvision/founding-public-full')  # NB-283 full
+    shutil.copytree(c['public'],full)
+    full.chmod(0o700)
+    c['public']=full
     out,reg=job.start_plan(c)
     c['db_log']('CHECK_180_241_BOTH_220A_220B_REGISTERED')
     later=Trial(c)
@@ -121,6 +129,8 @@ def stages(c,m):
     for name,slot in expected.items():
         assert json.loads(c['machines'].on('pc2','cat',root/name))==dict(planSha256=reg['sha256'],slot=slot)
     c['db_log']('CHECK_S10_TWO_APPROVALS_SIX_RESERVATIONS')
+    c['db_log']('CHECK_S10_ASSEMBLED_FROM_NB310')
+    return  # S11 and later are not this trial's
     later.stop_and_backup()
     assert re.fullmatch(mid.HEX,c['begin_backup_pin'])
     c['db_log']('CHECK_S11_STOP_BACKUP_RESTORE_SIGNED')
