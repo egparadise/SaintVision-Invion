@@ -1,5 +1,6 @@
 """Loses the disk of PC2 or PC5 after a closed renewal, gets its keys back with the field blocks, and signs the next renewal with them.
-Hosted only. The keys are made here for this trial. usage: driver.py pc2|pc5 WINDOWS_ADDRESS"""
+Hosted only. The keys are made here for this trial. usage: driver.py pc2|pc5|access WINDOWS_ADDRESS
+`access` has no keys and no renewal. It only shows early whether the accounts, connections and empty folders of both cases work."""
 import hashlib, json, os, re, secrets, subprocess, sys, threading, time
 from pathlib import Path
 
@@ -76,7 +77,7 @@ def linux(slot, *pastes, user="root", ready=True):
     """Pastes into one new shell of that PC. Each is (text, answers). Returns (code, screen) of the last one."""
     rows = [(TEXT["T0"], []), *([(fill("T1", **T1), [])] if user == "root" else [])] if ready else []
     job = dict(slot=slot, user=user, pastes=[dict(text=t, answers=a) for t, a in [*rows, *pastes]])
-    raw = far("python3", "-B", "tty.py", data=json.dumps(job).encode())
+    raw = far("python3", "-B", "paste_tty.py", data=json.dumps(job).encode())
     try:
         seen = json.loads(raw)
     except ValueError:
@@ -186,20 +187,26 @@ def kit(slot):
 def create(*slots):
     out = far("python3", "-B", "hosts.py", "create", ME, *slots)
     check("접속 계정 " + " ".join(slots), "CREATED " in out, out)
-    return json.loads(out.split("CREATED ", 1)[1])
+    hosts = json.loads(out.split("CREATED ", 1)[1])
+    (BUS / "hosts.json").write_text(json.dumps(hosts))
+    return hosts
 
 
-def custody(tenant, epoch):
-    """Before the first renewal, with the field's own steps: accounts, tables, the two sealed copies and the origin."""
+def accounts():
+    """With the field's own steps: the tools, the accounts on the four PCs and the connection tables of PC5."""
     w = Window()
     w.line(f"New-Item -ItemType Directory '{TRUST}\\issuance\\sealed', '{TRUST}\\issuance\\rescue' | Out-Null; New-Item -ItemType Directory .ssh -Force | Out-Null")
     w.line("ssh-keygen -q -t ed25519 -N '\"\"' -f .ssh\\agent-old; ssh-keygen -q -t ed25519 -N '\"\"' -f .ssh\\agent-read")
     kit5(w)
     p1(w, pw["owner"])
     w.line("Copy-Item SvSsh\\*.pub, .ssh\\*.pub C:\\bus\\pub; Copy-Item -Recurse SvSsh oldkeys")
-    for name, text in wire("pins")["pins"].items():
-        if name.startswith("bootstrap"):
-            (BUS / "pub" / name).write_bytes(text.encode())
+    if LOST == "access":
+        out = far("bash", "-c", "cd /mnt/c/bus/pub; openssl genpkey -algorithm ed25519 | openssl pkey -pubout -out bootstrap.pub; openssl pkey -pubin -in bootstrap.pub -outform DER | sha256sum | cut -c1-64 >bootstrap.spki-sha256; cat bootstrap.spki-sha256")
+        check("서명 없는 공개 열쇠", re.search("^[0-9a-f]{64}$", out.strip()), out)
+    else:
+        for name, text in wire("pins")["pins"].items():
+            if name.startswith("bootstrap"):
+                (BUS / "pub" / name).write_bytes(text.encode())
     out = far("python3", "-B", "hosts.py", "up", ME, "node1", "node2", "node3", "node4")
     check("네 대를 켬", "UP" in out, out)
     kit("node2"), kit("node3")
@@ -209,6 +216,12 @@ def custody(tenant, epoch):
         check(s + " 보관 폴더", "RECOVERY_FOLDER_READY" in out, out)
     sites()
     a0(w, hosts, SLOTS, "LATER", pw["owner"])
+    return w, hosts
+
+
+def custody(tenant, epoch):
+    """Before the first renewal: the two sealed copies and the origin."""
+    w, hosts = accounts()
     outer = lambda n: [(r"Separate recovery passphrase: ", pw[n]), (r"Repeat recovery passphrase: ", pw[n])]
     rc, out = linux("node2", (f"/usr/bin/python3 /opt/saintvision/owner_custody.py seal {tenant}; echo \"종료 코드 $?\"", outer("outer2")))
     check("PC2 봉인", rc == 0 and "Sealed pc2 " in out, out)
@@ -240,7 +253,7 @@ def fetch(w, name, head, phrase, **more):
     return values, re.search(r"Ledger ([0-9a-f]{64}) (\d+) box ([0-9a-f]{64}) (\d+)", out)
 
 
-def lose_pc2(head, tenant):
+def new_pc2(tenant):
     out = far("python3", "-B", "hosts.py", "lose") + far("python3", "-B", "hosts.py", "up", ME, "fresh")
     check("PC2를 잃고 빈 PC2를 켬", "LOST" in out and "UP" in out, out)
     gone = at("node2", "ls -A /var/lib/saintvision-issuance /etc/saintvision 2>&1")
@@ -253,6 +266,11 @@ def lose_pc2(head, tenant):
     a0(w, hosts, ("node2",), "LATER", pw["owner"])
     paste("node2", "382a", "RECOVERY_FOLDERS_READY pc2 13", TENANT=tenant)
     paste("node2", "382a", "RECOVERY_FOLDERS_READY pc2 13", TENANT=tenant)
+    return w
+
+
+def lose_pc2(head, tenant):
+    w = new_pc2(tenant)
     name = export(head)
     values, got = fetch(w, name, head, pw["owner"])
     check("두 화면의 해시가 같음", got and got[1] == name and got[3] == head["BOX2"], got)
@@ -274,7 +292,7 @@ def lose_pc2(head, tenant):
     w.close()
 
 
-def lose_pc5(head, tenant, hosts):
+def new_pc5(tenant, hosts):
     w = Window()
     w.line(f"Set-Location ~; Remove-Item -Recurse -Force '{TRUST}', SvSsh, .ssh")
     out = w.line("(Test-Path SaintVisionIssuance), (Test-Path SvSsh), (Test-Path .ssh) -join ' '")
@@ -287,7 +305,10 @@ def lose_pc5(head, tenant, hosts):
     w.line("New-Item -ItemType Directory .ssh | Out-Null")
     out = w.line(login)
     check("PC5 A0은 .ssh에 열쇠가 하나도 없으면 멈춤", "에이전트가 쓰던 열쇠를 찾지 못해" in out, out)
-    w.line("ssh-keygen -q -t ed25519 -N '\"\"' -f .ssh\\agent-read")
+    w.line(TEXT["readkey"])
+    first = re.search(r"\b[0-9A-F]{64}\b", w.line("(Get-FileHash .ssh\\agent-read).Hash"))[0]
+    out = w.line(TEXT["readkey"])
+    check("이미 있는 조회 열쇠는 덮어쓰지 않음", "중단: 이미 있습니다" in out and first in w.line("(Get-FileHash .ssh\\agent-read).Hash"), out)
     out = ps(w, "386a", "NEW_KEYS_COPIED 4", read=HOME + r"\.ssh\agent-read", out=r"C:\trial\usb\keys")
     prints = dict(re.findall(r"(?m)^([a-z-]+)\.pub\s+(SHA256:\S+)", out))
     check("네 지문", len(prints) == 4, out)
@@ -306,6 +327,11 @@ def lose_pc5(head, tenant, hosts):
         out = paste(s, "386b", f"PC5_KEYS_REPLACED {n}", user="owner", **where)
         check(s + " 다시 붙이면 바꾸지 않음", out.count("이미 바꿨습니다") == n, out)
     a0(w, hosts, SLOTS, "", pw["owner-new"], owner_twice=True)
+    return w
+
+
+def lose_pc5(head, tenant, hosts):
+    w = new_pc5(tenant, hosts)
     name = export(head)
     values, got = fetch(w, name, head, pw["owner-new"])
     check("두 화면의 해시가 같음", got and got[1] == name and got[3] == head["BOX5"], got)
@@ -343,6 +369,15 @@ def sign_again():
 
 
 def main():
+    if LOST == "access":
+        tenant = "11111111-1111-4111-8111-111111111111"
+        w, hosts = accounts()
+        w.close()
+        new_pc2(tenant).close()
+        hosts = json.loads((BUS / "hosts.json").read_text())
+        new_pc5(tenant, hosts).close()
+        print("OWNER_DISK_ACCESS_OK", "checks", good, flush=True)
+        return
     start_windows()
     start_linux()
     ready = wire("ready")

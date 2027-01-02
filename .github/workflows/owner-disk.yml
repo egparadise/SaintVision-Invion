@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lost: [pc2, pc5]
+        lost: [access, pc2, pc5]
     timeout-minutes: 100
     env:
       WSL_UTF8: '1'

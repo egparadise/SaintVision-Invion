@@ -6,7 +6,7 @@ job = json.loads(sys.stdin.buffer.read())
 home = "/root" if job["user"] == "root" else "/home/" + job["user"]
 main, side = pty.openpty()
 fcntl.ioctl(side, termios.TIOCSWINSZ, b"\x3c\x00\xfa\x00\0\0\0\0")
-child = subprocess.Popen(["docker", "exec", "-it", "-u", job["user"], "-w", home, "-e", "HOME=" + home, "-e", "TERM=xterm", job["slot"], "bash"],
+child = subprocess.Popen(job.get("argv") or ["docker", "exec", "-it", "-u", job["user"], "-w", home, "-e", "HOME=" + home, "-e", "TERM=xterm", job["slot"], "bash"],
                          stdin=side, stdout=side, stderr=side, start_new_session=True, preexec_fn=lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0))
 os.close(side)
 out = []
