@@ -36,6 +36,13 @@ def fake(a,**kw):
             t=data(arg(a,"target"))
             put(server.LATEST,dict(operation=op,purpose=t["purpose"],target=t,stopped=None,started=[1],main=[2]))
             L["start"]+=1
+            if L.get("interrupt")=="health":
+                j=data(server.LATEST)
+                j["stopped"]=[2]
+                put(server.LATEST,j)
+                L["stop"]+=1
+                save()
+                os._exit(44)
         elif action=="stop":
             j=data(server.LATEST)
             j["stopped"]=[2]
@@ -57,8 +64,17 @@ def fake(a,**kw):
         assert action=="assemble" and arg(a,"previous")==old and arg(a,"public")==public and arg(a,"evidence")==evidence
         put(arg(a,"out")/"founding.json",dict(data(plan/"plan.json"),purpose="saintvision/node-fleet-founding/v1/succeed",planDigest=sha,predecessor={"digest":digest(old)}))
     elif tool=="node_fleet_founding":
-        assert action=="succeed" and arg(a,"approval")==new and arg(a,"state")==state and not L["done"]
+        assert action in ("succeed","resume") and arg(a,"approval")==new and arg(a,"state")==state
+        assert (action=="resume")==L["done"]
         L["done"]=True
+        active=state/"private-state.json"
+        put(active,dict(operation="previous",approvalDigest=digest(old)))
+        content=canonical(dict(operation=op,approvalDigest=digest(new)))
+        files={"private-state.json":content,"control-cert.pem":b"control","peer-policy.json":b"policy","ca.pem":b"chain"}
+        put(state/"founding"/op/"publication.json",dict(approval=digest(new),files={k:hashlib.sha256(v).hexdigest() for k,v in files.items()}))
+        if action=="resume":
+            for k,b in files.items(): put(state/k,b)
+            L["resumed"]=True
     else: raise AssertionError
     save()
     if L.get("interrupt")==action: os._exit(44)
@@ -87,6 +103,9 @@ if len(sys.argv)>1:
     sys.modules["psycopg"]=SimpleNamespace(connect=lambda **kw:DB())
     assert sys.argv[1:3]==["-B","-"]
     sys.argv=sys.argv[2:]
+    if L.get("interrupt")=="publish":
+        import ctypes
+        ctypes.CDLL=lambda *a,**kw:SimpleNamespace(renameat2=lambda *a:os._exit(44))
     with patch.object(server,"stopped",return_value=[2]),patch.object(server,"inspect_stopped",return_value=[1]),patch.object(server,"docker",return_value=json.dumps(dict(approvalOnly=True,status="ok"))),patch.object(subprocess,"run",fake):
         exec(compile(sys.stdin.read(),"block","exec"),{})
     sys.exit()
@@ -130,6 +149,7 @@ def test(n,marker="",fail=False,interrupt="",purpose=A,wrong=False):
     if (r.returncode!=0)!=fail or (interrupt and r.returncode!=44) or marker not in r.stdout+r.stderr:
         print("FAIL",n,r.returncode,re.sub("[0-9a-f-]{16,}","...",(r.stdout+r.stderr)[-350:]))
         raise SystemExit(1)
+put(Path.cwd()/"fieldtrial/installed",b"code")
 test(0,"leaf-issuance")
 test(1,"계획 해시 불일치",True,wrong=True)
 put(public/"CP.json",b"bad")
@@ -139,6 +159,8 @@ assert (public/"CP.json").read_bytes()==b"bad"
 (public/"CP.json").symlink_to(old)
 test(1,fail=True)
 (public/"CP.json").rename(public.parent/"linked")
+test(1,fail=True,interrupt="publish")
+test(1,fail=True,interrupt="health")
 test(1,fail=True,interrupt="start")
 test(1,"APPROVAL_ONLY_READY")
 test(3,"다른 승인",True,purpose=B)
@@ -147,6 +169,8 @@ L[A]=True
 test(2,fail=True,interrupt="export-issuance")
 test(2,"ISSUANCE_USED")
 test(3,fail=True,interrupt="stop")
+test(3,"APPROVAL_ONLY_STOPPED")
+test(1,"APPROVAL_ONLY_READY")
 test(3,"APPROVAL_ONLY_STOPPED")
 print("PASS copy conflict symlink wrong-pin wrong-stop approval and start/export/stop reentry")
 put(plan/"plan-signatures.json",{})
@@ -167,9 +191,12 @@ test(5,"APPROVAL_ONLY_READY")
 L[B]=True
 test(3,"APPROVAL_ONLY_STOPPED",purpose=B)
 test(6,"close",True)
-(run/"service.conf").rename(run/"closed")
+run.rename(run.parent/"closed-succession-test")
 test(6,fail=True,interrupt="succeed")
+test(0,"PUBLICATION_PENDING")
+test(6,"SUCCESSOR_SWITCHED")
 test(6,"SUCCESSOR_SWITCHED")
 test(0,"SUCCESSOR_SWITCHED")
-assert L["start"]==L["stop"]==2 and L["done"] and (root/"founding-public-full/plan.json").read_bytes()==b"old"
+assert L["start"]==L["stop"]==4 and L["resumed"] and L["done"] and (root/"founding-public-full/plan.json").read_bytes()==b"old"
 print("PASS six certificates assemble register interruption two servers succeed interruption switched original preserved")
+print("PASS interrupted copy health restart proof restart fieldtrial post-commit resume publication")

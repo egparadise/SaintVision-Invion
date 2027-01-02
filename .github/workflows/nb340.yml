@@ -23,5 +23,6 @@ jobs:
       - name: Exercise exact shell blocks with simulated product commands and approvals
         working-directory: product
         run: |
+          trap 'sudo chown -R "$(id -u):$(id -g)" .' EXIT
           sudo chown -R root:root .
           sudo env PYTHONPATH="$PWD/tools" /usr/bin/python3 -B ../trial/nb340/trial.py

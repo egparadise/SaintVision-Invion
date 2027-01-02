@@ -42,7 +42,7 @@ def need(ok,msg):
     if not ok: raise SystemExit("중단: "+msg)
 def check(p,folder=False):
     m=secure(p).lstat()
-    need(p.resolve()==p and (stat.S_ISDIR(m.st_mode) and stat.S_IMODE(m.st_mode)==0o700 if folder else
+    need(m.st_gid==0 and p.resolve()==p and (stat.S_ISDIR(m.st_mode) and stat.S_IMODE(m.st_mode)==0o700 if folder else
         stat.S_ISREG(m.st_mode) and m.st_nlink==1 and stat.S_IMODE(m.st_mode)==0o600),
         "경로, 권한 또는 링크 확인 "+p.name)
     return p
@@ -58,7 +58,7 @@ def sync(p):
     finally: os.close(fd)
 def install(p,b):
     if not exists(p):
-        with tempfile.TemporaryDirectory(dir=p.parent) as tmp:
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
             t=Path(tmp)/"part"
             with t.open("xb") as f:
                 f.write(b); f.flush(); os.fsync(f.fileno())
@@ -107,7 +107,7 @@ def live(j,target):
     need(j.get("target")==data(target) and j.get("started") and
          j["started"]==server.inspect_stopped(server.NAME) and j["main"]==server.stopped(server.MAIN),
          "가동 기록과 서버가 다릅니다. 해당 NB-343으로 정지를 확인하세요")
-    health=server.docker("exec",j["started"][0],"curl","-fsS","--noproxy","*","--max-time","2","http://localhost:8080/healthz")
+    health=server.docker("exec",j["started"][0],"curl","-fsS","--noproxy","*","--max-time","2","http://"+server.PORT["8080/tcp"][0]["HostIp"]+":8080/healthz")
     need(json.loads(health)=={"approvalOnly":True,"status":"ok"},"제한 모드 확인 실패")
 def stopped(purpose):
     j=journal()
@@ -122,7 +122,6 @@ def start(doc,purpose):
         install(target,read(t))
     j=journal()
     if not j or j.get("stopped") or (matches(j,purpose) and j.get("started") is None):
-        need(not (matches(j,purpose) and j.get("stopped")),"이미 정지한 승인입니다")
         call("node_approval_server","start","--target",target)
     live(journal(),target)
     print("APPROVAL_ONLY_READY",purpose,target)
@@ -130,6 +129,7 @@ def copy_public():
     src=check(base/"founding-public",True)
     full=check(base/"founding-public-full",True)
     files={p.name:read(p) for p in src.iterdir()}
+    need(all(b"PRIVATE KEY" not in v and 0<len(v)<=1048576 for v in files.values()),"공개 원본 파일의 종류나 크기 오류")
     need({"CP.json","signer.pub"}<=files.keys() and not names.intersection(files)
          and not any(k.endswith("-CP.pem") for k in files),"S3 공개 원본에 계획이 섞였거나 자료가 부족합니다")
     for k in ("chain.pem","root.pem","history.json"):
@@ -141,6 +141,15 @@ def copy_public():
     need(not extra,"사본에 다른 파일이 있습니다")
     for k,b in files.items(): install(public/k,b)
     print("PUBLIC",public)
+def published_state(new):
+    marker=data(state/"founding"/op/"publication.json")
+    latest=data(state/"private-state.json")
+    need(marker["approval"]==pin(new),"게시 기록과 승인 해시 불일치")
+    files=marker["files"]
+    need({"private-state.json","control-cert.pem","ca.pem","peer-policy.json"}<=files.keys()
+         and all(not Path(k).is_absolute() and ".." not in Path(k).parts for k in files),"게시 파일 목록 불일치")
+    return latest["operation"]==op and latest["approvalDigest"]==pin(new) and all(
+        exists(state/k) and pin(state/k)==v for k,v in files.items())
 def main():
     global op,work,public,names
     check(state,True); check(dsn)
@@ -166,6 +175,15 @@ def main():
     if not current:
         need(exists(new) and data(new)["predecessor"]["digest"]==oldpin and data(new)["operation"]==op and data(new)["planDigest"]==pin(plan) and switched(new),
              "앞·새 원문 모두 switched 확인 실패. 다른 단계이거나 조회 실패입니다")
+        if not published_state(new):
+            if step=="look":
+                print("PUBLICATION_PENDING 새 창설 switched. 조회 창을 닫고 NB-346으로 게시를 마치세요")
+                return
+            need(step=="succeed" and args==[pin(plan),pin(new)] and not exists(Path("/run/sv-install-db")),
+                 "NB-256 close 뒤 같은 해시로 NB-346을 붙이세요")
+            stopped("founding-succeed")
+            call("node_fleet_founding","resume","--approval",new,"--state",state,"--dsn-file",dsn)
+            need(switched(new) and published_state(new),"새 상태 게시·조회 실패")
         print("SUCCESSOR_SWITCHED",op,pin(new))
         return
     first,second="leaf-issuance","founding-succeed"
@@ -184,10 +202,10 @@ def main():
     if step=="succeed":
         need(exists(new) and args==[pin(plan),pin(new)] and data(new)["predecessor"]["digest"]==oldpin
              and data(new)["planDigest"]==pin(plan) and data(new)["operation"]==op,"승계 해시나 앞 창설 불일치")
-        need(not exists(Path("/run/sv-install-db/service.conf")),"NB-256 close부터 하세요")
+        need(not exists(Path("/run/sv-install-db")),"NB-256 close부터 하세요")
         stopped(second)
         call("node_fleet_founding","succeed","--approval",new,"--state",state,"--dsn-file",dsn)
-        need(switched(new),"승계 후 조회 실패. NB-340부터 확인하세요")
+        need(switched(new) and published_state(new),"승계 후 조회 실패. NB-340부터 확인하세요")
         print("SUCCESSOR_SWITCHED",op,pin(new))
         return
     decision,used=approval(plan,first)
@@ -205,7 +223,7 @@ def main():
         return
     need(args and args[0]==pin(plan),"NB-220a 계획 해시 불일치")
     if step=="issue":
-        need(decision in ("pending","approve") and not used and not exists(new),"발급 등록·승인·사용 단계 확인")
+        need(decision in ("pending","approve") and not exists(public/"plan-signatures.json") and not exists(new),"발급 등록·승인·사용 단계 확인")
         copy_public()
         folder(home)
         for k in sorted(names):
@@ -265,7 +283,7 @@ PY
 sv_succession look
 ```
 
-앞 창설 switched와 종료 코드 0을 본다. 새 계획이 없으면 42번 NB-206의 APPROVAL_FROM이 지났음을 보고 NB-207·208 names까지 다섯 자리 모두 마친다. 한 번이라도 켜졌다면 42번의 정지와 보관부터 모두 따른다. carry가 CARRIED 0이어야 한다. NB-252b 등 45번의 점검을 지키고 NB-220a에는 위 PREVIOUS, EVIDENCE, S9에서 사용한 founding-public-full, 같은 요청자와 상태 폴더의 admin.dsn을 쓴다. 계획 검토 후 NB-220b. 이 두 블록이 끊기면 45번의 중단 규칙을 따른다.
+앞 창설 switched와 종료 코드 0을 본다. 새 계획이 없으면 42번 NB-206의 APPROVAL_FROM이 지났음을 보고 NB-207·208 names까지 다섯 자리 모두 마친다. 컨테이너가 생긴 자리는 42번 정지와 보관을 먼저 마친다. 생성 전 자리는 NB-347의 조건을 모두 확인한다. 맞는 절차가 없으면 중단한다. carry가 CARRIED 0이어야 한다. NB-252b 등 45번의 점검을 지키고 NB-220a에는 위 PREVIOUS, EVIDENCE, S9에서 사용한 founding-public-full, 같은 요청자와 상태 폴더의 admin.dsn을 쓴다. 계획 검토 후 NB-220b. 이 두 블록이 끊기면 45번의 중단 규칙을 따른다.
 
 다시 읽을 때 같은 창에서 `sv_succession look`을 쓴다. leaf-issuance는 발급, founding-succeed는 승계다. 미등록이면 등록 여부부터 확인한다. 승인 None은 대기, approve는 승인, 사용 True는 이미 사용이다. 정지 미확인이면 해당 단계의 가동 블록으로 상태를 대조한다. 승인 전에는 승인 화면을, 승인 뒤에는 다음 줄을 따른다. SUCCESSOR_SWITCHED이면 더 실행하지 않고 마지막 문단으로 간다. 오류나 종료 코드가 0이 아니면 다음 단계로 가지 않는다.
 
@@ -285,7 +303,7 @@ APPROVAL_ONLY_READY leaf-issuance, PUBLIC과 종료 코드 0을 적는다. 조�
 sv_succession export '<계획 SHA256>'
 ```
 
-ISSUANCE_USED와 종료 코드 0 뒤 조회 창을 닫는다. PC5에서 같은 문서를 열어 proof.json을 저장한다. 저장 전에는 서버를 끄지 않는다. 사용 True이면 재사용하지 않는다. 저장 실패 시 알린다.
+ISSUANCE_USED와 종료 코드 0 뒤 조회 창을 닫는다. PC5에서 같은 문서를 열어 proof.json을 저장한다. 저장 전에는 서버를 끄지 않는다. 사용 True이면 export를 반복하지 않는다. 승인 전이나 proof.json 저장 전 제한 서버가 정지했다면 같은 해시로 NB-341을 다시 붙여 같은 문서를 연다. 승계 승인 전 정지했다면 NB-345를 같은 해시로 다시 붙인다.
 
 ## NB-343 제한 서버 끄기 (두 번)
 
@@ -329,4 +347,6 @@ sv_succession register '<계획 SHA256>' '<NB-344 원문 SHA256>'
 sv_succession succeed '<계획 SHA256>' '<NB-344 원문 SHA256>'
 ```
 
-SUCCESSOR_SWITCHED와 새 작업 번호·원문 해시, 종료 코드 0을 모두 확인한다. 끊기면 NB-340부터 다시 읽는다. 새 원문 조회가 성공하면 succeed를 반복하지 않는다. 앞 원문만 switched이면 잠금과 증거를 총괄과 확인하고 같은 작업만 이어간다. 양쪽 모두 실패하면 그대로 멈춘다. 새 원문으로 42번 5번 다음 순서와 S12의 등록 뒤 절차로 돌아간다. 서버 정지와 차단은 그대로 둔다.
+SUCCESSOR_SWITCHED와 새 작업 번호·원문 해시, 종료 코드 0을 모두 확인한다. 끊기면 NB-340부터 다시 읽는다. PUBLICATION_PENDING이면 DB만 전환됐다. 조회 창을 닫고 같은 해시로 NB-346을 다시 붙인다. 제품 resume이 남은 파일을 게시하며 새 작업 번호와 승인 해시, 설치 파일을 모두 대조한다. SUCCESSOR_SWITCHED이면 반복하지 않는다. 앞 원문만 switched이면 잠금과 증거를 총괄과 확인하고 같은 작업만 이어간다. 양쪽 모두 실패하면 그대로 멈춘다. 새 원문으로 42번 5번 다음 순서와 S12의 등록 뒤 절차로 돌아간다. 서버 정지와 차단은 그대로 둔다.
+
+새 계획까지 만료되면 등록 전에는 새 문서를 등록하지 않고, 등록 뒤에는 사용·승인을 더 하지 않는다. 양쪽 모두 자료를 보존하고 총괄에게 알린다. 승계 뒤 게시가 끝났으면 새 원문을 기준으로 4.4절을 다시 판단한다. 게시 중 만료되거나 resume이 거절되면 총괄에게 알린다. 파일을 직접 맞추지 않는다.
