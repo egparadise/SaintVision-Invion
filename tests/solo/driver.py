@@ -102,12 +102,21 @@ def trial():
  start('independent',25435,'saintvision')
  restore()
  independent=target
+ with m.connect() as c:wrong_guard=m.target_guard(c,independent)
  log('INDEPENDENT_RESTORE_OK')
  with m.connect() as c:c.execute('revoke select(version) on public.workloads from inv_kernel')
  action('check',bad=True)
  log('SOURCE_CONSTRAINT_AND_RESTORE_GRANT_REFUSED')
  docker('stop','former')
  compose('up','-d','postgres','minio')
+ start('freshtrial',25438,'saintvision')
+ with m.connect() as c:m.restore_roles.prepare(c,r['68']['shape']['groups'])
+ try:m.guarded_restore(p/'backup/snapshot.dump',wrong_guard)
+ except sp.CalledProcessError as exc:assert b'target changed' in exc.stderr
+ else:raise AssertionError('wrong target')
+ with m.connect() as c:
+  assert m.extras(c)==r['68']['shape']['groups'] and m.pc.inventory(c)==dict(tables=[],sequences=[])
+ log('RESTORE_TARGET_REFUSED_GROUPS_RETAINED')
  select('dst',5432,'saintvision')
  confirm=restore()
  intended=target

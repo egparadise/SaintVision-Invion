@@ -177,7 +177,7 @@ def private(path,folder=False):
 def target_guard(c,approved):
  need(approved==identity(c),'target pin')
  cluster,db,oid=c.execute("select system_identifier::text,current_database(),oid from pg_control_system(),pg_database where datname=current_database()").fetchone()
- return sql.SQL("""do $begin if not exists(select from pg_control_system(),pg_database where system_identifier::text={} and datname=current_database() and datname={} and oid={} and current_user='postgres' and not pg_is_in_recovery()) then raise exception 'target changed'; end if; end$;
+ return sql.SQL("""do $guard$begin if not exists(select from pg_control_system(),pg_database where system_identifier::text={} and datname=current_database() and datname={} and oid={} and current_user='postgres' and not pg_is_in_recovery()) then raise exception 'target changed'; end if; end;$guard$;
 """).format(sql.Literal(cluster),sql.Literal(db),sql.Literal(oid)).as_bytes(c)
 def guarded_restore(arc,guard):
  script=command('pg_restore','--exit-on-error','--file=-',str(arc))
