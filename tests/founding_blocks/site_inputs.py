@@ -50,18 +50,85 @@ def manifest(card):
     need(card["legacy"]["revision"] != card["candidate"]["revision"])
     for name, roles, version in (("legacy", rm.LEGACY, "0074_device_withdrawal"),
                                   ("candidate", rm.CANDIDATE, "0091_single_operator_approval")):
-        row = card[name]
-        need(set(row) == {"revision", "images", "configFiles"} and
-             set(row["images"]) == roles - {"postgres", "minio"} and row["configFiles"])
-        for entry in row["configFiles"].values():
-            need(sha(fe.load(Path(entry["path"]))) == fixed(entry["sha256"]))
-        images = dict(row["images"], postgres=card["postgres"], minio=card["minio"])
-        services = {key: dict(container="saintvision-"+key, imageId=value) for key, value in images.items()}
-        services["minio"].update(external=True, repoDigest=card["repoDigest"])
-        result = rm._validate(dict(schemaVersion=rm.SCHEMA, sourceSha=fixed(row["revision"], 40),
-                              composeProject=card["project"], alembicVersion=version, controlEpoch=card["epoch"],
-                              services=services, configFiles=row["configFiles"]))
-        yield name, (json.dumps(result, sort_keys=True, separators=(",", ":"))+"\n").encode()
+        yield name, render(card, name, roles, version)
+
+
+def render(card, name, roles, version):
+    row = card[name]
+    need(set(row) == {"revision", "images", "configFiles"} and
+         set(row["images"]) == roles - {"postgres", "minio"} and row["configFiles"])
+    for entry in row["configFiles"].values():
+        need(sha(fe.load(Path(entry["path"]))) == fixed(entry["sha256"]))
+    images = dict(row["images"], postgres=card["postgres"], minio=card["minio"])
+    services = {key: dict(container="saintvision-"+key, imageId=value) for key, value in images.items()}
+    services["minio"].update(external=True, repoDigest=card["repoDigest"])
+    result = rm._validate(dict(schemaVersion=rm.SCHEMA, sourceSha=fixed(row["revision"], 40),
+                          composeProject=card["project"], alembicVersion=version, controlEpoch=card["epoch"],
+                          services=services, configFiles=row["configFiles"]))
+    return (json.dumps(result, sort_keys=True, separators=(",", ":"))+"\n").encode()
+def candidate(folder, pin, env_path, env_pin, record_path, record_pin, revision):
+    import subprocess
+    root = private(Path(folder))
+    need(set(root.iterdir()) == {root / "card.json"})
+    raw = fe.load(root / "card.json", True)
+    need(sha(raw) == fixed(pin))
+    card = fe.parse(raw)
+    need(set(card) == {"project", "epoch", "postgres", "minio", "repoDigest", "candidate"})
+    need(re.fullmatch("[a-z0-9][a-z0-9_-]*", card["project"]))
+    row = card["candidate"]
+    need(row["revision"] == revision and "compose" in row["configFiles"])
+    need(row["configFiles"]["compose"]["path"] == str(ROOT / "docker-compose.prod.yml"))
+    data = render(card, "candidate", rm.CANDIDATE, "0091_single_operator_approval")
+    env = fe.load(Path(env_path), True)
+    record = fe.load(Path(record_path), True)
+    need(sha(env) == fixed(env_pin) and sha(record) == fixed(record_pin))
+    seen, values = set(), {}
+    for line in env.decode().splitlines():
+        key, sep, value = line.partition("=")
+        need(sep and re.fullmatch("[A-Za-z_][A-Za-z0-9_]*", key) and key not in seen)
+        seen.add(key)
+        if key in ("INV_RELEASE_COMPOSE_PROJECT", "INV_MINIO_IMAGE"):
+            values[key] = value
+    proof = fe.parse(record)
+    need(set(proof) == {"schemaVersion", "project", "postgres", "minio"})
+    need(type(proof["schemaVersion"]) is int and proof["schemaVersion"] == 1)
+    need(values["INV_RELEASE_COMPOSE_PROJECT"] == proof["project"] == card["project"])
+    need(values["INV_MINIO_IMAGE"] == card["repoDigest"])
+
+    def inspect(kind, ref, form):
+        out = subprocess.run(["docker", kind, "inspect", "--format", form, "--", ref],
+                             check=True, capture_output=True, text=True, timeout=15).stdout
+        line, = out.splitlines()
+        return line
+
+    for name, service in fe.parse(data)["services"].items():
+        expected = service["imageId"]
+        ref = {"postgres": "postgres:16-alpine", "minio": card["repoDigest"]}.get(name, card["project"]+"-"+name)
+        need(inspect("image", ref, "{{.Id}}") == expected)
+        if name in rm.PRODUCT:
+            label = '{{index .Config.Labels "org.opencontainers.image.revision"}}'
+            need(inspect("image", expected, label) == revision)
+        else:
+            item = proof[name]
+            need(set(item) == {"image", "container", "startedAt", "volume"})
+            need(item["image"] == expected and re.fullmatch("[a-f0-9]{64}", item["container"]))
+            need(item["volume"] and item["startedAt"])
+            container = service["container"]
+            form = "{{.Id}} {{.State.StartedAt}} {{json .Mounts}}"
+            first = inspect("container", container, form)
+            cid, started, mounts = first.split(" ", 2)
+            need(cid == item["container"] and started == item["startedAt"])
+            dest = "/data" if name == "minio" else "/var/lib/postgresql/data"
+            mount, = [m for m in json.loads(mounts) if m["Destination"] == dest]
+            need(mount["Type"] == "volume" and mount["Name"] == item["volume"])
+            live = rm._container(container)
+            need(live["observed"] and live["running"] and live["imageId"] == expected
+                 and live["composeProject"] == card["project"])
+            if name == "postgres":
+                need(live["revision"] in (None, revision))
+            need(first == inspect("container", container, form))
+    need(rm._external_matches(card["minio"], card["repoDigest"]))
+    put(root / "candidate.json", data)
 
 
 def pair(folder, pin, revision):
@@ -228,6 +295,8 @@ def main(step, revision, *args):
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     if step == "pair":
         pair(*args, revision)
+    elif step == "candidate":
+        candidate(*args, revision)
     else:
         state, images, pin, selected, *extra = args
         profile(step, state, images, revision, pin, selected, *extra)

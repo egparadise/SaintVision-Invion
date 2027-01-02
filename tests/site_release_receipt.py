@@ -52,9 +52,24 @@ def private(d):
 def snapshot(stage):
     writers = {}
     names = docker("ps","-a","--format","{{.Names}}").splitlines()
-    for name in ("saintvision-control-plane","saintvision-worker","saintvision-observer","control-plane-approval-only"):
+    servers = ("saintvision-control-plane", "saintvision-worker", "saintvision-observer")
+    new_store = stage == "S4-new"
+    if new_store:
+        require(set(servers).isdisjoint(names), "unexpected application service")
+        require("control-plane-approval-only" not in names, "unexpected approval service")
+        require(ROOT.resolve(strict=True) == ROOT and ROOT.is_dir()
+                and (ROOT.stat().st_uid, ROOT.stat().st_gid, stat.S_IMODE(ROOT.stat().st_mode)) == (0, 0, 0o711),
+                "new workspace root")
+        for tree in TREES:
+            path = ROOT/tree
+            require(path.resolve(strict=True) == path and path.is_dir()
+                    and (path.stat().st_uid, path.stat().st_gid, stat.S_IMODE(path.stat().st_mode)) == (65532, 65532, 0o700)
+                    and not any(path.iterdir()), "new workspace not empty or invalid")
+        writers["beforeServers"] = True
+    for name in (() if new_store else (*servers, "control-plane-approval-only")):
         if name not in names and (name == "control-plane-approval-only" or (stage=="S4" and name=="saintvision-observer")):
             continue
+        require(name in names, "missing application service")
         c = inspect(name)
         st=c["State"]
         allowed={"exited","created"} if stage=="S4" else {"exited"}
@@ -194,7 +209,7 @@ def restore(d, state, original):
           hashlib.sha256(json.dumps(original,sort_keys=True).encode()).hexdigest(),round(time.monotonic()-start,3),flush=True)
 
 def make(d,stage,service,recipient):
-    require(stage in ("S4","S12") and re.fullmatch("[A-Za-z0-9_-]+",service)
+    require(stage in ("S4-new","S4","S12") and re.fullmatch("[A-Za-z0-9_-]+",service)
             and re.fullmatch("age1[a-z0-9]{58}",recipient),"inputs")
     require(not any(d.iterdir()),"new folder only")
     state=snapshot(stage)
@@ -229,11 +244,11 @@ def approve(d):
 def finish(d,stage,expected,remote):
     require(sha(d/"set.json")==expected and sha(d/"release.tar.age")==remote,"custody mismatch")
     meta=json.loads((d/"set.json").read_bytes())
-    require(meta["sourceSha"]==os.environ["APPROVED_SHA"] and meta["stage"]==stage and stage in ("S4","S12"),"stage")
+    require(meta["sourceSha"]==os.environ["APPROVED_SHA"] and meta["stage"]==stage and stage in ("S4-new","S4","S12"),"stage")
     for f,h in meta["hashes"].items():
         require(sha(d/f)==h,"backup changed")
     require(snapshot(stage)==meta["state"],"freeze changed")
-    receipt=dict(schemaVersion="role-release-backup:1",status="completed",stage=stage,
+    receipt=dict(schemaVersion="role-release-backup:1",status="completed",stage="S4" if stage=="S4-new" else stage,
                  setSha256=expected,encryptedSha256=remote,sourceSha=meta["sourceSha"],database="saintvision",
                  postgresVolume=os.environ["INV_POSTGRES_VOLUME"],minioVolume=os.environ["INV_MINIO_VOLUME"],
                  workspaceData={t:dict(state="backed-up",archiveSha256=meta["hashes"][t+".tar"]) for t in TREES},
@@ -241,7 +256,7 @@ def finish(d,stage,expected,remote):
     with (d/"receipt.json").open("x") as stream:
         json.dump(receipt,stream,sort_keys=True)
     approve(d)
-    print("RELEASE_RECEIPT_OK",stage,d/"receipt.json",sha(d/"receipt.json"))
+    print("RELEASE_RECEIPT_OK",receipt["stage"],d/"receipt.json",sha(d/"receipt.json"))
 
 
 def gate(d,pin):
