@@ -1,0 +1,19 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: PC3 root 셸에서 NB-T0과 NB-T1부터 붙입니다' >&2; exit 2; }
+export GIT_OPTIONAL_LOCKS=0 LC_ALL=C
+[[ ${APPROVED_SHA-} =~ ^[0-9a-f]{40}$ && ${REPO-} = /* ]] || { echo '중단: NB-T1의 제품 폴더와 승인 커밋을 확인하세요' >&2; exit 2; }
+cd -P -- "$REPO" || { echo '중단: 제품 폴더를 열지 못했습니다' >&2; exit 2; }
+[ "$(git rev-parse --show-toplevel)" = "$PWD" ] && [ "$(git rev-parse HEAD)" = "$APPROVED_SHA" ] || { echo '중단: 제품 폴더 또는 승인 커밋이 다릅니다' >&2; exit 2; }
+[ -O . ] && [ -O tools/pc3_restore.py ] || { echo '중단: 제품 폴더와 tools/pc3_restore.py의 소유자가 root인지 확인하세요' >&2; exit 2; }
+dirty="$(git -c core.quotePath=true status --porcelain --untracked-files=all --ignored -- . ':(top,exclude)fieldtrial')" || { echo '중단: 제품 폴더 상태를 읽지 못했습니다' >&2; exit 2; }
+tracked="$(git -c core.quotePath=true ls-files -v)" && [ -n "$tracked" ] || { echo '중단: 추적 파일 목록을 읽지 못했습니다' >&2; exit 2; }
+bad=0
+if [ -n "$dirty" ]; then printf '중단: 변경되거나 추가된 파일입니다. !! 표시는 무시 파일입니다.\n%s\n' "$dirty" >&2; bad=1; fi
+while IFS= read -r row; do
+  if [[ $row != 'H '* ]]; then printf '중단: 추적 상태를 확인하세요. %s\n' "$row" >&2; bad=1; fi
+done <<<"$tracked"
+[ "$bad" = 0 ] || exit 2
+tooldir "$REPO" || exit 2
+git diff --quiet HEAD -- && git diff --cached --quiet HEAD -- || { echo '중단: 추적 파일이나 등록 대기 파일이 바뀌었습니다' >&2; git -c core.quotePath=true diff --name-only HEAD -- >&2; git -c core.quotePath=true diff --cached --name-only HEAD -- >&2; exit 2; }
+echo PLAN_TREE_OK
+)

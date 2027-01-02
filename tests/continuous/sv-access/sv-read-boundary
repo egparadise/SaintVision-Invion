@@ -1,0 +1,17 @@
+#!/bin/bash
+# 설치: /usr/local/sbin/sv-read-boundary root:root 0755. 조회 계정은 sudo로 인자 없이만 부른다.
+# 24시간 관측의 앞뒤에 이 PC 노드의 상태를 제품의 capture로 읽어 한 줄로 낸다. 아무것도 바꾸지 않는다.
+set -euf
+PATH=/usr/bin:/bin; LC_ALL=C; export PATH LC_ALL
+[ "$#" = 0 ] || { echo 'refused' >&2; exit 64; }
+no() { echo "boundary unavailable: $1" >&2; exit 1; }
+slot="$(cat /etc/saintvision/sv-approval/slot 2>/dev/null)" || no slot
+case "$slot" in node1|node2|node3|node4) ;; *) no slot ;; esac
+R=/opt/saintvision
+row="$(cd / && timeout -k 5 60 /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C "$R/venv/bin/python" -B "$R/repo/tools/founding_observation_report.py" \
+  capture --worker-root "/srv/saintvision-node/$slot/worker" 2>/dev/null)" || no capture
+# 내보내는 항목은 이 아홉 개뿐이다. 이름, 차례, 값의 모양이 하나라도 다르면 내용을 보이지 않고 거절한다.
+h='"[a-f0-9]{64}"'; u='"[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}"'; t='"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,9})?(Z|\+00:00)"'
+want="^\\{\"at\": $t, \"boot\": $u, \"certificate\": $h, \"container\": $h, \"epoch\": $u, \"node\": \"nod_[0-9A-HJKMNP-TV-Z]{26}\", \"policy\": $h, \"started\": $t, \"tenant\": $u\\}\$"
+[[ $row =~ $want ]] || no fields
+printf '%s\n' "$row"

@@ -1,0 +1,9 @@
+( start || exit
+T='<검토한 check_field_additions.py 절대 경로>'
+DEB='<검토한 패키지의 절대 경로>'
+PIN='<서명 목록과 대조한 64자리 값>'
+CHECK='<preview 또는 외부 승인값>'
+filled "$T" "$DEB" "$PIN" "$CHECK"; files "$T" "$DEB"
+[[ $T = /* && $(id -u) = 0 && $PIN =~ ^[0-9a-f]{64}$ && $(sha256sum <"$T") = "8956405c66bf501e36f60498fae7935545670132a3e9968d615a805536d48361  -" ]] || exit 2
+/usr/bin/python3 -ISB "$T" pc3pg "$CHECK" "$DEB" "$PIN"
+)

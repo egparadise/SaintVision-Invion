@@ -1,0 +1,11 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+OUT='<NB-136b의 OUT>' PIN='<NB-136b가 낸 해시>'
+filled "$PIN"; files "$OUT/stopped.json"
+[ "$(sha256sum <"$OUT/stopped.json")" = "$PIN  -" ] || { echo '중단: 원문 해시가 다릅니다' >&2; exit 2; }
+body="$(gzip -9 -n -c -- "$OUT/stopped.json" | base64 -w 0)"; sum="$(printf %s "$body" | sha256sum)"
+echo '----- 아래 줄부터'
+echo "SVSTOP1 ${#body} ${sum%% *}"
+fold -w 64 <<<"$body"
+echo '----- 위 줄까지'
+)

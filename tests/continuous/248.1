@@ -1,0 +1,9 @@
+( start || exit
+T='<검토한 pc1_additions.py 절대 경로>'
+NEED='<NB-225b 기록 파일의 15번 줄에서 to install: 뒤의 이름들. 없으면 ->'
+CHECK='<preview 또는 승인받은 64자>'
+filled "$T" "$NEED" "$CHECK"; files "$T"
+[[ $(id -u) = 0 && -z ${SSH_CONNECTION-} ]] || { echo '중단: PC1 앞에서 root로 하세요' >&2; exit 2; }
+[[ $(sha256sum <"$T") = "992d9903b18af479e932b9f99b19e38204c62d98556352fad7f92aad2e2945a8  -" ]] || { echo '중단: 도구가 검토한 것과 다릅니다' >&2; exit 2; }
+/usr/bin/python3 -ISB "$T" "$NEED" "$CHECK"
+)
