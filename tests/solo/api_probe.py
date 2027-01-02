@@ -3,7 +3,7 @@ import os,time,uuid,psycopg
 from db_stages import block,job,docker,safe
 import single_operator_db as lab
 
-def probe(c,record,log,receipt):
+def probe(c,record,log,receipt,test_signer,kid):
     safe(c)
     cfg=dict(c['config_inputs'],OLD_API=c['old_api'],ENV=c['env_file'],ORIGIN=c['origin'],CERT=c['cp_cert'],CP_PIN=c['fields']['CP_PIN'],DIR=c['config_dir'])
     block(c,'232',cfg,'S4_CONFIG_READY')
@@ -28,7 +28,10 @@ def probe(c,record,log,receipt):
         if docker('inspect','-f','{{.State.Health.Status}}','saintvision-control-plane')=='healthy':break
         time.sleep(1)
     else:raise AssertionError('api')
-    quiet();time.sleep(20)
+    quiet()
+    from access_trial import exercise
+    exercise(c,test_signer,kid,log)
+    time.sleep(20)
     after=record()
     log('API_ONLY_TABLE_DELTA',sorted(k for k in before[2] if before[2][k]!=after[2][k]))
     assert before==after

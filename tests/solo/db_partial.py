@@ -150,7 +150,8 @@ def main():
     log('LAB_ONLY_91')
     key=ed25519.Ed25519PrivateKey.generate()
     (p/'product.pem').write_bytes(key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
-    row=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537,key_size=2048).public_key()))
+    test_signer=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+    row=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(test_signer.public_key()))
     row.update(kid=uuid4().hex,alg='RS256',use='sig');row.pop('key_ops',None)
     write(p/'jwks.json',json.dumps(dict(issuer=c['issuer'],expiresAt=int(time.time())+20000,keys=[row])))
     s3=p/'s3'
@@ -180,7 +181,7 @@ def main():
             return rows,run[0],snaps,events,columns,runs,reasons,ordered
     before=record()
     from api_probe import probe
-    before=probe(c,record,log,receipt)
+    before=probe(c,record,log,receipt,test_signer,row['kid'])
     if before is False:return
     after=record()
     live=job.check_live(c)
