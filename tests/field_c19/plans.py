@@ -566,6 +566,43 @@ def login_tls():
     note("login tls PASS")
 
 
+def revocations():
+    """NB-246 as root: the first empty list, the same again, then another list, a loose mode and a link are left alone."""
+    here, file = Path("/etc/saintvision"), Path("/etc/saintvision/revocations.json")
+    here.mkdir(mode=0o755, exist_ok=True)
+    here.chmod(0o755)
+    assert not file.exists()
+    with Terminal() as t:
+        t.helper("NB-T0")
+        def turn(label, code, words):
+            got, out, _ = t.paste(block("NB-246", {}))
+            assert got == code and words in out, (label, got, out[-700:])
+            assert not list(here.glob(".revocations.*")), label
+            note("OK" if code == 0 else "REFUSED", "NB-246", label, got)
+        for label in ("the first list", "the same list again"):
+            turn(label, 0, "REVOCATIONS_READY 0 /etc/saintvision/revocations.json")
+            info = file.lstat()
+            assert file.read_bytes() == b"[]\n" and (info.st_uid, info.st_mode & 0o7777, info.st_nlink) == (0, 0o600, 1), label
+        rows = b'[{"certificateSHA256": "' + b"a" * 64 + b'", "serialNumber": "1", "reason": "superseded", "revokedAt": "2027-01-01T00:00:00Z"}]\n'
+        file.write_bytes(rows)
+        turn("a list with a certificate in it", 3, "이미 다른 내용이 있습니다")
+        assert file.read_bytes() == rows
+        file.write_bytes(b"[]\n")
+        file.chmod(0o644)
+        turn("a list others can read", 2, "root 소유 0600")
+        assert file.stat().st_mode & 0o777 == 0o644
+        file.unlink()
+        file.symlink_to("/etc/hostname")
+        turn("a link in its place", 2, "root 소유 0600")
+        assert file.is_symlink()
+        file.unlink()
+        here.chmod(0o777)
+        turn("a folder others can change", 2, "root만 바꿀 수 있는 폴더")
+        assert not file.exists()
+        here.chmod(0o755)
+    note("revocations PASS")
+
+
 def gate():
     """NB-242 and NB-243 at the PC itself: real ufw, nft and iptables rules. The account needs no password here."""
     assert os.geteuid()
@@ -619,3 +656,4 @@ if __name__ == "__main__":
             revoke(dsn)
             old_runs()
             login_tls()
+            revocations()
