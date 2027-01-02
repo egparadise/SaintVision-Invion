@@ -29,6 +29,8 @@ TOOL = HERE / "first_start_recovery.py"
 TOP, VOLUME = Path("/srv/saintvision-node"), Path("/var/lib/docker/volumes/sv-pc5-fixed/_data")
 CUT, WIN = Path("/root/cut"), Path("/root/windows")
 HAND, PLANS = Path("/etc/saintvision/handover"), Path("/etc/saintvision/founding-plans")
+TOGETHER = os.environ.get("RECOVERY_CASE") == "together"  # every running node, the database and the storage lose power at once
+LOSSES = (("node3", "killed"), ("node5", "empty")) if TOGETHER else (("node5", "killed"), ("node1", "empty"))
 LIMITED = "control-plane-approval-only"
 BLANKS_B = ("승인한 plan47.py의 절대 경로", "관리 DSN 파일의 절대 경로")
 SLOTS = ("node1", "node2", "node3", "node4", "node5")
@@ -76,7 +78,7 @@ def pwsh(name, values, wanted="", good=True, lost=None):
     script = fs.WORK / (name + ".ps1")
     script.write_text(text, encoding="utf-8")
     got = subprocess.run(["pwsh", "-NoProfile", "-NonInteractive", "-File", str(script)], capture_output=True, stdin=subprocess.DEVNULL, timeout=600,
-                         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "ProgramFiles": str(fs.WORK / "program"), "USERPROFILE": str(WIN),
+                         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "HOME": "/root", "ProgramFiles": str(WIN / "program"), "USERPROFILE": str(WIN),
                               "SystemRoot": str(WIN), "PYTHONPATH": str(REPO / "deploy/lan"), "NO_COLOR": "1", "POWERSHELL_TELEMETRY_OPTOUT": "1", "PYTHONDONTWRITEBYTECODE": "1"})
     out = (got.stdout + got.stderr).decode(errors="replace")
     if (got.returncode == 0) != good or fs.flat(wanted) not in fs.flat(out):
@@ -124,13 +126,124 @@ def start152(self, doc, values, slot, mode):
     note("FACT lost", slot, mode, "first record bytes", size, "; NB-152 refuses to go on; running", *running)
 
 
+def power(self, doc, zero):
+    """All that runs is killed at once, Docker starts again, and only the services that PC3 starts itself come back."""
+    running = [s for s, v in states(self.field["cid"]).items() if v.startswith("running ")]
+    others = ["annotator", "saintvision-postgres", "saintvision-minio"]
+    docker("kill", *[self.field["cid"][s] for s in running], *others)
+    for slot, name in zero:
+        path = (VOLUME if slot == "node5" else TOP / slot) / "config/state/journal" / name
+        assert path.stat().st_size
+        os.truncate(path, 0)
+    subprocess.run(["systemctl", "restart", "docker"], check=True, timeout=120)
+    docker("start", *others)
+    for _ in range(60):
+        if not subprocess.run(["docker", "exec", "saintvision-postgres", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], capture_output=True).returncode:
+            break
+        time.sleep(1)
+    self.untouched = {n: docker("inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.StartedAt}}", n) for n in others}
+    now = states(self.field["cid"])
+    assert len(running) > 1 and not any(v.startswith("running ") for v in now.values())
+    code, out = fs.pwsh("NB-152", {**self.values152, NOW_SHA: digest(canonical(doc))})
+    assert code and "FIVE_NODES_STARTED" not in out and states(self.field["cid"]) == now
+    note("FACT power lost at once:", *running, "and the database and the storage; empty afterwards:", *[s + "/" + n for s, n in zero], "; NB-152 starts nothing")
+
+
+def fifth(self, pin):
+    """NB-151c whole, lost at every step that lasts. Docker Desktop is answered by this machine's Docker, Windows by pwsh."""
+    import pc5_manager
+    from lan_pki import private_pem
+    home, work = Path("/etc/saintvision"), self.field["work"]
+    (WIN / "System32").mkdir(parents=True)
+    (WIN / "System32/tar.exe").symlink_to("/usr/bin/tar")
+    (WIN / "SaintVisionIssuance").mkdir()
+    subprocess.run(["mount", "--bind", str(home), str(WIN / "SaintVisionIssuance")], check=True)  # one folder under both names, and no link
+    (WIN / "program/Docker/Docker/resources/bin").mkdir(parents=True)
+    (WIN / "program/Docker/Docker/resources/bin/docker.exe").symlink_to("/usr/bin/docker")
+    self.servers["node5"].server_close()
+    key, tar, limits = work / "node5-key.pem", work / "bundles/node5.tar", self.limits / "node5.json"
+    self.r.put(key, private_pem(self.keys["node5"]))
+    self.manager = dict(nodes=self.ids, hosts={}, managerImage=docker("image", "inspect", "-f", "{{.Id}}", "layout-manager:trial"), generation=1, previous=None)
+    self.r.put(home / "relay.json", canonical(self.manager))
+    self.r.put(home / "operator-node5/operator.pub", (TRUST / "operator.pub").read_bytes())
+    sha, limits_sha = digest(self.founding.read_bytes()), digest(limits.read_bytes())
+    self.values151 = given = {fn.PYTHON: PY, "후보 저장소 폴더의 절대 경로": REPO, "옮겨 온 node5.tar의 절대 경로": tar, "PC3 화면에서 적은 이 묶음의 해시": pin,
+             "이 PC에서 만든 node-key.pem의 절대 경로": key, "이 노드용으로 승인된 limits.json의 절대 경로": limits, "따로 적어 둔 limits.json의 SHA-256 64자": limits_sha,
+             NOW_SHA: sha, IMAGE: self.node_image, "승인된 작업 이미지의 sha256: ID": self.job_image, "서버 설정과 같은 실행 프로필 이름": fn.PROFILE, "작업 이미지 안의 실행 파일 절대 경로": "/probe"}
+    node, stage = home / "node5", home / f"node5.new-{sha[:16]}"
+
+    def lost(before):
+        pwsh("NB-151c", given, good=False, lost=before)
+
+    def no(wanted):
+        pwsh("NB-151c", given, wanted, good=False)
+    containers, volumes = docker("ps", "-aq", "--no-trunc"), docker("volume", "ls", "-q").split()
+    for label in ((), ("--label", "saintvision.founding=" + "0" * 64)):
+        docker("volume", "create", "--driver", "local", *label, "sv-pc5-fixed")
+        no("이번 창설이 만든 것이 아닙니다")
+        assert not node.exists() and not stage.exists()
+        docker("volume", "rm", "sv-pc5-fixed")
+    for step in ("  & $tarExe -xf $tar -C $stage", "  Copy-Item -Force -LiteralPath $limits", "  [IO.Directory]::Move($ready, $node)"):
+        lost(step)
+        assert not node.exists() and docker("volume", "ls", "-q").split() == volumes
+    lost("if ($volume -ceq 'none')")
+    assert len(list(node.iterdir())) == 7 and docker("volume", "ls", "-q").split() == volumes
+    (node / "limits.json").rename(home / "limits-aside")
+    no("이 창설의 것이 아니거나 모자랍니다")
+    (home / "limits-aside").rename(node / "limits.json")
+    lost("$find = {")
+    assert set(docker("volume", "ls", "-q").split()) - set(volumes) == {"sv-pc5-fixed"} and not any(VOLUME.iterdir())
+    seen = []
+    for step in (1, *[2] * 7):  # first a file that never got its name, then one more finished file each time
+        *head, image = pc5_manager.manager(self.manager, setup=True, source=node)
+        got = subprocess.run([*head, "--mount", f"type=bind,source={HERE}/cut_import.py,target=/cut.py,readonly", "--entrypoint", "/usr/local/bin/python", image, "-B", "/cut.py", str(step),
+                              pc5_manager.PREFIX + "import-node5", self.ids["node5"], sha, self.node_image, self.job_image, fn.PROFILE, "/probe", limits_sha],
+                             capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        assert got.returncode == 137, (step, got.returncode, got.stderr[-300:])
+        seen.append(sum(p.is_file() for top in ("config", "etc") for p in (VOLUME / top).rglob("*")))
+    assert seen == list(range(8)), seen
+    cert = VOLUME / "config/node-cert.pem"
+    cert.rename(VOLUME / "aside")
+    shutil.copy2(VOLUME / "config/client-ca.pem", cert)
+    no("자료를 넣지 못했습니다")
+    cert.unlink()
+    (VOLUME / "aside").rename(cert)
+    lost("      $done = $imported")
+    lost("    & $python -B tools/pc5_manager.py create-founding")
+    assert docker("ps", "-aq", "--no-trunc") == containers and (stage / "imported").read_text() == sha
+    node.rename(home / "node5-aside")
+    no("넣었다는 기록이 있는데")
+    (home / "node5-aside").rename(node)
+    docker("create", "--name", "foreign", "-v", "sv-pc5-fixed:/x", self.job_image)
+    no("이번 창설의 것이 아니거나")
+    docker("rm", "foreign")
+    name = "saintvision-" + self.ids["node5"].lower()
+    docker("create", "--name", name, "--network", "none", self.job_image)  # the product stops after it marked the folders
+    no("컨테이너를 만들지 못했습니다")
+    docker("rm", name)
+    assert docker("ps", "-aq", "--no-trunc") == containers
+    lost("    $made = @(& $find)")
+    cid, = set(docker("ps", "-aq", "--no-trunc").split()) - set(containers.split())
+    docker("create", "--name", "foreign", "-v", "sv-pc5-fixed:/x", self.job_image)
+    no("하나로 확인하지 못했습니다")
+    docker("rm", "foreign")
+    before = {p: (p.lstat().st_ino, p.lstat().st_mtime_ns) for p in VOLUME.rglob("*")}
+    for _ in range(2):
+        out = pwsh("NB-151c", given, "NODE_CREATED node5")
+        assert re.findall(r"(?m)^([0-9a-f]{64})\r?$", out) == [cid]
+    assert before == {p: (p.lstat().st_ino, p.lstat().st_mtime_ns) for p in VOLUME.rglob("*")}
+    assert docker("inspect", "--format", "{{.State.Status}}", cid) == "created" and set(docker("ps", "-aq", "--no-trunc").split()) == {cid, *containers.split()}
+    self.field["cid"]["node5"] = cid
+    got = subprocess.run([PY, "-B", str(REPO / "tools/pc5_manager.py"), "trust-operator", "--pin", (TRUST / "operator.spki-sha256").read_text().strip()], capture_output=True,
+                         stdin=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin", "PYTHONPATH": str(REPO / "deploy/lan"), "PYTHONDONTWRITEBYTECODE": "1"})
+    assert got.returncode == 0, got.stderr[-300:]
+    note("OK NB-151c lost before, inside and after the copy, at each of seven files in the volume, and after the creation; the same paste ends with the one container")
+
+
 def first(self, doc):
     (packages := Path(site.getsitepackages()[0])).joinpath("recovery_hook.pth").write_text("import recovery_hook\n")
     (packages / "recovery_hook.py").write_text(HOOK)
     CUT.mkdir(mode=0o700)
-    (WIN / "System32").mkdir(parents=True)
-    (WIN / "System32/tar.exe").symlink_to("/usr/bin/tar")
-    (WIN / "SaintVisionIssuance").symlink_to("/etc/saintvision")
     self.values152 = fs.prepare(self, doc)
     given = json.loads((fs.WORK / "pc5.json").read_bytes())
     *head, image, entry = given["routes"]["node5"]
@@ -140,7 +253,13 @@ def first(self, doc):
     self.r.put(fs.WORK / "pc5.json", json.dumps(given).encode())
     docker("run", "-d", "--name", "annotator", "--network", "none", "-v", "annotations:/data", "--entrypoint", "sleep", "postgres:16", "7200")
     self.untouched = {n: docker("inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.StartedAt}}", n) for n in ("annotator", "saintvision-postgres", "saintvision-minio")}
-    start152(self, doc, self.values152, "node5", "killed")
+    start152(self, doc, self.values152, *LOSSES[0])
+    if TOGETHER:
+        power(self, doc, (("node2", "identity.json"),))
+    else:
+        was = states(self.field["cid"])
+        pwsh("NB-151c", self.values151, "이미 켜진 적이 있습니다", good=False)
+        assert states(self.field["cid"]) == was
 
 
 def conditions(self, doc, number):
@@ -235,7 +354,7 @@ def put_away(self, doc, number):
     saved, present = {s: everything(s) for s in SLOTS}, set(docker("ps", "-aq", "--no-trunc").split())
     kept = {s: (VOLUME if s == "node5" else TOP) / f"kept-{doc['operation']}-{s}" for s in SLOTS}
     with Site() as t:
-        if number == 1:
+        if number == 1 and not TOGETHER:
             t.no("a running node is not kept", "NB-207", linux(self, doc, "node1", "keep"), "STOP the container is not stopped", 3)
             t.no("another slot's container", "NB-207", linux(self, doc, "node1", "stop", **{fn.CID: cids["node2"]}), "STOP another container was recorded", 3)
             t.no("another operation", "NB-207", linux(self, doc, "node1", "stop", **{OP: "0" * 8 + doc["operation"][8:]}), "STOP another founding operation", 3)
@@ -262,12 +381,12 @@ def put_away(self, doc, number):
             pwsh("NB-208", pc5(self, doc, "stop"), "STOP another container uses", good=False)
             docker("rm", "foreign")
             t.no("a changed tool", "NB-207", linux(self, doc, "node1", "stop", **{TOOLPATH: HERE / "cut.py"}), "검토된 파일과", 2)
-        else:  # the first founding's number, and its containers' numbers, no longer fit
+        elif number == 2:  # the first founding's number, and its containers' numbers, no longer fit
             t.no("the founding before this one", "NB-207", linux(self, doc, "node2", "stop", **{OP: self.gone["operation"]}), "STOP this node is already being kept", 3)
             t.no("a container of the founding before", "NB-207", linux(self, doc, "node2", "stop", **{fn.CID: self.gone["cid"]["node2"]}), "STOP another container was recorded", 3)
         assert states(cids) == before and {s: everything(s) for s in SLOTS} == saved
         busy = "STOP another tool is working on this node"
-        if number == 1:  # the product's own locks are really held by another process of this machine: no node changes
+        if number == 1 and not TOGETHER:  # the product's own locks are really held by another process of this machine: no node changes
             running = states(cids)
             assert not (TOP / "node1/worker/leaf-rotation.lock.v4").exists()
             for lock in held(TOP / "node2/worker"):
@@ -551,6 +670,7 @@ def again(self, doc, number, slot=None, mode=None):
              "이 PC에서 만든 node-key.pem의 절대 경로": key, "이 노드용으로 승인된 limits.json의 절대 경로": self.limits / "node5.json",
              "따로 적어 둔 limits.json의 SHA-256 64자": digest((self.limits / "node5.json").read_bytes()), "따로 적어 둔 승계 원문의 SHA-256 64자": digest(canonical(doc)),
              IMAGE: self.node_image, "승인된 작업 이미지의 sha256: ID": self.job_image, "서버 설정과 같은 실행 프로필 이름": fn.PROFILE, "작업 이미지 안의 실행 파일 절대 경로": "/probe"}
+    pwsh("NB-151c", self.values151, "승계한 창설은 NB-209로", good=False)
     if number == 1:  # lost at every step that lasts; the same paste goes on, or says what it found
         home, half = WIN / "SaintVisionIssuance/node5", "  Copy-Item -Force -LiteralPath $limits"
         before = docker("ps", "-aq", "--no-trunc")
@@ -560,9 +680,9 @@ def again(self, doc, number, slot=None, mode=None):
         assert not home.exists()
         pwsh("NB-209", given, good=False, lost="Push-Location $repo")
         assert len(list(home.iterdir())) == 7 and not (VOLUME / "config").exists()
-        (home / "limits.json").rename(WIN / "limits.json")
+        (home / "limits.json").rename(home.parent / "limits-aside")
         pwsh("NB-209", given, "node5 폴더가 이 승계의 것이 아니거나 모자랍니다", good=False)
-        (WIN / "limits.json").rename(home / "limits.json")
+        (home.parent / "limits-aside").rename(home / "limits.json")
         pwsh("NB-209", given, good=False, lost="    New-Item -ItemType Directory -Path $imported")
         assert (VOLUME / "config/node-key.pem").exists()
         name = "saintvision-" + self.ids["node5"].lower()
@@ -576,16 +696,18 @@ def again(self, doc, number, slot=None, mode=None):
     assert "CONTAINER " + self.field["cid"]["node5"] in pwsh("NB-209", given, "컨테이너가 이미 있습니다", good=False)
     assert not set(self.field["cid"].values()) & set(self.gone["cid"].values())
     start152(self, doc, self.values152, slot, mode)
+    if slot and TOGETHER:
+        power(self, doc, (("node1", ".peer-policy"), ("node4", ".peer-policy"), ("node4", "identity.json")))
 
 
 def node(self, slot, doc, nonce):
     if not hasattr(self, "field"):
-        fn.start = first
+        fn.start, fn.fifth = first, fifth
         began = time.monotonic()
         clean("before the blocks")
         fn.prepare(self, doc)
         clean("after the first start")
-        for number, lost in ((1, ("node1", "empty")), (2, ())):
+        for number, lost in ((1, LOSSES[1]), (2, ())):
             conditions(self, doc, number)
             clean("after conditions")
             put_away(self, doc, number)

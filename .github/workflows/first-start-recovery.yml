@@ -8,6 +8,10 @@ permissions:
 jobs:
   recovery:
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [single, together]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +75,7 @@ jobs:
       - name: Lose the first start twice, keep, succeed and make the five nodes again
         env:
           INV_FOUNDING_REAL_WAIT: "0"
+          RECOVERY_CASE: ${{ matrix.case }}
         run: |
           set -euo pipefail
           cd /opt/saintvision/repo
@@ -80,6 +85,6 @@ jobs:
           export PATH="/usr/lib/postgresql/16/bin:$PATH"
           pg_restore --version | grep -F ' 16.'
           echo '09cfa4b8653a6d976e307e0b58908f38c7df5c5317ce3dabf9c2d2f5d215bbfd  tests/begin_rollback.py' | sha256sum -c
-          sudo --preserve-env=RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,GITHUB_WORKSPACE,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 /opt/saintvision/venv/bin/python -B -m pytest -p recover -p no:cacheprovider --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          sudo --preserve-env=RECOVERY_CASE,RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,GITHUB_WORKSPACE,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" PYTHONDONTWRITEBYTECODE=1 /opt/saintvision/venv/bin/python -B -m pytest -p recover -p no:cacheprovider --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals tests/pg_founding_restricted.py -k single-operator || { sudo cat /var/tmp/field-steps || true; exit 1; }
           sudo cat /var/tmp/field-steps
           sudo grep -qx "recovery PASS" /var/tmp/field-steps
