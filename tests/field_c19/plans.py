@@ -416,6 +416,11 @@ def old_runs():
         assert all(f"{secret} {n}" in out for n in range(4)) and f"{secret} 4" not in out and "승인 대기" in out and "\u202e" not in out
         full = owner.raw.decode("utf-8", "replace")
         assert full.index("\x1b[?1049h") < full.index(secret) and full.rindex(secret) < full.rindex("\x1b[?1049l"), "the words stay on the screen"
+        with Terminal(env=dict(TERM="linux")) as console:  # the PC's text console has no second screen to go back from
+            console.helper("NB-T0")
+            turn(console, "the text console, not sure", "show", "none", 3, "OLD_RUNS_ANSWER HOLD", reads("HOLD"))
+            full = console.raw.decode("utf-8", "replace")
+            assert "\x1b[?1049h" not in full and full.count(secret) >= 4 and full.rindex(secret) < full.index("\x1b[H\x1b[2J\x1b[3J"), "the words stay on the console"
         turn(t, "kept after HOLD", "save", "none", 3, "동의한 기록이 없습니다")
         turn(owner, "another word", "show", "none", 2, "답을 적지 않았습니다", reads("yes"))
         turn(owner, "the owner agrees", "show", "none", 0, "OLD_RUNS_ANSWER CANCEL_OK", reads("CANCEL_OK"))

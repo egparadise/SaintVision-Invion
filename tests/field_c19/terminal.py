@@ -77,7 +77,7 @@ class Terminal:
             os.chdir(cwd)
             os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], keep)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
-        self.closed = False
+        self.closed, self.raw = False, b""
         self._run(None, 20)
         self._run("umask 022", 20)
 
@@ -149,9 +149,11 @@ class Terminal:
     def paste(self, text, *, target=None, dsn=None, answer=None, confirm=None, moved=None, paper=None, say=(), limit=120):
         """Return the exit status as the operator sees it, the output and the number of questions."""
         code, out, questions = self._run(text, limit, target, dsn, answer, confirm, moved, paper, say)
+        screen = self.raw
         if code is None:
             _, shown, _ = self._run("printf 'STATUS=%s\\n' \"$?\"", 20)
             code = int(re.search(r"STATUS=(\d+)", shown)[1])
+        self.raw = screen  # the block's own, not the question after it
         return code, out, questions
 
     def helper(self, name, values=(), wanted=None):
