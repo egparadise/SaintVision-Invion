@@ -141,6 +141,7 @@ def back():
     verify(not node.exists() and (old/'founding.json').read_bytes()==original and (trust/'handover-kept'/op/'bundles/node5.tar').exists(),'saved')
     data=doc()
     path=hand/'bundles/node5.tar'
+    path.parent.mkdir()  # PC3 delivery creates a fresh destination after archive
     tar(path,data)
     body=deploy('209',path,data)
     session('209',body.replace(pin(path.read_bytes()),'0'*64),'NODE_CREATED',reject=True)
