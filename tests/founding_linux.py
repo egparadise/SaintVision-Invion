@@ -476,9 +476,9 @@ class Linux:
         tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
         plan = json.loads((out / "plan.json").read_bytes())
         if self.initial:
+            plan["expires"] = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=12)).isoformat()  # unsigned: the first expiry must really pass
             self.deadline = datetime.fromisoformat(plan["expires"])
             # Only the unsigned fixture changes. All six signed leaves are checked by production.
-            from datetime import timedelta
             short = (self.deadline + timedelta(hours=43)).isoformat()
             plan["renewal"].update(controlExpiry=short,nodeExpiries=dict.fromkeys(self.ids,short))
             r.put(out/"plan.json",canonical(plan))

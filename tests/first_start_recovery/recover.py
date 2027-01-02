@@ -1,9 +1,10 @@
 """pytest plugin: a founding whose first start is lost twice, kept, succeeded and made again with the pasted blocks.
 
 Round 1 loses node5 after it started and before its receipt; round 2 leaves node1 with an empty first record.
-The ten-minute approval wait is passed in the fixture's database, as the product's own founding test does.
+The ten-minute approval wait is passed in the fixture's database, as the product's own founding test does. The first two
+plans last twelve minutes instead of four hours, set before anything is approved; that expiry then really passes.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -140,7 +141,7 @@ def conditions(self, doc, number):
     """NB-206, and the refusals that leave every node as it is."""
     given = {"지금 창설 원문 파일의 절대 경로": self.founding, NOW_SHA: digest(self.founding.read_bytes()), "admin.dsn이 있는 보호된 상태 폴더의 절대 경로": self.state,
              "처음 조사한 공개 자료 폴더의 절대 경로": self.public, "처음 만든 증거 폴더의 절대 경로": self.evidence, "발급 계획을 요청할 사람의 번호 UUID": self.r.person}
-    before = states(self.field["cid"])
+    before = states(self.field["cid"]) if number else None
     with Site(pc3=True) as t:
         if number == 1:
             docker("start", "saintvision-control-plane")
@@ -155,8 +156,9 @@ def conditions(self, doc, number):
             changed["node1"], changed["node2"] = changed["node2"], changed["node1"]
             self.r.put(other / "confirmed.json", canonical(changed))
             t.no("other evidence", "NB-206", {**given, "처음 만든 증거 폴더의 절대 경로": other}, "승계 준비 명령이 거절", 3)
-        t.ok("NB-206", given, "RECOVERY_CONDITIONS_OK " + doc["operation"])
-    assert states(self.field["cid"]) == before and fs.ledger(self) == rows
+        shown = t.ok("NB-206", given, "RECOVERY_CONDITIONS_OK " + doc["operation"])
+    assert ("지났음" if number == 0 else "아직 아님") in shown
+    assert (number == 0 or states(self.field["cid"]) == before) and fs.ledger(self) == rows
     note("OK conditions read; no node and no table changed")
 
 
@@ -296,10 +298,15 @@ def succeed(self, doc, number):
     from importlib import import_module
     issue = import_module("contracts.proposed.fleet5-node-ca-founding.prepare_leaf")
     r, cli, previous = self.r, self.cli, self.founding
-    begun, count = time.monotonic(), self.count
+    count = self.count
     r.put(TRUST / "founding" / doc["operation"] / "approval.json", previous.read_bytes())
     prior = cli("status")["predecessor"]
     assert prior["phase"] == "switched" and prior["operation"] == doc["operation"]
+    left = (datetime.fromisoformat(doc["expires"]) - datetime.now(timezone.utc)).total_seconds()
+    time.sleep(max(0, left) + 2)
+    note("FACT waited for the predecessor's own expiry", f"{max(0, left):.0f}s")
+    begun = time.monotonic()
+    conditions(self, doc, 0)
     self.initial = False
     public = r.tmp / f"public-{number}"
     shutil.copytree(self.public, public)
@@ -307,6 +314,9 @@ def succeed(self, doc, number):
     out = r.tmp / f"plan-{number}"
     tool("founding_prepare", "plan", *common, "--requester", r.person, "--out", out)
     plan = json.loads((out / "plan.json").read_bytes())
+    if number == 1:
+        plan["expires"] = (datetime.now(timezone.utc).replace(microsecond=0) + timedelta(minutes=12)).isoformat()
+        r.put(out / "plan.json", canonical(plan))
     home = TRUST / "founding" / plan["operation"]
     for name in ("plan.json", "legacy.json", "use01b.json"):
         for folder in (public, home):
