@@ -299,11 +299,7 @@ class Recovery:
         options.update(newLeaf=True, purpose=purpose, documentDigest=digest(raw))
         self.mark(purpose + " submit")
         if self.single:
-            if issuing:
-                import s9_blocks
-                registered = s9_blocks.register(self.linux,raw)
-            else:
-                registered = cli("register", path)
+            registered = cli("register", path)
             self.mark(purpose + " registered")
             if not getattr(getattr(self,"linux",None),"initial",False):
                 import node_approval_server as companion
