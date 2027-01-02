@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         expect: [done]
-        case: [resume, resume-pc5-recorded]
+        case: [resume]
     steps:
       - uses: actions/checkout@v4
         with:

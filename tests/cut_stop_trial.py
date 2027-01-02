@@ -88,7 +88,9 @@ def stop(linux, cycle, slot, more, running):
         code, out = tool("node", where, *words_)
         assert code and running(slot), (name, out)
         say("CUT_STOP refused", name, *out)
-    policy, kept = root / "peer-policy.json", (root / "peer-policy.json").read_bytes()
+    policy = Path(read(root / "fixed-host.json")["stateSource"]) / "peer-policy.json"      # as the product's own table says
+    kept = policy.read_bytes()
+    assert kept == (args[1] / "peer-policy-final.json").read_bytes()
     try:                                    # the new settings are only partly in place
         policy.write_bytes((args[1] / "peer-policy-overlap.json").read_bytes())
         code, out = tool("node", slot, line, *args)
