@@ -5,7 +5,6 @@ checked is that a suite is really created and that the screen says beforehand wh
 """
 import hashlib
 import secrets
-import socket
 
 import psycopg
 from test_approval_browser import pytestmark  # noqa: F401
@@ -13,16 +12,14 @@ from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business  # noqa: F401
-from test_ui_gaps_browser import prod_bundle_page, running_business_server, synthetic_idp_for
+from test_ui_gaps_browser import hold_port, prod_bundle_page, running_business_server, synthetic_idp_for
 
 
 def test_suite_creation_and_missing_conditions_before_the_buttons(studio_business, tmp_path):  # noqa: F811
     from playwright.sync_api import expect
 
     a = studio_business
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     errors, posts = [], []
     suite, model = (f'{kind}-{secrets.token_hex(3)}' for kind in ('suite', 'model'))
     with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[f'http://127.0.0.1:{port}'],
