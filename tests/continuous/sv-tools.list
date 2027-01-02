@@ -38,13 +38,13 @@
 3 F 0600 5e6820e4e1dfff3f2cd426a9e5a33a712b2c5b53dc5877d9f67abc6b2053eafe cards/01b-proof.py /root/sv-tools/cards/01b-proof.py
 3 F 0600 62b907296656d78b3dc02d4bbbe5277cd6c1146e61dbdf09dfd916925c7f632c pin364.py /root/pin364.py
 3 F 0600 7265956ad1ce2cd5597c105bec986d620fccdcf8b3ca16bfc2161d01ff432bf2 h2-transition.py /opt/saintvision/h2-transition.py
+3 F 0600 7ae0f2c02f4f920e0fc88cc9a6c747a4f45c84ceb7c575d4256ed3db2dc29f7b receipt/release_receipt.py /root/sv-tools/receipt/release_receipt.py
 3 F 0600 a5b9365862948809960242fd150f6a946d21e539d0bcd2e806a40a524d3b62e7 field_records.py /root/sv-tools/field_records.py
 3 F 0600 ab0632de661798c9ca8fa7714607b11c1b1d188542d7fab65efd6fb5f20c0f8b db-move/candidate-step.sh /root/sv-tools/db-move/candidate-step.sh
 3 F 0600 b8936e91048dec9b3153b70a235e93ad6b71d808e3944357b24dc01599bef964 site_inputs.py /root/c19-inputs/site_inputs.py
-3 F 0600 bd4643723ef9aa378d7fd462688bfe4a6ce2903b7fc6324b48d703723f31e3dd receipt/NB-158.bash /root/sv-tools/receipt/NB-158.bash
 3 F 0600 c8a7d27873bdf95b92426299109cfad0238462a3166104020de45c284a03f641 inputs.py /root/inputs.py
-3 F 0600 ca654a986e1b198f9eda344dc1793266e99b62b5e4e76926dadbb1bc84bd8828 receipt/release_receipt.py /root/sv-tools/receipt/release_receipt.py
 3 F 0600 d643fe30e7efed49df1906c25abf206b7be1fc22fddb5e2e5ac113ad2eb85eb7 field-restore-precheck-v4/precheck.py /root/sv-tools/field-restore-precheck-v4/precheck.py
+3 F 0600 fbc1a9bb9953482c004e5a62d50032fe354799b85f1aae5807f02e44c9363f09 receipt/NB-158.bash /root/sv-tools/receipt/NB-158.bash
 3 K 0755 6145dc84b4f94f3c0c462a2c6f1fd7187d2bb7ce1618d65eb1f1c8e0d0639e56 - /opt/saintvision/issuance-transfer-node3
 3 R 0644 5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68 fieldtrial/departure_note.py /opt/saintvision/repo/fieldtrial/departure_note.py
 3 S 0600 1b3d91d81253c994d91fcc34b8accd80c4f7886b79914d1a3773e4ea230467a1 cold-backup-r7/r7.sha256 /opt/saintvision/r7.sha256
@@ -60,6 +60,7 @@
 5 K 0644 fc95df439eff423c7187b13e6e925d767bcefe4e83c2da55503c743a39b6f5c7 - owner_recovery.py
 5 W 0600 0568ddd18cfe89801eca79d88ee8cd1c35b29a11a826bfa03cf9dd42b3015f6d access/Test-NewLogin.ps1 sv-tools/access/Test-NewLogin.ps1
 5 W 0600 0af6a4005a7f60cfb266130aefb45a82a2123025df495638fac6d7a988fd9a0e fieldtrial/archive-unused.py field/fieldtrial/archive-unused.py
+5 W 0600 13ff72b1158b82ef76fb6ffa5d2c24115e88688d9241219fd61d6dd8037ef83b fieldtrial/observer_link.py field/fieldtrial/observer_link.py
 5 W 0600 1781b51dbe73c7b412c4586a3bc8997a62498366ad6bf6fce6fe1e11fe389f01 fieldtrial/node_record_trial.py field/fieldtrial/node_record_trial.py
 5 W 0600 1ee07a02c77791cb5320de902ea1d66a56b274229ac4ea268f518f0f5d8c72ae observe_five_nodes.py sv-tools/observe_five_nodes.py
 5 W 0600 28af99578f02b424714b2a54f84b4314a7c357b685f0f8ac163f8d7dac5302d5 fieldtrial/Initialize-Observer.ps1 field/fieldtrial/Initialize-Observer.ps1
@@ -68,6 +69,7 @@
 5 W 0600 2d66776dec634bbc18bb2d4f1a2a3c89c429efbf41939d3fc29f946fb18814b0 login-backup/pc5-d.ps1 sv-tools/login-backup/pc5-d.ps1
 5 W 0600 3f5e0d36e58872eb60bf9ecd69de76e2cb78ade30507d10c64a9f4a501487735 access/Test-AgentsStopped.ps1 sv-tools/access/Test-AgentsStopped.ps1
 5 W 0600 4b9b29e5643958d4d3cda943c1a847405a9a4fe8de17a6ec7f70c72229106310 receive_images.py sv-images/receive_images.py
+5 W 0600 5ab82d1588ee2078c308f8d68ccd0c26c4d5451a32dbbdaed22d272b4c5475f3 fieldtrial/Initialize-ObserverLink.ps1 field/fieldtrial/Initialize-ObserverLink.ps1
 5 W 0600 5b37bada3c6a0a669cc817bc50a40a6109267265235712776750eb6eff1ca4cd login-backup/clone sv-tools/login-backup/clone
 5 W 0600 62d1c17717b62a93fc51c7fe196e0d4484895e0e646c771a099c53cb90a5e63e login-key/pc5-r7.ps1 sv-tools/login-key/pc5-r7.ps1
 5 W 0600 691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d fieldtrial/sv_round.py field/fieldtrial/sv_round.py

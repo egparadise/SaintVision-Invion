@@ -5,7 +5,7 @@ $python = '<승인된 Python의 절대 경로>'
 $repo = '<PC5의 후보 Git 저장소 폴더의 절대 경로>'
 $sha = '<최종 승인 SHA 40자>'
 $from = '<도구 묶음 폴더의 절대 경로. check이면 ->'
-$list = '48070898bc6bdadf96ba91f4d878511c1e7a2d2177e77bea6b47c6422a8f74ed'
+$list = '399467963659334293ebe8e2194073cda589efe57d11eab5189f47d5892c518f'
 if (($step + $python + $repo + $from) -match '[<>"]') { throw '중단: 채우지 않은 값이 있습니다' }
 if ($step -cnotmatch '^(place|check)$' -or $sha -cnotmatch '^[0-9a-f]{40}$' -or (($step -ceq 'check') -ne ($from -ceq '-'))) { throw '중단: 차례, 커밋, 묶음 폴더를 확인하세요' }
 $images = Join-Path $HOME 'SaintVisionIssuance\sv-images'

@@ -105,9 +105,8 @@ def run(ctx):
     digest=cfg["deb_sha"]
     need(re.fullmatch("[a-f0-9]{64}",digest),"package pin")
     msg="SIGNED_LIST_MATCH "+cfg["deb_version"]+" "+digest
-    paste("ubuntu24","set -eu\nmkdir -m 700 "+str(DEB.parent)+"\ncd "+str(DEB.parent)+"\n"+
-          src["238a",1]+"\nmv -T -- ./postgresql-client-16_*_amd64.deb "+str(DEB)+"\n",[msg],t0=False)
-    paste("pc3","mkdir -m 700 "+str(DEB.parent)+"\n",[],t0=False)
+    paste("ubuntu24",src["238a",1],[msg],t0=False)
+    paste("ubuntu24","mv -T -- "+str(DEB.parent)+"/postgresql-client-16_*_amd64.deb "+str(DEB),[],t0=False)
     need(ctx["copy"]("ubuntu24",DEB,"pc3",DEB,digest)==digest,"package copy")
     def place_wheels(pc):
         ctx["phase"]("NB-311-"+pc)

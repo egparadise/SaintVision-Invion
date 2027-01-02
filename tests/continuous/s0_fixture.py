@@ -158,7 +158,11 @@ def pc5_names(m,address):
         return all([row.split()[0] for row in names(pc,HOST).stdout.splitlines()]==[address] and names(pc,"portal.sv.lan").returncode==2 for pc in pcs)
     return read
 
-def public_keys_pin(ctx):
-    raw=cmd("curl","-fsS","--cacert",ctx["s0_inputs"]["login_keys"]["CA"],ISSUER+"/protocol/openid-connect/certs")
+def public_keys_pin(ctx,fixture_address=None):
+    opts=[]
+    if fixture_address is not None:
+        need(fixture_address==ctx["fixture_login_address"]==ctx["s0_inputs"]["login"]["S0_LOGIN_IPV4"],"fixture DNS address")
+        opts=["--noproxy","*","--resolve",HOST+":443:"+fixture_address]
+    raw=cmd("curl","-fsS",*opts,"--cacert",ctx["s0_inputs"]["login_keys"]["CA"],ISSUER+"/protocol/openid-connect/certs")
     rows=sorted([k["kid"],k["n"],k["e"]] for k in json.loads(raw)["keys"] if k["use"]=="sig")
     return sha256(json.dumps(rows,separators=(",",":")).encode()).hexdigest()

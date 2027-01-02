@@ -1,7 +1,7 @@
 ( start || exit
 PC='<PC1, PC2, PC3, PC4 중 이 PC>'; STEP='<first, rest, cut 중 이번 차례>'
 FROM='<옮겨 온 도구 묶음 폴더의 절대 경로. cut이면 ->'
-LIST_SHA=48070898bc6bdadf96ba91f4d878511c1e7a2d2177e77bea6b47c6422a8f74ed
+LIST_SHA='<시험용 목록의 SHA256>'
 [ "$(id -u)" = 0 ] || { echo '중단: 이 PC의 root 창에서 NB-T0부터 붙입니다' >&2; exit 2; }
 [[ $PC =~ ^PC[1-4]$ && $STEP =~ ^(first|rest|cut)$ ]] || { echo '중단: 이 PC와 차례를 확인하세요' >&2; exit 2; }
 if [ "$STEP" = cut ]; then [ "$FROM" = - ]; else [[ $FROM = /* && -d $FROM ]]; fi || { echo '중단: 묶음 폴더를 확인하세요. cut이면 - 하나만 적습니다' >&2; exit 2; }

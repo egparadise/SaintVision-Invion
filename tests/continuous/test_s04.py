@@ -138,3 +138,12 @@ def pc5_inputs_test():
  print('PC5_LATE_WHEELS_OK')
 if __name__=='__main__':pc5_inputs_test()
 
+def identity_path_checks():
+ initial='/etc/saintvision/pc4-recovery/identity.age'
+ dest='/root/recovery-input/identity.age'
+ assert ch.allowed({},'pc4',initial,'pc3',dest)
+ assert ch.allowed({},'pc3',dest,'pc2',dest)
+ assert not ch.allowed({},'pc3',dest,'pc4',initial)
+ assert not ch.allowed({},'pc4',initial,'pc3','/root/else/identity.age')
+ print('IDENTITY_PATHS_OK 4')
+if __name__=='__main__':identity_path_checks()

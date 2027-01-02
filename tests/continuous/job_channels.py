@@ -109,6 +109,9 @@ def attach(ctx,containers):
         base="pc3" if runner else pc.removesuffix("-user")
         require(base in ids or base=="pc3","unknown role")
         args=[] if base=="pc3" else ["docker","exec","-it" if tty else "-i",ids[base]]
+        if pc=="ubuntu24" and script==ctx.get("preparation",{}).get(("238a",1)):
+            from preparation import DEB
+            args[-1:-1]=["--workdir",str(DEB.parent)]
         normal=pc!=base
         if normal:
             name="runner" if runner else users.get(base,"")

@@ -163,7 +163,7 @@ def run(c,m,address,phase):
             current.update(login_id=new,s0_inputs=updated,s0_result=next_result,s0_review=new_review)
             phase("S1-upgraded-verified")
             return True
-        original_keys=g.public_keys_pin(c)
+        original_keys=g.public_keys_pin(c,c["fixture_login_address"])
         c["review_upgraded_login"]=review_upgraded_login
     require(s0.run(c) is c,"S0 context")
     result=c["s0_result"]

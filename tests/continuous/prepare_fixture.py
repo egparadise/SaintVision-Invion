@@ -168,7 +168,7 @@ def transfer(m):
     """PC3's ordinary account reaches PC4's with its own key and a pinned host key."""
     u3,u4=USERS["pc3"],USERS["pc4"]
     m.sh("pc4",f"id {u4} 2>/dev/null || useradd -m -s /bin/bash -G docker {u4}; install -d -o {u4} -g {u4} -m 700 /home/{u4}/.ssh")
-    key=m.ssh_server("pc4"); home="/home/"+u3; ip=m.address("pc4")
+    key=m.initial_pc4_key; home="/home/"+u3; ip=m.address("pc4")
     cmd("bash","-euc",f"umask 077; cd {home}; mkdir -m 700 .ssh; setfacl -b -k .ssh; chmod 700 .ssh; ssh-keygen -q -t ed25519 -N '' -C synthetic -f .ssh/copy; cat >known; printf 'Host trial-pc4\\n HostName {ip}\\n User {u4}\\n' >.ssh/config; chown -R {u3}:{u3} .ssh known; chmod 600 .ssh/copy .ssh/config known",data=ip+" "+" ".join(key.split()[:2])+"\n")
     for name,mode in ((".ssh","700"),(".ssh/copy","600"),(".ssh/config","600"),("known","600")):
         need(cmd("stat","-c","%U:%a",home+"/"+name)==u3+":"+mode,"PC3 account "+name)
@@ -181,7 +181,7 @@ def preparation_inputs(m,repo,tree,branch,*,standalone_admin=True,defer_pc1=Fals
     for pc in (("pc2","pc4") if defer_pc1 else ("pc1","pc2","pc4")): m.sh(pc,"chmod 755 /opt /srv")
     # The person at PC1 is an administrator. Typing the password at the prompt is not rehearsed.
     if standalone_admin:m.sh("pc1","echo '"+USERS["pc1"]+" ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/trialadmin; chmod 440 /etc/sudoers.d/trialadmin; visudo -c >/dev/null")
-    return dict(sha=PRODUCT,tree=tree,branch=branch,tool={pc:tool for pc in ("pc1","pc2","pc3","pc4")},wheels=wheels(m,repo),transfer=transfer(m),
+    return dict(sha=PRODUCT,tree=tree,branch=branch,tool={pc:tool for pc in ("pc1","pc2","pc3","pc4")},wheels=m.received_wheels,transfer=transfer(m),
                 pc5=dict(repo="/root/issuance/product",python="/root/issuance/venv/bin/python",tool="/root/issuance/product/tools/founding_prepare.py"))
 
 def signed_package(m):
