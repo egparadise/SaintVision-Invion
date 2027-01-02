@@ -1,0 +1,46 @@
+name: Continuous exploration
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+jobs:
+  explore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 80fd561f9e2d33ee4403a7ddead01c40c2893c9c
+          path: product-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: normal-base
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.6'
+          cache: false
+      - name: Run until first unmet condition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/ci/codex/field-linkage
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0 playwright
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/tty/bin/python" -m playwright install --with-deps chromium
+          cd tests/continuous
+          "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py
