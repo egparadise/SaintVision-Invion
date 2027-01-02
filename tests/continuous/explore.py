@@ -161,12 +161,24 @@ def disk_read(text):
 def main(relay_only=False):
     job_channels.hosted()
     import sys
-    os.environ["PYTHONDONTWRITEBYTECODE"]="1"
     report=sys.stdout
     start=time.monotonic()
     deadline=start+10800
     step="fixture"
+    last_tools=None
+    def observe_checkout(where):
+        nonlocal last_tools
+        root=Path("/opt/saintvision/repo")
+        tool=root/"tools/pc3_restore.py"
+        if not tool.is_file():return
+        cache=root/"tools/__pycache__"
+        modules=sorted({x.name.split(".")[0] for x in cache.glob("*.pyc") if re.fullmatch("[a-zA-Z_0-9]+",x.name.split(".")[0]) and (root/"tools"/(x.name.split(".")[0]+".py")).is_file()})
+        info=(root.stat().st_uid,tool.stat().st_uid,len(list(cache.glob("*.pyc"))),tuple(modules))
+        if info!=last_tools:
+            print("CHECKOUT_CHANGE",step,where,*info,flush=True,file=report)
+            last_tools=info
     def phase(name,*details):
+        observe_checkout("end")
         nonlocal start,step
         if name=="DIAG":
             require(details[:1]==("ENROLL",),"unexpected diagnostics")
@@ -369,8 +381,11 @@ def main(relay_only=False):
             if pc=="pc3" and step=="NB-295-pc3":
                 root=ctx["repo"]
                 dirty=sp.check_output(["git","-C",root,"status","--porcelain","--untracked-files=all","--ignored","--","tools"]).splitlines()
+                print("TOOLS_CHECK",sp.check_output(["git","-C",root,"rev-parse","HEAD"],text=True).strip()==preparation.BASE,sum(not line.startswith(b"H ") for line in sp.check_output(["git","-C",root,"ls-files","-v","--","tools"]).splitlines()),file=report,flush=True)
                 print("TOOLS_STATUS",root.stat().st_uid,(root/"tools/pc3_restore.py").stat().st_uid,len(dirty),sum(b"__pycache__" in x for x in dirty),file=report,flush=True)
+            if pc=="pc3":observe_checkout("before-paste")
             rc,txt=fn(pc,body,steps)
+            if pc=="pc3":observe_checkout("after-paste")
             if rc:
                 hints=("sudo:","not found","Permission denied","PermissionError","No such file","Traceback","unbound variable","invalid option","통계","용량","ARCHIVE_REFUSED","그룹","접속","권한","주소","KEY_","보관","공간","해시","형식","열쇠","로그인","계정","SSH 설정","FAR_NEED=","No space","invalid syntax","SyntaxError","does not exist","already exists","실패","PASS_FILE","읽지 못","다릅니다","인증서","접속 설정","RECORD_DB","cannot","not permitted","authorized_keys","복원 도구 폴더가 이 계정","STOP LISTEN","STOP ","LISTEN_PIN","history.json","not a git repository","clean","CARD_READY","오류","거절","digest","permit","plan","identity","candidate","CP_COUNT","files","KeyError","AssertionError","FileNotFoundError","TypeError","ValueError")
                 print("S04_DIAGNOSTIC",step,rc,*(i for i,x in enumerate(hints) if x in txt),file=report,flush=True)
