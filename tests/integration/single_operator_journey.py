@@ -28,7 +28,7 @@ class OperatorLogin(RealLogin):
         private.mkdir(mode=0o700)
         realm = "saintvision"
         env = dict(
-            os.environ, REALM=realm, ORIGIN=self.origin, OWNER_ID=self.subject(ACTOR),
+            os.environ, S0_LOGIN_HOST="idp.test", REALM=realm, ORIGIN=self.origin, OWNER_ID=self.subject(ACTOR),
             PRIVATE=str(private), IMPACT_ACCEPTED="yes",
             IDP_ID=self._command("docker", "inspect", "--format", "{{.Id}}", "sv-idp").decode().strip(),
             REALM_ID=json.loads(self._kc("get", "realms/" + realm, "--fields", "id"))["id"],

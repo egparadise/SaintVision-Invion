@@ -6,7 +6,7 @@ approval() (
   set -euo pipefail
   umask 077
   : "${REALM:?}" "${ORIGIN:?}" "${OWNER_ID:?}" "${PRIVATE:?}"
-  export REALM ORIGIN OWNER_ID PRIVATE IDP_ID REALM_ID
+  export REALM ORIGIN OWNER_ID PRIVATE IDP_ID REALM_ID S0_LOGIN_HOST
   python3 -I - "$1" <<'PY'
 import json,os,re,secrets,subprocess,sys,fcntl
 from pathlib import Path
@@ -27,8 +27,15 @@ require(re.fullmatch('[0-9a-f]{64}',cid) and rid)
 identity=subprocess.run(['docker','inspect','--type','container','--format','{{.Id}} {{.State.Running}}',cid],
                         capture_output=True,timeout=15)
 require(identity.returncode==0 and identity.stdout.strip().decode()==cid+' true')
+host=os.environ.get("S0_LOGIN_HOST","")
+require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+",host))
+hosts=subprocess.run(["docker","exec",cid,"cat","/etc/hosts"],capture_output=True,timeout=15,check=True)
+require([row[0] for line in hosts.stdout.decode().splitlines() if (row:=line.split("#")[0].split()) and host in row[1:]]==["127.0.0.1"])
+trust=subprocess.run(["docker","exec",cid,"sh","-c","test -s /run/public.jks && /opt/keycloak/bin/kcadm.sh config truststore --trustpass public-only /run/public.jks"],capture_output=True,timeout=90)
+require(trust.returncode==0)
+server="https://"+host+":8443"
 def kc(op,path,*args,body=None):
-    a=['docker','exec','-i',cid,'/opt/keycloak/bin/kcadm.sh',op,path,'--server','http://localhost:8080','--realm','master']
+    a=['docker','exec','-i',cid,'/opt/keycloak/bin/kcadm.sh',op,path,'--server',server,'--realm','master']
     if path!='serverinfo' and not path.startswith('realms/'): a+=['-r',realm]
     if body is not None: a+=['-f','-']
     result=subprocess.run(a+list(args),input=json.dumps(body).encode() if body is not None else b'',
