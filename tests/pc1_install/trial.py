@@ -29,6 +29,11 @@ def first_read(want):
     """The script that NB-225b sends over SSH, unchanged, as its ordinary account runs it."""
     body = re.search(r"(?s)\$script=@'\n(.*?)\n'@", terminal.BLOCKS["NB-225b"]["text"])[1]
     out = sp.run(["runuser", "-u", "pc1user", "--", "bash"], input="PORTS=34501\n" + body, capture_output=True, text=True).stdout
+    # Its time question starts systemd-timedated, which ends by itself after 30 seconds and takes its own folder in /var/tmp away. Measure after that.
+    for _ in range(90):
+        if sh("systemctl show -p ActiveState --value systemd-timedated") == "inactive": break
+        time.sleep(1)
+    else: raise AssertionError("systemd-timedated still runs")
     row = re.search(r"(?m)^R\|15\|(\w+)\|(.*)$", out); assert row[1] == want, row[0]
     return re.search(r"to install:(.*?) not needed", row[2])[1].strip()
 def tools(good):
