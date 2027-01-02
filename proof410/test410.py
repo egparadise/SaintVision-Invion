@@ -305,7 +305,7 @@ def test_pasted():
 case "$*" in
  *watch410.py*) test "$FAIL" != quiet || exit 2; echo OBSERVER_STOPPED_COUNTS_STABLE ;;
  *measure410.py*) case "$3" in before) echo BEFORE_OK ;; after) echo AFTER_OK ;; finish) echo PITR_EVIDENCE_CHECKED ;; *) exit 2 ;; esac ;;
- *restore410.py*) printf '{}' >"${11}"; echo TARGET_ONLY_OK ;;
+ *restore410.py*) printf '{}' >"${11}"; chmod 600 "${11}"; echo TARGET_ONLY_OK ;;
  *recovery_drill.py*) echo '{"acceptance":{"passed":true},"integrityVerified":true,"fencingVerified":true,"privilegesRestored":true,"authorisationRestored":true,"transitionRebound":true,"definerFunctionsSafe":true,"serviceResumed":true,"measuredRpoSeconds":1,"measuredRtoSeconds":2,"drillId":"example"}'; if [[ "$*" = *--tenant* ]]; then touch /root/mockrecord; fi ;;
  *) exec /usr/bin/python3 "$@" ;;
 esac
@@ -365,25 +365,29 @@ pg_dumpall() { echo 'CREATE ROLE sample;'; }
     obs=['a'*64,'sha256:'+'b'*64]
     tenant=str(uuid.uuid4())
     def job(mode):
-        return [mode,base+'/taken',*service,tenant,'copy',pin,base+'/manifest',pin,pin if mode=='finish' else 'none',*obs]
+        return [mode,'/root/taken',*service,tenant,'copy',pin,base+'/manifest',pin,pin if mode=='finish' else 'none',*obs]
     paste('measure',job('before'),None,'sql')
     paste('measure',job('before'),'BEFORE_OK')
     paste('measure',job('after'),'AFTER_OK')
     print('PTY_410_BEFORE_AFTER_REFUSAL')
-    target=base+'/sandbox'
+    target='/root/sandbox'
     restore=[base,'test.tar.age',pin,base+'/identity','2027-01-01T00:00:00Z',obs[1],target]
     paste('restore',restore,'TARGET_ONLY_OK')
     paste('restore',restore,None,'duplicate')
     print('PTY_411_EXCLUSIVE_OK')
-    run('sudo','mkdir','-m','700',base+'/taken')
+    run('sudo','mkdir','-m','700','/root/taken')
     run('sudo','chown','sv-archive',base+'/release')
     def transfer(mode,out,host='none',ans=None,fail=''):
         return paste('transfer',[mode,base,out,pin,host],None if fail else 'TARGET_'+mode.upper()+'_OK',fail,mode not in ('get','drop'),ans)
+    assert run('sudo','stat','-c','%u:%a',target)=='0:700'
+    assert run('sudo','stat','-c','%u:%a:%s',target+'/target.json')=='0:600:2'
+    assert run('sudo','sha256sum',target+'/target.json').split()[0]==pin
+    assert run('sudo','stat','-c','%U',base+'/release')=='sv-archive'
     transfer('put',target)
     transfer('put',target,fail='duplicate')
     got=transfer('get','none','127.0.0.1')
     tmp=re.search(r'/tmp/sv410-[a-zA-Z0-9]{8}',got)[0]
-    transfer('take',base+'/taken',tmp+'/target.json')
+    transfer('take','/root/taken',tmp+'/target.json')
     transfer('drop',tmp,ans='wrong',fail='mismatch')
     transfer('drop',tmp,ans=pin)
     transfer('clear',target,ans=pin)
