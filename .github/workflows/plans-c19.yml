@@ -69,4 +69,4 @@ jobs:
           sudo --preserve-env=INV_TEST_ADMIN_DSN,GITHUB_ACTIONS env PYTHONPATH="$PWD/tests/field_c19" \
             /opt/saintvision/venv/bin/python -B tests/field_c19/plans.py root > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps; exit 1; }
           sudo cat /var/tmp/field-steps
-          test "$(grep -cE '^(archive|revoke) PASS$' /var/tmp/field-steps)" = 2
+          test "$(grep -cE '^(sealed|archive|revoke) PASS$' /var/tmp/field-steps)" = 3

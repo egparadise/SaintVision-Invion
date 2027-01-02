@@ -583,6 +583,39 @@ def relayed(linux, on_node, pc3, seen, signature, about, lan, step, first):
     say("RELAYED_REGISTRATION_OK")
 
 
+def unread(linux, on_node, root, step):
+    """NB-235b: what cannot be read, is starting again or is no plain file is never taken for off or absent."""
+    shim = lambda text: on_node.paste(text)
+    state = lambda active, sub, file="disabled", pid="0": ("systemctl() { [ \"$1\" = show ] && printf '%s\\n' LoadState=loaded ActiveState=" + active + " SubState=" + sub + " UnitFileState=" + file + " MainPID=" + pid + " ControlPID=0; }")
+    for name in ("look", "clear", "alone"):
+        shim("docker() { return 1; }")
+        on_node.no("docker does not answer: " + name, "NB-235b", step(name), "컨테이너를 읽지 못했습니다", 3)
+        shim("unset -f docker; systemctl() { return 1; }")
+        on_node.no("systemd does not answer: " + name, "NB-235b", step(name), "감독의 상태를 읽지 못했습니다", 3)
+        shim("unset -f systemctl")
+    for label, text in (("waits to start again", state("activating", "auto-restart")), ("is stopping", state("deactivating", "stop-sigterm", pid="77")), ("failed", state("failed", "failed")),
+                        ("still has a process", state("inactive", "dead", pid="77")), ("starts with the PC", state("inactive", "dead", "enabled"))):
+        shim(text)
+        on_node.no(label, "NB-235b", step("clear"), "감독이 꺼져 있지 않거나", 3)
+        shim("unset -f systemctl")
+    for name in ("boot-pin.json", "boot-paused", "boot-isolated"):
+        path = root / name
+        assert not os.path.lexists(path)
+        path.symlink_to("/nowhere/at-all")
+        try:
+            on_node.no("a broken link: " + name, "NB-235b", step("clear"), "보통 파일이 아닙니다: " + name, 3)
+        finally:
+            path.unlink()
+    for name in ("boot-isolated", "boot-retired"):
+        linux.r.put(root / name, b"full-stop")
+        try:
+            on_node.no("blocked for good: " + name, "NB-235b", step("clear"), "격리했거나 회수한 노드", 3)
+        finally:
+            (root / name).unlink()
+    on_node.ok("NB-235b", step("look"), "노드=running no")
+    say("UNREAD_IS_NOT_OFF")
+
+
 def blocks(linux, root, tools, cid, seen):
     """The same turn with the site's own blocks. The PC5 screen and key are answered here; NB-235a itself runs on Windows."""
     import argparse
@@ -614,11 +647,19 @@ def blocks(linux, root, tools, cid, seen):
             helper(linux, on_node, SLOT)
             on_node.no("not registered", "NB-235b", step("pause"), "멈추지 않았습니다", 3)
             on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
+            unread(linux, on_node, root, step)
+            on_node.paste("id() { echo 1000; }")
+            on_node.no("not root", "NB-10a", {**first, CARRIED: "none"}, "root 셸에서", 2)
+            on_node.no("not root", "NB-10c", {GRANTED: "node2", "PC3 화면의 BOOT_GRANT_SHA 64자": "0" * 64, SIGNED: "none"}, "root 셸에서", 2)
+            on_node.paste("unset -f id")
             out = on_node.ok("NB-10a", {**first, CARRIED: "none"}, "BOOT_REQUEST_SHA")
             seen()
             asked = {ASKED: word(out, "BOOT_REQUEST"), "노드 화면의 BOOT_REQUEST_SHA 64자": word(out, "BOOT_REQUEST_SHA"), **asked_plain(node, dsn)}
             lan = {"<PC3 영구 LAN 폴더>": tools}
             plain = pc3.ok
+            pc3.paste("id() { echo 1000; }")
+            pc3.no("not root", "NB-10b", asked, "root 셸에서", 2, bare=lan)
+            pc3.paste("unset -f id")
             pc3.no("another node", "NB-10b", {**asked, "이번에 등록하는 노드 ID": linux.ids["node1"]}, "다른 노드의 요청", 2, bare=lan)
             pc3.no("another hash", "NB-10b", {**asked, "노드 화면의 BOOT_REQUEST_SHA 64자": "0" * 64}, "화면의 해시와 다릅니다", 2, bare=lan)
             out = plain("NB-10b", asked, "BOOT_GRANT_SHA", bare=lan)

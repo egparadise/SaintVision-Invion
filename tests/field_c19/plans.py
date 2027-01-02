@@ -59,8 +59,16 @@ def sealed(dsn):
     file.touch(0o600)
     file.write_bytes(b'{"body":{"history":[]},"signature":"synthetic"}')
     pin = hashlib.sha256(file.read_bytes()).hexdigest()
-    given = lambda s="node3", h=pin: {slot: s, place: TENANT, sha: h}
+    here = ROOT / "sv-approval/slot"
+
+    def given(s="node3", h=pin, pc=None):
+        here.write_text(pc or s)
+        return {slot: s, place: TENANT, sha: h}
     with Site(pc3=True) as t, psycopg.connect(dsn, autocommit=True) as c:
+        t.no("nobody wrote which PC this is", "NB-241", {slot: "node2", place: TENANT, sha: pin}, "", 2)
+        here.parent.mkdir(mode=0o755)
+        for said, real in (("node2", "node3"), ("node3", "node2"), ("node2", "node4")):
+            t.no(f"{real} was called {said}", "NB-241", given(said, pc=real), "이 PC의 자리는", 2)
         t.ok("NB-241", given("node2"), "SEALED_HISTORY_SAME node2 " + pin)
         t.no("PC3 never recorded it", "NB-241", given(), "DB의 봉인 기록이 없거나", 3)
         c.execute("INSERT INTO inv.bootstrap_closures(tenant_id,plan_sha256,ledger_sha256,closed_by) VALUES(%s,%s,%s,'synthetic')", (TENANT, "1" * 64, "2" * 64))
@@ -74,10 +82,37 @@ def sealed(dsn):
         file.chmod(0o666)
         t.no("others can change the file", "NB-241", given(), "root만 바꿀 수 있는", 2)
         file.chmod(0o600)
+        os.chown(file, 1000, 0)
+        t.no("somebody else's file", "NB-241", given(), "root만 바꿀 수 있는 파일", 2)
+        os.chown(file, 0, 0)
+        os.link(file, file.with_name("second"))
+        t.no("a second name for the file", "NB-241", given(), "root만 바꿀 수 있는 파일", 2)
+        file.with_name("second").unlink()
+        file.rename(file.with_name("moved"))
+        file.symlink_to(file.with_name("moved"))
+        t.no("a link in its place", "NB-241", given(), "절대 경로의 파일이 아닙니다", 2)
+        file.unlink()
+        file.with_name("moved").rename(file)
+        folder = file.parent
+        folder.chmod(0o777)
+        t.no("a folder others can write", "NB-241", given(), "root만 바꿀 수 있는 폴더", 2)
+        folder.chmod(0o700)
+        folder.rename(folder.with_name("elsewhere"))
+        folder.symlink_to(folder.with_name("elsewhere"))
+        t.no("a linked folder", "NB-241", given(), "root만 바꿀 수 있는 폴더", 2)
+        folder.unlink()
+        folder.with_name("elsewhere").rename(folder)
+        t.no("no number at all", "NB-241", given(h="abc"), "고치세요", 2)
+        t.paste("docker() { return 1; }")
+        t.no("the database does not answer", "NB-241", given(), "봉인 기록을 읽지 못했습니다", 2)
+        t.paste("unset -f docker")
+        t.ok("NB-241", given(), "SEALED_HISTORY_SAME node3 " + pin)
         file.write_bytes(file.read_bytes() + b" ")
         for s in ("node3", "node2"):
             t.no("the file changed on " + s, "NB-241", given(s), "S5에서 적은 값과 다릅니다", 3)
     shutil.rmtree(ROOT / "node-transition-approval/issuance/bootstrap")
+    shutil.rmtree(here.parent)
+    note("sealed PASS")
 
 
 def archive(dsn):

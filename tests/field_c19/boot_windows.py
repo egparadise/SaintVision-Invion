@@ -173,6 +173,19 @@ def main():
     no("from the future", grant(age=-60), said="시계를 확인")
     no("not confirmed", grant(), [("SIGN node2", "SIGN node1")], said="확인하지 않았습니다")
     no("another password", grant(), [sign, ("password: ", "another phrase")], said="암호를 확인")
+    raw = grant()
+    folder = TRUST / "handover" / ("boot-" + hashlib.sha256(raw).hexdigest())
+    no("half of the letters", raw, said="온전하지 않습니다", **{"PC3 화면의 BOOT_GRANT 뒤의 글자 전체. 파일로 나르면 relay": base64.b64encode(raw).decode()[:-3]})
+    assert not folder.exists()
+    folder.mkdir()
+    (folder / "grant.json").write_bytes(grant(age=1))
+    no("another grant is already in that folder", raw, said="다른 확인이 이미 있습니다")
+    (folder / "grant.json").unlink()
+    code, out = paste("NB-235a", turn(raw), [sign, ask])  # an empty folder left by a turn that was cut
+    assert code == 0 and "BOOT_SIGNED node2" in out, out[-1200:]
+    (folder / "grant.sig").unlink()
+    (folder / "grant.json").unlink()
+    folder.rmdir()
     no("another tool", grant(), said="승인된 파일과 다릅니다", **{"승인된 boot_sign.py의 절대 경로": REPO / "README.md"})
     raw = grant()
     code, out = paste("NB-235a", turn(raw), [sign, ask])
@@ -192,6 +205,11 @@ def main():
     code, out = paste("NB-235a", turn(raw, **by_relay), [sign, ask])
     assert code == 0 and "BOOT_SIGNED node2" in out, out[-1200:]
     public.verify((folder / "grant.sig").read_bytes(), PURPOSE.encode() + b"\0" + raw)
+    about(node=NODE)
+    code, out = paste("NB-235c", step("start"))
+    assert code and "PC5_NODE_ON" not in out and "승인된 node5 하나인지" in out.replace("\r\n", ""), out[-600:]
+    on()
+    about()
     code, out = paste("NB-235c", step("start"))
     assert code == 0 and "PC5_NODE_ON" in out, out[-600:]
     clocks()
