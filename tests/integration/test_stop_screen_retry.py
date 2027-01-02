@@ -69,6 +69,8 @@ def failed(page, expect):
 def blocked(a, page, expect, what):
     expect(page.get_by_test_id('kill-switch-active-banner')).to_be_visible(timeout=20_000)
     expect(page.get_by_test_id('containment-stop-failed')).to_have_count(0)
+    # The answer alone is not enough: the target itself has been read again when this text goes away.
+    expect(page.get_by_test_id('containment-status')).not_to_contain_text('확인하지 못했습니다', timeout=20_000)
     text = page.get_by_test_id('containment-status').inner_text()
     used, made = row(a, USED, a.e.tenant)
     print(f'SCREEN {what} blocked: {text} | requests made={made} used={used}')
