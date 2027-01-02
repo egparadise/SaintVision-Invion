@@ -10,6 +10,41 @@ from inv.identity import AccessTokens, DomainError
 class Trial(RealLogin):
     actors = ("requester","approver1")
 
+    def _command(self,*args,**kw):
+        if args[:2]==("sudo","setpriv"):
+            self.restart_args=args
+            args=(*args[:-2],"SV_IDP_DB_IMAGE=postgres@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9",*args[-2:])
+        return super()._command(*args,**kw)
+
+    def upgrade_db(self):
+        def sql(query):
+            return self._command("docker","exec","sv-idp-db","psql","-U","keycloak","-XAt","-v","ON_ERROR_STOP=1","-c",query).strip()
+        def state():
+            return sql("""SELECT system_identifier,datlocprovider,datcollate,datctype,coalesce(datcollversion,'none'),
+                coalesce(pg_database_collation_actual_version(oid),'none'),datcollversion IS NOT DISTINCT FROM pg_database_collation_actual_version(oid)
+                FROM pg_database CROSS JOIN pg_control_system() WHERE datname=current_database()""")
+        def account():
+            return sql("select id from user_entity where username='ci.requester'")
+        assert sql("show server_version_num")==b"160010"
+        old=state()
+        assert old.endswith(b"|t")
+        owner=account()
+        assert len(owner)==36
+        self.step("PG_1610_ACCOUNT_READY")
+        self._command("docker","stop","sv-idp","sv-idp-db")
+        super()._command(*self.restart_args)
+        assert sql("show server_version_num")==b"160016"
+        assert state()==old and account()==owner
+        print("COLLATION",*old.decode().split("|")[1:])
+        self._command("docker","exec","sv-idp","sh","-c",
+            'set -eu; . /run/secrets/keycloak.env; KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" /opt/keycloak/bin/kcadm.sh config credentials --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME"')
+        import subprocess
+        duplicate=subprocess.run(["docker","exec","-i","sv-idp","/opt/keycloak/bin/kcadm.sh","create","users","-r","saintvision","-f","-"],
+            input=b'{"username":"ci.requester","enabled":true}',capture_output=True,timeout=60)
+        assert duplicate.returncode!=0 and b"already exists" in duplicate.stderr.lower()
+        assert account()==owner
+        self.step("PG_1616_SAME_DATABASE_ACCOUNT_DUPLICATE_REFUSED")
+
     def _realm(self):
         self.step("configure-new-realm")
         accounts=self.folder/"accounts"
@@ -22,6 +57,7 @@ class Trial(RealLogin):
                           SV_REALM_CHECKER=str(Path.cwd()/"tools/check_idp_realm_config.py"))
         finally:
             accounts.unlink()
+        self.upgrade_db()
         self.step("check-versions")
         db=self._command("docker","exec","sv-idp-db","psql","-U","keycloak","-Atc","show server_version_num")
         assert db.strip()==b"160016"
