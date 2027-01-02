@@ -12,6 +12,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 import pytest
+from playwright.sync_api import expect
 
 from card25_real_login import KEPT, RealLogin
 from official_install import extract_run_id
@@ -28,7 +29,7 @@ class OperatorLogin(RealLogin):
         private.mkdir(mode=0o700)
         realm = "saintvision"
         env = dict(
-            os.environ, S0_LOGIN_HOST="idp.test", REALM=realm, ORIGIN=self.origin, OWNER_ID=self.subject(ACTOR),
+            os.environ, REALM=realm, ORIGIN=self.origin, OWNER_ID=self.subject(ACTOR),
             PRIVATE=str(private), IMPACT_ACCEPTED="yes",
             IDP_ID=self._command("docker", "inspect", "--format", "{{.Id}}", "sv-idp").decode().strip(),
             REALM_ID=json.loads(self._kc("get", "realms/" + realm, "--fields", "id"))["id"],
@@ -38,16 +39,12 @@ class OperatorLogin(RealLogin):
                            env=env, capture_output=True, timeout=240, check=True)
 
     def approve(self, page, run=None):
-        from playwright.sync_api import expect
-
         button = page.get_by_test_id("single-approval-login")
         expect(button).to_be_enabled(timeout=80000)
         button.click()
         # This flow can preselect the user from the existing portal session.
         try:
             page.locator("#password").wait_for()
-            # Keycloak reports whole seconds. A new auth_time must be strictly after the challenge.
-            page.wait_for_timeout(1200)
             user = page.locator("#username")
             if user.is_visible() and user.is_editable():
                 user.fill("ci." + ACTOR)
@@ -135,8 +132,6 @@ def gate(j, active, action=None, approval=None):
 
 
 def stop(j, page):
-    from playwright.sync_api import expect
-
     security(page)
     before = gate(j, False)
     page.get_by_test_id("containment-operation").select_option(label="비상 정지")
@@ -153,8 +148,6 @@ def stop(j, page):
 
 
 def test_emergency_release(monkeypatch, tmp_path):
-    from playwright.sync_api import expect
-
     with site(monkeypatch, tmp_path) as (j, page):
         stop(j, page)
         page.get_by_test_id("containment-operation").select_option(label="비상 정지 해제")
@@ -185,8 +178,6 @@ def test_emergency_release(monkeypatch, tmp_path):
 
 
 def test_stop_after_approval(monkeypatch, tmp_path):
-    from playwright.sync_api import expect
-
     with site(monkeypatch, tmp_path) as (j, page):
         button_named(page, "🚀 개발 Studio (통합)").click()
         button_named(page, "워크스페이스 work-journey-01 선택").click()

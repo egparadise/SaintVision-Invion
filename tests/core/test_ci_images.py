@@ -151,7 +151,7 @@ def test_backend_helpers_use_the_same_image_as_the_service():
                              ("core", "core-body", "--junitxml=dist/core-tests.xml")):
         steps = yaml.safe_load(workflow.with_name(name + ".yml").read_text(encoding="utf-8"))["jobs"][job]["steps"]
         commands = [step.get("run", "") for step in steps]
-        fetched = next(i for i, run in enumerate(commands) if "ci_images.py" in run and "nginx:1.30.9-alpine" in run)
+        fetched = next(i for i, run in enumerate(commands) if "ci_images.py" in run and "nginx:1.27-alpine" in run)
         assert fetched < next(i for i, run in enumerate(commands) if suite in run)
 
 
@@ -212,7 +212,7 @@ def test_ci_mirror_only_substitutes_matching_pinned_bases(path, fake, tmp_path, 
     for pin in pins:
         key = pin.split(":")[0].split("@")[0] + "@" + pin.split("@")[1]
         if pin.startswith("nginx:"):
-            key = "nginx:1.30.9-alpine"
+            key = "nginx:1.27-alpine"
         _, mirror = ci.references(key)
         assert mirror.split("@")[1] == pin.split("@")[1]
         fake[1].extend(["Request blocked"] * 3)
@@ -278,17 +278,3 @@ def test_pinned_workflow_inputs_pass_the_verified_reference_to_consumers():
                                 assert "--github-env" in args, (path, token)
                             if "--github-env" in args:
                                 produced.add(ci.references(key)[0].split("@")[0])
-
-
-def test_portal_and_web_use_the_upload_gateway_nginx_digest():
-    root = Path(__file__).resolve().parents[2]
-    key = "nginx:1.30.9-alpine"
-    digest = ci.PINS[key]
-    workflow = (root / ".github/workflows/lane-only-tests.yml").read_text(encoding="utf-8")
-    assert f"INV_UPLOAD_PROXY_IMAGE: nginx@sha256:{digest}" in workflow
-    for path in ("apps/web/Dockerfile", "deploy/intranet/portal/Dockerfile",
-                 ".github/workflows/desktop-browser.yml"):
-        lines = (root / path).read_text(encoding="utf-8").splitlines()
-        assert [line.split()[1] for line in lines if line.strip().startswith("FROM nginx:")] == [
-            f"{key}@sha256:{digest}"
-        ]

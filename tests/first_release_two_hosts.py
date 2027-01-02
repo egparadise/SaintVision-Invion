@@ -124,10 +124,9 @@ def issuance_hosts(request,cycle,receipts):
     pin=trust/"release-cp.known_hosts"
     private_write(pin,known(cp/"host.pub"))
     gateway=docker("network","inspect","bridge","--format","{{(index .IPAM.Config 0).Gateway}}").decode().strip()
-    sock = socket.socket()  # bound but not listening, so nothing else is given this port before its server starts
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    sock.bind((gateway,0))
-    port = sock.getsockname()[1]
+    with socket.socket() as sock:
+        sock.bind((gateway,0))
+        port=sock.getsockname()[1]
     conf=f"""Port {port}
 ListenAddress {gateway}
 HostKey /fixture/host

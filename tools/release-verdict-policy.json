@@ -824,17 +824,12 @@
     },
     {
      "file": "placement-reservation\\.xml",
-     "minimumPassed": 7,
+     "minimumPassed": 2,
      "artifact": "saintvision-core-evidence",
      "tests": {
       "tests.integration.placement_field_trial": [
        "test_signed_reservation_integrity_report_latency[2]",
-       "test_signed_reservation_integrity_report_latency[50]",
-       "test_wait_for_room_keeps_its_limit[room-in-time]",
-       "test_wait_for_room_keeps_its_limit[room-too-late]",
-       "test_wait_for_room_keeps_its_limit[room-at-limit]",
-       "test_wait_for_room_keeps_its_limit[never-room]",
-       "test_wait_for_room_keeps_its_limit[limit-passed-while-waiting]"
+       "test_signed_reservation_integrity_report_latency[50]"
       ]
      }
     },
@@ -907,17 +902,12 @@
     },
     {
      "file": "placement-reservation\\.xml",
-     "minimumPassed": 7,
+     "minimumPassed": 2,
      "artifact": "core-preflight",
      "tests": {
       "tests.integration.placement_field_trial": [
        "test_signed_reservation_integrity_report_latency[2]",
-       "test_signed_reservation_integrity_report_latency[50]",
-       "test_wait_for_room_keeps_its_limit[room-in-time]",
-       "test_wait_for_room_keeps_its_limit[room-too-late]",
-       "test_wait_for_room_keeps_its_limit[room-at-limit]",
-       "test_wait_for_room_keeps_its_limit[never-room]",
-       "test_wait_for_room_keeps_its_limit[limit-passed-while-waiting]"
+       "test_signed_reservation_integrity_report_latency[50]"
       ]
      }
     }
@@ -1054,7 +1044,7 @@
    "jobs": [
     {
      "name": "frontend",
-     "minimumPassed": 2281
+     "minimumPassed": 2279
     },
     {
      "name": "Portal Container Build & Hardened Runtime Smoke"
@@ -1142,7 +1132,7 @@
    "junit": [
     {
      "file": "named-web-tests\\.xml",
-     "minimumPassed": 145,
+     "minimumPassed": 143,
      "artifact": "saintvision-named-web-tests",
      "job": "frontend",
      "tests": {
@@ -1210,8 +1200,6 @@
        "Studio > opens no terminal when the server names no Workspace",
        "Studio > reads the preparation of the Workspace it took from the Run",
        "Studio > says that a Run was prepared without a terminal",
-       "Studio > the next Run in the Workspace taken from the last one > is asked about again when the person picks the same Workspace",
-       "Studio > the next Run in the Workspace taken from the last one > is judged by what the server says after the Run, on any earlier step",
        "Web Desktop > opens the terminal of the running Run in the Workspace of that Run after every login",
        "a late answer about the start > about a start request of the Run before, lost after the Run shown now was read, does not stop that read",
        "a late answer about the start > about a start request of the Run before, lost before the Run shown now was read, does not stop that read",
@@ -1364,15 +1352,14 @@
     },
     {
      "file": "web-container-tests\\.xml",
-     "minimumPassed": 11,
+     "minimumPassed": 10,
      "tests": {
       "tests.integration.test_web_container": [
        "test_built_studio_page_uses_mounted_config_without_caching_credentials",
        "test_callback_secrets_are_absent_from_http_and_https_access_logs",
        "test_canonical_run_events_are_not_buffered",
        "test_install_manifest_and_service_worker_are_served_as_files",
-       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read[/approval-callback]",
-       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read[/callback]",
+       "test_login_code_is_in_no_log_even_when_the_page_cannot_be_read",
        "test_portal_check_before_login_accepts_the_built_page_over_verified_tls_only",
        "test_proxy_fails_closed_and_reconnects_after_upstream_restart",
        "test_real_proxy_preserves_authorization_errors_and_readiness",
@@ -4082,7 +4069,7 @@
    "jobs": [
     {
      "name": "scheduled-task",
-     "minimumPassed": 201
+     "minimumPassed": 197
     }
    ],
    "junit": [
@@ -4102,7 +4089,7 @@
     },
     {
      "file": "pc5\\-observer\\.xml",
-     "minimumPassed": 197,
+     "minimumPassed": 193,
      "job": "scheduled-task",
      "artifact": "pc5-observer-junit",
      "tests": {
@@ -4134,7 +4121,6 @@
        "test_a_run_after_the_last_ten_minute_boundary_is_judged",
        "test_a_service_on_the_observer_host_needs_the_self_observation_exception",
        "test_a_single_future_reading_inside_the_interval_is_recorded_not_failed",
-       "test_a_sleep_that_returns_early_still_ends_at_the_planned_time",
        "test_a_stopped_observer_is_stalled_and_never_exits_0",
        "test_a_suspended_observer_is_a_telemetry_gap_and_fails_the_criterion",
        "test_a_target_down_until_the_end_spans_to_the_window_end",
@@ -4143,10 +4129,7 @@
        "test_a_wall_clock_step_is_recorded_against_monotonic_time",
        "test_a_wall_jump_neither_inflates_nor_shrinks_a_short_window[-3600.0]",
        "test_a_wall_jump_neither_inflates_nor_shrinks_a_short_window[86400.0]",
-       "test_an_exact_clock_ends_at_the_planned_time_without_an_extra_wait",
        "test_an_incomplete_window_has_no_receipt",
-       "test_an_interrupt_around_the_planned_end_leaves_no_end_record[False]",
-       "test_an_interrupt_around_the_planned_end_leaves_no_end_record[True]",
        "test_an_interrupted_cli_run_exits_3",
        "test_an_unverified_run_across_the_boundary_fails_both_records_for_their_own_reasons",
        "test_cadence_gap_and_timeout_bounds[knobs0]",
@@ -7911,26 +7894,6 @@
    "reason": "Require 50 signed reservations, no overbooking and verified cleanup on four disposable Nodes. Report latency separately from the physical gate."
   },
   {
-   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[room\\-in\\-time\\]",
-   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
-  },
-  {
-   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[room\\-too\\-late\\]",
-   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
-  },
-  {
-   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[room\\-at\\-limit\\]",
-   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
-  },
-  {
-   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[never\\-room\\]",
-   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
-  },
-  {
-   "test": "tests\\.integration\\.placement_field_trial::test_wait_for_room_keeps_its_limit\\[limit\\-passed\\-while\\-waiting\\]",
-   "reason": "Require the room check before the 50 reservations to fail when its limit is over, without reserving anything."
-  },
-  {
    "test": "tests\\.test_pitr_archive::test_the_command_keeps_a_file_once_and_never_overwrites_another",
    "reason": "Require archive retention, interruption and recovery checks on the candidate."
   },
@@ -9367,15 +9330,11 @@
    "reason": "창설 등록과 승인, 발급, 마감의 거절과 복구를 확인해야 합니다"
   },
   {
-   "test": "tests\\.test_gateway_access_log::test_real_login_callback_keeps_its_code_out_of_both_logs_and_the_next_referer\\[/approval\\-callback\\]",
+   "test": "tests\\.test_gateway_access_log::test_real_approval_callback_keeps_its_code_out_of_both_logs_and_the_next_referer",
    "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
   },
   {
-   "test": "tests\\.test_gateway_access_log::test_real_login_callback_keeps_its_code_out_of_both_logs_and_the_next_referer\\[/callback\\]",
-   "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
-  },
-  {
-   "test": "tests\\.test_intranet_portal_deploy::test_both_login_callbacks_keep_their_code_out_of_logs_caches_and_referers_in_every_portal_server",
+   "test": "tests\\.test_intranet_portal_deploy::test_approval_callback_is_kept_out_of_logs_and_caches_in_every_portal_server",
    "reason": "로그인 코드가 로그에 남지 않고 관문 설정이 유지되어야 합니다"
   },
   {
@@ -10567,62 +10526,6 @@
    "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
   },
   {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[changed\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[closed\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[missing\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[prepared\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[staged\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[staging\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[switched\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[unstaged\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[active\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[already\\-isolated\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[bad\\-signature\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[changed\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[expired\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
-   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[no\\-departure\\]",
-   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
-  },
-  {
    "test": "tests\\.test_node_first_release_signing::test_signed_elsewhere_gives_the_same_permit_as_a_local_key",
    "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
   },
@@ -11176,158 +11079,6 @@
   },
   {
    "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record1\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[another\\-batch\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[changed\\-audit\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[enabled\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[extra\\-stage\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[live\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[missing\\-stage\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[missing\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[no\\-gate\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[old\\-epoch\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[two\\-open\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[unapproved\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[authorize\\-renewal\\-departure\\-phases0\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[commit\\-leaf\\-rotation\\-batch\\-phases3\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[fleet\\-preflight\\-phases1\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[retire\\-leaf\\-rotation\\-batch\\-phases4\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[stage\\-leaf\\-rotation\\-batch\\-phases2\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[extra\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[invalid\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[named\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[other\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[oversize\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[regular\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[two\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_close_frame_deadline_releases_both_sessions\\[False\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_close_frame_deadline_releases_both_sessions\\[True\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_options\\[fields0\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_options\\[fields1\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_options\\[fields2\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_options\\[fields3\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_options\\[fields4\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_options\\[fields5\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[batch\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[closed\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[different\\-stop\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[phase\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[three\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[valid\\]",
-   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
-  },
-  {
-   "test": "tests\\.test_departure_session::test_publication_session\\[wrong\\-id\\]",
    "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
   },
   {

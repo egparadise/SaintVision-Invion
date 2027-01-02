@@ -7,7 +7,7 @@
 
 | 파일 | 어디서 실행 | 무엇 |
 |---|---|---|
-| `idp-up.sh` | IdP 노드 | Keycloak + 전용 PostgreSQL을 digest 고정으로 기동한다. 비밀은 노드의 `0600` 파일에서 만들고 이미 있으면 다시 만들지 않으며, **argv에도 `Config.Env`에도 값이 들어가지 않는다**. 기동 전에 정식 이름과 사내 CA를 확인하며 HTTPS만 사용한다 |
+| `idp-up.sh` | IdP 노드 | Keycloak + 전용 PostgreSQL을 digest 고정으로 기동한다. 비밀은 노드의 `0600` 파일에서 만들고 이미 있으면 다시 만들지 않으며, **argv에도 `Config.Env`에도 값이 들어가지 않는다**. `SV_IDP_CERT_DIR`를 주면 https로, 없으면 평문 loopback으로 뜬다 |
 | `idp-realm.sh` | IdP 노드 | realm·client·mapper·client scope·사용자를 설정한다. **빈 Keycloak에서 realm 전체를 만들 수 있고**, 다시 돌려도 아무것도 새로 만들지 않는다. 매 실행 정본 값을 다시 적용한 뒤 **live 설정을 되읽어 판정**하며, 어긋나면 실패한다 |
 | `reissue-oidc-trust-bundle.sh` | control plane 호스트 | IdP의 JWKS로 신뢰 bundle을 다시 만든다. 임시 파일에 쓰고 검증한 뒤에만 자리를 바꾸므로 실패해도 기존 bundle이 남는다 |
 | `sv-oidc-trust-bundle.service` / `.timer` | control plane 호스트 | 위 스크립트를 **매일** 돌린다. bundle은 7일이면 만료되므로 주 1회로는 한 번의 실패가 곧 장애다 |
@@ -43,14 +43,12 @@ flag는 off로 유지한다. 상세 경계는
 
 ## 노출 경계
 
-관리 명령과 기동에 같은 `S0_LOGIN_HOST`를 내보낸다. 소문자 정식 DNS 이름만 적고 포트는 넣지 않는다.
-신규 기동은 `S0_CA`(사내 루트 공개 인증서 한 장), `SV_IDP_CERT_DIR`(server-chain.pem과 server-key.pem),
-`SV_IDP_HOSTNAME_URL`(같은 이름의 HTTPS 발급 주소)이 필수다. 호스트에는 OpenSSL 3, curl과 keytool이 필요하다.
-기동 스크립트는 서버 인증서의 서명, 이름과 키를 확인한 뒤 공개 CA만 담은 JKS를 만들어
-`/run/public.jks`로 읽기 전용 연결하고 컨테이너 안에서 정식 이름을 127.0.0.1로 지정한다.
-관리 로그인은 매번 truststore를 먼저 등록하고 `https://정식이름:8443`으로 접속한다.
-`public-only`는 공개 인증서 저장소의 무결성 확인용이며 관리자 비밀번호와 별개다.
-HTTP는 끈다. CA가 없거나 이름이 다르면 인증서와 설정부터 바로잡는다.
+인증서를 주면(`SV_IDP_CERT_DIR`) **https만 LAN에 열린다**. 평문 listener는 container
+안에 남지만 publish하지 않는다 — `kcadm`이 `docker exec`로 `localhost:8080`을 쓰기
+위한 것이고, LAN의 어떤 클라이언트도 도달할 수 없다.
+
+인증서를 주지 않으면 평문을 **loopback에만** bind한다. 그것을 넓히는 것은
+`SV_IDP_BIND_ADDRESS`를 명시적으로 주는 별개의 행위다.
 
 ## 비밀 전달
 

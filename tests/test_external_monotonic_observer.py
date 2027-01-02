@@ -349,69 +349,6 @@ def test_obs_c10_an_end_before_the_planned_duration_is_incomplete(tmp_path):
     assert observer.exit_code(summary) == 3
 
 
-class EarlyClock(FakeClock):
-    """Every sleep returns up to 1 ms early, as a coarse operating-system clock can."""
-
-    def sleep(self, seconds):
-        self.calls += 1
-        asked = round(seconds * NS)
-        self.now += max(1, asked - min(1_000_000, asked // 2))
-
-
-def _end_wait(tmp_path, fake):
-    plan = observer.load_plan(_payload(), duration_seconds=60, cadence_seconds=10)
-    path = tmp_path / "end.samples.jsonl"
-    run = observer.Observer(
-        plan,
-        observer.Clock(fake.monotonic_ns, fake.wall, fake.sleep),
-        lambda host, port, timeout: (True, None),
-        SyntheticReader(fake.wall),
-        HEALTHY_SERVICE,
-    )
-    return path, run
-
-
-def test_a_sleep_that_returns_early_still_ends_at_the_planned_time(tmp_path):
-    fake = EarlyClock()
-    path, run = _end_wait(tmp_path, fake)
-    run.run(path)
-    samples = [r["sample"] for r in _records(path) if "sample" in r]
-    assert samples[-1]["monoOffsetNs"] < 60 * NS  # the last tick itself woke early
-    assert _records(path)[-1]["end"]["monoOffsetNs"] == 60 * NS
-    summary = observer.summarize(path)
-    assert summary["complete"] and not summary["endedEarly"]
-    assert observer.exit_code(summary) == 4  # short windows are still never publishable
-
-
-def test_an_exact_clock_ends_at_the_planned_time_without_an_extra_wait(tmp_path):
-    fake = FakeClock()
-    path, run = _end_wait(tmp_path, fake)
-    run.run(path)
-    assert fake.calls == 6  # one sleep per tick; the last tick is the planned end
-    assert _records(path)[-1]["end"]["monoOffsetNs"] == 60 * NS
-    assert observer.summarize(path)["complete"]
-
-
-@pytest.mark.parametrize("after_end", [False, True])
-def test_an_interrupt_around_the_planned_end_leaves_no_end_record(tmp_path, after_end):
-    class Interrupted(EarlyClock):
-        def sleep(self, seconds):
-            super().sleep(seconds)
-            if self.calls > 6:  # the last wait, after the sixth and final tick
-                if after_end:
-                    self.now = 65 * NS  # the planned end (5 s start + 60 s) has just passed
-                raise KeyboardInterrupt
-
-    path, run = _end_wait(tmp_path, Interrupted())
-    with pytest.raises(KeyboardInterrupt):
-        run.run(path)
-    records = _records(path)
-    assert len(records) == 7 and not any("end" in record for record in records)
-    summary = observer.summarize(path)
-    assert not summary["complete"] and "receipt" not in summary
-    assert observer.exit_code(summary) == 3
-
-
 def test_obs_c10_a_negative_end_with_no_samples_is_refused(tmp_path):
     path, _ = _run(tmp_path, duration=60)
     header = _records(path)[0]

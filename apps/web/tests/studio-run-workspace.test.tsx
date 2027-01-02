@@ -173,17 +173,10 @@ describe('Studio', () => {
     await studio();
     await act(async () => { at('studio-stepper-step-3')!.click(); });
     const input = at('studio-new-file-path') as HTMLInputElement;
-    const warning = () => at('studio-draft-warning')!.textContent;
-    expect(warning()).toContain('자동 저장되지 않습니다');
-    expect(warning()).toContain('Studio를 떠나거나 새로고침하면 이 창의 편집 내용이 사라질 수 있습니다');
-    expect(warning()).toContain('원본은 내 PC에 따로 보관하세요');
-    expect(host.textContent).not.toContain('여기 있는 파일이 모두 서버로 보내집니다');
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'main.py');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    expect(warning()).toContain('실행 준비를 요청할 때 이 목록의 모든 파일을 서버로 보냅니다');
-    expect(warning()).toContain('요청 뒤에 수정한 내용은 이미 보낸 파일에 반영되지 않습니다');
     starts.run_B = { workspaceId: B, terminal: true };
     await act(async () => { at('studio-stepper-step-4')!.click(); });
     await later();
@@ -203,48 +196,6 @@ describe('Studio', () => {
     await studio();
     expect(reason()).toContain(text);
     expect(at('studio-terminal-unavailable')!.querySelector('button')).toBeNull();
-  });
-
-  describe('the next Run in the Workspace taken from the last one', () => {
-    const readiness = (canPrepare: boolean) => ({
-      projectId, workspaceId: B, canPrepare, blockedBy: canPrepare ? [] : ['resource_ceiling_reached'], objectiveRequired: true, approvalMode: 'two-person',
-      profile: { name: 'p', version: 'p:1', nodeId: 'nod_1', commands: ['python3'], maxTimeoutSeconds: 60, renewable: false, allowTerminal: false, maxCpuMillis: 500, maxMemoryBytes: 1 << 27 },
-    });
-    let free: boolean;
-    const reads = () => calls.filter((url) => url.includes(`start-readiness?workspaceId=${B}`)).length;
-    beforeEach(async () => {
-      free = false; // The Run on screen still holds what the project may use.
-      const before = vi.mocked(client.apiClient).getMockImplementation()!;
-      vi.mocked(client.apiClient).mockImplementation((async (url: string, ...rest: any[]) => {
-        if (!url.includes('start-readiness')) return before(url, ...rest);
-        calls.push(url);
-        return readiness(free);
-      }) as any);
-      await studio();
-      expect(reads()).toBe(1);
-      free = true; // It ends.
-    });
-
-    it('is judged by what the server says after the Run, on any earlier step', async () => {
-      await act(async () => { at('studio-stepper-step-3')!.click(); });
-      await later();
-      expect(reads()).toBe(2);
-      expect(at('studio-start-readiness-blocked')).toBeNull();
-    });
-
-    it('is asked about again when the person picks the same Workspace', async () => {
-      await act(async () => { at('studio-stepper-step-1')!.click(); });
-      await later();
-      const asked = reads();
-      free = false;
-      await act(async () => { (host.querySelector(`[aria-label="워크스페이스 ${B} 선택"]`) as HTMLElement).click(); });
-      await later();
-      expect(reads()).toBe(asked + 1);
-      await act(async () => { at('studio-stepper-step-3')!.click(); });
-      await later();
-      expect(reads()).toBe(asked + 1);
-      expect(at('studio-start-readiness-blocked')).not.toBeNull();
-    });
   });
 
   it('asks again after a failed read', async () => {

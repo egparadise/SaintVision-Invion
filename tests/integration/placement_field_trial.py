@@ -117,76 +117,6 @@ def production_app(a, cohort, config, tmp_path, monkeypatch):
     return create_configured_app()
 
 
-def wait_for_room(observe, size, limit=60, clock=time.monotonic, sleep=time.sleep):
-    """Return once a round that ended within the limit shows room for the wave.
-
-    A round that ends at or after the limit fails even when it shows enough room,
-    and no round starts once the limit has passed.
-    """
-    deadline, room = clock() + limit, None
-    while clock() < deadline:
-        room = observe()
-        if clock() >= deadline:
-            break
-        if sum(room) >= size:
-            return
-        sleep(1)
-    pytest.fail(f"No room for {size} reservations was measured within {limit} s: last room {room}")
-
-
-def observe_room(a, cohort, size):
-    """Measure how many requests of the wave fit on each Node now.
-
-    All four Nodes measure the same runner. A busy moment leaves less than they
-    offer, and the product then refuses what does not fit. This runs before the
-    first request. It repeats no request and changes no measured value.
-    """
-    for target in cohort:
-        NodeObservation(a.e.db, a.client).poll_resources(target.node)
-    with psycopg.connect(a.e.owner) as conn:
-        rows = conn.execute(
-            """SELECT (s.snapshot->>'cpuCapacityMillis')::bigint - (s.snapshot->>'cpuBusyMillis')::bigint,
-                      (s.snapshot->>'memoryAvailableBytes')::bigint, c.offered, m.offered
-               FROM inv.node_resource_snapshots s
-               JOIN inv.resources c ON c.tenant_id=s.tenant_id AND c.node_id=s.node_id AND c.kind='cpu'
-               JOIN inv.resources m ON m.tenant_id=s.tenant_id AND m.node_id=s.node_id AND m.kind='memory'
-               WHERE s.tenant_id=%s AND s.node_id=ANY(%s) ORDER BY s.node_id""",
-            (a.e.tenant, [target.e.node for target in cohort])).fetchall()
-    assert len(rows) == len(cohort)
-    room = [int(min(min(cpu, cpu_offer) // load.RESOURCES["cpuMillis"],
-                    min(memory, memory_offer) // load.RESOURCES["memoryBytes"]))
-            for cpu, memory, cpu_offer, memory_offer in rows]
-    print("measured free CPU millis", [int(r[0]) for r in rows], "room by worker", room,
-          "needed", size, flush=True)
-    return room
-
-
-@pytest.mark.parametrize("took,rooms,rounds,passes", [
-    (1, [[11, 11, 11, 7], [16, 16, 16, 16]], 2, True),
-    (61, [[16, 16, 16, 16]], 1, False),
-    (60, [[16, 16, 16, 16]], 1, False),
-    (1, [[11, 11, 11, 7]], 30, False),
-    (59, [[11, 11, 11, 7], [16, 16, 16, 16]], 1, False),
-], ids=["room-in-time", "room-too-late", "room-at-limit", "never-room", "limit-passed-while-waiting"])
-def test_wait_for_room_keeps_its_limit(took, rooms, rounds, passes):
-    now, seen = [0], []
-
-    def observe():
-        now[0] += took
-        seen.append(rooms[min(len(seen), len(rooms) - 1)])
-        return seen[-1]
-
-    def wait():
-        wait_for_room(observe, 50, clock=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s))
-
-    if passes:
-        wait()
-    else:
-        with pytest.raises(pytest.fail.Exception, match="within 60 s"):
-            wait()
-    assert len(seen) == rounds
-
-
 def trace_reservations(monkeypatch, cohort):
     """Measure real calls. No synthetic proof, transaction, or reply is substituted."""
     from collections import Counter, defaultdict
@@ -272,7 +202,8 @@ def test_signed_reservation_integrity_report_latency(business, first, tmp_path, 
     live.start()
     request.addfinalizer(live.stop)
     client = connector(a, live, tmp_path)
-    wait_for_room(lambda: observe_room(a, cohort, size), size)
+    for target in cohort:
+        NodeObservation(a.e.db, a.client).poll_resources(target.node)
 
     class TrialProbe(load.FieldProbe):
         def __init__(self):

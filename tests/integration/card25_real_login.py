@@ -148,10 +148,9 @@ class RealLogin:
         self._command(*own, "-m700", "-d", home, home + "/cert")
         for file in sorted(self.tls["idp.test"].iterdir()):
             self._command(*own, "-m400", file, f"{home}/cert/{file.name}")
-        self._command(*own, "-m444", self.ca, home + "/ca.crt")
         self._command(*own, "-m500", "deploy/intranet/idp-up.sh", home + "/start")
         self._command("sudo", "setpriv", "--reuid=1000", f"--regid={grp.getgrnam('docker').gr_gid}", "--clear-groups",
-                      "env", "HOME=" + home, "S0_LOGIN_HOST=idp.test", "S0_CA=" + home + "/ca.crt", "SV_IDP_HOME=" + home, "SV_IDP_CERT_DIR=" + home + "/cert",
+                      "env", "HOME=" + home, "SV_IDP_HOME=" + home, "SV_IDP_CERT_DIR=" + home + "/cert",
                       "SV_IDP_HOSTNAME_URL=" + ISSUER.split("/realms")[0], "SV_IDP_HTTPS_PORT=127.0.0.1:8443",
                       "bash", home + "/start")
 
@@ -166,7 +165,7 @@ class RealLogin:
         try:
             accounts.write_text("".join(f"SV_USER{i}=ci.{actor}\nSV_USER{i}_PASSWORD={self.passwords[actor]}\n"
                                         for i, actor in enumerate(self.actors[:2], 1)))
-            self._command("bash", "deploy/intranet/idp-realm.sh", SV_IDP_USERS_ENV=str(accounts), S0_LOGIN_HOST="idp.test",
+            self._command("bash", "deploy/intranet/idp-realm.sh", SV_IDP_USERS_ENV=str(accounts),
                           SV_IDP_PORTAL_ORIGINS=self.origin,
                           SV_REALM_CHECKER=str(ROOT / "tools/check_idp_realm_config.py"))
         finally:

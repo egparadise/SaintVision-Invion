@@ -16,7 +16,6 @@ from playwright.sync_api import expect
 
 from card25_git_host import git, push
 from card25_stop_attempts import checked, get
-from browser_routing import stop_routing
 
 expect.set_options(timeout=20_000)
 HELD = "실행이 멈추고 자원이 반납되면 풀 수 있습니다."
@@ -82,7 +81,7 @@ def prepare_and_lose_the_lock_answer(c, page, run):
         page.get_by_test_id("resume-prepare").click()
         expect(page.get_by_text("재개 준비 실패")).to_be_visible()
     finally:
-        stop_routing(page, "**/v1/workspaces/*/edit-lock")
+        page.unroute("**/v1/workspaces/*/edit-lock")
     (status, lock), = answers
     assert status == 201 and lock["runId"] == run, answers
     return lock["lockId"]

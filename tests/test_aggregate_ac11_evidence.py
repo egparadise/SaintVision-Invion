@@ -2103,60 +2103,10 @@ def test_historical_vf_receipt_uses_only_its_source_policy(allowlist, monkeypatc
     monkeypatch.setitem(TOOL_BLOBS, workflow["path"], "0" * 40)
     assert axis_result(current, allowlist, reader).verdict is tool.Verdict.INVALID_RUN
 
-def pre_port_policy(allowlist):
-    """Recover the 44-function policy before the nginx and port changes without Git history."""
-    from write_ac11_security_allowlist import git_blob, render
-    previous = copy.deepcopy(allowlist)
-    previous["verifiedAt"] = "2027-01-02T05:47:29+09:00"
-    vf = previous["secVf001"]
-    vf["workflow"]["blob"] = tool.PRE_PORT_WORKFLOW
-    vf["testFiles"] = [
-        {"path": "tests/integration/test_approval_browser.py", "blob": "b9fd20401a6749548030ef77538f9983fdfb2cd1"},
-        {"path": "tests/integration/test_desktop_browser.py", "blob": "44fc2e5e25544ec31d117a757e0bc8e6f3d20886"},
-        {"path": "tests/integration/test_studio_browser.py", "blob": "c9352fae4a9176d84b88b9e577b94ec4bb9cc9b8"},
-    ]
-    assert git_blob(render(previous).encode()) == tool.V2_PRE_PORT_BLOB
-    assert tool._policy_digest(previous) == tool.V2_PRE_PORT_DIGEST
-    return previous
-
-
-def browser_blobs(policy):
-    vf = policy["secVf001"]
-    return {row["path"]: row["blob"] for row in [vf["workflow"], *vf["testFiles"]]}
-
-
-def test_pre_port_receipt_and_mixed_workflows(allowlist, monkeypatch):
-    from write_ac11_security_allowlist import render
-    previous = pre_port_policy(allowlist)
-
-    class Replay(FakeGit):
-        def show(self, commit, path):
-            if path == tool.ALLOWLIST_REPO_PATH:
-                return render(previous)
-            return super().show(commit, path)
-
-    old = security_envelope(previous)
-    current = security_envelope(allowlist)
-    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
-    partial = copy.deepcopy(old)
-    partial["observations"] = partial["observations"][:1]
-    with monkeypatch.context() as patch:
-        patch.setitem(TOOL_BLOBS, "tests/integration/held_port.py", "0" * 40)
-        assert axis_result(current, allowlist, FakeGit()).verdict is tool.Verdict.INVALID_RUN
-    for path, blob in browser_blobs(previous).items():
-        monkeypatch.setitem(TOOL_BLOBS, path, blob)
-    assert tool._security_observations(partial, allowlist, NOW, Replay(), SOURCE) is tool.Verdict.INVALID_RUN
-    monkeypatch.setitem(TOOL_BLOBS, tool.ALLOWLIST_REPO_PATH, tool.V2_PRE_PORT_BLOB)
-    assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.MEASURED_PASS
-    assert axis_result(current, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
-    monkeypatch.setitem(TOOL_BLOBS, previous["secVf001"]["workflow"]["path"], tool.BROWSER_WORKFLOW)
-    assert tool._security_observations(partial, allowlist, NOW, Replay(), SOURCE) is tool.Verdict.INVALID_RUN
-
-
 def policy_0090(allowlist):
     """Rebuild the exact earlier file even on a shallow checkout."""
     from write_ac11_security_allowlist import git_blob, render
-    previous = pre_port_policy(allowlist)
+    previous = copy.deepcopy(allowlist)
     functions = json.loads((ROOT / "tools/definer-policy.json").read_bytes())["functions"]
     previous["definerPolicySignatures"] = [
         name for name in previous["definerPolicySignatures"]
@@ -2199,7 +2149,6 @@ def test_v2_replay_requires_the_entire_source_tuple(allowlist, monkeypatch):
     current = security_envelope(allowlist)
     assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
     old_files = {row["path"]: row["blob"] for row in tool.V2_0090_DEFINER_FILES}
-    old_files.update(browser_blobs(previous))
     old_files[tool.ALLOWLIST_REPO_PATH] = tool.V2_0090_BLOB
     old_files[tool.RLS_CENSUS_REPO_PATH] = tool.V2_0090_CENSUS_BLOB
     current_files = {path: TOOL_BLOBS[path] for path in old_files}
@@ -2245,7 +2194,7 @@ def test_unknown_browser_workflow_is_rejected_before_policy_lookup(allowlist):
 
 def test_0091_creator_grant_replay_requires_matching_policy(allowlist, monkeypatch):
     from write_ac11_security_allowlist import git_blob, render
-    previous = pre_port_policy(allowlist)
+    previous = copy.deepcopy(allowlist)
     previous["definerPolicySignatures"].remove("inv.grant_new_project_operator()")
     previous["verifiedAt"] = "2027-01-02T02:07:08+09:00"
     assert git_blob(render(previous).encode()) == tool.V2_0091_43_BLOB
@@ -2264,8 +2213,6 @@ def test_0091_creator_grant_replay_requires_matching_policy(allowlist, monkeypat
     assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
     monkeypatch.setitem(TOOL_BLOBS, tool.ALLOWLIST_REPO_PATH, tool.V2_0091_43_BLOB)
     assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.INVALID_RUN
-    for path, blob in browser_blobs(previous).items():
-        monkeypatch.setitem(TOOL_BLOBS, path, blob)
     for row in tool.V2_0091_43_DEFINER_FILES:
         monkeypatch.setitem(TOOL_BLOBS, row["path"], row["blob"])
     assert axis_result(old, allowlist, Replay()).verdict is tool.Verdict.MEASURED_PASS

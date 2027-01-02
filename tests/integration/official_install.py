@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import secrets
 import select
+import socket
 import subprocess
 import sys
 from threading import Thread
@@ -39,7 +40,6 @@ import uvicorn
 
 from lan_pki import private_pem
 from test_approval_browser import ROOT
-from held_port import hold_port
 
 DIST_DIR = ROOT / "apps" / "web" / "dist"
 
@@ -301,7 +301,9 @@ def served_prod_app(app, port: int, tls: Path | None = None):
 
 
 def free_port() -> int:
-    return hold_port()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
 
 
 def start_inv_node(

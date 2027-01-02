@@ -1653,9 +1653,7 @@ class Observer:
                     # stall shows as a gap.
                     tick = max(tick + 1, (now - start_ns) // cadence_ns + 1)
                 now = clock.monotonic_ns()
-                # Close the window at its planned length, not the last sample. A sleep may return
-                # early on a coarse clock, so wait until the planned end has really passed.
-                while now < end_ns:
+                if now < end_ns:  # close the window at its planned length, not the last sample
                     clock.sleep((end_ns - now) / _NS)
                     now = clock.monotonic_ns()
                 write({"end": {"monoOffsetNs": now - start_ns, "utc": _utc(clock.wall())}})

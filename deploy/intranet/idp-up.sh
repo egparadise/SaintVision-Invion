@@ -7,7 +7,7 @@
 #
 # Images are pinned by digest, not tag: a tag is a moving target, and an identity
 # provider is the last place to accept one. The tags the digests resolved to on
-# 2027-01-02 are recorded beside them so a human can tell what they are looking at.
+# 2026-09-30 are recorded beside them so a human can tell what they are looking at.
 #
 # SECRETS NEVER APPEAR IN ARGV OR IN THE CONTAINER CONFIG.
 # "docker run -e PASSWORD=$SECRET" leaks twice: once into the host process list
@@ -34,12 +34,13 @@
 # -- loudly, not silently, but the cause would be non-obvious. Fixing that properly
 # means aligning the ownership rather than loosening the mode.
 #
-# TLS only. Supply the approved DNS name, public root CA and server certificate directory.
-set +x
+# TLS: pass SV_IDP_CERT_DIR pointing at a directory holding server-chain.pem and
+# server-key.pem, and set SV_IDP_HOSTNAME_URL to the https issuer. Without it the
+# server stays plaintext and is bound to loopback only -- see BIND_ADDRESS.
 set -euo pipefail
 
-KEYCLOAK_IMAGE="${SV_IDP_IMAGE:-quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165}"  # 26.8.4
-POSTGRES_IMAGE="${SV_IDP_DB_IMAGE:-postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}"          # 16.16-alpine
+KEYCLOAK_IMAGE="${SV_IDP_IMAGE:-quay.io/keycloak/keycloak@sha256:4ee8200b0fd00de0e3743b48220f4feadbdb52deb29730ed804f9364bc2be23f}"  # 26.4.7
+POSTGRES_IMAGE="${SV_IDP_DB_IMAGE:-postgres@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9}"          # 16.10
 SV_IDP_HOME="${SV_IDP_HOME:-$HOME/.sv-idp}"
 NETWORK="${SV_IDP_NETWORK:-sv-idp-net}"
 VOLUME="${SV_IDP_VOLUME:-sv-idp-db-data}"
@@ -53,31 +54,25 @@ OWNER_KEY="sv.owner"
 # The issuer Keycloak advertises. Every token carries it and the control plane
 # compares it byte for byte, so changing this is a coordinated change: see the
 # TLS cutover step in the runbook.
-HOSTNAME_URL="${SV_IDP_HOSTNAME_URL:?HTTPS issuer required}"
-CERT_DIR="${SV_IDP_CERT_DIR:?TLS certificate directory required}"
+HOSTNAME_URL="${SV_IDP_HOSTNAME_URL:-http://idp.sv.lan:8080}"
+# Ignore the request Host header and always issue the configured hostname. With
+# hostname-strict=false a request arriving under any other name would be echoed
+# back into the URLs Keycloak publishes.
+HOSTNAME_STRICT="${SV_IDP_HOSTNAME_STRICT:-true}"
+# A directory holding server-chain.pem (leaf + intermediate) and server-key.pem.
+# Empty means plaintext, which is only acceptable on loopback.
+CERT_DIR="${SV_IDP_CERT_DIR:-}"
 HTTPS_PORT="${SV_IDP_HTTPS_PORT:-443}"
-: "${S0_LOGIN_HOST:?approved login DNS name required}" "${S0_CA:?public root CA required}"
-[[ "$S0_LOGIN_HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]
-[[ "$HOSTNAME_URL" == "https://$S0_LOGIN_HOST" || "$HOSTNAME_URL" == "https://$S0_LOGIN_HOST:"[0-9]* ]]
-[[ "$HOSTNAME_URL" =~ ^https://[a-z0-9.-]+(:[0-9]{1,5})?$ ]]
-[[ "$HTTPS_PORT" =~ ^([0-9.]+:)?[0-9]{1,5}$ ]]
-[[ -s "$S0_CA" && -s "$CERT_DIR/server-key.pem" && -s "$CERT_DIR/server-chain.pem" ]]
-openssl verify -no-CApath -no-CAstore -CAfile "$S0_CA" -untrusted "$CERT_DIR/server-chain.pem" \
-  -purpose sslserver -verify_hostname "$S0_LOGIN_HOST" "$CERT_DIR/server-chain.pem" >/dev/null
-cmp <(openssl x509 -in "$CERT_DIR/server-chain.pem" -pubkey -noout) \
-    <(openssl pkey -in "$CERT_DIR/server-key.pem" -passin pass: -pubout)
-chmod 700 "$CERT_DIR"
-chmod 444 "$CERT_DIR/server-chain.pem"
-chmod 400 "$CERT_DIR/server-key.pem"
+# Plaintext port. Published only when there is no TLS; with TLS it stays inside
+# the container network so kcadm can reach it through "docker exec" without a
+# Java truststore, and nothing on the LAN can reach it at all.
+PORT="${SV_IDP_PORT:-8080}"
+# Loopback by default. Before TLS termination exists, publishing the plaintext
+# port on the LAN puts a login form and a token endpoint on the network.
+BIND_ADDRESS="${SV_IDP_BIND_ADDRESS:-127.0.0.1}"
 
 umask 077
 mkdir -p "$SV_IDP_HOME"
-trust_dir="$(mktemp -d "$SV_IDP_HOME/.trust.XXXXXXXX")"
-keytool -importcert -noprompt -storetype JKS -alias issuer -file "$S0_CA" \
-  -keystore "$trust_dir/public.jks" -storepass public-only
-chmod 444 "$trust_dir/public.jks"
-mv -fT "$trust_dir/public.jks" "$SV_IDP_HOME/public.jks"
-rmdir "$trust_dir"
 SECRETS="$SV_IDP_HOME/secrets"
 mkdir -p "$SECRETS"
 chmod 700 "$SECRETS"
@@ -158,28 +153,48 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 
+start_args="start --hostname=$HOSTNAME_URL --hostname-strict=$HOSTNAME_STRICT --http-enabled=true"
+publish=""
+mounts=""
+if [ -n "$CERT_DIR" ]; then
+  [ -f "$CERT_DIR/server-chain.pem" ] || { echo "$CERT_DIR/server-chain.pem missing" >&2; exit 2; }
+  [ -f "$CERT_DIR/server-key.pem" ] || { echo "$CERT_DIR/server-key.pem missing" >&2; exit 2; }
+  chmod 700 "$CERT_DIR"; chmod 444 "$CERT_DIR/server-chain.pem"; chmod 400 "$CERT_DIR/server-key.pem"
+  start_args="$start_args --https-port=8443"
+  start_args="$start_args --https-certificate-file=/run/certs/server-chain.pem"
+  start_args="$start_args --https-certificate-key-file=/run/certs/server-key.pem"
+  mounts="-v $CERT_DIR:/run/certs:ro"
+  # With TLS the plaintext port is deliberately NOT published.
+  publish="-p $HTTPS_PORT:8443"
+else
+  publish="-p $BIND_ADDRESS:$PORT:8080"
+fi
+
 remove_if_ours "$CONTAINER"
 # shellcheck disable=SC2086
 docker run -d --name "$CONTAINER" --network "$NETWORK" --restart unless-stopped \
   --label "$OWNER_KEY=$OWNER" \
-  -p "$HTTPS_PORT:8443" --add-host "$S0_LOGIN_HOST:127.0.0.1" \
-  -v "$CERT_DIR:/run/certs:ro" -v "$SV_IDP_HOME/public.jks:/run/public.jks:ro" \
+  $publish $mounts \
   -e KC_DB=postgres -e KC_DB_URL_HOST="$DB_CONTAINER" -e KC_DB_USERNAME=keycloak \
   -e KC_HEALTH_ENABLED=true \
   -v "$SECRETS/keycloak.env:/run/secrets/keycloak.env:ro" \
   -v "$SECRETS/keycloak-entry.sh:/run/secrets/keycloak-entry.sh:ro" \
   --entrypoint /run/secrets/keycloak-entry.sh \
   "$KEYCLOAK_IMAGE" \
-  start --hostname="$HOSTNAME_URL" --hostname-strict=true --http-enabled=false --https-port=8443 \
-  --https-certificate-file=/run/certs/server-chain.pem --https-certificate-key-file=/run/certs/server-key.pem >/dev/null
+  $start_args >/dev/null
 
-probe_host=127.0.0.1
-if [[ "$HTTPS_PORT" == *:* && "$HTTPS_PORT" != 0.0.0.0:* ]]; then probe_host="${HTTPS_PORT%:*}"; fi
-probe_port="${HTTPS_PORT##*:}"
 for i in $(seq 1 120); do
-  if [[ "$(curl -q --noproxy '*' --cacert "$S0_CA" --max-time 3 -s -o /dev/null -w '%{http_code}' \
-      --resolve "$S0_LOGIN_HOST:$probe_port:$probe_host" "https://$S0_LOGIN_HOST:$probe_port/realms/master")" == 200 ]]; then
-    echo "idp up after ${i}s, https on $HTTPS_PORT, issuing as $HOSTNAME_URL (HTTP disabled)"
+  # HTTP/1.1 with a Host header. Vert.x answers an HTTP/1.0 request that omits one
+  # by throwing, so a probe without it reports a healthy server as unreachable.
+  if docker exec "$CONTAINER" sh -c '
+      exec 3<>/dev/tcp/127.0.0.1/8080 || exit 1
+      printf "GET /realms/master HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" >&3
+      head -1 <&3' 2>/dev/null | grep -q " 200"; then
+    if [ -n "$CERT_DIR" ]; then
+      echo "idp up after ${i}s, https on $HTTPS_PORT, issuing as $HOSTNAME_URL (plaintext port unpublished)"
+    else
+      echo "idp up after ${i}s on $BIND_ADDRESS:$PORT, issuing as $HOSTNAME_URL"
+    fi
     exit 0
   fi
   sleep 1

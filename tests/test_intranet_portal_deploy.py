@@ -109,7 +109,7 @@ def test_nginx_conf_includes_security_headers_in_all_add_header_locations():
         block_body = loc_block_match.group(1)
         assert "include /etc/nginx/security-headers.conf;" in block_body, (
             f"Location {loc_pattern.strip()} sets add_header but does NOT include security-headers.conf! "
-            "Default Nginx header inheritance would drop HSTS/CSP."
+            "Nginx 1.27 header inheritance bug would drop HSTS/CSP."
         )
 
 

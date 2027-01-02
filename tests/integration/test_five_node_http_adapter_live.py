@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import threading
 import time
@@ -32,7 +33,6 @@ from test_approvals import approval, challenge, decide, dispatch, request  # noq
 from test_control_api import api  # noqa: F401
 from test_snapshots import published, storage  # noqa: F401
 from test_tool_admission import claim, gateway  # noqa: F401
-from held_port import hold_port
 
 pytestmark = pytest.mark.postgres
 SOURCE = os.environ.get("FIVE_NODE_PRODUCT_SHA") or subprocess.check_output(
@@ -49,7 +49,9 @@ class LiveServer:
 
     @staticmethod
     def free_port():
-        return hold_port()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            return sock.getsockname()[1]
 
     @property
     def origin(self):

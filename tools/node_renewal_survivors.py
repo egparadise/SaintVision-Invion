@@ -116,28 +116,6 @@ def installation_progress(pilot, doc, journal, members, *, replay):
             "installation history changed")
 
 
-def open_departure(conn, pilot, state, journal, batch, bundles, active, batch_digest, removed, record):
-    """The caller has locked and authenticated history and validated the live inventory."""
-    doc, pin, closed = record
-    expected = [dict(nodeId=n, channelVersion=bundles[n][1]["targetChannelVersion"],
-                     certificate=bundles[n][1]["nextNodeCertificateSHA256"]) for n in active]
-    proposal = bundles[removed][1]
-    require(closed is None and doc["purpose"] in (INSTALL, SWITCHED)
-            and doc["batchSHA256"] == batch_digest and doc["batchId"] == batch["batchId"]
-            and doc["remaining"] == expected and doc["oldCertificate"] == proposal["currentNodeCertificateSHA256"]
-            and doc["nextCertificate"] == proposal["nextNodeCertificateSHA256"]
-            and doc["quarantine"]["mode"] == "operator"
-            and doc["quarantine"] == isolation(conn, state["tenantId"], state["epoch"], removed, None),
-            "open departure evidence differs")
-    if doc["purpose"] == INSTALL:
-        installation_progress(pilot, doc, journal, bundles, replay=True)
-    else:
-        require(journal["phase"] == "switched" and journal["stagedNodeIds"] == sorted(bundles)
-                and doc["journalSHA256"] == digest(pilot._canonical_json(journal)), "switch history differs")
-    require(uses_next(doc) == (removed in journal["stagedNodeIds"]), "revoked stage differs")
-    return doc, pin
-
-
 def verify_document(raw, signatures, when, *, trust=None):
     from node_departure_receipt import verify_custodians
     from node_transition_approval import TRUST

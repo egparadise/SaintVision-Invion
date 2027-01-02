@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1.0.0",
-  "verifiedAt": "2027-01-02T17:52:52+09:00",
+  "verifiedAt": "2027-01-02T05:47:29+09:00",
   "definerPolicySignatures": [
     "inv.consume_single(uuid, text, text, text)",
     "inv.consume_single_document(uuid, text, uuid, text, text)",
@@ -54,7 +54,7 @@
     },
     "workflow": {
       "path": ".github/workflows/desktop-browser.yml",
-      "blob": "25d3689622a7faf62ab9fe4dda025f26893e28f3"
+      "blob": "c233e90dd7739374768e5ed8d20c27affd9b1356"
     },
     "nodeDependencyResolver": {
       "path": "tools/node_dependent_tests.py",
@@ -63,19 +63,15 @@
     "testFiles": [
       {
         "path": "tests/integration/test_approval_browser.py",
-        "blob": "9f02e8a273625109fb0469c37389c79d3029585f"
+        "blob": "b9fd20401a6749548030ef77538f9983fdfb2cd1"
       },
       {
         "path": "tests/integration/test_desktop_browser.py",
-        "blob": "2576405b51a6d8f4df28cbd66dbb2caae0cd59cf"
+        "blob": "44fc2e5e25544ec31d117a757e0bc8e6f3d20886"
       },
       {
         "path": "tests/integration/test_studio_browser.py",
-        "blob": "95818263de0705190f17008a9686f730b8ebe20c"
-      },
-      {
-        "path": "tests/integration/held_port.py",
-        "blob": "fb329ff27961c2ed4e47a405f6dbabfdd5b4e234"
+        "blob": "c9352fae4a9176d84b88b9e577b94ec4bb9cc9b8"
       }
     ],
     "requiredNodeIds": [

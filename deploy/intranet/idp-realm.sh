@@ -25,7 +25,6 @@
 # "Console is not active". User passwords are sent as stdin JSON to the
 # reset-password endpoint. tests/core/test_idp_scripts_keep_secrets_out_of_argv.py
 # fails if this regresses.
-set +x
 set -euo pipefail
 
 REALM="${SV_IDP_REALM:-saintvision}"
@@ -41,7 +40,9 @@ PORTAL_ORIGINS="${SV_IDP_PORTAL_ORIGINS:-https://portal.sv.lan http://localhost:
 EMAIL_DOMAIN="${SV_IDP_EMAIL_DOMAIN:-sv.lan}"
 TOKEN_LIFESPAN="${SV_IDP_TOKEN_LIFESPAN:-300}"
 BROWSER_FLOW="${SV_IDP_BROWSER_FLOW:-browser}"
-# TLS is required on the listener, independent of this realm setting.
+# "external" rather than "all": the plaintext listener is not published, so the only
+# http reachability is inside the container, which is where kcadm runs. "all" would
+# reject that path and buy nothing, because no network client can reach http at all.
 SSL_REQUIRED="${SV_IDP_SSL_REQUIRED:-external}"
 CHECKER="${SV_REALM_CHECKER:-}"
 APPLY_MODE="${SV_IDP_APPLY_MODE:-full}"
@@ -85,25 +86,13 @@ csv() { kc "$@" --format csv --noquotes; }
 # /proc by uid 1000 in this container -- the same uid that can already read the
 # mounted file, so this adds no reader. kcadm's interactive prompt is not an
 # option here: without a TTY it refuses with "Console is not active".
-: "${S0_LOGIN_HOST:?approved login DNS name required}"
-[[ "$S0_LOGIN_HOST" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$ ]]
 docker exec "$CONTAINER" sh -c '
   set -eu
-  test -s /run/public.jks
-  found=no
-  while read -r ip host rest; do
-    if [ "$host" = "$1" ]; then
-      [ "$ip" = 127.0.0.1 ] || exit 2
-      found=yes
-    fi
-  done < /etc/hosts
-  [ "$found" = yes ] || exit 2
-  /opt/keycloak/bin/kcadm.sh config truststore --trustpass public-only /run/public.jks
-  . "$2"
+  . '"$SECRETS_IN_CONTAINER"'
   KC_CLI_PASSWORD="$KC_BOOTSTRAP_ADMIN_PASSWORD" \
     /opt/keycloak/bin/kcadm.sh config credentials \
-      --server "https://$1:8443" --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME"
-' sh "$S0_LOGIN_HOST" "$SECRETS_IN_CONTAINER" >/dev/null
+      --server http://localhost:8080 --realm master --user "$KC_BOOTSTRAP_ADMIN_USERNAME"
+' >/dev/null
 
 if [ "$APPLY_MODE" = "full" ]; then
   if ! kc get "realms/$REALM" --fields realm >/dev/null 2>&1; then

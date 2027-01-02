@@ -46,34 +46,16 @@ def verify_packet(path, manifest, bundles, phase):
     return body
 
 
-def membership(conn, pilot, path, state, manifest, bundles, approved, journal=None):
+def membership(conn, pilot, path, state, manifest, bundles, approved):
     from node_authority import lock_mode
     from node_renewal_survivors import history, validate_inventory
     records = history(conn, state)
-    pending = {n for n, (_, _, archive) in records.items() if archive is None}
-    if pending:
-        from node_renewal_survivors import check_audit, open_departure, uses_next
-        require(len(pending) == 1 and journal is not None and state.get("origin") == "fleet-founding"
-                and pending <= set(bundles), "unfinished departure")
-        removed, = pending
-        live = set(validate_inventory(conn, pilot, path, state, records, pending=removed))
-        require(live == set(bundles) - pending, "unexpected surviving nodes")
-        doc, _ = open_departure(conn, pilot, state, journal, manifest, bundles, sorted(live),
-                                journal["batchDigest"], removed, records[removed])
-        tenant = state["tenantId"]
-        require(conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE NOWAIT",
-                             (tenant,)).fetchone() == (True,), "assignments must remain closed")
-        audit = conn.execute("""SELECT version,action,certificate_sha256,recorded_at
-            FROM inv.node_channel_audit WHERE tenant_id=%s AND node_id=%s ORDER BY version""",
-                             (tenant, removed)).fetchall()
-        require(check_audit(audit, bundles[removed][1], switched=uses_next(doc)) == doc["revokedAt"],
-                "revoked channel changed")
-    else:
-        live = set(validate_inventory(conn, pilot, path, state, records))
+    require(all(archive is not None for _, _, archive in records.values()), "unfinished departure")
+    live = set(validate_inventory(conn, pilot, path, state, records))
     require(lock_mode(conn, state["tenantId"]) == (approved["approvalMode"], approved["approvalModeVersion"]),
             "approval mode changed")
     rows = [row["nodeId"] for row in manifest["nodes"]]
-    require(len(rows) == len(bundles) and set(rows) == (live | pending) == set(bundles) == set(approved["nodes"])
+    require(len(rows) == len(live) and set(rows) == live == set(bundles) == set(approved["nodes"])
             and (state["tenantId"], state["epoch"]) == (approved["tenant"], approved["epoch"])
             and 2 <= len(live) <= 5 and all(NODE.fullmatch(n) for n in live), "approved membership differs")
     # Inventory validation proves every inactive entry by closed departure or verified withdrawal.
@@ -82,15 +64,12 @@ def membership(conn, pilot, path, state, manifest, bundles, approved, journal=No
     return sorted(live), sorted(inactive)
 
 
-def channels(conn, pilot, state, manifest, bundles, journal, active=None):
-    live = set(bundles) if active is None else set(active)
+def channels(conn, pilot, state, manifest, bundles, journal):
     from node_overlap_authorization import utc
     staged = set(journal["stagedNodeIds"])
     require(staged <= set(bundles) and (journal["phase"] not in ("staged", "switched")
-            or live <= staged), "staged membership changed")
+            or staged == set(bundles)), "staged membership changed")
     for name, (_, proposal, _) in sorted(bundles.items()):
-        if name not in live:
-            continue
         row = pilot.node_by_id(state, name)
         version, pin, until, enabled, endpoint = pilot._channel_row(conn, state, row, lock=True)
         require(enabled and version == proposal["targetChannelVersion" if name in staged else "currentChannelVersion"]
@@ -99,7 +78,7 @@ def channels(conn, pilot, state, manifest, bundles, journal, active=None):
                 and until > utc(manifest["overlapExpiresAt"]), "renewal channel changed")
 
 
-def roster(batch, action, *, local=None):
+def roster(batch, action):
     from build_normal_renewal_pilot import RESULT
     require(HEX.fullmatch(batch) and action in ("install", "finalize"), "invalid batch selection")
     # Only the installed, pinned normal renewal pilot understands the current journal and peer schema.
@@ -121,15 +100,9 @@ def roster(batch, action, *, local=None):
         pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=manifest, bundle=folder)
         require(digest(raw) == batch, "batch changed")
         approved = verify_packet(path, manifest, bundles, journal["phase"])
-        if local is None:
-            connection = pilot.psycopg.connect(state["adminDSN"], connect_timeout=5)
-        else:
-            from node_departure_session import publication_session
-            phases = ("prepared", "staging", "staged") if action == "install" else ("switched",)
-            connection = publication_session(local, state, journal, bundles, pilot, phases)
-        with connection as conn:
-            active, closed = membership(conn, pilot, path, state, manifest, bundles, approved, journal)
-            channels(conn, pilot, state, manifest, bundles, journal, active)
+        with pilot.psycopg.connect(state["adminDSN"], connect_timeout=5) as conn:
+            active, closed = membership(conn, pilot, path, state, manifest, bundles, approved)
+            channels(conn, pilot, state, manifest, bundles, journal)
             require(pilot.load(path) == state and pilot._load_batch_journal(path) == journal
                     and secure(folder/"batch.json").read_bytes() == raw, "publication changed")
     return dict(batch=batch, action=action, active=active, closed=closed)

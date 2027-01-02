@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -22,7 +23,6 @@ from test_approvals import approval  # noqa: F401
 from test_control_api import api  # noqa: F401
 from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business, synthetic_idp  # noqa: F401
-from held_port import hold_port
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv('INV_BROWSER_TEST') != '1' or not os.getenv('INV_TEST_OBJECT_STORE'),
@@ -70,7 +70,9 @@ def configured_server(a, tmp_path, origin):
         'configurationReadiness': {'objectStore': json.loads(os.environ['INV_TEST_OBJECT_STORE'])},
     }), encoding='utf-8')
     config.chmod(0o600)
-    port = hold_port()
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 0))
+        port = probe.getsockname()[1]
     process = subprocess.Popen(
         [sys.executable, '-m', 'uvicorn', 'saintvision.server:create_app', '--factory',
          '--host', '127.0.0.1', '--port', str(port), '--no-access-log', '--no-proxy-headers'],
@@ -103,7 +105,9 @@ def explorer(a, tmp_path, *, max_bytes, max_active=1):
     rows(a, 'INSERT INTO inv.storage_budgets VALUES(%s,%s,%s)', a.e.tenant, a.e.project, max_bytes)
     rows(a, 'INSERT INTO inv.user_upload_limits VALUES(%s,%s,%s)', a.e.tenant, max_active, max_bytes)
     maintain(a, tmp_path)
-    port = hold_port()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
     origin = f'http://127.0.0.1:{port}'
     who = {}
     identity = SimpleNamespace(token=lambda _subject, claims=None: a.jwt.token(who['actor'], claims=claims))

@@ -4,7 +4,6 @@ import time
 import pytest
 from test_workspace_start import first, remote, storage, node_runtime, approval
 from test_server_container import business_login
-from browser_routing import stop_routing
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv("INV_LIVE_WORKSPACE_BROWSER") != "1", reason="dedicated production Chromium lane")]
@@ -241,7 +240,7 @@ def test_a_succeeded_run_is_downloaded_edited_and_published_by_three_people(
             before = result_state(a)
             for route in held:
                 route.continue_()
-            stop_routing(page, "**/result")
+            page.unroute("**/result")
             expect(page.get_by_test_id("run-detail-status-badge")).to_have_text("SUCCEEDED")
 
             _, stored = decode_snapshot(a.storage.restore(

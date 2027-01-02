@@ -29,35 +29,6 @@ class FixtureGuardRefusal(ValueError):
         super().__init__(f"First-record {action} refused ({code}).")
 
 
-def settle(dsn):
-    """Finish the maintenance that building this disposable cluster made due, in every connectable database.
-
-    An automatic analyze left over from the fixture writes WAL into a guarded scan, which is then refused.
-    Autovacuum stays on, and the guard, its comparison, its refusals and the attempt limit are unchanged.
-    """
-    def drain(admin):
-        # Wait for running autovacuum workers. Never cancel one.
-        deadline = time.monotonic() + 30
-        while admin.execute("SELECT EXISTS (SELECT FROM pg_stat_activity "
-                            "WHERE backend_type='autovacuum worker')").fetchone()[0]:
-            if time.monotonic() >= deadline:
-                raise ValueError("an autovacuum worker is still running in the disposable cluster")
-            time.sleep(0.05)
-
-    with psycopg.connect(dsn, autocommit=True) as admin:
-        if admin.execute("SHOW autovacuum").fetchone() != ("on",):
-            raise ValueError("the disposable cluster must keep autovacuum on")
-        names = [name for name, in admin.execute("SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname")]
-        # ANALYZE rewrites pg_statistic, so that table needs the second pass.
-        for command in ("VACUUM (FREEZE, ANALYZE)", "VACUUM (FREEZE)"):
-            drain(admin)
-            for name in names:
-                with psycopg.connect(dsn, dbname=name, autocommit=True) as session:
-                    session.execute(command)
-                    session.execute("SELECT pg_stat_force_next_flush()")
-        drain(admin)
-
-
 def note_attempt(number, outcome, start):
     # Only fixed phase/code labels and elapsed time may leave the private fixture.
     line = f"first-record attempt={number} outcome={outcome} seconds={time.monotonic()-start:.2f}"
@@ -176,7 +147,6 @@ def admit(request, initial):
 
     def execute(action, *args):
         if action == "baseline":
-            settle(request["database"]["dsn"])
             with psycopg.connect(request["database"]["dsn"], autocommit=True) as admin:
                 admin.execute("VACUUM (FREEZE)")
                 admin.execute("CHECKPOINT")

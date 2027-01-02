@@ -148,19 +148,10 @@ def main(role, slot, batch, action, node):
 
 if __name__ == "__main__":
     try:
-        if len(sys.argv) in (4, 10) and sys.argv[1] == "roster":
+        if len(sys.argv) == 4 and sys.argv[1] == "roster":
             from renewal_roster import roster
             from node_renewal_stop import canonical
-            local = None
-            if len(sys.argv) != 4:
-                import argparse
-                from node_departure_session import publication_input, publication_options
-                parser = argparse.ArgumentParser(allow_abbrev=False, add_help=False)
-                publication_options(parser)
-                local = publication_input(parser.parse_args(sys.argv[4:]))
-                require(local is not None, "local publication required")
-            result = roster(*sys.argv[2:4]) if local is None else roster(*sys.argv[2:4], local=local)
-            sys.stdout.buffer.write(canonical(result))
+            sys.stdout.buffer.write(canonical(roster(*sys.argv[2:])))
         else:
             main(*sys.argv[1:])
     except Exception as error:

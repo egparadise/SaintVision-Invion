@@ -3,7 +3,7 @@
 # Hardened, non-root, read-only rootfs compatible Nginx serving the apps/web SPA
 # Pinned with exact verified multi-arch OCI index SHA256 digests from Docker Hub registry:
 # - node:22-alpine: sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402
-# - nginx:1.30.9-alpine: sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
+# - nginx:1.27-alpine: sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10
 
 # Stage 1: Build Frontend Assets
 FROM node:22-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS builder
@@ -28,7 +28,7 @@ RUN npm run build
 # Production reproducibility: In production CI/CD, the resulting image is cryptographically sealed
 # by its Docker config image ID (sha256:64hex). Diagnostic probe utilities specify minimum version constraints
 # ('curl>=8', 'openssl>=3') to ensure modern TLS/crypto support; build variance is sealed by the final config ID.
-FROM nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce AS runner
+FROM nginx:1.27-alpine@sha256:65645c7bb6a0661892a8b03b89d0743208a18dd2f3f17a54ef4b76fb8e2f2a10 AS runner
 
 # Install curl and openssl for internal verified preflight probes with minimum version constraints
 RUN apk add --no-cache 'curl>=8' 'openssl>=3'

@@ -4,11 +4,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import uuid
 
 import pytest
-from held_port import hold_port
 
 ROOT = Path(__file__).resolve().parents[2]
 PREPARE = ROOT / "deploy" / "lan" / "prepare-pilot-database.sh"
@@ -34,7 +34,9 @@ def _run(*args: str, input_text: str | None = None) -> subprocess.CompletedProce
 
 
 def _free_port() -> int:
-    return hold_port()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        return int(listener.getsockname()[1])
 
 
 def _owned(container: str, network: str) -> None:

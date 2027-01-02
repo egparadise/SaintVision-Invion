@@ -2,7 +2,7 @@
 
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-import json, os, time, subprocess, hashlib
+import json, os, time, subprocess, socket, hashlib
 from uuid import uuid4
 from types import SimpleNamespace
 import pytest, psycopg
@@ -19,7 +19,6 @@ from test_containment import operators
 from test_approvals import approval
 from test_regular_renewal_fence import scope, blocked
 from tools.node_renewal_stop import Challenge, binding, issue as sign_stop
-from held_port import hold_port
 
 pytestmark = pytest.mark.postgres
 
@@ -109,7 +108,9 @@ def test_stop_boundary(env, tmp_path):
         overlapPeerPolicySHA256=hashlib.sha256(current_policy).hexdigest(),
         overlapExpiresAt=(datetime.now(timezone.utc)+timedelta(hours=1)).isoformat())).encode()
     proposal_sha = hashlib.sha256(proposal).hexdigest()
-    port = hold_port()
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
 
     def docker(*args):
         return subprocess.check_output(["docker", *args], text=True, timeout=35).strip()

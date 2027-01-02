@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import select
+import socket
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -34,8 +35,6 @@ from test_node_delivery import remote  # noqa: F401
 from test_snapshots import storage  # noqa: F401
 from test_start_browser import served, sign_in
 from test_studio_browser import synthetic_idp
-from browser_routing import stop_routing
-from held_port import hold_port
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Node")]
 MIB = 1024 ** 2
@@ -51,7 +50,9 @@ def screen(remote, storage, monkeypatch, tmp_path, request):  # noqa: F811
     working = tmp_path / "working"
     working.mkdir(mode=0o700)
     mode = getattr(request, "param", "configured")
-    port = hold_port()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     realm = tmp_path / "sample-browser"
     realm.mkdir()
@@ -214,7 +215,7 @@ def test_a_lost_answer_is_continued_with_the_same_request(screen):
     button.click()
     is_state(state, "unknown", "결과를 모름")
     shot(a, "unknown")
-    stop_routing(a.page, "**/storage-samples")
+    a.page.unroute("**/storage-samples")
     assert seen == [201] and checks(a) == [(True, 1, 0)]
     expect(button).to_have_text("같은 요청으로 다시 확인")
     button.click()

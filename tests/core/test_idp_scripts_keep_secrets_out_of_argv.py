@@ -399,28 +399,3 @@ def test_the_keycloak_container_mounts_its_own_files_not_the_directory():
 def test_no_container_mounts_the_secrets_directory_wholesale():
     for line in logical_lines("idp-up.sh"):
         assert '"$SECRETS:/run/secrets' not in line, line
-
-
-def test_idp_image_and_approval_version_are_aligned():
-    launch = script("idp-up.sh")
-    assert "quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165" in launch
-    assert "postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93" in launch
-    approval = script("idp-approval-client.sh")
-    assert r"Keycloak 26\.8\.4(?:\s|$)" in approval
-    assert "PC3" in approval and "26.8.4" in approval
-
-
-def test_management_uses_verified_tls_without_a_cleartext_fallback():
-    launch = script("idp-up.sh")
-    assert "--http-enabled=false" in launch and "--http-enabled=true" not in launch
-    assert '--add-host "$S0_LOGIN_HOST:127.0.0.1"' in launch
-    assert "/run/public.jks:ro" in launch
-    assert launch.index('-verify_hostname "$S0_LOGIN_HOST"') < launch.index('remove_if_ours "$DB_CONTAINER"')
-    for name in ("idp-realm.sh", "idp-approval-client.sh"):
-        text = script(name)
-        assert "S0_LOGIN_HOST" in text and ":8443" in text
-        assert "config truststore --trustpass public-only /run/public.jks" in text
-        assert "localhost:8080" not in text and "--no-config" not in text
-        assert "--insecure" not in text and "--no-verify" not in text
-    realm = script("idp-realm.sh")
-    assert realm.index("config truststore") < realm.index("config credentials")

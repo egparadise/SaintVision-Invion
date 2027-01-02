@@ -172,8 +172,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     }
     workspaceChosen.current = true;
     setSelectedWorkspaceId(id);
-    // Nothing changes when the Workspace of the Run was already taken over, so ask the server again here.
-    if (id === selectedWorkspaceId) void loadStartReadiness();
   };
   const startReadinessRequest = useRef(0);
   const resumeOperationRef = useRef<WorkspaceResumeOperation | null>(null);
@@ -592,14 +590,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
     void loadStartReadiness();
     return () => { startReadinessRequest.current += 1; };
   }, [loadStartReadiness]);
-
-  // What was read beside a Run is older than its end: read it again on the way to the next one.
-  const stepBefore = useRef(currentStep);
-  useEffect(() => {
-    const leftRun = stepBefore.current === 4 && currentStep !== 4;
-    stepBefore.current = currentStep;
-    if (leftRun) void loadStartReadiness();
-  }, [currentStep, loadStartReadiness]);
 
   // Every read of the start goes through here. Only the last one, and only for the Run still shown, changes the screen.
   const readStart = async (): Promise<{ value?: WorkspaceStartView; error?: unknown; latest: boolean }> => {
@@ -2074,12 +2064,6 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
               </div>
             </div>
 
-            <p data-testid="studio-draft-warning">
-              <strong>여기서 만든 파일과 편집 내용은 자동 저장되지 않습니다.</strong>{' '}
-              Studio를 떠나거나 새로고침하면 이 창의 편집 내용이 사라질 수 있습니다. 원본은 내 PC에 따로 보관하세요.
-              <br />
-              실행 준비를 요청할 때 이 목록의 모든 파일을 서버로 보냅니다. 요청 뒤에 수정한 내용은 이미 보낸 파일에 반영되지 않습니다.
-            </p>
             <form
               style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', marginBottom: '12px' }}
               onSubmit={(event) => {
@@ -2106,7 +2090,7 @@ export const DeveloperStudio: React.FC<DeveloperStudioProps> = ({
             {fileError && <p role="alert" data-testid="studio-file-error">{fileError}</p>}
             {files.length === 0 && (
               <p role="status" data-testid="studio-no-files">
-                실행할 파일이 없습니다. 새 파일을 만들거나 내 PC의 파일을 여세요.
+                실행할 파일이 없습니다. 새 파일을 만들거나 내 PC의 파일을 여세요. 여기 있는 파일이 모두 서버로 보내집니다.
               </p>
             )}
 

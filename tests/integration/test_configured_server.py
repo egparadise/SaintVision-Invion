@@ -6,6 +6,7 @@ from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import time
@@ -16,7 +17,6 @@ import psycopg
 import pytest
 from jwt_support import jwt_fixture
 from tools import check_portal_before_login
-from held_port import hold_port
 
 ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.postgres
@@ -31,7 +31,9 @@ def running_server(env, tmp_path, identity, *, epoch=None, allowed_origins=(), b
         "jwks_file": str(identity.path),
     }, "allowedOrigins": list(allowed_origins), **({"business": True} if business else {})}), encoding="utf-8")
     config.chmod(0o600)
-    port = hold_port()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     child_env = {**os.environ, "INV_API_CONFIG": str(config),
                  "INV_RUNTIME_DSN": env.runtime,
                  "INV_RECOVERY_EPOCH": epoch or env.epoch,

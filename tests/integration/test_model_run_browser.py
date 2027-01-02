@@ -8,6 +8,7 @@ does everything and no response is intercepted. This is no evaluation of an AI m
 import hashlib
 import json
 import os
+import socket
 import sys
 import time
 from types import SimpleNamespace
@@ -40,8 +41,6 @@ from test_node_delivery import remote  # noqa: F401
 from test_snapshots import storage  # noqa: F401
 from test_start_browser import approve, served, sign_in, watched
 from test_studio_browser import synthetic_idp
-from browser_routing import stop_routing
-from held_port import hold_port
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Node model execution")]
 WEIGHTS = b"[2,1]"
@@ -55,7 +54,9 @@ def screen(remote, storage, monkeypatch, tmp_path, request):  # noqa: F811
         signing_key=f.key, policy_version="first-workspace:1", client=f.client)
     working = tmp_path / "working"
     working.mkdir(mode=0o700)
-    port = hold_port()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
     origin = f"http://127.0.0.1:{port}"
     realm = tmp_path / "model-browser"
     realm.mkdir()
@@ -250,7 +251,7 @@ def test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure(scr
     page.route("**/model-runs/prepare", lose)
     page.get_by_test_id("model-run-prepare").click()
     expect(page.get_by_test_id("model-run-refusal")).to_have_attribute("data-kind", "unknown")
-    stop_routing(page, "**/model-runs/prepare")
+    page.unroute("**/model-runs/prepare")
     open_run(a, run)
     expect(page.get_by_test_id("model-run-recheck-note")).to_be_visible()
     shot(a, "repeat-answer-lost")

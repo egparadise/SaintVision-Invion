@@ -26,7 +26,6 @@ from test_long_runs_real_pg import own, poll, session, state
 from test_node_delivery import policy
 from test_node_runtime import node_runtime, active, container  # noqa: F401
 from test_snapshots import storage  # noqa: F401
-from held_port import hold_port
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv("INV_LIVE_RENEWAL") != "1", reason="disposable Linux runner only")]
@@ -58,7 +57,9 @@ def launch_service(a, ca, client_cert, renewal_key, concurrent=1):
         maxLeaseWindowSeconds=50, renewalPublicKeys=[dict(
             state="active", publicKey=base64.b64encode(renewal_key.public_bytes_raw()).decode())])))
     command("sudo", "chown", "root:root", str(limits))
-    address = ("127.0.0.1", hold_port())
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        address = sock.getsockname()
     listen = f"127.0.0.1:{address[1]}"
     a.ca, a.endpoint = ca, "https://" + listen
     a.service_args = [*a.args, "--serve", "--listen", listen,

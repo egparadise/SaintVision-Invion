@@ -13,7 +13,7 @@ Their common base is 142b517f. The prior candidate must not be deployed.
 | Heartbeats | Serving listener, mTLS peer identity checks, request/response wire types and public Go contracts are unchanged. |
 | Execution | Permit validation, runner, recovery, reconciliation, Docker engine, object transfer and storage handlers remain from the same operating source. A separate recovery-custody executable is not an inv-node subcommand. |
 | Offline migration tools | The 112 migrationverify files and 31 internal/migrationcontext files from the operating tree are offline tooling/tests/resources. No serving-package import reaches them. They remain in the source revision for that separate workflow; they are not linked into this node image. |
-| Module dependencies | Identical node go.mod at the two compared revisions and no differences under packages/contracts-go. The node has since moved from Go 1.23.12 to Go 1.26.12 and from golang.org/x/text v0.14.0 to v0.39.0 for security fixes, so go.mod, go.sum and the executable differ from both revisions. |
+| Module dependencies | Identical node go.mod at both revisions and no differences under packages/contracts-go. |
 
 Recheck with `git diff --exit-code 1efea494 HEAD -- services/node-agent/runtime services/node-agent/transport services/node-agent/transfer services/node-agent/internal/wire packages/contracts-go`.
 Compare CLI help from both built inv-node executables. For the shipped binary

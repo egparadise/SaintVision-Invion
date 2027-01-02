@@ -477,7 +477,6 @@ def test_fresh_auth_only_behaviour_allows_exactly_four_realm_mutations(tmp_path)
     env = {
         **os.environ,
         "PATH": str(tmp_path) + os.pathsep + os.environ.get("PATH", ""),
-        "S0_LOGIN_HOST": "idp.test",
         "SV_FAKE_DOCKER_LOG": str(log),
         "SV_IDP_APPLY_MODE": "fresh-auth-only",
         "SV_REALM_CHECKER": str(checker),
@@ -517,7 +516,6 @@ def test_unknown_apply_mode_exits_before_any_docker_call(tmp_path):
     env = {
         **os.environ,
         "PATH": str(tmp_path) + os.pathsep + os.environ.get("PATH", ""),
-        "S0_LOGIN_HOST": "idp.test",
         "SV_FAKE_DOCKER_LOG": str(log),
         "SV_IDP_APPLY_MODE": "unexpected",
     }

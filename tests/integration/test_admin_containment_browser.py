@@ -8,6 +8,7 @@ from contextlib import contextmanager
 import re
 import json
 import os
+import socket
 from types import SimpleNamespace
 
 import psycopg
@@ -25,7 +26,6 @@ from test_node_catalogue_integration import observe
 from test_quarantine_clear import fresh_observation
 from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business, synthetic_idp  # noqa: F401
-from held_port import hold_port
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(
     os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required',
@@ -61,7 +61,9 @@ def portal(a, tmp_path, *, provisioned=False):
         # The portal lists only Nodes assigned to the project.
         conn.execute('INSERT INTO inv.project_nodes(tenant_id,project_id,node_id) VALUES(%s,%s,%s)'
                      ' ON CONFLICT DO NOTHING', (a.e.tenant, a.e.project, a.e.node))
-    port = hold_port()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
     origin = f'http://127.0.0.1:{port}'
     who = {}
     identity = SimpleNamespace(token=lambda _subject, claims=None: a.jwt.token(who['actor'], claims=claims))

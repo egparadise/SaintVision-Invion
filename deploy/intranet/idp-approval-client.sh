@@ -6,7 +6,7 @@ approval() (
   set -euo pipefail
   umask 077
   : "${REALM:?}" "${ORIGIN:?}" "${OWNER_ID:?}" "${PRIVATE:?}"
-  export REALM ORIGIN OWNER_ID PRIVATE IDP_ID REALM_ID S0_LOGIN_HOST
+  export REALM ORIGIN OWNER_ID PRIVATE IDP_ID REALM_ID
   python3 -I - "$1" <<'PY'
 import json,os,re,secrets,subprocess,sys,fcntl
 from pathlib import Path
@@ -27,15 +27,8 @@ require(re.fullmatch('[0-9a-f]{64}',cid) and rid)
 identity=subprocess.run(['docker','inspect','--type','container','--format','{{.Id}} {{.State.Running}}',cid],
                         capture_output=True,timeout=15)
 require(identity.returncode==0 and identity.stdout.strip().decode()==cid+' true')
-host=os.environ.get("S0_LOGIN_HOST","")
-require(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+",host))
-hosts=subprocess.run(["docker","exec",cid,"cat","/etc/hosts"],capture_output=True,timeout=15,check=True)
-require([row[0] for line in hosts.stdout.decode().splitlines() if (row:=line.split("#")[0].split()) and host in row[1:]]==["127.0.0.1"])
-trust=subprocess.run(["docker","exec",cid,"sh","-c","test -s /run/public.jks && /opt/keycloak/bin/kcadm.sh config truststore --trustpass public-only /run/public.jks"],capture_output=True,timeout=90)
-require(trust.returncode==0)
-server="https://"+host+":8443"
 def kc(op,path,*args,body=None):
-    a=['docker','exec','-i',cid,'/opt/keycloak/bin/kcadm.sh',op,path,'--server',server,'--realm','master']
+    a=['docker','exec','-i',cid,'/opt/keycloak/bin/kcadm.sh',op,path,'--server','http://localhost:8080','--realm','master']
     if path!='serverinfo' and not path.startswith('realms/'): a+=['-r',realm]
     if body is not None: a+=['-f','-']
     result=subprocess.run(a+list(args),input=json.dumps(body).encode() if body is not None else b'',
@@ -74,8 +67,7 @@ def pending():
         offset+=len(batch)
 def inspect():
     version=subprocess.run(['docker','exec',cid,'/opt/keycloak/bin/kc.sh','--version'],capture_output=True,timeout=45)
-    if version.returncode or not re.search(rb'\bKeycloak 26\.8\.4(?:\s|$)',version.stdout):
-        raise SystemExit('중단: PC3의 Keycloak 26.8.4를 확인하지 못했습니다. PC3를 먼저 26.8.4로 올리고 확인한 뒤 이번 판 설치를 시작하세요.')
+    require(version.returncode==0 and re.search(rb'\bKeycloak 26\.4\.7(?:\s|$)',version.stdout))
     policy=get('realms/'+realm,'--fields','id,realm,browserFlow,otpPolicyType,otpPolicyCodeReusable')
     require(policy['id']==rid and policy['realm']==realm)
     require(policy['otpPolicyType']=='totp' and policy.get('otpPolicyCodeReusable') is False)

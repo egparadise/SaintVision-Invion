@@ -21,7 +21,6 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "deploy/lan"))
 import worker_storage as storage
-from held_port import hold_port
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "linux" or not os.getenv("INV_STORAGE_SOURCE_ROOT"),
@@ -64,7 +63,9 @@ def installation(tmp_path):
         (folder / filename).chmod(0o600)
     agent = os.environ["INV_STORAGE_AGENT_IMAGE"]
     image = json.loads(storage.docker("image", "inspect", agent))[0]
-    port = int(os.environ.get("INV_STORAGE_TEST_PORT", hold_port()))
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = int(os.environ.get("INV_STORAGE_TEST_PORT", reservation.getsockname()[1]))
     manifest = dict(
         nodeId=node,
         tenantId=tenant,

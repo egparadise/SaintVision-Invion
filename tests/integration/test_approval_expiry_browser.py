@@ -1,6 +1,7 @@
 """The 60-second expiry warning on the built screen: what Chromium really computes, and what a sleep changes."""
 from datetime import datetime, timedelta, timezone
 import re
+import socket
 
 from test_approval_browser import ROOT, pytestmark  # noqa: F401
 from test_approvals import approval, request  # noqa: F401
@@ -8,8 +9,6 @@ from test_control_api import api  # noqa: F401
 from test_server_container import business_login  # noqa: F401
 from test_studio_browser import studio_business  # noqa: F401
 from test_ui_gaps_browser import prod_bundle_page, running_business_server, synthetic_idp_for
-from browser_routing import stop_routing
-from held_port import hold_port
 
 NODES = re.compile(r'/v1/(projects/[^/]+/)?nodes(\?|$)')
 
@@ -138,7 +137,7 @@ def check_loading_placeholder(page):
     page.emulate_media(reduced_motion='reduce')
     page.wait_for_function(f'{still} && {count} === 0', timeout=1_000)
     assert held
-    stop_routing(page, NODES)  # This also lets the held requests go on.
+    page.unroute(NODES)  # This also lets the held requests go on.
     expect(placeholder).to_have_count(0)
 
 
@@ -260,7 +259,9 @@ def test_approval_expiry_warning_starts_at_60_seconds(studio_business, tmp_path)
     from playwright.sync_api import expect
 
     a = studio_business
-    port = hold_port()
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
     origin = f'http://127.0.0.1:{port}'
     errors = []
     with running_business_server(a.e, tmp_path, a.jwt, allowed_origins=[origin]) as server, \

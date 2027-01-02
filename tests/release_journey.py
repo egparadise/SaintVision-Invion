@@ -358,7 +358,7 @@ with multi_actor_synthetic_idp(jwt_fix, origin) as idp_for:
     shutil.copytree("apps/web/dist", candidate/"portal-assets")
     compose = root / "compose.json"
     compose.write_text(json.dumps({"services":{"gateway":{
-        "image":"nginx:1.30.9-alpine","container_name":"saintvision-web","network_mode":"host",
+        "image":"nginx:1.27-alpine","container_name":"saintvision-web","network_mode":"host",
         "restart":"unless-stopped","volumes":[
             f"{Path.cwd()}/deploy/release/nginx/nginx.conf:/etc/nginx/nginx.conf:ro",
             f"{live}:/usr/share/nginx:ro", f"{live}:/etc/nginx/conf.d:ro", f"{certs}:/etc/nginx/certs:ro"]}}}))

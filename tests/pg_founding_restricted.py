@@ -223,12 +223,9 @@ class Recovery:
             INV_RECOVERY_EPOCH=self.epoch,
         )
         env.pop("INV_TEST_ADMIN_DSN", None)
-        sock = socket.socket()  # bound but not listening, so nothing else is given this port before its server starts
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        if os.name == "nt":
-            sock.close()
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
         started = datetime.now(timezone.utc)
         old = (self.window / "stopped.json").read_bytes()
         exe = sys.executable

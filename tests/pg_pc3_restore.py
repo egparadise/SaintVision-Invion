@@ -89,8 +89,8 @@ def interrupt_restore(restore, pin):
             for pid in children.read_text().split():
                 try:
                     argv = Path(f"/proc/{pid}/cmdline").read_bytes().split(bytes([0]))
-                except (FileNotFoundError, ProcessLookupError):
-                    continue  # This child ended between the listing and the read.
+                except FileNotFoundError:
+                    continue
                 if b"--single-transaction" in argv and b"pc3_verify" in argv:
                     proc.terminate()
                     out, error = proc.communicate(timeout=60)

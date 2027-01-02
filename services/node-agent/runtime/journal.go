@@ -12,7 +12,6 @@ import (
 	goruntime "runtime"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 type Record struct {
@@ -29,10 +28,8 @@ type Record struct {
 }
 
 type Journal struct {
-	root        string
-	lock        *os.File
-	publication sync.Mutex
-	unsynced    bool
+	root string
+	lock *os.File
 }
 
 func OpenJournal(root string, config Config) (*Journal, error) {
@@ -62,10 +59,6 @@ func OpenJournal(root string, config Config) (*Journal, error) {
 			err = errors.New("NODE-0012: journal identity or epoch requires reconciliation")
 		}
 	}
-	if err == nil {
-		// A previous process may have exited between linkat and directory sync.
-		err = journal.syncDir()
-	}
 	if err != nil {
 		_ = journal.Close()
 		return nil, err
@@ -82,57 +75,22 @@ func (j *Journal) syncDir() error {
 	defer directory.Close()
 	return directory.Sync()
 }
-
-// First publication must be exclusive. No staging name may enter a signed
-// journal snapshot. An interrupted anonymous write disappears on last close.
 func (j *Journal) create(path string, value any) error {
 	bytes, err := json.Marshal(value)
 	if err != nil {
 		return err
 	}
-	file, err := openInitial(j.root)
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return fmt.Errorf("NODE-0013: anonymous journal file unavailable: %w", err)
+		return err
 	}
 	_, writeErr := file.Write(bytes)
-	if writeErr != nil || file.Sync() != nil {
-		_ = file.Close()
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if writeErr != nil || syncErr != nil || closeErr != nil {
 		return errors.New("NODE-0013: durable journal write failed")
 	}
-	j.publication.Lock()
-	defer j.publication.Unlock()
-	err = publishInitial(file, path)
-	closeErr := file.Close()
-	if err != nil {
-		return err
-	}
-	j.unsynced = true
-	if err = j.syncPublication(); err != nil {
-		return err
-	}
-	return closeErr
-}
-
-// A linked name may already be visible after a failed directory sync.
-// Serialize with publication and retry the barrier before using such a name
-// for admission, removal, or duplicate replies. Call with publication held.
-func (j *Journal) syncPublication() error {
-	if j.unsynced {
-		if err := j.syncDir(); err != nil {
-			return fmt.Errorf("NODE-0013: journal directory sync failed: %w", err)
-		}
-		j.unsynced = false
-	}
-	return nil
-}
-
-func (j *Journal) readInitial(path string, value any) error {
-	j.publication.Lock()
-	defer j.publication.Unlock()
-	if err := j.syncPublication(); err != nil {
-		return err
-	}
-	return readPrivate(path, value)
+	return j.syncDir()
 }
 
 func (j *Journal) createAtomic(path string, value any) error {
@@ -187,7 +145,7 @@ func readPrivate(path string, value any) error {
 func (j *Journal) Get(command string) (*Record, *contracts.NodeStopReceipt, error) {
 	path := filepath.Join(j.root, command+".intent")
 	var record Record
-	if err := j.readInitial(path, &record); os.IsNotExist(err) {
+	if err := readPrivate(path, &record); os.IsNotExist(err) {
 		return nil, nil, nil
 	} else if err != nil {
 		return nil, nil, err
@@ -196,7 +154,7 @@ func (j *Journal) Get(command string) (*Record, *contracts.NodeStopReceipt, erro
 		return nil, nil, errors.New("NODE-0013: journal identity differs")
 	}
 	var receipt contracts.NodeStopReceipt
-	if err := j.readInitial(filepath.Join(j.root, command+".receipt"), &receipt); os.IsNotExist(err) {
+	if err := readPrivate(filepath.Join(j.root, command+".receipt"), &receipt); os.IsNotExist(err) {
 		return &record, nil, nil
 	} else if err != nil {
 		return nil, nil, err
@@ -238,7 +196,7 @@ func (j *Journal) beginExecution(p Permit, name string, neverStarted bool, v2 *c
 			Epoch, Command string
 			Token          uint64
 		}
-		err := j.readInitial(path, &prior)
+		err := readPrivate(path, &prior)
 		if err == nil {
 			if prior.Epoch != entry.Epoch || token < prior.Token || (token == prior.Token && prior.Command != entry.Command) {
 				return nil, errors.New("NODE-0014: stale allocation fence")
@@ -350,7 +308,7 @@ func (j *Journal) RecordQuarantine(request contracts.BuildQuarantineRequest, rec
 // a receipt until deletion of this specific container ID is confirmed.
 func (j *Journal) Prepared(record Record) (*contracts.NodeStopReceipt, error) {
 	var receipt contracts.NodeStopReceipt
-	err := j.readInitial(filepath.Join(j.root, string(record.Claim.CommandId)+".stopped"), &receipt)
+	err := readPrivate(filepath.Join(j.root, string(record.Claim.CommandId)+".stopped"), &receipt)
 	if os.IsNotExist(err) {
 		return nil, nil
 	}
@@ -404,7 +362,7 @@ func (j *Journal) PinPeerPolicy(version int64, hash string) error {
 		Version int64
 		Hash    string
 	}{version, hash}
-	err := j.readInitial(path, &prior)
+	err := readPrivate(path, &prior)
 	if os.IsNotExist(err) {
 		return j.create(path, next)
 	}

@@ -264,29 +264,11 @@ def check_stream(identity, doc, name, stream):
 
 
 def store(path, data):
-    """Publish once and whole: however the program ends, the path holds every byte or is absent."""
-    import contextlib
-    import errno
-    secure(path.parent)
-    folder = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY | os.O_CLOEXEC)
-    try:
-        if not path.exists():
-            try:
-                fd = os.open(".", os.O_TMPFILE | os.O_WRONLY | os.O_CLOEXEC, 0o600, dir_fd=folder)
-            except OSError as exc:
-                if exc.errno in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL):
-                    raise NotImplementedError("backup storage lacks unnamed files") from exc
-                raise
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(data)
-                stream.flush()
-                os.fsync(fd)
-                with contextlib.suppress(FileExistsError):
-                    os.link(f"/proc/self/fd/{fd}", path.name, dst_dir_fd=folder)
+    from node_issuance_authority import append
+    if path.exists():
         require(secure(path).read_bytes() == data, "refuse replacement")
-        os.fsync(folder)
-    finally:
-        os.close(folder)
+    else:
+        append(path, data)
 
 
 def draft(folder, identity, doc, hashes_by_name, expires, trust=TRUST):

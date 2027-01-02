@@ -13,8 +13,8 @@
   ],
   "observerInput": "simulated-results-and-clock",
   "lock": "postgres-advisory",
-  "runId": 53275042206,
-  "commit": "0c7579ec45258d8b7a595ba7b80972d37ee0b020",
+  "runId": 52999459273,
+  "commit": "7156440656d3e093bde761a53829c73d69290ed9",
   "passedCases": [
     "test_cli_accepts_root_password_after_init_subcommand",
     "test_continuous_cli_excludes_second_observer_and_releases",
@@ -82,8 +82,8 @@
       "sha256": "e0e447b4bf9335d029d02384f5fd04bb969bbf3529c2b1ddd620d2e9dcd93b30"
     },
     "tests/integration/test_lan_pilot_database_real_pg.py": {
-      "blob": "80975c6a38dea4901d95375b39cc91be08439a77",
-      "sha256": "d3e61568e1a2bbebd0eced57c04ccf832a683ff6816e3a5fdd1432b7a019997e"
+      "blob": "533d104b761b442d4b9ea98acd31f35e68c0b1b6",
+      "sha256": "b653a167fac377457550911820227851fdd5dd0ae882cac91961b67850f29b82"
     }
   }
 }

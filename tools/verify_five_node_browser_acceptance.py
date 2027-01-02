@@ -542,12 +542,9 @@ def launch_vite_fixture_server(
             f"Vite entry not found at {vite_entry}; run `npm ci` in apps/web first"
         )
 
-    probe = socket.socket()  # bound but not listening, so nothing else is given this port before its server starts
-    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    probe.bind(("127.0.0.1", 0))
-    vite_port = probe.getsockname()[1]
-    if os.name == "nt":
-        probe.close()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        vite_port = probe.getsockname()[1]
 
     origin = f"http://127.0.0.1:{vite_port}"
     log_dir = ROOT / "artifacts" / "five-node-browser-acceptance"
