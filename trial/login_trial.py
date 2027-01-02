@@ -114,7 +114,7 @@ spoil("login with a second name", lambda: os.link(login, "/run/second"), "소유
 spoil("login is a link", lambda: (login.rename("/run/real"), login.symlink_to("/run/real")), "읽지 못했습니다", lambda: (os.unlink("/run/real"), files()))
 spoil("login with another word", lambda: put(login, f"postgres\n{'0' * 64}\n"), "확인한 접속 파일과 다릅니다")
 spoil("login with another account name", lambda: put(login, f"founder\n{WORD}\n"), "확인한 접속 파일과 다릅니다")
-spoil("nothing opened", lambda: shutil.rmtree(HOME), "NB-256을 open")
+spoil("nothing opened", lambda: shutil.rmtree(HOME), "접속 파일이 없습니다")
 spoil("state of another database", lambda: state(dbname="elsewhere"), "DB와 다릅니다", state)
 spoil("state of another server", lambda: state(port=5433), "DB와 다릅니다", state)
 spoil("installation owned by another account", lambda: sql("saintvision-postgres", "ALTER SCHEMA sv_transition OWNER TO founder"), "주인이 설치 계정이 아닙니다",
@@ -175,7 +175,7 @@ said(q, "48", text, 0, "Recovery ledger closed", "Installation")
 want = ["authorize-renewal-departure inspect", "authorize-renewal-departure check", "authorize-renewal-departure apply", "fleet", "permit", "stage-leaf-rotation-batch", "commit-leaf-rotation-batch", "retire-leaf-rotation-batch"]
 check("each direct command read the login once", READS.read_text().splitlines() == want, READS.read_text())
 opened(q, "close")
-said(s, "46w without the file stops and asks nothing", B["46w"], 2, "NB-256을 open", "설치 계정 이름")
+said(s, "46w without the file stops and asks nothing", B["46w"], 2, "접속 파일이 없습니다", "설치 계정 이름")
 files()
 
 # --- NB-46w with the real window tool.
