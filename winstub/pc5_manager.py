@@ -35,7 +35,12 @@ def main(a):
                 sys.exit("not completed")
             import trial_sign as t
             bundle, signer = folder.parent / "inspect-install", t.key(HOME / "trial-node.key")
-            (done.parent / (step.removeprefix("export-") + ".json")).write_bytes(t.attest(bundle, signer) if step == "attest-finalized" else t.receipt(bundle, signer))
+            target = done.parent / (step.removeprefix("export-") + ".json")
+            if step == "attest-finalized":      # a new signature every time, and like the real one a different result is never overwritten
+                assert not target.exists(), "different result already exists"
+                target.write_bytes(t.attest(bundle, signer))
+            elif not target.exists():      # the real one gives the receipt that was kept when the work ended
+                target.write_bytes(t.receipt(bundle, signer))
             return
         assert names == {"scope.json", "fleet-check.json" if step == "install" else "commit-receipt.json"}, "wrong inbox"
         (folder.parent / "results").mkdir(exist_ok=True)
