@@ -169,6 +169,14 @@ for slot, words in (("node1", ("handover-store", "plan-full", "plan.json")), ("n
                     ("node3", ("handover-send", "plan-full", "../x.json")), ("node3", ("handover-send", "other", "plan.json")), ("node1", ("handover-store", "bundles", "node2.tar")), ("node3", ("handover-send", "limits", "node3.json")), ("node1", ("handover-store", "limits", "node2.json"))):
     check("표에 없는 것은 거절: " + slot + " " + " ".join(words), "refused" in raw(slot, *words, data=dict(files={words[2]: "eA=="})) or "거절" in raw(slot, *words, data={}))
 
+from public_trial import hosts_trial
+def stage5(path, data):
+    (pc / path).parent.mkdir(exist_ok=True)
+    (pc / path).write_bytes(data)
+hosts_trial(at, pc5, stage5, lambda path: client.digest((pc / path).read_bytes()), check)
+if os.getenv("CARRY_ONLY"):
+    check.done("PUBLIC SSH COMPLETE")
+
 # before the seal
 (TRUST / "relay.json").write_text(json.dumps(cfg))
 check("닫기 전에는 갱신 명령이 안 됨", all("refused" in raw("node3", *w, data={}) or "거절" in raw("node3", *w, data={}) for w in (("observe", "source", "a" * 64), ("place", B), ("export", B))))

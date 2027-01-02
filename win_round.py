@@ -147,6 +147,22 @@ def ready(**k):
 
 PLACE, BACKUP, PHRASE, OWNER = r"PLACE 를 적으세요:", r"BACKUP DONE 를 적으세요:", r"Key passphrase:", r"passphrase for key[^\n]*?:"
 part = sys.argv[1]
+if part == "carry":
+    exec(Path("win_round_first.py").read_text("utf-8"))
+    sys.path[:0] = ["product/tools", "product/deploy/lan"]
+    from public_trial import hosts_trial
+    def stage5(path,data):
+        p = T/"pub"/path.split("/")[1]
+        p.write_bytes(data)
+        w.line(f"New-Item -ItemType Directory -Force SaintVisionIssuance/handover/{path.split('/')[0]} | Out-Null; Copy-Item '{p}' SaintVisionIssuance/handover/{path}")
+    def read5(path):
+        out = w.line(f"(Get-FileHash SaintVisionIssuance/handover/{path}).Hash")
+        return re.search(r"[A-F0-9]{64}",out)[0].lower()
+    def carry5(action):
+        out=w.line("Invoke-SvRound "+action)
+        return w.code(),out
+    hosts_trial(at,carry5,stage5,read5,check)
+    w.close()
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))
     exec(Path("win_round_rest.py").read_text("utf-8"))
