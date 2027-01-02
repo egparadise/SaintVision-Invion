@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+from secrets import token_hex
 from uuid import uuid4
 
 from terminal import Terminal, block, note, where
@@ -490,9 +491,15 @@ def old_runs():
         mark.write_text(json.dumps(dict(bound, oid="1"), sort_keys=True) + "\n")
         turn(t, "a mark of another database", "check", "worker", 3, "이 DB의 것이 아닙니다")
         mark.write_bytes(right)
+        runtime = token_hex(24)  # the product refuses an administrator: the worker has an ordinary login
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute(f"CREATE ROLE old_site_worker LOGIN PASSWORD '{runtime}' NOSUPERUSER NOBYPASSRLS IN ROLE inv_kernel")
+        worker = psycopg.conninfo.make_conninfo(dsn, user="old_site_worker", password=runtime)
         def cancel():  # the product's own worker step, as on the site: one unfinished run a call
-            done = subprocess.run([sys.executable, "-B", "-c", CANCEL, dsn, tenant], capture_output=True, text=True, timeout=120)
-            assert done.returncode == 0, done.stderr[-600:]
+            done = subprocess.run([sys.executable, "-B", "-c", CANCEL, worker, tenant], capture_output=True, text=True, timeout=120)
+            if done.returncode:
+                note("FAIL", "the product's cancelling", done.stderr.strip().splitlines()[-1][:300].replace(runtime, "<secret>"))
+                raise AssertionError("cancel")
         with psycopg.connect(dsn) as c:
             c.execute("SET session_replication_role=replica")
             put(c, late, "draft")
@@ -510,9 +517,13 @@ def old_runs():
         subprocess.run(["docker", "run", "-d", "--name", "saintvision-observer", "--entrypoint", "sleep", "postgres:16", "600"], check=True, capture_output=True)
         turn(t, "the observer came too early", "check", "after", 3, "observer가 먼저")
         subprocess.run(["docker", "rm", "-f", "saintvision-observer"], check=True, capture_output=True)
-        def moves(label, words, do, undo, *args):
+        wrong = []
+        def moves(label, words, do, undo, *args):  # each is put back, so all are seen in one run
             change(do, *args)
-            turn(t, label, "check", "after", 3, words)
+            try:
+                turn(t, label, "check", "after", 3, words)
+            except AssertionError:
+                wrong.append(label)
             change(undo, *args)
         moves("another value moved as well", "다른 값이 바뀌었습니다: inv.runs.attempt", "UPDATE inv.runs SET attempt=attempt+1 WHERE run_id=%s", "UPDATE inv.runs SET attempt=attempt-1 WHERE run_id=%s", ids[2])
         moves("the approval moved", "다른 값이 바뀌었습니다: inv.approval_requests.requester_id", "UPDATE inv.approval_requests SET requester_id='other'", "UPDATE inv.approval_requests SET requester_id='asker'")
@@ -523,6 +534,7 @@ def old_runs():
         moves("the records in another order", "순서나 개수와", "UPDATE inv.outbox SET event_type='inv.other' WHERE run_id=%s AND sequence=3", "UPDATE inv.outbox SET event_type='inv.containment.run_cancelled' WHERE run_id=%s AND sequence=3", ids[1])
         moves("one ended another way", "모두 취소되고", "UPDATE inv.runs SET state='failed' WHERE run_id=%s", "UPDATE inv.runs SET state='cancelled' WHERE run_id=%s", ids[2])
         turn(t, "the same again", "check", "after", 0, "OLD_RUNS_CANCELLED 4")
+        assert not wrong, wrong
     note("old runs PASS")
 
 
