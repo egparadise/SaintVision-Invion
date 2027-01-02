@@ -1,0 +1,36 @@
+name: TEST ONLY held port probe
+on:
+  push:
+    branches: [ci/claude/held-port-probe-3]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo sysctl -qw net.ipv4.ip_local_port_range="40000 40019"
+          python3 - <<'P'
+          import socket, sys
+          sys.path.insert(0, "tests/integration")
+          from held_port import hold_port
+          held = [hold_port() for _ in range(10)]
+          plain = []
+          try:
+              while True:
+                  s = socket.socket(); s.bind(("127.0.0.1", 0)); plain.append(s)
+          except OSError as e: print("plain choices stop with", e.errno)
+          ports = [s.getsockname()[1] for s in plain]
+          for s in plain: s.close()
+          more = []
+          try:
+              while True: more.append(hold_port())
+          except OSError as e: print("reservations stop with", e.errno)
+          print(len(held), len(ports), len(more))
+          assert ports and more and len(set(held)) == 10 and not set(ports) & set(held) and len(set(held + more)) == len(held + more)
+          print("RESERVATIONS_NEVER_SHARE_A_PORT")
+          P
