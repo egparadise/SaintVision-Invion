@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -168,11 +169,14 @@ def stack(t, old):
     assert word(out, "DB_REVISION").startswith("0067")
     t.no("another pin", "NB-230", at("stop", "0" * 64), "look 뒤에 달라졌습니다", 3)
     assert state(*names) == first
-    t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", target=me, limit=300)
-    t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", limit=300)
+    shas = [word(t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", limit=300, **more), "OLD_FOLDERS_SHA") for more in (dict(target=me), {})]
+    assert shas[0] == shas[1]
+    receipt = Path("/var/lib/sv-old-stack/folders-empty").read_text().splitlines()
+    assert receipt[0] == "OLD_FOLDERS_EMPTY|1" and receipt[1] == "API|" + old["api"] and [x.split("|")[1] for x in receipt[3:]] == [str(f) for f in old["folders"]], receipt
     assert [s.split()[1] for s in state(*names)] == ["true"] + ["false"] * 6 + ["true"]
     t.ok("NB-230", at("back"), "OLD_STACK_RESTORED", target=me, limit=200)
     assert state(*names) == first
+    assert not Path("/var/lib/sv-old-stack/folders-empty").exists()
     note("OK every old container returned with its own restart policy")
     pin = word(t.ok("NB-230", at("look"), "OLD_STACK_PIN"), "OLD_STACK_PIN")
     # A query of a killed program goes on in the database. The block must not take that for a quiet database.
@@ -244,9 +248,19 @@ def fresh(t, old, at):
     (base / "working").mkdir(parents=True)
     (base / "working/left").write_text("x")
     t.no("old work in the new place", "NB-234", (), "이미 자료가 있습니다", 3)
-    (base / "working/left").unlink()
-    for _ in range(2):
-        t.ok("NB-234", (), "WORKSPACE_FOLDERS_READY")
+    shutil.rmtree(base)
+    late = old["folders"][0] / "late"
+    late.write_text("x")
+    t.no("a file in an old folder after the stop", "NB-234", (), "옛 API의 폴더가 바뀌었거나", 3)
+    late.unlink()
+    assert not base.exists()
+    shas = [word(t.ok("NB-234", (), "WORKSPACE_FOLDERS_READY"), "NEW_FOLDERS_SHA") for _ in range(2)]
+    kept = Path("/var/lib/sv-old-stack/new-folders")
+    lines = kept.read_text().splitlines()
+    assert shas[0] == shas[1] and lines[0] == "NEW_FOLDERS_EMPTY|1" and [x.split("|")[1:3] for x in lines[4:]] == [[f"/var/lib/saintvision/{n}", "65532:65532:700"] for n in ("working", "objects", "restore")], lines
+    kept.write_text(kept.read_text() + "x\n")
+    t.no("the receipt was changed", "NB-234", (), "앞서 남긴", 3)
+    kept.write_text("\n".join(lines) + "\n")
     return out, env, dsn, hidden
 
 

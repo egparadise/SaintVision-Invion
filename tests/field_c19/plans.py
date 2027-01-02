@@ -259,7 +259,7 @@ def key(folder):
         row.update(change)
         script = folder / "b.ps1"
         script.write_text(block("NB-225b", row), encoding="utf-8")
-        done = call("pwsh", "-NoProfile", "-File", script, env=dict(os.environ, SystemRoot=str(windows), LOCALAPPDATA=str(folder / "local")))
+        done = call("pwsh", "-NoProfile", "-File", script, env=dict(os.environ, HOME=str(folder), SystemRoot=str(windows), LOCALAPPDATA=str(folder / "local")))
         out = done.stdout + done.stderr
         if (done.returncode == 0) != good or words not in out:
             note("FAIL", "NB-225b", label, done.returncode, out[-900:])
