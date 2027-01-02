@@ -19,6 +19,12 @@ def see(name, out, *want, without=()):
 keys = Path("/home/runner/.ssh"); keys.mkdir(mode=0o700, exist_ok=True); f = keys / "authorized_keys"
 f.write_text('# note\nssh-ed25519 AAAA one\nfrom="192.0.2.1" ssh-ed25519 AAAA two\nrestrict,from="192.0.2.1" ssh-ed25519 AAAA from="x"\n\n')
 Path("/run/sshd").mkdir(exist_ok=True)
+check = lambda: subprocess.run(["visudo", "-c"], capture_output=True, text=True)
+first = check(); print("sudo check of this machine", first.returncode, first.stdout + first.stderr)
+if first.returncode:  # the hosted image itself does not pass: the block has to say so, then the machine is put right
+    see("the machine's own fault", run(), "못 읽음: sudo 설정", "SITE_READ_PARTIAL PC3", "종료 코드 3", without=("  정상",))
+    for p in [Path("/etc/sudoers"), *Path("/etc/sudoers.d").iterdir()]: os.chown(p, 0, 0); p.chmod(0o440)
+    assert check().returncode == 0, check()
 out = run(); print(out); see("whole", out, "SITE_READ_OK PC3", "종료 코드 0", "runner 3 2", "pubkeyauthentication", "== 6", without=("못 읽음", "AAAA", "192.0.2.1"))
 see("placeholder", run("<PC>"), "PC를 고치세요", "종료 코드 2"); see("not root", run(user="runner"), "root 창", "종료 코드 2", without=("== 1",))
 fake = Path("/tmp/fake"); fake.mkdir()
