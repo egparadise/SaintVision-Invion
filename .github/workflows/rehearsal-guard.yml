@@ -26,11 +26,11 @@ jobs:
           set -euo pipefail
           cd tests/continuous
           python3 -B guard/make_allow.py "$RUNNER_TEMP/allow.json" "${{ matrix.mode }}"
-          sudo --preserve-env env PATH="$PATH" python3 -B footprint.py origin "$RUNNER_TEMP/origin.json" "$RUNNER_TEMP/allow.json"
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B footprint.py origin "$RUNNER_TEMP/origin.json" "$RUNNER_TEMP/allow.json"
       - run: python3 -B tests/continuous/test_footprint.py
       - name: Trial
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/tty"
           "$RUNNER_TEMP/tty/bin/pip" -q install --no-cache-dir pexpect==4.9.0
-          sudo --preserve-env env PATH="$PATH" DOCKER_CONFIG="$RUNNER_TEMP/docker" "$RUNNER_TEMP/tty/bin/python" -B tests/continuous/guard/trial_guard.py "${{ matrix.mode }}"
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" DOCKER_CONFIG="$RUNNER_TEMP/docker" "$RUNNER_TEMP/tty/bin/python" -B tests/continuous/guard/trial_guard.py "${{ matrix.mode }}"
