@@ -77,11 +77,11 @@ def compose(env, *args):
 WHY = r"""
 import inspect, traceback, inv.app as app
 def told(at, error):
-    print("WHY", at, type(error).__name__, str(getattr(error, "code", "")), str(error)[:200].replace("\\n", " "), *[f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)][-5:])
+    print("WHY", at, type(error).__name__, str(getattr(error, "code", "")), str(error)[:200].replace("\n", " "), *[f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)][-5:])
 text = inspect.getsource(app.create_configured_app)
-cut = "    except Exception:\\n        raise RuntimeError("
+cut = "    except Exception:\n        raise RuntimeError("
 assert text.count(cut) == 1
-exec(text.replace(cut, "    except ZeroDivisionError:\\n        raise RuntimeError("), vars(app))
+exec(text.replace(cut, "    except ZeroDivisionError:\n        raise RuntimeError("), vars(app))
 try:
     made = app.create_configured_app()
     print("WHY the application was made")
