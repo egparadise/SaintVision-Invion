@@ -18,9 +18,10 @@ have() { local l; l="$(docker ps "$2" --no-trunc --filter "name=^/$1\$" --format
 row() { docker inspect --type container --format '{{.Id}}|{{.Image}}|{{.State.Running}}|{{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}}' "$1"; }
 name() { docker inspect --type container --format '{{.Name}}' "$1"; }
 way() { # 옛 DB는 포트와 소켓이 기본값이 아닐 수 있음. 그 컨테이너의 첫 프로그램이 남긴 기록에서 읽고, 답하는 DB가 그 기록의 주인인지 봄. 새 DB는 그대로 둠
-  local s p; AT=(); s="$(docker inspect --type container --format '{{.Name}}' "$1")" || return 2; [ "$s" != /saintvision-postgres ] || return 0
+  local s p live; AT=(); s="$(docker inspect --type container --format '{{.Name}}' "$1")" || return 2; [ "$s" != /saintvision-postgres ] || return 0
   s="$(docker exec -u postgres "$1" cat /proc/1/cwd/postmaster.pid)" && mapfile -t p <<<"$s" && [[ ${#p[@]} = 8 && ${p[0]} = 1 && ${p[3]} =~ ^[1-9][0-9]{1,4}$ && ${p[4]} =~ ^/[A-Za-z0-9._/-]+$ && ${p[7]} =~ ^ready\ *$ ]] || { echo '중단: 옛 DB가 쓰는 포트와 소켓을 읽지 못했습니다' >&2; return 2; }
-  AT=(-h "${p[4]}" -p "${p[3]}"); [ "$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$1" psql "${AT[@]}" -XAtw -U "$2" -d "$3" -c "SELECT pg_read_file('postmaster.pid')")" = "$s" ] || { echo '중단: 답하는 DB가 이 컨테이너의 DB가 아닙니다' >&2; return 2; }; }
+  AT=(-h "${p[4]}" -p "${p[3]}")
+  live="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$1" psql "${AT[@]}" -XAtw -v ON_ERROR_STOP=1 -U "$2" -d "$3" -c "SELECT pg_read_file('postmaster.pid')")" && [ "$live" = "$s" ] || { echo '중단: 답하는 DB가 이 컨테이너의 DB가 아닙니다' >&2; return 2; }; }
 q() { local AT; way "$DB" "$DB_USER" "$DB_NAME" || return; docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$DB" psql "${AT[@]}" -U "$DB_USER" -d "$DB_NAME" -X -v ON_ERROR_STOP=1 -Atc "$1"; }
 MARK="SELECT (SELECT version_num FROM public.alembic_version)||' '||(SELECT epoch FROM inv.control_epoch WHERE singleton)"
 login() { docker inspect --type container --format '{{.Id}} {{.State.Running}} {{.State.StartedAt}}' "$LOGIN"; }

@@ -5,9 +5,10 @@ filled "$CONTAINER"; [[ $EVERY =~ ^[1-9][0-9]?$ && $FLOOR =~ ^[1-9][0-9]{0,3}$ ]
 for d in "$WAL_AT" "$BASE_AT"; do [[ $d = /* && -d $d && "$(realpath -e -- "$d")" = "$d" ]] || { echo "중단: 이미 있는 폴더의 바른 절대 경로가 아닙니다: $d" >&2; exit 2; }; done
 bad() { echo "중단: $1 읽지 못했습니다" >&2; exit 2; }
 way() { # 옛 DB는 포트와 소켓이 기본값이 아닐 수 있음. 그 컨테이너의 첫 프로그램이 남긴 기록에서 읽고, 답하는 DB가 그 기록의 주인인지 봄. 새 DB는 그대로 둠
-  local s p; AT=(); s="$(docker inspect --type container --format '{{.Name}}' "$1")" || return 2; [ "$s" != /saintvision-postgres ] || return 0
+  local s p live; AT=(); s="$(docker inspect --type container --format '{{.Name}}' "$1")" || return 2; [ "$s" != /saintvision-postgres ] || return 0
   s="$(docker exec -u postgres "$1" cat /proc/1/cwd/postmaster.pid)" && mapfile -t p <<<"$s" && [[ ${#p[@]} = 8 && ${p[0]} = 1 && ${p[3]} =~ ^[1-9][0-9]{1,4}$ && ${p[4]} =~ ^/[A-Za-z0-9._/-]+$ && ${p[7]} =~ ^ready\ *$ ]] || { echo '중단: 옛 DB가 쓰는 포트와 소켓을 읽지 못했습니다' >&2; return 2; }
-  AT=(-h "${p[4]}" -p "${p[3]}"); [ "$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$1" psql "${AT[@]}" -XAtw -U "$2" -d "$3" -c "SELECT pg_read_file('postmaster.pid')")" = "$s" ] || { echo '중단: 답하는 DB가 이 컨테이너의 DB가 아닙니다' >&2; return 2; }; }
+  AT=(-h "${p[4]}" -p "${p[3]}")
+  live="$(docker exec -e PGOPTIONS='-c default_transaction_read_only=on' "$1" psql "${AT[@]}" -XAtw -v ON_ERROR_STOP=1 -U "$2" -d "$3" -c "SELECT pg_read_file('postmaster.pid')")" && [ "$live" = "$s" ] || { echo '중단: 답하는 DB가 이 컨테이너의 DB가 아닙니다' >&2; return 2; }; }
 way "$CONTAINER" postgres postgres
 ROW="$(docker exec -i -u postgres "$CONTAINER" psql "${AT[@]}" -X -qAt -F ' ' -v ON_ERROR_STOP=1 -U postgres -d postgres <<'SQL'
 SELECT coalesce(floor(extract(epoch FROM clock_timestamp()-stats_reset)),0)::bigint, CASE WHEN clock_timestamp()-stats_reset >= interval '1 day' THEN ceil(wal_bytes/extract(epoch FROM clock_timestamp()-stats_reset)*86400)::bigint ELSE 0 END,

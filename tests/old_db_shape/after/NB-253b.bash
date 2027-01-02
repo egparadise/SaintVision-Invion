@@ -156,7 +156,7 @@ try:
             top = m.get("Source") or ""
             if not top and m["Type"] != "tmpfs":
                 unsure(name + " (원본을 모르는 연결)")
-            elif top and not m["Destination"].startswith("/var/lib/postgresql") and not re.match(r"/(proc|sys|dev|run|var/run)(/|$)", top):
+            elif top and not re.match(r"/(proc|sys|dev|run|var/run)(/|$)", top):
                 folder(name, top, b["Id"])
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:

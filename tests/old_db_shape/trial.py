@@ -22,14 +22,14 @@ def sh(*a, **k):
     assert done.returncode == 0, (a[:4], done.stderr[-900:])
     return done.stdout.strip()
 
-def paste(side, nb, fields, answer=None):
+def paste(side, nb, fields, answer=None, first=""):
     """The block as it is pasted: after NB-T0 in a terminal, every field filled, every question answered once."""
     text = (HERE / side / f"NB-{nb}.bash").read_text("utf-8")
     for k, v in fields.items():
         text, n = re.subn(rf"(?m)(^|[ ;]){k}='<[^'\n]*>'", lambda m: f"{m[1]}{k}='{v}'", text)
         assert n == 1, (nb, k, n)
     script = HERE / ".run"
-    script.write_bytes(T0 + f"\nexport PYTHON_BIN={PY} PYTHONDONTWRITEBYTECODE=1 TERM=xterm\n".encode() + text.encode())
+    script.write_bytes(T0 + f"\nexport PYTHON_BIN={PY} PYTHONDONTWRITEBYTECODE=1 TERM=xterm PATH={first}$PATH\n".encode() + text.encode())
     pid, fd = os.forkpty()
     if not pid:
         os.execl("/bin/bash", "bash", str(script))
@@ -174,7 +174,24 @@ def refusals(box):
         no("after", "158", dict(STEP="save", WHEN="none", PG=cid, DB=BASE), "중단")
         no("after", "323", dict(STEP="old", DB=cid, DB_NAME=BASE, OUT="none", PIN="none"), "중단")
         assert not os.path.lexists("/root/bad.json") and not os.path.lexists("/run/sv-move-db/old")
+    for why, edit in (("not ready", "s/^25442$/25443/;s/^ready.*/starting/"), ("cut short", "$d")):
+        sh("docker", "exec", "x-mine", "sed", "-i", edit, shape.DATA + "/postmaster.pid"); print("REFUSAL", why, flush=True)
+        for nb, (fields, _, _) in readers(mine).items():
+            f = {k: mine if k in ("PG", "CONTAINER") else v for k, v in fields.items()}
+            no("after", nb, dict(f, OUT="/root/bad.json") if nb == "222" else f, "중단")
+        no("after", "158", dict(STEP="save", WHEN="none", PG=mine, DB=BASE), "중단")
+        no("after", "323", dict(STEP="old", DB=mine, DB_NAME=BASE, OUT="none", PIN="none"), "중단")
     for n in ("x-idle", "x-init", "x-other", "x-mine"): sh("docker", "rm", "-f", "-v", n)
+
+def late(box, stack_fields):
+    """The right answer and then a failure: not an answer."""
+    at = HERE / "fake"; at.mkdir()
+    (at / "docker").write_text('#!/bin/sh\n/usr/bin/docker "$@"; r=$?\ncase "$*" in *pg_read_file*) exit 1;; esac\nexit $r\n')
+    (at / "cat").write_text('#!/bin/sh\n/usr/bin/cat "$@"; r=$?\ncase "$*" in */postmaster.pid) exit 1;; esac\nexit $r\n')
+    for p in at.iterdir(): p.chmod(0o755)
+    for nb in ("213", "267a", "228b", "239a", "222", "276a"): no("after", nb, dict(readers(box)[nb][0], **(dict(OUT="/root/bad.json") if nb == "222" else {})), "중단", first=f"{at}:")
+    no("after", "230", dict(stack_fields, STEP="look"), "답하는 DB가 이 컨테이너의 DB가 아닙니다", first=f"{at}:")
+    shutil.rmtree(at)
 
 def store(box):
     """NB-253b still sees an address beside the database's own folder, and does not read the folder itself."""
@@ -182,6 +199,11 @@ def store(box):
     inside, beside = at / "cluster/note.conf", at / "note.conf"
     inside.write_text("x=192.0.2.7:9009\n"); ok("after", "253b", fields, "^STORE_USE no"); inside.unlink()
     beside.write_text("x=192.0.2.7:9009\n"); assert "예: " + NAME in ok("after", "253b", fields, "^STORE_USE yes"); beside.unlink()
+    empty = Path(sh("docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Source}}{{end}}{{end}}', box)) / "note.conf"  # the image's default place is no longer passed over
+    empty.write_text("x=192.0.2.7:9009\n"); assert "예: " + NAME in ok("after", "253b", fields, "^STORE_USE yes"); empty.unlink()
+    other = Path("/srv/other-pg"); other.mkdir(); (other / "note.conf").write_text("x=192.0.2.7:9009\n")
+    sh("docker", "run", "-d", "--name", "x-reader", "-v", f"{other}:/var/lib/postgresql/extra:ro", "--entrypoint", "sleep", IMAGE, "infinity")
+    assert "예: x-reader" in ok("after", "253b", fields, "^STORE_USE yes"); sh("docker", "rm", "-f", "-v", "x-reader")
 
 for _ in range(60):
     if sh("timedatectl", "show", "-p", "NTPSynchronized", "--value") == "yes": break
@@ -202,6 +224,7 @@ else:
     if wrong: refusals(box); store(box)
     else: assert Path("/root/base-before.json").read_bytes() == Path("/root/base-after.json").read_bytes()
     fields = stack(box)
+    if wrong: late(box, fields)
     old_stack("before", fields, wrong); old_stack("after", fields)
 if failed: sys.exit(f"FAILED {failed}")
 print("OLD_DB_SHAPE_PASS", SHAPE, passed)
