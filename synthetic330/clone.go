@@ -158,9 +158,10 @@ func exported(realm string) map[string]row {
 	f, e := os.Open(exportFile)
 	must(e)
 	var all []struct {
-		Realm                        string
-		Users                        []struct{ ServiceAccountClientId string }
-		Clients, AuthenticationFlows []json.RawMessage
+		Realm               string
+		Users               []struct{ ServiceAccountClientId string }
+		Clients             []json.RawMessage
+		AuthenticationFlows []struct{ TopLevel *bool }
 	}
 	must(json.NewDecoder(f).Decode(&all))
 	must(f.Close())
@@ -173,7 +174,13 @@ func exported(realm string) map[string]row {
 		} else {
 			need(v.Realm == realm)
 		}
-		r := row{Clients: len(v.Clients), Flows: len(v.AuthenticationFlows)}
+		r := row{Clients: len(v.Clients)}
+		for _, flow := range v.AuthenticationFlows {
+			need(flow.TopLevel != nil)
+			if *flow.TopLevel {
+				r.Flows++
+			}
+		}
 		for _, u := range v.Users {
 			if u.ServiceAccountClientId == "" {
 				r.Users++
