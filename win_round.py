@@ -161,7 +161,9 @@ if part == "carry":
         out=w.line("Invoke-SvRound "+action)
         return w.code(),out
     exec(Path("win_round_first.py").read_text("utf-8"))
-    hosts_trial(at,carry5,stage5,read5,check,early_request)
+    import placement_trial
+    hosts_trial(at,carry5,stage5,read5,check,early_request,
+                lambda data,receive: placement_trial.windows(w,T,PY,COPY,HOME,data,check,receive=receive))
     w.close()
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))

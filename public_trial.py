@@ -161,16 +161,16 @@ if __name__=="__main__":
     contract()
 
 def before_gather(at,pc5,check):
-    raw=samples()["gateway/request.csr"]
-    root="/etc/saintvision/handover/gateway"
-    assert not at("node3",f"umask 077; mkdir -p {root}; echo {b64encode(raw).decode()} | base64 -d > {root}/request.csr")
+    import placement_trial as placement
+    raw=placement.request(at)
+    root=placement.gw
     code,out=pc5("carry")
     check("PUBLIC before gather",code==0 and "CARRIED 1 " in out and
           at("node2",f"sha256sum {root}/request.csr").split()[0]==digest(raw),out)
     return raw
 
 
-def hosts_trial(at,pc5,stage5,read5,check,request):
+def hosts_trial(at,pc5,stage5,read5,check,request,windows=None):
     """Native PC5 (or Linux stand-in) and four actual relay accounts."""
     base="/etc/saintvision/handover"
     data=samples()
@@ -185,22 +185,26 @@ def hosts_trial(at,pc5,stage5,read5,check,request):
         check(f"PUBLIC carry {n}",code==0 and f"CARRIED {n} " in out,out)
     data["gateway/request.csr"]=request
     expect(0)
-    stage("node2","gateway/ca.pem",data["gateway/ca.pem"])
+    import placement_trial as placement
+    placement.certs(at,data)
+    if windows: windows(data,False)
     stage("node3","gateway/ca.pem",samples()["gateway/ca.pem"])
     code,out=pc5("carry")
     check("PUBLIC mismatch",bool(code) and "gateway/ca.pem" in out and "CARRIED" not in out,out)
     at("node3",f"rm {base}/gateway/ca.pem")
-    stage("node2","gateway/fullchain.pem",b"-----BEGIN PRIVATE KEY-----")
+    stage("node3","csr-full/CP.csr",b"-----BEGIN PRIVATE KEY-----")
     code,out=pc5("carry")
     check("PUBLIC private",bool(code) and "public file required" in out and not at("node3",f"test ! -e {base}/gateway/ca.pem || echo copied"),out)
-    at("node2",f"rm {base}/gateway/fullchain.pem")
+    at("node3",f"rm {base}/csr-full/CP.csr")
     sys.path.insert(0,"pc5")
     import sv_round
     total=0
     for path,raw in data.items():
         name,f=path.split("/")
         maker,readers=sv_round.PUBLIC_FLOW[name][f]
-        if path not in ("gateway/request.csr","gateway/ca.pem"):
+        if name=="product-key":
+            placement.product(at,raw)
+        elif name!="gateway" and not (windows and name in ("stop-key","mode-key")):
             stage(maker,path,raw)
         total+=len(readers)
     expect(total-1)
@@ -210,6 +214,8 @@ def hosts_trial(at,pc5,stage5,read5,check,request):
         for slot in sv_round.PUBLIC_FLOW[name][f][1]:
             actual=read5(path) if slot=="node5" else at(slot,f"sha256sum {base}/{path}").split()[0]
             check(f"PUBLIC {slot} {path}",actual==digest(raw),actual)
+    placement.consumers(at,data,check)
+    if windows: windows(data,True)
     for slot,word in (("node1","handover-send gateway request.csr"),("node2","handover-store csr-full node2.csr"),
                       ("node2","handover-store gateway other.csr"),("node3","handover-store mode-key operator.pk8")):
         result=at(slot,f"SSH_ORIGINAL_COMMAND='sv-round {word}' /usr/local/bin/sv-relay-gate {slot} </dev/null 2>&1; echo $?")
