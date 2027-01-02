@@ -1,0 +1,29 @@
+name: Field checks zm c19
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [.github/workflows/bundle-zm-c19.yml]
+permissions:
+  contents: read
+jobs:
+  material:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: The papers of S3 at S8, the old nodes and the public keys
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv jq >/dev/null
+          python3 tools/ci_images.py postgres:16-alpine
+          sudo sh -c 'umask 022; mkdir -p /opt/saintvision; python3 -m venv /opt/saintvision/venv'
+          sudo git config --global --add safe.directory "$PWD"
+          sudo --preserve-env=RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -B tests/field_c19/material.py
+      - if: always()
+        run: sudo cat /var/tmp/field-steps || true

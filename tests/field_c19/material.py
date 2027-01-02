@@ -1,0 +1,123 @@
+"""NB-380, NB-381 and NB-382 in a real terminal: the papers of one stage are still the same at a later one, the old nodes are offline, the public keys are the written ones."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).parent))
+from terminal import BLOCKS, Terminal, block, note  # noqa: E402
+
+E = Path("/etc/saintvision")
+T, BACK, REST, OLD, LIST = E / "node-transition-approval", Path("/root/backup"), Path("/root/restore"), Path("/root/legacy"), Path("/root/s3-material.sha256")
+TENANT = "11111111-1111-4111-8111-111111111111"
+run = lambda *a, **k: subprocess.run(list(map(str, a)), check=True, capture_output=True, text=True, **k).stdout
+
+
+def put(path, raw=b"x"):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_bytes(raw)
+    path.chmod(0o600)
+
+
+def main():
+    assert os.geteuid() == 0 and os.environ["RUNNER_ENVIRONMENT"] == "github-hosted"
+    E.mkdir(mode=0o755, exist_ok=True)
+    for n in range(1, 6):
+        put(E / f"founding-public/node{n}.json", str(n).encode())
+    put(BACK / "database.dump", os.urandom(3 << 20))
+    put(REST / "result.json")
+    put(REST / "witness.json")
+    put(OLD / "ca with space.pem")
+    put(E / "founding-evidence/sources.json", json.dumps(dict(restore=str(REST), legacy=str(OLD))).encode())
+    with Terminal() as t:
+        t.helper("NB-T0")
+        t.helper("NB-T1", {"후보 저장소 폴더": Path.cwd(), "최종 승인 SHA 40자": run("git", "rev-parse", "HEAD").strip(), "비공개 작업 폴더": "/root"})
+
+        def paste(nb, label, values, code, *wanted):
+            got, out, _ = t.paste(block(nb, values), limit=90)
+            if got != code or any(w not in out for w in wanted):
+                note("FAIL", nb, label, got, out[-600:])
+                raise AssertionError(label)
+            note("REFUSED" if code else "OK", nb, label, got)
+            return out
+        m = lambda step, want="none", back=BACK: {"save 또는 check": step, "NB-162a가 만든 증거용 백업 폴더의 절대 경로": back, "check이면 save 때 종이에 적은 64자. save이면 none": want}
+        link = OLD / "link"
+        link.symlink_to("/etc/hostname")
+        paste("NB-380", "a link among them", m("save"), 2, "링크나 특수 파일")
+        assert not LIST.exists() and not list(Path("/root").glob(".s3-material.*"))
+        link.unlink()
+        BACK.chmod(0o770)
+        paste("NB-380", "a folder others can change", m("save"), 2, "root만 바꿀 수 있는")
+        BACK.chmod(0o700)
+        out = paste("NB-380", "save", m("save"), 0, "S3_MATERIAL_SAVED 10 ")
+        pin = hashlib.sha256(LIST.read_bytes()).hexdigest()
+        assert pin in out and LIST.stat().st_mode & 0o777 == 0o600 and LIST.stat().st_nlink == 1
+        paste("NB-380", "save once more", m("save"), 2, "이미 있습니다")
+        assert hashlib.sha256(LIST.read_bytes()).hexdigest() == pin
+        paste("NB-380", "check", m("check", pin), 0, "S3_MATERIAL_SAME 10 " + pin)
+        paste("NB-380", "another number on the paper", m("check", "0" * 64), 3, "종이에 적은 값과")
+        for label, path in (("a changed backup", BACK / "database.dump"), ("a changed public file", E / "founding-public/node3.json"), ("a changed old file", OLD / "ca with space.pem"), ("a changed result", REST / "result.json")):
+            raw = path.read_bytes()
+            path.write_bytes(raw + b"y")
+            out = paste("NB-380", label, m("check", pin), 3, "S3 때와 다릅니다", str(path))
+            assert hashlib.sha256(raw + b"y").hexdigest() not in out
+            path.unlink()
+            left = any(path.parent.iterdir())
+            paste("NB-380", label + ", now gone", m("check", pin), 3 if left else 2, "S3 때와 다릅니다" if left else "빈 폴더")
+            put(path, raw)
+        put(E / "founding-public/extra")
+        paste("NB-380", "one file more", m("check", pin), 3, "S3 때와 다릅니다", "extra")
+        (E / "founding-public/extra").unlink()
+        paste("NB-380", "check again", m("check", pin), 0, "S3_MATERIAL_SAME")
+
+        run("docker", "run", "-d", "--name", "saintvision-postgres", "-e", "POSTGRES_PASSWORD=x", "postgres:16-alpine")
+        sql = lambda s: run("docker", "exec", "saintvision-postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-v", "ON_ERROR_STOP=1", "-Atc", s)
+        for _ in range(60):
+            try:
+                sql("SELECT 1")
+                break
+            except subprocess.CalledProcessError:
+                time.sleep(1)
+        sql("CREATE SCHEMA inv; CREATE TABLE inv.nodes(tenant_id uuid, node_id text, status text, heartbeat_at timestamptz)")
+        ids = ["nod_" + str(n) * 26 for n in range(1, 6)]
+        for i in ids:
+            sql(f"INSERT INTO inv.nodes VALUES('{TENANT}','{i}','offline',now()-interval '1 day')")
+        sql(f"UPDATE inv.nodes SET heartbeat_at=NULL WHERE node_id='{ids[4]}'")
+        sql(f"INSERT INTO inv.nodes VALUES('{TENANT[:-1]}2','{ids[0]}','online',now())")
+        o = lambda n: {"DB 컨테이너의 전체 번호 또는 이름": "saintvision-postgres", "DB 이름": "postgres", "DB 관리자 이름": "postgres", "조직 UUID": TENANT, "퇴역할 옛 노드의 수. S0에서 적은 값": n}
+        paste("NB-381", "all offline", o(5), 0, "OLD_NODES_OFFLINE 5 ", "555555 offline none")
+        paste("NB-381", "one more than written", o(4), 3, "5대인데")
+        for state in ("online", "draining", "quarantined"):
+            sql(f"UPDATE inv.nodes SET status='{state}' WHERE tenant_id='{TENANT}' AND node_id='{ids[1]}'")
+            paste("NB-381", "one is " + state, o(5), 3, "offline이 아닌", "222222 " + state)
+        sql(f"UPDATE inv.nodes SET status='offline' WHERE tenant_id='{TENANT}'")
+        run("docker", "stop", "-t", "3", "saintvision-postgres")
+        paste("NB-381", "the database is off", o(5), 2, "노드 기록을 읽지 못했습니다")
+
+        pins = {}
+        for role, folder in dict(product="issuance", bootstrap="issuance", transfer="issuance", owner="approval-mode", operator=".").items():
+            key = Path("/root/key.pem")
+            run("openssl", "genpkey", "-algorithm", "ed25519", "-out", key)
+            pub = run("openssl", "pkey", "-in", key, "-pubout").encode()
+            pins[role] = hashlib.sha256(subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout).hexdigest()
+            put(T / folder / (role + ".pub"), pub)
+            put(T / folder / (role + ".spki-sha256"), (pins[role] + "\n").encode())
+        k = lambda p: {"이 PC에 있어야 할 키와 종이에 적은 지문. 예: operator=64자 product=64자": " ".join(f"{a}={b}" for a, b in p)}
+        paste("NB-382", "five keys", k(pins.items()), 0, "PUBLIC_KEYS_SAME 5 ")
+        paste("NB-382", "another fingerprint on the paper", k([("operator", "0" * 64)]), 3, "종이와 다릅니다: operator")
+        paste("NB-382", "two keys changed over", k([("operator", pins["owner"])]), 3, "종이와 다릅니다")
+        paste("NB-382", "one fingerprint twice", k([("operator", pins["owner"]), ("owner", pins["owner"])]), 2, "두 번 적었습니다")
+        paste("NB-382", "an unknown name", k([("other", "0" * 64)]), 2, "고치세요")
+        (T / "operator.pub").write_bytes((T / "approval-mode/owner.pub").read_bytes())
+        paste("NB-382", "the key changed and its written fingerprint not", k([("operator", pins["operator"])]), 3, "종이와 다릅니다")
+        (T / "operator.pub").unlink()
+        paste("NB-382", "no key here", k([("operator", pins["operator"])]), 3, "공개키가 없거나")
+    for nb in ("NB-380", "NB-381", "NB-382"):
+        print(nb, BLOCKS[nb]["sha256"])
+    print("material PASS")
+
+
+main()

@@ -214,6 +214,20 @@ def returned(linux, pc3):
     with observing(linux):
         out = pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK")
     assert sorted(x.split()[1] for x in out.splitlines() if x.startswith("NODE_BACK nod_")) == sorted(linux.ids.values())
+    seen = {"볼 노드의 번호. 여러 대면 한 칸 띄움" if "꺼진" in k else k: v for k, v in check_line(linux, "after").items() if "before" not in k}
+    time.sleep(3)
+    pc3.no("only older signals", "NB-379", seen, "새 신호가 오지 않습니다", 3)
+    pc3.no("the same node twice", "NB-379", {**seen, "볼 노드의 번호. 여러 대면 한 칸 띄움": " ".join([linux.ids["node2"]] * 2)}, "두 번 적었습니다", 2)
+    for closed in ("true", "false"):  # a later renewal looks before the stop is pressed
+        switch(closed)
+        try:
+            with observing(linux):
+                out = pc3.ok("NB-379", seen, "NODE_SIGNALS_OK")
+        finally:
+            switch("true")
+        rows = [x.split() for x in out.splitlines() if x.startswith("NODE_SIGNAL nod_")]
+        assert sorted(x[1] for x in rows) == sorted(linux.ids.values()) and all(x[3] <= x[5] for x in rows), rows
+        assert f"NODE_SIGNALS_OK {len(rows)} PC " in out
 
 
 def looked(linux, slot):
