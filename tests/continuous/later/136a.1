@@ -1,0 +1,39 @@
+( start || exit
+ENV_FILE='<지금 서버를 켤 때 쓴 환경 파일의 절대 경로>'
+CONFIRMED='<위 네 가지를 모두 확인했으면 YES>'
+[ "$CONFIRMED" = YES ] || { echo '중단: 네 가지를 먼저 확인하세요' >&2; exit 2; }
+filled "$ENV_FILE"; cd "${REPO:?}"; readenv "$ENV_FILE"
+compose() { docker compose --project-name "${INV_RELEASE_COMPOSE_PROJECT:?}" -f docker-compose.prod.yml "$@"; }
+q() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "$1"; }
+pending() {
+  local n
+  n="$(q "SELECT concat_ws(' ', (SELECT count(*) FROM inv.resource_leases WHERE released_at IS NULL), (SELECT count(*) FROM inv.execution_deliveries WHERE phase<>'stopped'), (SELECT coalesce(string_agg(state || '=' || n, ' ' ORDER BY state), 'none') FROM (SELECT state, count(*) AS n FROM inv.runs WHERE state NOT IN ('succeeded','failed','cancelled') GROUP BY state) s))")"
+  [[ $n =~ ^[0-9]+\ [0-9]+\ [a-z] ]] || { echo '중단: DB에서 상태를 읽지 못했습니다. 멈춘 것은 그대로 둡니다' >&2; exit 2; }
+  echo "임대, 전달, 끝나지 않은 실행 순서: $n"
+  [ "$n" = '0 0 none' ] || { echo "중단($1): 임대, 전달, 끝나지 않은 실행이 모두 0이어야 합니다" >&2; exit 3; }
+}
+rev="$(q 'SELECT version_num FROM public.alembic_version')" || { echo '중단: DB에 접속하지 못했습니다. 아무것도 멈추지 않았습니다' >&2; exit 2; }
+[ "$rev" = 0091_single_operator_approval ] || { echo "중단: DB 판이 0091이 아닙니다: $rev. 아무것도 멈추지 않았습니다" >&2; exit 2; }
+for c in control-plane worker observer; do
+  began="$(docker inspect --type container -f '{{.State.StartedAt}}' "saintvision-$c")" || { echo "중단: saintvision-$c가 없습니다. 아무것도 멈추지 않았습니다" >&2; exit 2; }
+  [[ $began =~ ^20[0-9][0-9]- ]] || { echo "중단: saintvision-$c는 켜진 적이 없습니다. 아무것도 멈추지 않았습니다" >&2; exit 2; }
+done
+names="$(docker ps --format '{{.Names}}')" || { echo '중단: 켜진 컨테이너를 조회하지 못했습니다' >&2; exit 2; }
+! grep -Fxq control-plane-approval-only <<<"$names" || { echo '중단: 제한 모드 서버가 켜져 있습니다. 그 서버의 종료 명령으로 먼저 끕니다' >&2; exit 2; }
+pending '정지 전. 아무것도 멈추지 않았습니다'
+compose stop control-plane
+pending 'control-plane만 멈췄습니다. 그대로 두고 보고합니다'
+compose stop worker observer
+for u in sv-alarm-check sv-upload-maintain sv-upload-writer; do for k in timer service; do
+  load="$(systemctl show -p LoadState --value "$u.$k")" || { echo "중단: $u.$k 설치 여부를 조회하지 못했습니다" >&2; exit 2; }
+  case "$load:$k" in
+    not-found:*) echo "미설치: $u.$k";;
+    loaded:timer|masked:timer) sudo -n systemctl disable --now "$u.$k";;
+    loaded:service|masked:service) sudo -n systemctl stop "$u.$k";;
+    *) echo "중단: $u.$k 설치 여부를 알 수 없습니다: $load" >&2; exit 2;;
+  esac
+done; done
+ids="$(docker inspect --type container -f '{{.Name}} {{.Id}}' saintvision-control-plane saintvision-worker saintvision-observer | sha256sum)"
+echo "STOPPED_IDS ${ids%% *}"
+echo "FOUNDING_STOP_DONE $(date -u +%FT%TZ). 정지가 증명된 것은 아닙니다. 다음은 NB-51a 백업입니다"
+)

@@ -1,0 +1,99 @@
+( start || exit
+TENANT='<조직 UUID>'
+PROJECT='<프로젝트 번호 prj_>'
+GATE='<배정을 열기 전이면 closed, 연 뒤 첫 작업 직전이면 open>'
+[ ! -e /opt/saintvision/s14-measure ] && [ ! -e /etc/saintvision/s14-access/open ] || { echo '중단: S14의 임시 접속이 남아 있습니다. NB-175d부터 합니다' >&2; exit 2; }
+[[ $GATE =~ ^(closed|open)$ ]] || { echo '중단: GATE는 closed 또는 open입니다' >&2; exit 2; }
+[[ $TENANT =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $PROJECT =~ ^prj_[0-9A-HJKMNP-TV-Z]{26}$ ]] || { echo '중단: 조직이나 프로젝트 번호가 다릅니다' >&2; exit 2; }
+q() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "$1"; }
+DB="$(q "SELECT jsonb_build_object('nodes',(SELECT coalesce(jsonb_object_agg(n.node_id,jsonb_build_object('status',n.status,'limits',(SELECT jsonb_build_array(l.protocol_max,l.max_concurrent) FROM inv.node_execution_limits l WHERE l.tenant_id=n.tenant_id AND l.node_id=n.node_id),'linked',EXISTS(SELECT FROM inv.business_node_links b WHERE b.tenant_id=n.tenant_id AND b.node_id=n.node_id),'resources',(SELECT coalesce(jsonb_object_agg(r.kind,jsonb_build_array(r.resource_id,r.capacity,r.offered)),'{}') FROM inv.resources r WHERE r.tenant_id=n.tenant_id AND r.node_id=n.node_id AND r.kind IN ('cpu','memory')))),'{}') FROM inv.nodes n JOIN inv.node_channels c USING(tenant_id,node_id) WHERE n.tenant_id='$TENANT' AND c.enabled),'founders',(SELECT coalesce(jsonb_agg(m.node_id),'[]') FROM sv_transition.operations o JOIN sv_transition.fleet_foundings f USING(operation,scope) JOIN sv_transition.founding_members m USING(operation,scope) WHERE o.phase='complete' AND o.scope='$TENANT/'||(SELECT epoch FROM inv.control_epoch WHERE singleton) AND NOT EXISTS(SELECT FROM sv_transition.operations s WHERE s.predecessor=o.operation)),'assigned',(SELECT coalesce(jsonb_agg(p.node_id),'[]') FROM inv.project_nodes p WHERE p.tenant_id='$TENANT' AND p.project_id='$PROJECT' AND p.enabled),'control',(SELECT jsonb_build_array(kill_switch,long_run_closed) FROM inv.tenant_controls WHERE tenant_id='$TENANT'))")"
+CONFIG="$(docker exec saintvision-control-plane cat /run/saintvision/api.json)"
+GONE='[]'; LEFT='{}'
+if [ "$("$PYTHON_BIN" -I -c 'import json,sys; print(len(json.loads(sys.argv[1])["nodes"]))' "$DB")" != 5 ]; then
+  [ "$(id -u)" = 0 ] || { echo '중단: 켜진 등록이 다섯이 아니면 root 셸에서 확인합니다' >&2; exit 2; }
+  GONE="$("$PYTHON_BIN" -B - "${REPO:?}/tools" "$TENANT" "$DB" <<'PY'
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+def departed():
+    """Only closed, signed departures of the product may explain a missing device. Nothing is written."""
+    from build_normal_renewal_pilot import RESULT
+    from node_renewal_survivors import history, validate_inventory
+    from node_transition_approval import TRUST, digest, require, secure
+    root = secure(Path(secure(TRUST / "renewal-package").read_text("utf8").strip()))
+    script = secure(root / "tools/lan_pilot.py")
+    require(digest(script.read_bytes()) == RESULT, "normal renewal package differs")
+    sys.path.insert(0, str(script.parent))
+    import lan_pilot as pilot
+    require(Path(pilot.__file__) == script, "wrong installed pilot")
+    path = secure(Path(secure(TRUST / "layout-state").read_text("utf8").strip()))
+    with pilot.leaf_writer(path / "leaf-rotation.lock"):
+        state = pilot.load(path)
+        with pilot.psycopg.connect(state["adminDSN"], connect_timeout=5) as conn:
+            records = history(conn, state)
+            require(records and all(archive is not None for _, _, archive in records.values()), "no closed departure")
+            active = set(validate_inventory(conn, pilot, path, state, records))
+            conn.rollback()
+        inactive = {row["nodeId"] for row in pilot.configured_nodes(state) if row.get("credentialRevoked")}
+        require(inactive == set(records) and not active & inactive and len(active) == 4 and len(inactive) == 1,
+                "exactly one signed departure is accepted")
+        return state, active, inactive
+try:
+    known, active, gone = departed()
+    data = json.loads(sys.argv[3])
+    if known["tenantId"] != sys.argv[2] or active != set(data["nodes"]) or active | gone != set(data["founders"]):
+        raise ValueError("another membership")
+except Exception as error:
+    raise SystemExit("DEPARTURE_NOT_PROVED " + (str(error) if type(error) is ValueError else type(error).__name__))
+print(json.dumps(sorted(gone)))
+PY
+)" || { echo '중단: 켜진 등록이 다섯이 아니고, 빠진 노드의 서명된 이탈 마감도 확인하지 못했습니다. 배정을 열거나 작업을 보내지 마세요' >&2; exit 3; }
+  echo "DEPARTURE_PROVED closed 1"
+  ID="${GONE:2:30}"
+  [[ $ID =~ ^nod_[0-9A-HJKMNP-TV-Z]{26}$ && $GONE = "[\"$ID\"]" ]] || { echo '중단: 이탈한 노드의 번호를 읽지 못했습니다' >&2; exit 2; }
+  W="x.tenant_id='$TENANT' AND x.node_id='$ID'"
+  LEFT="$(q "SELECT jsonb_build_object('assigned',(SELECT count(*) FROM inv.project_nodes x WHERE $W AND x.enabled),'leases',(SELECT count(*) FROM inv.resource_leases l JOIN inv.resources x USING(tenant_id,resource_id) WHERE $W AND l.released_at IS NULL),'deliveries',(SELECT count(*) FROM inv.execution_deliveries x WHERE $W AND x.phase IN ('queued','uncertain')),'runs',(SELECT count(*) FROM inv.runs u WHERE u.tenant_id='$TENANT' AND u.state NOT IN ('succeeded','failed','cancelled') AND EXISTS(SELECT FROM inv.tool_claims x WHERE $W AND x.run_id=u.run_id)),'sessions',(SELECT count(*) FROM inv.execution_sessions x WHERE $W AND x.node_state<>'stopped'),'offered',(SELECT count(*) FROM inv.resources x WHERE $W AND x.offered>0))")" || { echo '중단: 이탈한 노드에 남은 것을 읽지 못했습니다' >&2; exit 3; }
+fi
+run "$PYTHON_BIN" -I - "$TENANT" "$GATE" "$GONE" "$LEFT" 3<<<"$DB" 4<<<"$CONFIG" <<'PY'
+import json, os, sys
+data = json.load(os.fdopen(3)); nodes, control = data["nodes"], data["control"]
+config = json.load(os.fdopen(4))
+bad = []
+if config["identity"]["tenant_id"] != sys.argv[1]: bad.append("서버 설정의 조직이 다름")
+space = config.get("workspace")
+targets = [space, *space.get("destinations", [])] if space else []
+if not targets: bad.append("서버 설정에 작업 공간이 없음")
+if not control or control[1]: bad.append("장기 실행이 닫혀 있음")
+if not control or control[0] is not (sys.argv[2] == "closed"): bad.append("배정 차단 상태가 GATE와 다름")
+founders = set(data["founders"])
+if len(data["founders"]) != 5 or len(founders) != 5: bad.append("마감된 창설의 노드가 다섯이 아님: %d" % len(data["founders"]))
+gone = json.loads(sys.argv[3]); left = json.loads(sys.argv[4]); founders -= set(gone); assigned = data["assigned"]
+if gone:
+    who = "이탈한 노드 " + gone[0]
+    if left["assigned"]: bad.append("%s에 켜진 배정이 %d건 남음. sv-drain out <그 노드의 자리>로 뺀 뒤 다시 확인" % (who, left["assigned"]))
+    work = [(name, left[key]) for key, name in (("leases", "풀리지 않은 자원 예약"), ("deliveries", "보내는 중인 작업"), ("runs", "끝나지 않은 실행"), ("sessions", "열린 작업 창")) if left[key]]
+    if work: bad.append("%s에 끝나지 않은 작업이 남음: %s. 배정을 닫아 둔 채 총괄에게 알림" % (who, ", ".join("%s %d" % row for row in work)))
+for label, found in (("켜진 노드 등록", list(nodes)), ("서버 설정의 작업 공간", [t["nodeId"] for t in targets]), ("프로젝트 배정", assigned)):
+    if sorted(found) != sorted(founders): bad.append("%s이 쓰는 노드와 다름. 없음: %s, 더 있음: %s" % (label, sorted(founders - set(found)), sorted(set(found) - founders)))
+for node, row in sorted(nodes.items()):
+    if row["status"] != "online": bad.append(node + " 상태가 " + row["status"])
+    if set(row["resources"]) != {"cpu", "memory"}: bad.append(node + " 자원 등록이 없음. NB-160")
+    if not row["linked"]: bad.append(node + " 화면 목록의 노드와 이어지지 않음")
+for target in targets:
+    node, row, profile = target["nodeId"], nodes.get(target["nodeId"]), target["profile"]
+    if row is None:
+        bad.append(node + " 서버 설정에만 있는 노드"); continue
+    for kind in ("cpu", "memory"):
+        have = row["resources"].get(kind)
+        if not have or have[0] != target["resources"][kind]: bad.append("%s %s 자원 번호가 서버 설정과 다름" % (node, kind))
+    sizes = {"cpu": profile.get("max_cpu_millis", 1000), "memory": profile.get("max_memory_bytes", 536870912)}
+    for kind, size in sizes.items():
+        have = row["resources"].get(kind)
+        if have and have[2] < size: bad.append("%s %s 제공량이 실행 한도보다 작음" % (node, kind))
+    if profile.get("renewable") is True and (not row["limits"] or row["limits"][0] != 2 or row["limits"][1] < 1): bad.append(node + " 장기 실행 한도가 없음. NB-160")
+    print("  작업 공간", node, profile["version"])
+if bad: raise SystemExit("중단: 배정을 열거나 작업을 보내지 마세요\n  " + "\n  ".join(bad))
+print("배정 차단:", "닫힘" if control[0] else "열림"); print("WORKSPACE_MATCHES", len(targets), "nodes", len(nodes), "assigned", len(assigned))
+if gone: print("DEPARTED_CLEAR", gone[0], "남은 자원 등록 줄", left["offered"])
+PY
+)
