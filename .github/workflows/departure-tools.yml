@@ -13,6 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-26.04]
+        cases: [notes normal questions killed_before killed_after dump, limits roster measure measure_killed, end unseen]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -36,7 +37,7 @@ jobs:
           sudo chown -R root:root /opt/saintvision && sudo chmod -R go-w /opt/saintvision
           sudo python3 -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/pip -q install cryptography==46.0.3 pexpect
           bad=0
-          for c in notes normal questions killed_before killed_after limits dump roster measure measure_killed; do
+          for c in ${{ matrix.cases }}; do
             echo "::group::$c"
             sudo env -u PYTHONPATH PYTHONUTF8=1 LANG=C.UTF-8 /opt/saintvision/venv/bin/python -B window_test.py $c || { bad=1; echo "WINDOW FAIL $c"; }
             echo "::endgroup::"

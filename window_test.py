@@ -44,6 +44,7 @@ class psycopg:
         def execute(self, sql, args): self.name = args[0]; return self
         def fetchone(self): return (not (T / "assignments-open").exists(),)
         def fetchall(self):
+            if (T / "db-down").exists(): raise RuntimeError("secret detail of the database")
             return [(int(p.name),) for p in (T / "sessions").iterdir()
                     if Path("/proc", p.name).exists() and p.read_text() == self.name]
 if __name__ == "__main__":
@@ -156,7 +157,7 @@ def build(staged=()):
     put(d.NORMAL / "tools/node_renewal_survivors.py", HISTORY, 0o644)
     put(d.NORMAL / "deploy/lan/node_first_release_cli.py", SERVE, 0o644)
     put(d.ENDPOINT, ROSTER, 0o755)
-    put(d.CHECK, "import sys\nfrom pathlib import Path\nassert sys.argv[1] == 'departure'\nsys.exit(Path('/run/trial/expired').exists())\n", 0o644)
+    put(d.CHECK, "import sys\nfrom pathlib import Path\nimport time\nassert sys.argv[1] == 'departure'\nif Path('/run/trial/slow-check').exists(): time.sleep(4)\nsys.exit(Path('/run/trial/expired').exists())\n", 0o644)
     bundle = STATE / "bundle"
     put(bundle / "batch.json", dict(nodes=[dict(nodeId=n) for n in IDS.values()]))
     BATCH = d.digest((bundle / "batch.json").read_bytes())
@@ -191,22 +192,24 @@ def note():
     assert done.returncode == 0, done.stdout + done.stderr
 
 
-def window(most=None, idle=None, word=WORD, ready=True):
-    """In a real terminal. With shorter times only for the tests of the two limits."""
-    if most is None and idle is None:
+def window(word=WORD, ready=True, typed=True, **limits):
+    """In a real terminal. With shorter times only for the tests of the limits."""
+    if not limits:
         args = [TOOL, "serve"]
     else:
         code = (f"import sys; sys.path.insert(0, {str(REPO / 'fieldtrial')!r}); import departure_note as d; import os; os.umask(0o77); "
-                f"d.MOST = {most or 3600}; d.IDLE = {idle or 900}; d.serve('inside')")
+                + "".join(f"d.{k} = {v}; " for k, v in limits.items()) + "d.serve('inside')")
         args = ["-c", code]
     cmd = [sys.executable, "-B", *args]
-    if most is not None or idle is not None:
+    if limits:
         cmd = ["systemd-run", "--quiet", "--scope", "-p", "MemorySwapMax=0", "systemd-inhibit", "--what=sleep", "--mode=block", *cmd]
     w = pexpect.spawn(cmd[0], cmd[1:], encoding="utf-8", timeout=40)
     w.logfile_read = sys.stdout
     WINDOWS.append(w)
     if w.expect(["설치 계정 이름", "중단: [^\r\n]*", pexpect.EOF]):
         assert not ready, "the window did not open"
+        return w
+    if not typed:
         return w
     w.sendline(NAME)
     w.expect("설치 계정 암호")
@@ -423,7 +426,7 @@ def case_killed_after():
 
 def case_limits():
     note()
-    w = window(idle=8)
+    w = window(IDLE=8)
     began = time.time()
     assert raw(question())["ok"]
     while time.time() - began < 6:      # neither a refusal nor the same question again keeps it open
@@ -431,19 +434,19 @@ def case_limits():
         time.sleep(1)
     w.expect("DEPARTURE_WINDOW_CLOSED 15분 동안")
     assert time.time() - began < 14
-    w = window(most=22)
-    (T / "slow-before").touch()         # a command that hangs ends with the window
+    w = window(MOST=76)
+    (T / "slow-before").touch()         # a command that hangs ends with the window, and its number stays open
     began = time.time()
     refused(lambda: d.ask("permit", BATCH, "node5"))
     try:
         d.ask("permit", BATCH, "node2")
     except ValueError as error:
-        assert "refused this step" in str(error)
+        assert "closed before it answered" in str(error)
     else:
         raise AssertionError("a hanging command was answered")
-    w.expect("the command was stopped at its time limit")
-    w.expect("DEPARTURE_WINDOW_CLOSED 상한")
-    assert time.time() - began < 24 and not list(p for p in (T / "sessions").iterdir() if Path("/proc", p.name).exists())
+    w.expect("DEPARTURE_WINDOW_CLOSED the command was stopped at its time limit")
+    w.expect(pexpect.EOF)
+    assert time.time() - began < 40 and log()[-2]["event"] == "begin" and not list(p for p in (T / "sessions").iterdir() if Path("/proc", p.name).exists())
     (T / "slow-before").unlink()
     # A wrong login opens nothing.
     w = window(word="wrong", ready=False)
@@ -455,6 +458,107 @@ def case_limits():
     w.expect("중단: assignments are not closed")
     w.expect(pexpect.EOF)
     assert not (d.RUN / "window").exists()
+
+
+def dead(w):
+    """Everything in the window's group is gone: the block against sleep, the window and its command."""
+    w.expect(pexpect.EOF)
+    time.sleep(0.5)
+    assert not subprocess.run(["pgrep", "-f", "departure_note"], capture_output=True, text=True).stdout.split(), "the window lived on"
+    assert not [p for p in (T / "sessions").iterdir() if Path("/proc", p.name).exists()], "the command lived on"
+
+
+def case_end():
+    """The sixty minutes are the end of everything, whatever the window is waiting for. Shorter times stand in for them."""
+    note()
+    began = time.time()
+    dead(window(MOST=16, typed=False))                  # nobody types
+    assert 7 < time.time() - began < 14, time.time() - began
+    began = time.time()
+    w = window(MOST=76)                                 # nobody asks: the ordinary end, before the hard one
+    w.expect("DEPARTURE_WINDOW_CLOSED 상한")
+    w.expect(pexpect.EOF)
+    assert 28 < time.time() - began < 45, time.time() - began
+    began = time.time()
+    w = window(MOST=48, SPARE=0)                        # a command still runs at the hard end
+    (T / "slow-before").touch()
+    refused_late = subprocess.run([sys.executable, "-B", TOOL, "stage", "node1", receipt("node1")], capture_output=True, text=True, timeout=60)
+    assert "Open it again" in refused_late.stderr, refused_late
+    dead(w)
+    assert time.time() - began < 46 and log()[-1]["event"] == "begin"
+    (T / "slow-before").unlink()
+    w = window(ready=False)                             # the record is read before the next question
+    w.expect("SETTLED stage node1 반영되지 않음")
+    w.expect("DEPARTURE_WINDOW_OPEN")
+    w.sendline("")
+    w.expect("DEPARTURE_WINDOW_CLOSED")
+    w.expect(pexpect.EOF)
+    secret_free()
+
+
+def case_unseen():
+    """The end of the database session, or a result, was not seen: the window closes and the number stays open."""
+    note()
+    for name in ("good", "deny"):                       # the answer itself does not matter
+        w = window()
+        (T / "db-down").touch()
+        if name == "deny":
+            (T / "deny").touch()
+        slot = "node1" if name == "good" else "node2"
+        out = tool("stage", slot, receipt(slot))
+        assert out.returncode and "Open it again" in out.stderr, out
+        w.expect("중단: 창은 닫혔지만")
+        w.expect(pexpect.EOF)
+        assert "secret detail" not in w.before and "OK" not in w.before
+        assert [r["event"] for r in log()[-2:]] == ["begin", "close"]
+        (T / "db-down").unlink(), (T / "deny").unlink(missing_ok=True)
+        w = window(ready=False)
+        w.expect(f"SETTLED stage {slot} 반영" + ("됨" if name == "good" else "되지 않음"))
+        w.expect("DEPARTURE_WINDOW_OPEN")
+        w.sendline("")
+        w.expect("DEPARTURE_WINDOW_CLOSED")
+        w.expect(pexpect.EOF)
+    w = window()                                        # a session that does not end
+    other = subprocess.Popen(["sleep", "120"])
+    (T / "sessions" / str(other.pid)).write_text(NAME)
+    refused_ = tool("stage", "node2", receipt("node2"))
+    assert refused_.returncode and "Open it again" in refused_.stderr, refused_
+    w.expect("중단: 창은 닫혔지만", timeout=40)
+    w.expect(pexpect.EOF)
+    w = window(ready=False)
+    w.expect("중단: another session of this login is open")
+    w.expect(pexpect.EOF)
+    other.kill(), other.wait()
+    w = window(OLD=2)                                   # too late after the checks: nothing begins
+    (T / "slow-check").touch()
+    n, rows = calls(), len(log())
+    assert tool("stage", "node3", receipt("node3")).returncode
+    w.expect("REFUSED no time left for this question")
+    assert calls() == n and len(log()) == rows
+    w.sendline("")
+    w.expect("DEPARTURE_WINDOW_CLOSED")
+    w.expect(pexpect.EOF)
+    (T / "slow-check").unlink()
+    # The same for a measurement.
+    switched(first=True)
+    w = window(OLD=2)
+    (T / "slow-check").touch()
+    n, rows = calls(), len(log())
+    assert not signer(scope(), b'"measure"\n')[0]
+    w.expect("REFUSED no time left for this question")
+    assert calls() == n and len(log()) == rows
+    w.sendline("")
+    w.expect("DEPARTURE_WINDOW_CLOSED")
+    w.expect(pexpect.EOF)
+    (T / "slow-check").unlink()
+    w = window()
+    (T / "db-down").touch()
+    signer(scope(), b'"final"\n', b'"close"\n')
+    w.expect("중단: 창은 닫혔지만")
+    w.expect(pexpect.EOF)
+    assert [r["event"] for r in log()[-2:]] == ["begin", "close"] and "secret detail" not in w.before
+    (T / "db-down").unlink()
+    secret_free()
 
 
 def case_dump():
