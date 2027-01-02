@@ -1,0 +1,31 @@
+name: S4 disposable transition only
+on:
+  push:
+    branches: [ci/codex/s4-pg]
+permissions:
+  contents: read
+jobs:
+  pg:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product-source
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          sudo apt-get update -qq
+          sudo apt-get install -yqq openssh-server postgresql-client
+          sudo systemctl start ssh.service
+          sudo cp -r product-source /root/s4-product
+          sudo chmod -R go-w /root/s4-product
+          sudo python3 -m venv /opt/saintvision/venv
+          py=/opt/saintvision/venv/bin/python
+          sudo "$py" -m pip install -q ./product-source ./product-source/services/control-plane pexpect 'psycopg[binary]'
+          sudo --preserve-env=GITHUB_REF,RUNNER_ENVIRONMENT "$py" -IB tests/continuous/pg_s4_case.py
