@@ -183,13 +183,28 @@ def measure(pilot, conn, args, scope):
                 commit=commit.hex(), expected=expected)
 
 
+def timed_command(incoming, timeout):
+    import select
+    import time
+    deadline = time.monotonic() + timeout
+    raw = bytearray()
+    while len(raw) < LIMIT:
+        left = deadline - time.monotonic()
+        require(left > 0 and select.select([incoming], [], [], left)[0], "measurement request deadline exceeded")
+        byte = incoming.read(1)
+        require(byte and time.monotonic() < deadline, "incomplete measurement request")
+        if byte == b"\n":
+            return json.loads(raw, object_pairs_hook=unique)
+        raw.extend(byte)
+    raise ValueError("oversized measurement request")
+
+
 def serve(args):
     packaged_tools=Path(__file__).resolve().parents[2]/"tools"
     if Path(__file__).resolve().parent.name=="lan":
         sys.path.insert(0,str(secure(packaged_tools)))
     import lan_pilot as pilot
     import psycopg
-    import select
     from node_departure_session import publication_input, publication_session
     local = publication_input(args)
     incoming = sys.stdin.buffer.raw
@@ -199,11 +214,8 @@ def serve(args):
     pilot_path=secure(Path(pilot.__file__).resolve())
     require(digest(pilot_path.read_bytes())==REVIEWED_PILOT,
             "unreviewed CP pilot")
-    def next_command(timeout):
-        require(select.select([incoming],[],[],timeout)[0],"measurement request deadline exceeded")
-        return read_frame(incoming)
     while True:
-        command=next_command(3600)
+        command=timed_command(incoming, 3600)
         if command=="close":
             return
         require(command in ("measure","final"),"unexpected measurement request")
@@ -237,7 +249,7 @@ def serve(args):
                     "CP journal changed during measurement")
             if command=="final":
                 send_frame(sys.stdout.buffer,result)
-                require(next_command(2)=="close","final publication deadline exceeded")
+                require(timed_command(incoming, 2)=="close","final publication deadline exceeded")
                 return
         send_frame(sys.stdout.buffer,result)
 
