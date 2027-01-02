@@ -24,10 +24,8 @@ def entries():
         yield e("box-" + name, "container", name, "made", **sealed, runs=dict(image=LOGIN, command=["/bin/bash", "-ec", START], network="bridge"))
     yield e("login-image", "image", "quay.io/keycloak/keycloak:<none>@" + LOGIN.partition("@")[2], "made", **sealed)
     yield e("login-volume", "volume", "continuous-h2", "made", **sealed)
-    yield e("old-db-image", "image", "postgres:<none>@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9", "made", **sealed)
-    yield e("old-program-image", "image", "ubuntu:26.04@base", "made", **sealed)
     yield e("old-db-empty", "volume", "fixture-old-db-empty", "made", **sealed)
-    for n, path in enumerate(("/var/lib/docker/volumes/fixture-old-db-keep", "/var/lib/docker/volumes/fixture-old-db-empty", "/var/lib/docker/volumes/continuous-h2", "/srv/trial-idp", "/root/continuous/former", "/root/s0-input", "/root/s04-input", "/root/trial-web")):
+    for n, path in enumerate(("/var/lib/docker/volumes/fixture-old-db-empty", "/var/lib/docker/volumes/continuous-h2", "/srv/trial-idp", "/root/continuous/former", "/root/s0-input", "/root/s04-input", "/root/trial-web")):
         yield e(f"before-{n}", "file", path, "made", **sealed)
         yield e(f"before-{n}-in", "file", path + "/*", "made", **sealed)
     paper = "사람이 종이나 승인 기록에서 보고 적는 값. 앞 블록의 화면에서 나오는 값이 아니다"

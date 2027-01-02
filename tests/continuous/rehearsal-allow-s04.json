@@ -3054,6 +3054,54 @@
    "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
   },
   {
+   "id": "old-db-image",
+   "machine": "pc3",
+   "kind": "image",
+   "what": "postgres:<none>@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
+  },
+  {
+   "id": "old-program-image",
+   "machine": "pc3",
+   "kind": "image",
+   "what": "ubuntu:26.04@base",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에 이미 있는 옛 서버를 대신하는 것의 바탕 이미지. 봉인 전에만 받는다"
+  },
+  {
+   "id": "old-db-files",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/var/lib/docker/volumes/fixture-old-db-keep",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
+  },
+  {
+   "id": "old-db-files-in",
+   "machine": "pc3",
+   "kind": "file",
+   "what": "/var/lib/docker/volumes/fixture-old-db-keep/*",
+   "change": [
+    "made"
+   ],
+   "stage": "machines",
+   "category": "virtual-pc",
+   "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"
+  },
+  {
    "id": "old-db-db-role",
    "machine": "pc3",
    "kind": "db-role",
@@ -3319,30 +3367,6 @@
    "stage": "machines"
   },
   {
-   "id": "s04-old-db-image",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "postgres:<none>@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
-   "stage": "machines"
-  },
-  {
-   "id": "s04-old-program-image",
-   "machine": "pc3",
-   "kind": "image",
-   "what": "ubuntu:26.04@base",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
-   "stage": "machines"
-  },
-  {
    "id": "s04-old-db-empty",
    "machine": "pc3",
    "kind": "volume",
@@ -3358,7 +3382,7 @@
    "id": "s04-before-0",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/fixture-old-db-keep",
+   "what": "/var/lib/docker/volumes/fixture-old-db-empty",
    "change": [
     "made"
    ],
@@ -3370,7 +3394,7 @@
    "id": "s04-before-0-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/fixture-old-db-keep/*",
+   "what": "/var/lib/docker/volumes/fixture-old-db-empty/*",
    "change": [
     "made"
    ],
@@ -3382,7 +3406,7 @@
    "id": "s04-before-1",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/fixture-old-db-empty",
+   "what": "/var/lib/docker/volumes/continuous-h2",
    "change": [
     "made"
    ],
@@ -3394,7 +3418,7 @@
    "id": "s04-before-1-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/fixture-old-db-empty/*",
+   "what": "/var/lib/docker/volumes/continuous-h2/*",
    "change": [
     "made"
    ],
@@ -3406,7 +3430,7 @@
    "id": "s04-before-2",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/continuous-h2",
+   "what": "/srv/trial-idp",
    "change": [
     "made"
    ],
@@ -3418,7 +3442,7 @@
    "id": "s04-before-2-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/var/lib/docker/volumes/continuous-h2/*",
+   "what": "/srv/trial-idp/*",
    "change": [
     "made"
    ],
@@ -3430,7 +3454,7 @@
    "id": "s04-before-3",
    "machine": "pc3",
    "kind": "file",
-   "what": "/srv/trial-idp",
+   "what": "/root/continuous/former",
    "change": [
     "made"
    ],
@@ -3442,7 +3466,7 @@
    "id": "s04-before-3-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/srv/trial-idp/*",
+   "what": "/root/continuous/former/*",
    "change": [
     "made"
    ],
@@ -3454,7 +3478,7 @@
    "id": "s04-before-4",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/continuous/former",
+   "what": "/root/s0-input",
    "change": [
     "made"
    ],
@@ -3466,7 +3490,7 @@
    "id": "s04-before-4-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/continuous/former/*",
+   "what": "/root/s0-input/*",
    "change": [
     "made"
    ],
@@ -3478,7 +3502,7 @@
    "id": "s04-before-5",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s0-input",
+   "what": "/root/s04-input",
    "change": [
     "made"
    ],
@@ -3490,7 +3514,7 @@
    "id": "s04-before-5-in",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s0-input/*",
+   "what": "/root/s04-input/*",
    "change": [
     "made"
    ],
@@ -3502,30 +3526,6 @@
    "id": "s04-before-6",
    "machine": "pc3",
    "kind": "file",
-   "what": "/root/s04-input",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
-   "stage": "machines"
-  },
-  {
-   "id": "s04-before-6-in",
-   "machine": "pc3",
-   "kind": "file",
-   "what": "/root/s04-input/*",
-   "change": [
-    "made"
-   ],
-   "category": "virtual-pc",
-   "reason": "현장에서 S0 전에 이미 있는 로그인 서버와 그 자료를 대신하는 합성본. 봉인 전에만 만든다",
-   "stage": "machines"
-  },
-  {
-   "id": "s04-before-7",
-   "machine": "pc3",
-   "kind": "file",
    "what": "/root/trial-web",
    "change": [
     "made"
@@ -3535,7 +3535,7 @@
    "stage": "machines"
   },
   {
-   "id": "s04-before-7-in",
+   "id": "s04-before-6-in",
    "machine": "pc3",
    "kind": "file",
    "what": "/root/trial-web/*",
