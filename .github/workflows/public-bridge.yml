@@ -1,0 +1,107 @@
+name: Synthetic public writer evidence
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+jobs:
+  create:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    outputs:
+      digest: ${{ steps.make.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python -m pip install -q cryptography==46.0.3
+      - id: make
+        run: python bridge.py create >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-input
+          path: input/stopped.json
+          if-no-files-found: error
+          retention-days: 1
+  sign:
+    needs: create
+    runs-on: windows-2025
+    timeout-minutes: 12
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-input
+          path: input
+      - id: sign
+        env:
+          INPUT_PIN: ${{ needs.create.outputs.digest }}
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_REF -ne 'refs/heads/ci/codex/field-linkage') {throw 'runner'}
+          $python=(Get-Command python).Source
+          & $python -m pip install -q pywinpty==2.0.15 cryptography==46.0.3
+          if ($LASTEXITCODE) {throw 'install'}
+          icacls (Split-Path $python) /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+          if ($LASTEXITCODE) {throw 'python permissions'}
+          $name='svsynthetic'
+          $pw=ConvertTo-SecureString ('Aa9!'+[guid]::NewGuid()) -AsPlainText -Force
+          $user=New-LocalUser -Name $name -Password $pw
+          $cred=[PSCredential]::new("$env:COMPUTERNAME\$name",$pw)
+          $folder='C:\synthetic'
+          New-Item -Type Directory $folder | Out-Null
+          Copy-Item tools,input,bridge.py,mode.ps1,key.ps1,sign.ps1 $folder -Recurse
+          Set-Content "$folder\pin.txt" $env:INPUT_PIN -Encoding ascii
+          icacls $folder /grant ("*"+$user.SID.Value+":(OI)(CI)M") | Out-Null
+          if ($LASTEXITCODE) {throw 'user permissions'}
+          $p=Start-Process -Credential $cred -LoadUserProfile -FilePath $python -WorkingDirectory $folder -ArgumentList '-B bridge.py windows' -Wait -PassThru -WindowStyle Hidden
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path "$folder\stage.txt") {
+              $stage=Get-Content "$folder\stage.txt" -Raw
+              if ($stage -in @('key.ps1','sign.ps1','mode.ps1')) {Write-Output $stage}
+            }
+            throw 'signing failed'
+          }
+          $pin=(Get-Content "$folder\outpin.txt" -Raw).Trim()
+          if ($pin -cnotmatch '^[0-9a-f]{64}$') {throw 'bad pin'}
+          "digest=$pin" >> $env:GITHUB_OUTPUT
+          'SYNTHETIC_WINDOWS_SIGNED'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-public
+          path: |
+            C:/synthetic/returned/stopped.json
+            C:/synthetic/returned/stopped.sig
+            C:/synthetic/returned/operator.pub
+            C:/synthetic/returned/operator.spki-sha256
+          if-no-files-found: error
+          retention-days: 1
+  verify:
+    needs: [create, sign]
+    timeout-minutes: 8
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-input
+          path: input
+      - uses: actions/download-artifact@v4
+        with:
+          name: synthetic-public
+          path: returned
+      - env:
+          INPUT_PIN: ${{ needs.create.outputs.digest }}
+          RETURN_PIN: ${{ needs.sign.outputs.digest }}
+        run: |
+          python -m pip install -q cryptography==46.0.3
+          sudo --preserve-env=INPUT_PIN,RETURN_PIN,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF "$(command -v python)" -B bridge.py verify
