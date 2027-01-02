@@ -17,9 +17,14 @@ def attach(c,log):
              "pc4-user":["unshare","--mount","--propagation","private","bash","-ec",
                'mount --bind /run/trial4/docker.sock /run/docker.sock; exec runuser -u trialrestore -- /bin/bash -s']}[pc]
         if pc!="pc4-user":pre+=["/bin/bash","-s"]
+        if pc=="pc3-user":
+            pre.insert(-1,"-E")
+            body="trap 'echo FAILED_LINE $LINENO >&2' ERR\n"+body
         r=sp.run(pre,input=body,text=True,stdout=sp.PIPE,stderr=sp.STDOUT,timeout=480,cwd="/",
                  env={"PATH":os.environ["PATH"],"HOME":"/root","LC_ALL":"C.UTF-8","PYTHONDONTWRITEBYTECODE":"1"})
         if r.returncode:
+            log("SAFE_LINES",re.findall(r"FAILED_LINE ([0-9]+)",r.stdout),len(re.findall(r"(?m)^[a-f0-9]{64}  ",r.stdout)),
+                [x for x in ("ssh:","scp:","denied","not accessible","Bad owner","Connection closed","Connection reset","subsystem request failed","protocol error","No such","bad permissions","not a directory","broken pipe","Host key","changed","no matching","cannot stat","invalid user","Bad configuration","command not found","not allowed","Could not","lost connection") if x in r.stdout])
             log("SNAP_EXIT",pc,r.returncode,[x for x in ("not found","No such file","Permission denied","Traceback","not permitted","Connection refused","docker:","invalid reference","already exists","checksum did NOT match","Host key verification failed","not a git repository","invalid argument","File exists","failed to solve","failed to fetch","Temporary failure resolving","No matching distribution","not resolve","Could not resolve","not reachable","does not have a Release file","failed to authorize","failed to do request","not enough space","not available","502 Bad Gateway","TLS handshake","Unable to locate package","network is unreachable","operation not permitted","connection failed","not running","could not translate","could not connect","timeout","Stopped","중단:") if x in r.stdout],
                 re.findall(r"(?:line |: line )(\d+)",r.stdout)[-6:])
         return r.returncode,r.stdout
