@@ -46,7 +46,7 @@ def paste(parts, answers=(), limit=180, inside=None):
     env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/root", "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", "TERM": "dumb", "PS1": "", "PS2": "", "HISTFILE": "/dev/null"}
     words = ["/bin/bash", "--noprofile", "--norc", "-i"]
     if inside:      # a root terminal on the other machine
-        words = ["/usr/bin/docker", "exec", "-it", *[w for k, v in env.items() for w in ("-e", k + "=" + v)], "-w", "/root", inside, "/bin/bash", "-c", "stty -echo; exec " + " ".join(words)]      # no echo, as on the terminal above
+        words = ["/usr/bin/docker", "exec", "-it", *[w for k, v in env.items() for w in ("-e", k + "=" + v)], "-w", "/root", inside, "/bin/bash", "-c", "stty -echo; export PS1= PS2=; exec " + " ".join(words)]      # no echo, as on the terminal above
     shell = pexpect.spawn(words[0], words[1:], encoding="utf8", timeout=limit, echo=False, env=env, cwd="/root")
     try:
         shell.sendline("bind 'set enable-bracketed-paste off' 2>/dev/null; echo REA''DY")
