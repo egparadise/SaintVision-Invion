@@ -1,0 +1,30 @@
+& {
+$ErrorActionPreference = 'Stop'
+$step = '<stop, check, start 가운데 하나>'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$node = '<따로 적어 둔 node5의 노드 ID>'
+if ($step -cnotmatch '^(stop|check|start)$' -or ($python + $repo) -match '[<>]' -or $node -cnotmatch '^nod_[0-9A-HJKMNP-TV-Z]{26}$') { throw '중단: 빈칸을 확인하세요' }
+$docker = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
+function Invoke-Engine { $got = & $docker '--host=npipe:////./pipe/dockerDesktopLinuxEngine' @args; if ($LASTEXITCODE) { throw '중단: Docker Desktop을 읽지 못했습니다' }; $got }
+function Test-Node5($id) { $row = (Invoke-Engine inspect $id | Out-String | ConvertFrom-Json)[0]; (Split-Path -Leaf $row.Path) -eq 'inv-node' -and @($row.Args) -ccontains $node -and $row.HostConfig.RestartPolicy.Name -in @('', 'no') }
+$on = @(Invoke-Engine ps -q --no-trunc)
+if ($step -eq 'stop' -and $on.Count) {
+  if ($on.Count -ne 1) { throw '중단: 노드 말고 켜진 컨테이너가 있습니다. 아무것도 멈추지 않았습니다' }
+  if (-not (Test-Node5 $on[0])) { throw '중단: 켜진 컨테이너가 승인된 node5가 아닙니다. 멈추지 않았습니다' }
+  Invoke-Engine stop -t 60 $on[0] | Out-Null
+  $on = @(Invoke-Engine ps -q --no-trunc)
+}
+if ($step -ne 'start') {
+  if ($on.Count) { throw '중단: 켜진 컨테이너가 있습니다. 키를 쓰지 않습니다' }
+  'PC5_NODE_OFF'; return
+}
+Push-Location $repo
+try { & $python -B tools/pc5_manager.py start } finally { Pop-Location }
+if ($LASTEXITCODE) { throw '중단: PC5 노드를 켜지 못했습니다' }
+$on = @(Invoke-Engine ps -q --no-trunc)
+if ($on.Count -ne 1 -or -not (Test-Node5 $on[0])) { throw '중단: 켜진 것이 승인된 node5 하나인지 확인하지 못했습니다' }
+$row = (Invoke-Engine inspect $on[0] | Out-String | ConvertFrom-Json)[0]
+if ($row.Id -cne $on[0] -or $row.State.Status -cne 'running' -or $row.State.Running -ne $true -or $row.State.Paused -ne $false -or $row.State.Restarting -ne $false) { throw '중단: node5가 멈춰 있거나 다시 켜지는 중입니다. 다시 켜지 말고 상태 미확인으로 알립니다' }
+'PC5_NODE_ON'
+}

@@ -1,0 +1,63 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$want = '<NB-136b가 낸 해시>'
+$lines = @'
+<NB-258a가 낸 줄>
+'@
+if (($python + $repo + $want + $lines) -match '[<>]') { throw '중단: 채우지 않은 값이 있습니다' }
+if ($want -cnotmatch '^[0-9a-f]{64}$') { throw '중단: 해시는 소문자 64자입니다' }
+function Hash64($bytes) { -join ([Security.Cryptography.SHA256]::Create().ComputeHash([byte[]]$bytes) | ForEach-Object { $_.ToString('x2') }) }
+$root = Join-Path $env:USERPROFILE 'SaintVisionIssuance'
+$tool = Join-Path $repo 'tools\node_writer_evidence.py'
+$look = "import sys, pathlib; sys.path.insert(0, sys.argv[1]); from node_bootstrap_windows import secure; p = secure(pathlib.Path(sys.argv[3])); sys.exit(0 if (p.is_dir() if sys.argv[2] == 'dir' else p.is_file()) else 1)"
+function Guard($kind, $path) { & $python -B -c $look (Join-Path $repo 'tools') $kind $path; if ($LASTEXITCODE) { throw "중단: 소유자, 권한, 링크 검사를 통과하지 못했습니다. 지우거나 고치지 말고 알립니다: $path" } }
+foreach ($p in @($python, $tool)) { if (-not [IO.Path]::IsPathRooted($p) -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { throw "중단: 절대 경로의 파일이 아닙니다: $p" } }
+if (-not (Test-Path -LiteralPath (Join-Path $root 'writer-operator\operator.pk8') -PathType Leaf)) { throw '중단: 정지 운영자 키가 없습니다' }
+$again = '중단: 붙인 줄이 나뉘었거나 잘렸거나 다른 글자가 섞였습니다. NB-258a의 줄을 처음부터 다시 복사하세요'
+$rows = @($lines -split "\r?\n")
+if (-not ($rows[0] -cmatch '\ASVSTOP1 ([1-9][0-9]{1,4}) ([0-9a-f]{64})\z')) { throw $again }
+$long = [int]$Matches[1]; $sum = $Matches[2]
+if ($rows.Count -ne 1 + [Math]::Ceiling($long / 64)) { throw $again }
+for ($i = 1; $i -lt $rows.Count; $i++) {
+  if ($rows[$i].Length -ne [Math]::Min(64, $long - 64 * ($i - 1)) -or -not ($rows[$i] -cmatch '\A[A-Za-z0-9+/=]+\z')) { throw $again }
+}
+$body = -join $rows[1..($rows.Count - 1)]
+if ((Hash64 ([Text.Encoding]::ASCII.GetBytes($body))) -cne $sum) { throw $again }
+$raw = New-Object byte[] 32769; $n = 0
+try {
+  $zip = New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(, [Convert]::FromBase64String($body))), [IO.Compression.CompressionMode]::Decompress)
+  while ($n -lt $raw.Length -and ($got = $zip.Read($raw, $n, $raw.Length - $n)) -gt 0) { $n += $got }
+} catch { throw $again }
+if ($n -lt 1 -or $n -gt 32768) { throw '중단: 증거의 크기가 이상합니다' }
+$raw = [byte[]]$raw[0..($n - 1)]
+if ((Hash64 $raw) -cne $want) { throw '중단: 증거의 해시가 NB-136b가 낸 해시와 다릅니다. 다른 증거의 줄이거나 해시를 잘못 적었습니다' }
+$dir = Join-Path $root ('stop-' + $want.Substring(0, 16)); $json = Join-Path $dir 'stopped.json'; $sig = Join-Path $dir 'stopped.sig'
+Guard 'dir' $root
+if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
+Guard 'dir' $dir
+if (-not (Test-Path -LiteralPath $json)) {
+  $new = $json + '.new-' + [Guid]::NewGuid().ToString('N')
+  [IO.File]::WriteAllBytes($new, $raw); [IO.File]::Move($new, $json)
+}
+Guard 'file' $json
+if ((Hash64 ([IO.File]::ReadAllBytes($json))) -cne $want) { throw '중단: 놓인 증거가 다릅니다. 지우지 말고 알립니다' }
+if (Test-Path -LiteralPath $sig) { 'SIGNED_BEFORE 이미 있던 서명을 다시 보입니다. 새로 서명하지 않았습니다' }
+else {
+  & $python -B $tool sign --folder $dir --pc3-sha256 $want
+  if ($LASTEXITCODE) {
+    if (Test-Path -LiteralPath $sig) { throw '중단: 서명 명령이 끝까지 성공하지 못했는데 서명 파일이 남아 있습니다. 지우거나 보내지 말고 알립니다' }
+    throw '중단: 서명 파일이 만들어지지 않았습니다. PC3로 아무것도 보내지 않습니다'
+  }
+}
+Guard 'file' $sig
+$s = [IO.File]::ReadAllBytes($sig)
+if ($s.Length -ne 64) { throw '중단: 서명 파일의 길이가 다릅니다. 지우지 말고 알립니다' }
+$text = [Convert]::ToBase64String($s)
+'----- 아래 세 줄'
+'SVSIG1 ' + $text.Length + ' ' + (Hash64 ([Text.Encoding]::ASCII.GetBytes($text)))
+$text.Substring(0, 64)
+$text.Substring(64)
+'----- 위 세 줄'
+}
