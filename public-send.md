@@ -1,6 +1,6 @@
 # S3 공개 파일 송신 준비
 
-PC4의 복원과 임시 열쇠 제거를 마치고 네 대의 접속표를 확인한 뒤, gather 전에 쓴다. Linux는 NB-T0과 NB-T1을 붙인 root 셸이다. 블록은 송신 폴더를 준비하고 각 파일의 SHA-256을 PUBLIC_FILE에 표시한다. 정답은 PUBLIC_READY와 해당 번호다. Linux에서는 종료 코드 0도 확인한다. 끊겼으면 같은 입력으로 다시 한다. 다른 내용이 있으면 지우지 말고 중단한다. 받는 쪽의 지문은 만든 PC 화면에서 적는다.
+PC4의 복원과 임시 열쇠 제거를 마치고 네 대의 접속표를 확인한 뒤, gather 전에 쓴다. Linux는 NB-T0과 NB-T1을 붙인 root 셸이다. 블록은 송신 폴더를 준비하고 각 파일의 SHA-256을 PUBLIC_FILE에 표시한다. 정답은 PUBLIC_READY와 해당 번호다. Linux에서는 종료 코드 0도 확인한다. 끊겼으면 같은 입력으로 다시 한다. Linux에서 쓰다가 끊긴 .pending- 임시 파일은 전송 대상이 아니다. 직접 이름을 바꾸거나 지우지 않는다. 다른 내용이 있으면 지우지 말고 중단한다. 받는 쪽의 지문은 만든 PC 화면에서 적는다.
 
 ### NB-360
 
@@ -8,7 +8,7 @@ PC3에서 파일 올리기를 켤 때만 NB-188c request 직후 실행한다. PC
 
 ```bash
 ( start || exit
-[ "$(id -u)" = 0 ] || exit 2
+[ "$(id -u)" = 0 ] || { echo "중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙이세요" >&2; exit 2; }
 umask 077
 NEW='<NB-188c request의 NEW>'
 REQUEST_SHA256='<PC3의 REQUEST_SHA256>'
@@ -59,15 +59,19 @@ for name, raw in items.items():
 for name, raw in items.items():
     path = folder / name
     if not os.path.lexists(path):
-        fd, tmp = tempfile.mkstemp(dir=folder)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix='.pending-')
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.link(tmp, path)
+            import ctypes
+            rename = ctypes.CDLL(None, use_errno=True).renameat2
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            if rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) != 0:  # RENAME_NOREPLACE
+                raise OSError(ctypes.get_errno(), 'public file not published')
         finally:
-            os.unlink(tmp)
+            Path(tmp).unlink(missing_ok=True)
     need(checked(path, 0o600) == raw)
     print('PUBLIC_FILE', path, sha(raw))
 PY
@@ -82,7 +86,7 @@ PC2에서 파일 올리기를 켤 때만 NB-188b sign 뒤 실행한다. PC5에�
 
 ```bash
 ( start || exit
-[ "$(id -u)" = 0 ] || exit 2
+[ "$(id -u)" = 0 ] || { echo "중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙이세요" >&2; exit 2; }
 umask 077
 OUT='<PC2의 STORAGE_CERT_READY 뒤 결과 폴더>'
 CERT_SHA256='<PC2의 CERT_SHA256>'
@@ -136,15 +140,19 @@ for name, raw in items.items():
 for name, raw in items.items():
     path = folder / name
     if not os.path.lexists(path):
-        fd, tmp = tempfile.mkstemp(dir=folder)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix='.pending-')
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.link(tmp, path)
+            import ctypes
+            rename = ctypes.CDLL(None, use_errno=True).renameat2
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            if rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) != 0:  # RENAME_NOREPLACE
+                raise OSError(ctypes.get_errno(), 'public file not published')
         finally:
-            os.unlink(tmp)
+            Path(tmp).unlink(missing_ok=True)
     need(checked(path, 0o600) == raw)
     print('PUBLIC_FILE', path, sha(raw))
 PY
@@ -155,7 +163,7 @@ echo 'PUBLIC_READY 361'
 
 ### NB-362
 
-PC5에서 두 키를 만든 본인 계정의 Windows PowerShell 5.1 창에서 실행한다. NB-136c와 NB-146의 지문을 바꾸지 않는다. Invoke-SvRound carry 뒤 PC1~4의 NB-147a는 ROLE=operator, SRC=/etc/saintvision/handover/stop-key/operator.pub로 한다. PC3에서만 한 번 더 ROLE=owner, SRC=/etc/saintvision/handover/mode-key/operator.pub로 한다. PIN은 각각 PC5의 stop-key와 mode-key 줄의 SPKI다.
+PC5에서 두 키를 만든 본인 계정의 Windows PowerShell 5.1 창에서 실행한다. 폴더를 만든 직후 권한 설정이 끝나기 전에 끊겨 다시 거절되면 폴더를 지우거나 권한을 임의로 바꾸지 말고 총괄에게 알린다. NB-136c와 NB-146의 지문을 바꾸지 않는다. Invoke-SvRound carry 뒤 PC1~4의 NB-147a는 ROLE=operator, SRC=/etc/saintvision/handover/stop-key/operator.pub로 한다. PC3에서만 한 번 더 ROLE=owner, SRC=/etc/saintvision/handover/mode-key/operator.pub로 한다. PIN은 각각 PC5의 stop-key와 mode-key 줄의 SPKI다.
 
 ```powershell
 & {
@@ -224,7 +232,7 @@ PC3의 NB-145 뒤 실행한다. PC5에서 Invoke-SvRound carry를 실행한다. 
 
 ```bash
 ( start || exit
-[ "$(id -u)" = 0 ] || exit 2
+[ "$(id -u)" = 0 ] || { echo "중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙이세요" >&2; exit 2; }
 umask 077
 OUT='<PC3 NB-145의 OUT>'
 PIN='<PC3 PRODUCT_KEY_READY 지문>'
@@ -275,15 +283,19 @@ for name, raw in items.items():
 for name, raw in items.items():
     path = folder / name
     if not os.path.lexists(path):
-        fd, tmp = tempfile.mkstemp(dir=folder)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix='.pending-')
         try:
             with os.fdopen(fd, 'wb') as stream:
                 stream.write(raw)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.link(tmp, path)
+            import ctypes
+            rename = ctypes.CDLL(None, use_errno=True).renameat2
+            rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+            if rename(-100, os.fsencode(tmp), -100, os.fsencode(path), 1) != 0:  # RENAME_NOREPLACE
+                raise OSError(ctypes.get_errno(), 'public file not published')
         finally:
-            os.unlink(tmp)
+            Path(tmp).unlink(missing_ok=True)
     need(checked(path, 0o600) == raw)
     print('PUBLIC_FILE', path, sha(raw))
 PY

@@ -18,8 +18,13 @@ def fill(n,**values):
     assert not re.search(r"(?m)^\$?\w+ *= *'<[^>]+>'",body)
     return body
 
-def bash(at,slot,n,tty=False,**values):
+def bash(at,slot,n,tty=False,cut=None,**values):
     script=blocks["t0"]+"\nPYTHON_BIN=/opt/saintvision/venv/bin/python\n"+fill(n,**values)+"\n"
+    if cut:
+        point = "            if rename(" if cut=="before" else "        finally:"
+        assert script.count(point)==1
+        script=script.replace(point,"            os._exit(77)\n"+point)
+        script+="echo CUT_RC=$?\n"
     if tty:
         encoded=b64encode(script.encode()).decode()
         script=(f"umask 077; echo {encoded} | base64 -d >/root/pub.sh\n"
@@ -33,6 +38,17 @@ def pin(raw):
     return sha256(key.public_bytes(ser.Encoding.DER,ser.PublicFormat.SubjectPublicKeyInfo)).hexdigest()
 def fetch(at,slot,path):
     return b64decode(at(slot,"base64 -w0 "+path).strip(),validate=True)
+def interrupted(at,slot,n,first,**values):
+    for cut in ("before","after"):
+        out=bash(at,slot,n,cut=cut,**values)
+        must(out,"CUT_RC=77")
+        assert "PUBLIC_READY" not in out
+        if cut=="before":
+            assert not at(slot,f"test ! -e {first} || echo bad")
+        else:
+            assert at(slot,f"stat -c %h:%a:%u {first}").strip()=="1:600:0"
+        print("PUBLIC interruption",n,cut,flush=True)
+
 def request(at):
     path="/etc/saintvision/gateway-s3"
     out=bash(at,"node3","188c",STEP="request",NEW=path,**dict.fromkeys("ENV_FILE IMAGE CERT CA CERT_SHA256 CA_SHA256".split(),"none"))
@@ -40,6 +56,7 @@ def request(at):
     h=sha256(raw).hexdigest()
     must(out,"REQUEST_SHA256="+h)
     assert "PUBLIC_READY" not in bash(at,"node3","360",NEW=path,REQUEST_SHA256="0"*64)
+    interrupted(at,"node3","360",gw+"/request.csr",NEW=path,REQUEST_SHA256=h)
     for _ in range(2):
         out=bash(at,"node3","360",NEW=path,REQUEST_SHA256=h)
         must(out,"PUBLIC_READY 360")
@@ -54,6 +71,7 @@ def certs(at,data):
     leaf,ca=re.search(r"CERT_SHA256=([a-f0-9]{64}) CA_SHA256=([a-f0-9]{64})",out).groups()
     assert "PUBLIC_READY" not in bash(at,"node2","361",OUT=src,CERT_SHA256=leaf,CA_SHA256="0"*64)
     assert not at("node2",f"test ! -e {gw}/fullchain.pem || echo early")
+    interrupted(at,"node2","361",gw+"/fullchain.pem",OUT=src,CERT_SHA256=leaf,CA_SHA256=ca)
     for _ in range(2):
         must(bash(at,"node2","361",OUT=src,CERT_SHA256=leaf,CA_SHA256=ca),"PUBLIC_READY 361")
     for name,h in (("fullchain.pem",leaf),("ca.pem",ca)):
@@ -64,11 +82,15 @@ def product(at,raw):
     h=pin(raw)
     at("node3",f"umask 077; mkdir {src}; echo PRIVATE > {src}/product.pem; echo {b64encode(raw).decode()} | base64 -d >{src}/product.pub")
     assert "PUBLIC_READY" not in bash(at,"node3","363",OUT=src,PIN="0"*64)
+    interrupted(at,"node3","363",base+"/product-key/product.pub",OUT=src,PIN=h)
     for _ in range(2):
         out=bash(at,"node3","363",OUT=src,PIN=h)
         must(out,"PUBLIC_READY 363")
         must(out,"PRODUCT_SPKI "+h)
-    assert at("node3",f"ls -A {base}/product-key").strip()=="product.pub"
+    names=at("node3",f"ls -A {base}/product-key").splitlines()
+    assert "product.pub" in names and len(names)==2
+    pending,=[n for n in names if n.startswith(".pending-")]
+    assert fetch(at,"node3",base+"/product-key/"+pending)==raw
     at("node3",f"echo other > {src}/product.pub")
     assert "PUBLIC_READY" not in bash(at,"node3","363",OUT=src,PIN=h)
     assert fetch(at,"node3",base+"/product-key/product.pub")==raw
@@ -97,18 +119,26 @@ def windows(w,t,python,repo,home,data,check,*,receive):
         h=pin(raw)
         values.append(h)
         fixture=(r"$p=Join-Path $env:USERPROFILE 'SaintVisionIssuance/"+sub+"'\n"
-                 "New-Item -ItemType Directory -Path $p -Force | Out-Null\n"
-                 "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value\n"
-                 'icacls $p /inheritance:r /grant:r "*${sid}:(OI)(CI)F" | Out-Null\n'
-                 "if($LASTEXITCODE){throw 'acl'}\n"
+                 "$p=[IO.Path]::GetFullPath($p)\n"
+                 "if(Test-Path -LiteralPath $p){throw 'fixture exists'}\n"
+                 "$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User\n"
+                 "$acl=[Security.AccessControl.DirectorySecurity]::new()\n"
+                 "$acl.SetAccessRuleProtection($true,$false)\n"
+                 "$acl.SetOwner($sid)\n"
+                 "$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit, ObjectInherit','None','Allow'))\n"
+                 "[IO.Directory]::CreateDirectory($p,$acl) | Out-Null\n"
                  f"[IO.File]::WriteAllBytes((Join-Path $p 'operator.pub'),[Convert]::FromBase64String('{b64encode(raw).decode()}'))\n"
                  f"[IO.File]::WriteAllText((Join-Path $p 'operator.spki-sha256'),'{h}'+[char]10,[Text.Encoding]::ASCII)\n"
+                 "foreach($leaf in 'operator.pub','operator.spki-sha256'){\n"
+                 "  $rules=(Get-Acl -LiteralPath (Join-Path $p $leaf)).GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])\n"
+                 "  if($rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value){throw 'fixture file ACL'}\n"
+                 "}\n"
                  "'KEY_FIXTURE_READY'")
         must(execute(fixture),"KEY_FIXTURE_READY")
     def send(a,b):
         return execute(fill("362",python=python,repo=repo,stopPin=a,modePin=b))
     out=send(*reversed(values))
-    check("NB362 reversed","PUBLIC_READY 362" not in out and w.code()==1,out)
+    check("NB362 reversed","public key check failed" in out and "PUBLIC_READY 362" not in out and w.code()==1,out)
     swap = r"""
 $a=Join-Path $env:USERPROFILE 'SaintVisionIssuance/writer-operator/operator.pub'
 $b=Join-Path $env:USERPROFILE 'SaintVisionIssuance/approval-mode/writer-operator/operator.pub'
@@ -119,7 +149,7 @@ $bytes=[IO.File]::ReadAllBytes($a)
 """
     must(execute(swap),"SWAP_FIXTURE")
     out=send(*values)
-    check("NB362 swapped source files","PUBLIC_READY 362" not in out and w.code()==1,out)
+    check("NB362 swapped source files","public key check failed" in out and "PUBLIC_READY 362" not in out and w.code()==1,out)
     must(execute(swap),"SWAP_FIXTURE")
     for i in range(2):
         out=send(*values)
