@@ -135,6 +135,8 @@ paste(299,"STOP cancel",[("사용자 번호 입력: ","decline")],True,CARD_PIN=
 for i in range(2):
     out=paste(299,"OPERATOR_GRANTS_OK",[("사용자 번호 입력: ",uid)]*(3 if not i else 0),CARD_PIN=card)
     assert out.count("GRANT_OK ")==3
+    assert out.count("CONTAINMENT_NEEDS_TWO_OTHER_APPROVERS")==2+i
+    print("EXPECTED_WARNINGS",2+i)
 access("close")
 assert not Path("/run/sv-install-db").exists()
 print("S4_REAL_PG_OK SYNTHETIC_INPUTS NB180_INCLUDED NO_NB229D")

@@ -7,7 +7,7 @@ tooldir "$REPO"
 CARD_PIN='<NB-296에서 확인한 카드 SHA256>'
 usedb install
 names="$(docker ps --format '{{.Names}}')"
-if grep -Exq 'saintvision-(control-plane|worker|observer)' <<<"$names"; then exit 2; fi
+if grep -Exq 'saintvision-(control-plane|worker|observer)' <<<"$names"; then echo '중단: 켜진 서버가 있습니다' >&2; exit 2; fi
 "$PYTHON_BIN" -IB - "$CARD_PIN" <<'PY'
 import hashlib,json,os,re,stat,subprocess,sys
 from pathlib import Path
@@ -69,17 +69,27 @@ for item in ("can_approve","can_contain","can_resume"):
     def action(*opts):
         args=[sys.executable,"-B",tool,"--tenant",tenant,"--user-id",user,"--person-id",person,"--grant",item,*opts]
         # 제품 main에 인수를 넘긴다. 확인값은 OS 프로세스 목록과 터미널에 남기지 않는다.
-        return json.loads(subprocess.run([sys.executable,"-B","-c","import json,runpy,sys;sys.argv=json.load(sys.stdin);runpy.run_path(sys.argv[0],run_name='__main__')"],
-            input=json.dumps(args[2:]).encode(),capture_output=True,check=True).stdout)
+        run=subprocess.run([sys.executable,"-B","-c","import json,runpy,sys;sys.argv=json.load(sys.stdin);runpy.run_path(sys.argv[0],run_name='__main__')"],
+            input=json.dumps(args[2:]).encode(),capture_output=True)
+        if run.returncode:
+            try:reason=json.loads(run.stdout)["refused"]
+            except (ValueError,KeyError,TypeError):reason=None
+            allowed={"INVALID_INPUT","INVALID_PERSON","REASON_REQUIRED","INSTALLATION_OPERATOR_REQUIRED",
+                     "LINKED_ACCOUNT_REQUIRED","ACTIVE_ACCOUNT_REQUIRED","PERSON_MISMATCH","REVOKE_DORMANT_FLAGS_FIRST",
+                     "VERIFIED_PERSON_REQUIRED","PERSON_ALREADY_BOUND","CHECK_AGAIN","DSN_REQUIRED","CHECK_CONNECTION_AND_INPUT"}
+            raise SystemExit("STOP "+(reason if isinstance(reason,str) and reason in allowed else "GRANT_REFUSED"))
+        return json.loads(run.stdout)
     preview=action("--check")
     need(preview["active"] and set(preview["after"])==set(preview["before"])|{item},"preview")
     print(item,preview["before"],"→",preview["after"],"경고",preview["warnings"])
+    warning=["CONTAINMENT_NEEDS_TWO_OTHER_APPROVERS"] if set(preview["after"]) & {"can_contain","can_resume"} else []
+    need(preview["warnings"]==warning and preview["approvalMode"]=="independent-two","warnings")
     if preview["confirm"] is not None:
         agree(item+" 부여에 동의하면 사용자 번호 입력: ",user)
         result=action("--apply","--reason","S4 verified operator","--confirm",preview["confirm"])
         need(result["applied"] is True and result["after"]==preview["after"],"apply")
     end=action("--check")
-    need(end["confirm"] is None and end["operatorEnabled"] and end["personBound"] and end["before"]==preview["after"],"verify")
+    need(end["warnings"]==warning and end["approvalMode"]=="independent-two" and end["confirm"] is None and end["operatorEnabled"] and end["personBound"] and end["before"]==preview["after"],"verify")
     print("GRANT_OK",item)
 print("OPERATOR_GRANTS_OK",user)
 PY

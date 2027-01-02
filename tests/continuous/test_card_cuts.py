@@ -59,7 +59,7 @@ class DB:
         return self
     def fetchall(self):return [self.row]
 listener='LISTEN 0 1 *:22 *:* users:(("sshd",pid=1,fd=3))\n'
-def run(n,answer="MAKE",bad=False,runner=lambda *a,**k:None,pin=None):
+def run(n,answer="MAKE",bad=False,runner=lambda *a,**k:None,pin=None,expected=None):
     global small
     small=n<=296
     cmd=[str(n),*args.values()] if small else [str(n),pin or digest((private/"candidate.card").read_bytes())]
@@ -68,6 +68,7 @@ def run(n,answer="MAKE",bad=False,runner=lambda *a,**k:None,pin=None):
         try:exec(compile(code(n),str(n),"exec"),{"open":lambda f:io.StringIO(answer+"\n")})
         except SystemExit as exc:
             assert bad and str(exc).startswith("STOP "),str(exc)
+            if expected:assert str(exc)==expected
             return
         assert not bad,(n,"accepted")
     return dst.getvalue()
@@ -128,11 +129,20 @@ def grant(cmd,**kw):
     a=json.loads(kw["input"])
     assert a[a.index("--user-id")+1]==uid and a[a.index("--person-id")+1]==person
     item=a[a.index("--grant")+1]
-    preview=dict(active=True,personBound=bool(flags),operatorEnabled=bool(flags),before=sorted(flags),after=sorted(flags|{item}),warnings=[],confirm=None if item in flags else "UNPRINTABLE")
+    preview=dict(active=True,personBound=bool(flags),operatorEnabled=bool(flags),before=sorted(flags),after=sorted(flags|{item}),approvalMode="independent-two",warnings=["CONTAINMENT_NEEDS_TWO_OTHER_APPROVERS"] if (flags|{item}) & {"can_contain","can_resume"} else [],confirm=None if item in flags else "UNPRINTABLE")
     if "--apply" in a:
         assert item not in flags and a[-1]=="UNPRINTABLE"
         flags.add(item);preview.update(applied=True)
-    return SimpleNamespace(stdout=json.dumps(preview))
+    return SimpleNamespace(returncode=0,stdout=json.dumps(preview))
+for label in ("PERSON_MISMATCH","PERSON_ALREADY_BOUND","CHECK_AGAIN","SENSITIVE_PLACEHOLDER"):
+    def refuse(*a,**k):return SimpleNamespace(returncode=2,stdout=json.dumps({"refused":label}))
+    run(299,uid,True,refuse,expected="STOP "+("GRANT_REFUSED" if label=="SENSITIVE_PLACEHOLDER" else label))
+def unexpected(*a,**k):
+    v=json.loads(grant(*a,**k).stdout)
+    v.update(warnings=["RELEASE_NEEDS_ANOTHER_ACCEPTOR"])
+    return SimpleNamespace(returncode=0,stdout=json.dumps(v))
+run(299,uid,True,unexpected,expected="STOP warnings")
+print("WARNING_AND_REFUSAL_CODES_OK")
 run(299,"wrong",True,grant)
 assert not flags
 for _ in range(2):

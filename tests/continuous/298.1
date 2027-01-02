@@ -7,7 +7,7 @@ tooldir "$REPO"
 CARD_PIN='<NB-296에서 확인한 카드 SHA256>'
 usedb install
 names="$(docker ps --format '{{.Names}}')"
-if grep -Exq 'saintvision-(control-plane|worker|observer)' <<<"$names"; then exit 2; fi
+if grep -Exq 'saintvision-(control-plane|worker|observer)' <<<"$names"; then echo '중단: 켜진 서버가 있습니다' >&2; exit 2; fi
 "$PYTHON_BIN" -IB - "$CARD_PIN" <<'PY'
 import hashlib,json,os,re,stat,subprocess,sys
 from pathlib import Path
