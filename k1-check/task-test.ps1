@@ -1,5 +1,6 @@
 ﻿$ErrorActionPreference='Stop'
 if($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_ACTIONS -ne 'true' -or $PSVersionTable.PSVersion.ToString() -notlike '5.1.*'){throw 'disposable hosted Windows 5.1 only'}
+$ownerId=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $id=[guid]::NewGuid().ToString('N')
 $n="K1Trial-$id"
 $base="\K1Trial-$id\"
@@ -17,7 +18,7 @@ function Test-Step($m,$folder,$label,$key,$want,$answer='auto'){
  if($answer -eq 'auto'){$answer="$m $folder$label"}
  function Read-Host {param($Prompt) return $answer}
  $failed=$null
- try{ & "$PSScriptRoot\TaskWindow.ps1" -Mode $m -Path $folder -Name $label -Receipt $key }
+ try{ & "$PSScriptRoot\TaskWindow.ps1" -OwnerSid $ownerId -Mode $m -Path $folder -Name $label -Receipt $key }
  catch{$failed=$_.Exception.Message}
  if($want -eq 'ok'){if($failed){throw $failed}}
  elseif(!$failed -or $failed -notmatch $want){throw "expected $want got $failed"}
@@ -32,6 +33,20 @@ Test-Step Hold '\Microsoft\Demo\' $n $rid 'invalid task identity'
 Test-Step Hold $base 'SaintVision-test' $rid 'protected task'
 Test-Step Hold $base $n 'bad' 'pattern|validate'
 Test-Step Hold $base 'missing' $rid 'No MSFT|no matching|not exactly one'
+function Test-DifferentOwner {
+ $ownerId='unknown'
+ Test-Step Hold $base $n $rid 'owner identity mismatch'
+}
+Test-DifferentOwner
+function Test-DifferentTaskUser {
+ function Get-ScheduledTask {
+  param($TaskName,$TaskPath,$ErrorAction)
+  $real=ScheduledTasks\Get-ScheduledTask -TaskName $TaskName -TaskPath $TaskPath
+  [pscustomobject]@{TaskName=$real.TaskName;TaskPath=$real.TaskPath;Principal=@{UserId='S-1-5-18';GroupId=$null}}
+ }
+ Test-Step Hold $base $n $rid 'different task user'
+}
+Test-DifferentTaskUser
 Test-Step Hold $base $n $rid 'not confirmed' 'NO'
 Test-Step Hold '\' "GoogleUpdaterTrial-$id" $rid 'not rejected'
 Test-Step Hold $base "Late-$id" $rid 'not upcoming'
@@ -44,7 +59,7 @@ Test-Step Hold $base $n $rid 'pending hold'
 Test-Step Restore $other $n $rid 'Unprotect|Data invalid|incorrect|invalid data'
 Test-Step Restore $base $n $rid 'not confirmed' 'NO'
 Assert-Example $base $n $false
-& "$PSHOME\powershell.exe" -NoProfile -Command "& { function Read-Host { 'Restore $base$n' }; & '$PSScriptRoot\TaskWindow.ps1' -Mode Restore -Path '$base' -Name '$n' -Receipt '$rid' }"
+& "$PSHOME\powershell.exe" -NoProfile -Command "& { function Read-Host { 'Restore $base$n' }; & '$PSScriptRoot\TaskWindow.ps1' -OwnerSid $ownerId -Mode Restore -Path '$base' -Name '$n' -Receipt '$rid' }"
 $rc=$LASTEXITCODE
 if($rc){throw 'fresh process restore'}
 Assert-Example $base $n $true
@@ -103,8 +118,11 @@ function Test-Interrupt($point) {
  }else{
   Test-Step Hold $base $taskName $ticket 'ok'
   Test-Step Restore $base $taskName $ticket 'after enable'
-  Test-Step Restore $base $taskName $ticket 'incomplete restore'
+  Test-Step Restore $base $taskName $ticket 'restore unconfirmed'
   Assert-Example $base $taskName $true
+  $null=ScheduledTasks\Disable-ScheduledTask -TaskPath $base -TaskName $taskName
+  Test-Step Restore $base $taskName $ticket 'restore unconfirmed'
+  Assert-Example $base $taskName $false
  }
  Test-Step Hold $base $taskName (Next-Key) 'pending hold'
 }
@@ -117,7 +135,7 @@ function Test-Concurrent {
   Test-Step Hold $base $n (Next-Key) 'another process|being used|sharing violation'
   "Hold $base$n"
  }
- & "$PSScriptRoot\TaskWindow.ps1" -Mode Hold -Path $base -Name $n -Receipt $busy
+ & "$PSScriptRoot\TaskWindow.ps1" -OwnerSid $ownerId -Mode Hold -Path $base -Name $n -Receipt $busy
 }
 Test-Concurrent
 Test-Step Restore $base $n $busy 'ok'
@@ -147,7 +165,7 @@ function Test-ChangedReceipt {
  }
  try{
   $msg=''
-  try{ & "$PSScriptRoot\TaskWindow.ps1" -Mode Restore -Path $base -Name $n -Receipt $x }
+  try{ & "$PSScriptRoot\TaskWindow.ps1" -OwnerSid $ownerId -Mode Restore -Path $base -Name $n -Receipt $x }
   catch{$msg=$_.Exception.Message}
   if($msg -notmatch 'different or damaged'){throw "wrong active check $msg"}
   Assert-Example $base $n $false

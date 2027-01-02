@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
  [Parameter(Mandatory)][ValidateSet('Hold','Restore')][string]$Mode,
+ [Parameter(Mandatory)][string]$OwnerSid,
  [Parameter(Mandatory)][string]$Path,
  [Parameter(Mandatory)][string]$Name,
  [Parameter(Mandatory)][ValidatePattern('^[0-9a-f]{32}$')][string]$Receipt
@@ -16,6 +17,7 @@ if($full -match '(?i)saintvision|\\sv[-_]|\\observer'){throw 'protected task'}
 $ident=[Security.Principal.WindowsIdentity]::GetCurrent()
 if(!([Security.Principal.WindowsPrincipal]$ident).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)){throw 'owner administrator console required'}
 $me=$ident.User.Value
+if($OwnerSid -cne $me){throw 'owner identity mismatch'}
 function Assert-NoLink($location){
  $cursor=[IO.Path]::GetFullPath($location)
  while($cursor){
@@ -46,6 +48,12 @@ function Read-OneTask {
  $found=@(Get-ScheduledTask -TaskPath $Path -TaskName $Name -ErrorAction Stop)
  if($found.Count -ne 1 -or $found[0].TaskName -cne $Name -or $found[0].TaskPath -cne $Path){throw 'not exactly one'}
  $t=$found[0]
+ $runAs=[string]$t.Principal.UserId
+ if(!$runAs -or $t.Principal.GroupId){throw 'unknown task user'}
+ if($runAs -notmatch '^S-1-'){
+  $runAs=[Security.Principal.NTAccount]::new($runAs).Translate([Security.Principal.SecurityIdentifier]).Value
+ }
+ if($runAs -cne $me){throw 'different task user'}
  $xmlText=Export-ScheduledTask -InputObject $t -ErrorAction Stop
  $settings=[Xml.XmlReaderSettings]::new()
  $settings.DtdProcessing='Prohibit'
@@ -165,12 +173,15 @@ if($Mode -eq 'Hold'){
  }
  Assert-Current
  if(!(Test-Stage "$record.held" 'held')){throw 'hold unconfirmed - manual review required'}
+ if(Test-Stage "$record.enabling" 'enabling'){throw 'restore unconfirmed - manual review required'}
  if($current.On){throw 'externally enabled or incomplete restore - manual review required'}
  if(!$current.On){
   Confirm-TaskChoice
   $current=Get-RecordedTask
   Assert-Current
   if(!(Test-Stage "$record.held" 'held') -or $current.On){throw 'hold changed'}
+  Write-Stage "$record.enabling" 'enabling'
+  Assert-Current
   $null=Enable-ScheduledTask -InputObject $current.Task -ErrorAction Stop
  }
  $after=Get-RecordedTask

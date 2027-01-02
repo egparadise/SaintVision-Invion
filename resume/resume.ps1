@@ -8,7 +8,7 @@ function Invoke-Isolation($card) {
  $none=@(& ([scriptblock]::Create((Get-Body 261 @{node=$card.node5;step='look';line='none'}))))
  if($LASTEXITCODE -ne 0 -or $none.Count -ne 1 -or $none[0] -cne 'PC5_OTHERS_NONE'){throw '261 거절'}
  Write-Host $none[0]
- if((Get-FileHash -LiteralPath $card.check).Hash -ne '3f5e0d36e58872eb60bf9ecd69de76e2cb78ade30507d10c64a9f4a501487735'){throw 'K1 지문'}
+ if((Get-FileHash -LiteralPath $card.check).Hash -ne 'e5a1f1f20c7d14bc34bdea5c2745c10ded6e8117d300fc68a55f0edd12b3f623'){throw 'K1 지문'}
  $lines=@(& "$PSHOME\powershell.exe" -NoProfile -File $card.check)
  $rc=$LASTEXITCODE
  $lines|ForEach-Object {Write-Host $_}
