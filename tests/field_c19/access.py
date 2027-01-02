@@ -65,8 +65,8 @@ def fixture():
     put(CLI, STAND_IN, 0o644)
     put(CLI.with_name("worker_leaf_rotation.py"), "", 0o644)
     (CLI.parents[2] / "tools").mkdir(mode=0o755)
-    put(REPO / "fieldtrial/s14.py", (REPO / "tests/field_c19/s14.py").read_bytes(), 0o644)
-    put(REPO / "fieldtrial/renewal_step.py", (REPO / "tests/field_c19/renewal_step.py").read_bytes(), 0o644)
+    for name in ("s14.py", "renewal_step.py", "cut_stop.py", "departure_note.py"):
+        put(REPO / "fieldtrial" / name, (REPO / "tests/field_c19" / name).read_bytes(), 0o644)
     for p in (REPO / "fieldtrial", *list(CLI.parents)[:3]):
         p.chmod(0o755)
     return ids, state, bundle, commits, founding, checked
@@ -81,6 +81,17 @@ def plans(ids, state, bundle, founding, checked):
                  "승인된 Python의 절대 경로": PY, "PC5가 이 PC에 접속할 때 쓰는 기존 계정. 접속 관문을 쓰면 none": "none",
                  "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none": "none"}
         before = sorted(os.listdir("/etc/sudoers.d"))
+        for role, name in (("s14-check", "s14.py"), ("s14-check", "departure_note.py"), ("s14-install", "s14.py"), ("s14-install", "renewal_step.py"), ("s14-install", "cut_stop.py")):
+            tool, had = REPO / "fieldtrial" / name, sorted(os.listdir("/opt/saintvision"))
+            good = tool.read_bytes()
+            tool.write_bytes(good + b"#")
+            t.no(f"{role} with a changed {name}", "NB-151a", {**names, next(iter(names)): role}, "파일과 다릅니다", 2)
+            tool.unlink()
+            t.no(f"{role} without {name}", "NB-151a", {**names, next(iter(names)): role})
+            put(tool, good, 0o666)
+            t.no(f"{role} with {name} others can change", "NB-151a", {**names, next(iter(names)): role}, "root만 바꿀 수", 2)
+            tool.chmod(0o644)
+            assert sorted(os.listdir("/opt/saintvision")) == had and sorted(os.listdir("/etc/sudoers.d")) == before
         for r in ("s14-check", "s14-install", "release"):
             t.ok("NB-151a", {**names, next(iter(names)): r}, "LAYOUT_COMMAND_READY " + r)
         assert sorted(os.listdir("/etc/sudoers.d")) == before
@@ -209,7 +220,7 @@ def host(t):
     return {HOST_LINE: shown(out), "PC3 화면을 보고 적은 지문. SHA256:으로 시작": re.search(r"SHA256:\S+", out)[0]}
 
 
-def access(state, bundle, commits, batch):
+def access(ids, state, bundle, commits, batch):
     original = LIST.read_bytes()
     hidden = []
     kept, commits = commits, Path("/etc/saintvision/s14-files") / batch / "commits"  # where the round puts them
@@ -265,6 +276,16 @@ def access(state, bundle, commits, batch):
         (CLI.parents[2] / "tools").chmod(0o777)
         t.no("a package others can change", "NB-175c", names, "root만 바꿀 수", 2)
         (CLI.parents[2] / "tools").chmod(0o755)
+        d = TREE / "fieldtrial/departure_note.py"
+        good = d.read_bytes()
+        d.write_bytes(good + b"#")
+        t.no("a changed note tool", "NB-175c", names, "승인된 파일과 다릅니다", 2)
+        d.write_bytes(good)
+        t.no("another copy of the product", "NB-175c", {**names, "root 소유의 배포 사본 폴더": "/opt/saintvision/normal"}, "/opt/saintvision/repo여야", 2)
+        one = commits / (sorted(ids.values())[4] + ".json")
+        one.rename(PRIVATE / one.name)
+        t.no("four receipts", "NB-175c", names, "5장이 아닙니다. NB-141부터", 2)
+        (PRIVATE / one.name).rename(one)
         t.no("wrong answer", "NB-175c", names, "실행하지 않았습니다", 2, answer=lambda number: "other " + number)
         assert LIST.read_bytes() == original and not MEASURE.exists() and not RULE.exists() and not (RECORD / "open").exists()
         names[expiry] = stamp(3600)
@@ -406,6 +427,36 @@ def access(state, bundle, commits, batch):
         got = re.search(r"RELEASE_KEY_REMOVED \S+ \S+", t.ok("NB-175e", (), "RELEASE_KEY_REMOVED"))[0]
         t.ok("NB-175f", {**said, line: got}, "NO_MEASURE_ACCESS " + batch)
         assert LIST.read_bytes() == original
+
+        # One node left during this renewal: four receipts, and the measurement goes through the note tool.
+        gone = ids["node5"]
+        left = put(Path("/etc/saintvision/renewal-departure") / (batch + ".json"), canon({k: gone if k == "node" else "x" for k in ("batch", "approval", "node", "departure", "revocations", "tenant", "epoch")} | dict(batch=batch)))
+        left.parent.chmod(0o700)
+        make.update(host(t))
+        out = t.ok("NB-175b", make, "RELEASE_KEY_READY")
+        names[KEY_LINE], names[list(names)[3]] = shown(out), re.search(r"SHA256:\S+", out)[0]
+        names[expiry] = stamp(600)
+        note_bytes = left.read_bytes()
+        for label, bad in (("another batch in the note", note_bytes.replace(batch.encode(), b"0" * 64)), ("a damaged note", note_bytes + b" "), ("another node number", note_bytes.replace(gone.encode(), b"nod_bad"))):
+            left.write_bytes(bad)
+            t.no(label, "NB-175c", names, "이탈 표시를 읽지 못했습니다", 2)
+        left.write_bytes(note_bytes)
+        one = commits / (ids["node4"] + ".json")
+        one.rename(PRIVATE / one.name)
+        t.no("three receipts after a departure", "NB-175c", names, "4장이 아닙니다. NB-46c의 commit부터", 2)
+        (PRIVATE / one.name).rename(one)
+        assert LIST.read_bytes() == original and not MEASURE.exists() and not (RECORD / "open").exists()
+        for had in (True, False):  # with and without the receipt of the one that left
+            if not had:
+                (commits / (gone + ".json")).unlink()
+            t.ok("NB-175c", names, "MEASURE_ACCESS_OPEN", **yes)
+            last = MEASURE.read_text().splitlines()[-1]
+            assert last.endswith(f"-B {d} measure") and "serve" not in last, last
+            refused("the note tool without its product and its window", ssh())
+            t.ok("NB-175d", (), "MEASURE_ACCESS_REMOVED " + batch)
+            assert LIST.read_bytes() == original
+        note("OK after a departure the door calls only the note tool's measurement")
+        t.ok("NB-175e", (), "RELEASE_KEY_REMOVED")
     log = Path("/var/tmp/field-steps").read_text()
     assert not any(line in log for line in hidden)
     note("access PASS")
@@ -417,4 +468,4 @@ if __name__ == "__main__":
         batch = plans(ids, state, bundle, founding, checked)
         layouts()
         server()
-        access(state, bundle, commits, batch)
+        access(ids, state, bundle, commits, batch)

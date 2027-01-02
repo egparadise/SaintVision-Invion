@@ -1,0 +1,44 @@
+name: Field rest c19
+# Test branch only. Product code is unchanged; the blocks are pasted exactly as written.
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [tests/field_c19/rest.py, .github/workflows/rest-c19.yml]
+permissions:
+  contents: read
+jobs:
+  rest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [access, tools, window]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Root-owned copy and Python, as on the site
+        run: |
+          set -euo pipefail
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+          command -v setfacl >/dev/null || sudo apt-get install -qq -y acl >/dev/null
+          sudo setfacl -b -k /opt /opt/saintvision  # the image sets default ACLs there, which override umask
+          sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
+          loose=$(sudo find /opt/saintvision/repo -perm /022 ! -type l -printf '%m %P\n' -quit); test -z "$loose" || { echo "LOOSE $loose"; exit 1; }
+          test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
+          sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv'
+          sudo sh -c 'umask 022; exec "$@"' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
+          /opt/saintvision/venv/bin/python -V
+      - name: Paste the blocks
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          cd /opt/saintvision/repo
+          case "$PART" in access) file=access.py want=1;; tools) file=rest.py want=3;; window) file=rest.py want=1;; esac
+          sudo --preserve-env=GITHUB_ACTIONS env PYTHONPATH="$PWD/tests/field_c19" \
+            /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; tail -n 12 "$RUNNER_TEMP/log"; exit 1; }
+          sudo cat /var/tmp/field-steps
+          test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = "$want"

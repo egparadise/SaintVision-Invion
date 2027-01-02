@@ -77,14 +77,102 @@ class ExpiredPermit(ValueError):
     pass
 
 
+# The server's observer asks every node at the same time as we do. A node has one place for such questions, and the server
+# keeps one order of answers. Only these two refusals are ever asked again, and never for their words alone: see seen().
+# At most three tries in all, whatever the reasons were. "fresh authenticated heartbeat required" is not among them: it also
+# means an old heartbeat or another challenge, and comes after the product has recorded an answer. A person compares the state.
+ORDER=("NODE-0050","Out-of-order heartbeat rejected",409,True)
+BUSY=("NODE-0050","Node observation capacity reached",503,True)    # only after the node's own 429
+# The product's hold puts this in place of every failed question, also of a dead node. Only its direct cause tells them apart.
+HELD=("NODE-0050","Authenticated observation required. If offline, use node recovery instead of regular renewal.",409,False)
+TRIES=3
+PAUSE=.5    # the observer holds the place for some 0.2 seconds
+VERIFY_FOR=20      # seconds in which verify may be asked again, counted from right before its first question, not from the stop permit
+
+
+def overtaken(error,holding):
+    key=lambda e:tuple(getattr(e,k,None) for k in ("code","detail","status","retryable"))
+    return key(error)==ORDER or (key(error)==HELD and key(error.__cause__)==BUSY if holding else key(error)==BUSY)
+
+
+def seen(r,state,d):
+    """What must not have changed, read from the database and the records. None when the node is not surely alive and in use."""
+    from inv.observation import HEARTBEAT_SILENCE_SECONDS
+    with r.db.transaction(r.node.tenant_id) as c:
+        phase=r._scope(c)["phase"]
+        events=c.execute("SELECT kind,nonce,expires_at FROM inv.renewal_stop_events WHERE attempt_id=%s ORDER BY kind,nonce",(r.key[0],)).fetchall()
+        c.execute("RESET ROLE")
+        node=c.execute("SELECT status,heartbeat_at>=clock_timestamp()-make_interval(secs=>%s) AS recent FROM inv.nodes WHERE node_id=%s",
+                       (HEARTBEAT_SILENCE_SECONDS,r.node.node_id)).fetchone()
+    if not node or node["recent"] is not True or node["status"] not in ("online","draining"):return None
+    receipt=d/"accepted.json"
+    return (phase,[tuple(e.values()) for e in events],node["status"],digest(read(state/"leaf-rotation-batch.json")),
+            digest(read(receipt)) if os.path.lexists(receipt) else None)
+
+
+def told(error):
+    """The fixed sentence of a refusal, never other output."""
+    if isinstance(error,subprocess.CalledProcessError):text=(error.stderr or b"").decode("utf-8","replace")
+    elif getattr(error,"code",None) and getattr(error,"detail",None):text=f"{error.code}: {error.detail}"
+    else:text=str(error)
+    lines=[x for x in text.splitlines() if re.fullmatch(r"DEPARTURE: [ -~]{1,160}|[A-Z]{3,8}-[0-9]{4}: [ -~]{1,160}",x)]
+    return lines[-1] if lines else None
+
+
+def renewal(p,q):
+    """The same objects as tools/node_renewal_control.py, in this process, so that the error itself can be compared."""
+    from inv.db import Database
+    from inv.node_renewal import Renewal
+    from inv.node_transport import NodeTLSClient
+    from inv.tooling import NodePrincipal
+    def file(name,private=False):
+        path=secure(Path(p[name]))
+        require(path.is_file() and not (private and path.stat().st_mode&0o077),"protected operator file required")
+        return path
+    client=NodeTLSClient(ca_file=file("ca"),certificate_file=file("control-cert"),key_file=file("control-key",True))
+    db=Database(file("dsn-file",True).read_text().strip(),recovery_epoch=str(UUID(p["epoch"])))
+    return Renewal(db,NodePrincipal(str(UUID(p["tenant"])),p["node"]),UUID(q["attempt"]),q["batch"],q["publication"]),client
+
+
+def again(act,look,until,holding):
+    """act, and only after such a refusal with everything else as it was before, act once more."""
+    before=look()
+    for n in range(1,TRIES+1):
+        try:return act()
+        except Exception as error:
+            if n==TRIES or before is None or not overtaken(error,holding):raise
+            time.sleep(PAUSE)
+            try:same=look()==before     # read right before the next question, not before the pause
+            except Exception:same=False
+            if not same or time.time()>=until:raise
+            print("retry",n,told(error) if not holding or told(error)==": ".join(ORDER[:2]) else ": ".join(BUSY[:2]),file=sys.stderr,flush=True)
+
+
+def begin(state,d,p,q,until):
+    """renewal_endpoint begin, with that one retry. Nothing is asked again once a fence or a permit exists."""
+    import fcntl
+    import renewal_endpoint as endpoint
+    with (d/"lock").open("a") as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        phase=lambda:endpoint.control(p,q,"status")["phase"]
+        now=phase()
+        if now in (None,"waiting"):
+            r,client=renewal(p,q)
+            act=lambda:r.publish(lambda *_:None,client=client)
+            # Once the node is held, a second question would belong to another hold. It is asked once, as before.
+            now=again(act,lambda:seen(r,state,d),min(until,time.time()+30),True) if now is None else act()
+        require(now in ("restarting","verified"),"fence not ready")
+        print(now,flush=True)
+
+
 def grant(raw,step,proposal,count,*,old=False):
     doc=relay.decode(raw)
     if step=="install":
         b=doc["body"]
         require(set(doc)=={"signature","body"} and re.fullmatch("[0-9a-f]{128}",doc["signature"])
                 and set(b)=={"kind","issued","count","remaining","proposal","closure"}
-                and b["kind"]=="install" and type(b["count"]) is int and b["count"]==count
-                and type(b["remaining"]) is int and 1<=b["remaining"]<=count and type(b["closure"]) is bool
+                and b["kind"]=="install" and type(b["count"]) is int and b["count"] in count
+                and type(b["remaining"]) is int and 1<=b["remaining"]<=b["count"] and type(b["closure"]) is bool
                 and b["proposal"]==proposal and type(b["issued"]) in (float,int),"invalid permit")
         age=time.time()-b["issued"]
         if age>60 and not old:raise ExpiredPermit("expired grant")
@@ -95,13 +183,14 @@ def grant(raw,step,proposal,count,*,old=False):
     return doc
 
 
-def verify_file(raw,step,part,rows,node,old=False):
+def verify_file(raw,step,part,rows,node,old=False,count=None):
     import peer_policy_phase as phase
     from cryptography import x509
     from node_fleet_preflight import DOMAIN
     rotation=read(part/"rotation.json")
     require(digest(rotation)==rows[node] and relay.decode(rotation)["nodeId"]==node,"wrong rotation")
-    doc=grant(raw,step,rows[node],len(rows),old=old)
+    # A worker cannot see whether one member left during this renewal. The controller signs the number.
+    doc=grant(raw,step,rows[node],count or (len(rows),len(rows)-1),old=old)
     public=x509.load_pem_x509_certificate(read(part/"control-cert.pem")).public_key()
     if step=="install":
         public.verify(bytes.fromhex(doc["signature"]),DOMAIN+phase.canonical(doc["body"]))
@@ -143,18 +232,23 @@ def cp(h,step,slot,node):
     require(time.time()<utc(m["overlapExpiresAt"]),"closed window")
     ids=relay.decode(read(Path("/etc/saintvision/sv-approval/scope.json")))["nodes"]
     require(set(ids)==set(relay.SLOTS) and len(set(ids.values()))==5,"wrong slot map")
+    from departure_note import departed
+    left=departed(h)
+    live=set(rows)-({left["node"]} if left else set())
+    require(node in live,"node left during this renewal")
     plans=[]
     for s in relay.SLOTS:
+        if left and ids[s]==left["node"]:continue
         if (ROOT/h/step/s/"issue"/"plan.json").exists():
             d,p,q=local_plan(h,step,s,"issue")
             require(ids[s]==p["node"] and p["dsn-file"]=="/etc/saintvision/stop-permit/worker.dsn"
                     and str(UUID(q["attempt"]))==q["attempt"],"wrong issue plan")
             plans.append((s,d,p,q))
-    require(len(plans)==len(rows) and {p["node"] for _,_,p,_ in plans}==set(rows),"incomplete roster")
+    require(len(plans)==len(live) and {p["node"] for _,_,p,_ in plans}==live,"incomplete roster")
     for s,d,p,q in plans:
         if s==slot:
             require(p["node"]==node,"wrong slot")
-            return state,bundle,j,rows,d,p,q
+            return state,bundle,j,rows,d,p,q,len(live) if left else None,utc(m["overlapExpiresAt"])
         require(endpoint.control(p,q,"status")["phase"]=="verified","earlier node pending")
     raise ValueError("absent slot")
 
@@ -165,22 +259,24 @@ def linux(role,slot,h,step,node):
             and NODE.fullmatch(node),"bad operation")
     os.umask(0o077)
     if role in ("begin","get","stage","verify"):
-        state,bundle,j,rows,d,p,q=cp(h,step,slot,node)
+        state,bundle,j,rows,d,p,q,fewer,until=cp(h,step,slot,node)
         part=bundle/"nodes"/node
         if role=="begin":
-            import renewal_endpoint as endpoint
             require(not sys.stdin.buffer.read(1),"unexpected input")
-            return endpoint.main("begin",slot,h,step,node)
+            return begin(state,d,p,q,until)
         if role=="get":
             require(not sys.stdin.buffer.read(1),"unexpected input")
-            if step=="install":
+            if step=="install" and fewer:
+                from departure_note import ask
+                raw=canonical(relay.decode(ask("permit",h,slot,wait=17)))
+            elif step=="install":
                 raw=canonical(relay.decode(run([sys.executable,secure(NORMAL/"tools/node_fleet_preflight.py"),
                     "--state",state,"--bundle",bundle,"--checked",secure(ROOT/h/"checked.json"),"--node",node])))
             else:raw=read(ROOT/h/"commits"/(node+".json"))
-            verify_file(raw,step,part,rows,node)
+            verify_file(raw,step,part,rows,node,count=(fewer or len(rows),))
             sys.stdout.buffer.write(raw)
             return
-        return finish(role,h,step,node,state,bundle,j,d,p,q)
+        return finish(role,slot,h,step,node,state,bundle,j,d,p,q,fewer,until)
     require(slot!="node5" and role in ("put","receipt","floor"),"bad worker")
     d,p,q=local_plan(h,step,slot,"worker")
     require(p["node"]==node,"wrong node")
@@ -217,7 +313,10 @@ def timing(home,h,node,slots,cfg):
         result=read(d/"response.json")
         b=relay.decode(req)["request"]
         require(digest(canonical([PURPOSE,digest(req),digest(result)]))[:32]==m["batchId"]
-                and b["overlapSeconds"]==21600 and set(rows)==set(b["nodes"])=={cfg["nodes"][s] for s in slots},"wrong signed batch")
+                and b["overlapSeconds"]==21600 and set(rows)==set(b["nodes"]),"wrong signed batch")
+        # The controller has already shown that whoever is missing left formally (relay.approved_slots).
+        live={cfg["nodes"][s] for s in slots}
+        require(live<=set(rows) and len(set(rows)-live)<=1,"wrong roster")
         matches.append((rows,utc(b["expires"]),utc(m["overlapExpiresAt"])))
     require(len(matches)==1,"round not ready")
     return matches[0]
@@ -286,7 +385,7 @@ def worker_result(role,d,p,q,part,step):
     sys.stdout.buffer.write(canonical(relay.decode(raw)))
 
 
-def finish(role,h,step,node,state,bundle,j,d,p,q):
+def finish(role,slot,h,step,node,state,bundle,j,d,p,q,fewer,until):
     import fcntl
     import renewal_endpoint as endpoint
     from pc5_renewal import result,PROPOSAL
@@ -304,7 +403,10 @@ def finish(role,h,step,node,state,bundle,j,d,p,q):
             write(target,raw)
             if step=="install" and node not in j["stagedNodeIds"]:
                 require(status=="restarting","missing stage")
-                run([sys.executable,secure(NORMAL/"tools/lan_pilot.py"),"--state",state,
+                if fewer:
+                    from departure_note import ask
+                    ask("stage",h,slot,digest(raw),wait=17)
+                else:run([sys.executable,secure(NORMAL/"tools/lan_pilot.py"),"--state",state,
                      "stage-leaf-rotation-batch","--bundle",bundle,"--node-receipt",target])
             print(digest(raw))
             return
@@ -312,31 +414,16 @@ def finish(role,h,step,node,state,bundle,j,d,p,q):
         if status=="verified":
             print("verified",flush=True)
             return
-        cmd=[sys.executable,secure(BASE/"tools/node_renewal_control.py"),"verify"]
-        for k in ("node","tenant","epoch","dsn-file","control-key","control-cert","ca"):
-            cmd.extend(["--"+k,p[k]])
-        for k in ("attempt","batch","publication"):
-            cmd.extend(["--"+k,q[k]])
-        with tempfile.TemporaryDirectory(dir=d) as temp:
-            folder=Path(temp)
-            cmd.extend(["--node-cert",secure(part/"node-cert.pem"),"--exchange",folder])
-            with subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as child:
-                try:
-                    end=time.monotonic()+12
-                    while not (paths:=list(folder.glob("*.observe.json"))):
-                        require(child.poll() is None and time.monotonic()<end,"no challenge")
-                        time.sleep(.05)
-                    one,=paths
-                    nonce=relay.decode(read(one))["nonce"]
-                    require(HEX.fullmatch(nonce) and one.name==nonce+".observe.json","invalid nonce")
-                    print(nonce,flush=True)
-                    floor=relay.line(sys.stdin.buffer,19)
-                    require(relay.decode(floor)["nodeId"]==node,"wrong observation")
-                    write(folder/(nonce+".floor.json"),floor)
-                    out=child.communicate(timeout=100)[0]
-                    require(child.returncode==0 and relay.decode(out)["result"]=="verified","verification failed")
-                finally:
-                    if child.poll() is None:child.kill()
+        def observe(nonce):
+            print(nonce,flush=True)
+            floor=relay.decode(relay.line(sys.stdin.buffer,19))
+            require(floor["nodeId"]==node,"wrong observation")
+            return floor
+        r,client=renewal(p,q)
+        cert=read(part/"node-cert.pem")
+        # Every try has a new nonce and a new signed floor. The stop permit and the restart are never repeated.
+        require(again(lambda:r.verify(observe,cert,client),lambda:seen(r,state,d),
+                      min(until,time.time()+VERIFY_FOR),False)=="verified","verification failed")
         print("verified",flush=True)
 
 
@@ -363,20 +450,28 @@ def received(home,cmds,tail):
 def verify(cmds,tail):
     slot,h,step,node=tail
     cmd=[*cmds["node3"][:-1],ENTRY,"verify",*tail]
-    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
+    with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as proc:
         try:
-            line=relay.line(proc.stdout,20)
-            if line!=b"verified":
-                nonce=line.decode("ascii")
-                require(HEX.fullmatch(nonce),"bad challenge")
-                if slot=="node5":
-                    floor=manager(["worker","observe-floor","--worker-root","/var/lib/docker/volumes/sv-pc5-fixed/_data/worker","--nonce",nonce])
-                else:floor=call(cmds,slot,"floor",tail,line)
-                require(relay.decode(floor)["nodeId"]==node,"wrong node")
-                proc.stdin.write(canonical(relay.decode(floor))+b"\n")
+            try:
+                line=relay.line(proc.stdout,20)
+                for _ in range(TRIES):
+                    if line==b"verified":break
+                    nonce=line.decode("ascii")
+                    require(HEX.fullmatch(nonce),"bad challenge")
+                    if slot=="node5":
+                        floor=manager(["worker","observe-floor","--worker-root","/var/lib/docker/volumes/sv-pc5-fixed/_data/worker","--nonce",nonce])
+                    else:floor=call(cmds,slot,"floor",tail,line)
+                    require(relay.decode(floor)["nodeId"]==node,"wrong node")
+                    proc.stdin.write(canonical(relay.decode(floor))+b"\n")
+                    proc.stdin.flush()
+                    line=relay.line(proc.stdout,110)
+                require(line==b"verified","unverified")
                 proc.stdin.close()
-                require(relay.line(proc.stdout,110)==b"verified","unverified")
-            require(proc.wait(timeout=10)==0,"remote verification failed")
+                require(proc.wait(timeout=10)==0,"remote verification failed")
+            except ValueError:
+                # The controller ended. Keep what it said.
+                if proc.wait(timeout=10):raise subprocess.CalledProcessError(proc.returncode,"verify",stderr=proc.stderr.read(4096)) from None
+                raise
         finally:
             if proc.poll() is None:proc.kill()
 
@@ -390,7 +485,7 @@ def deliver(home,cfg,cmds,tail,rows,slots,install,close):
             require(relay.approved_slots(cfg,h,step)==slots,"roster changed")
             raw=call(cmds,"node3","get",tail)
             try:
-                doc=grant(raw,step,rows[node],len(rows))
+                doc=grant(raw,step,rows[node],(len(slots),))
                 if slot=="node5":pc5(home,h,step,node,raw,rows)
                 else:require(call(cmds,slot,"put",tail,raw)==digest(raw).encode()+b"\n","receipt differs")
             except ExpiredPermit:
@@ -419,4 +514,6 @@ if __name__=="__main__":
             step,h,slot=sys.argv[1:]
             advance(HOME,relay.decode(read(HOME/"relay.json")),step,h,slot)
     except (Exception,KeyboardInterrupt) as exc:
+        said=told(exc)
+        if said:print(said,file=sys.stderr)
         sys.exit("STOP "+type(exc).__name__+". Check PC3 and worker records; retry the same step only.")
