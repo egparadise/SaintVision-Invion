@@ -104,13 +104,16 @@ def test_begin_asks_again_when_the_place_was_taken(step, capsys):
     step.use(busy)
     with pytest.raises(DomainError) as seen:
         step.begin()
-    assert busy.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] is None
+    assert busy.calls == 3 and app.overtaken(seen.value, True) and not app.overtaken(seen.value, False)
+    assert step.r.status()["phase"] is None
     assert [rows(step.e, t) for t in TABLES] == [0, 0, 0]
     busy = Busy(step.proof[2], 2)
     step.use(busy)
     capsys.readouterr()
     step.begin()
-    assert capsys.readouterr().out == "restarting\n" and busy.calls == 3
+    out = capsys.readouterr()
+    assert out.out == "restarting\n" and busy.calls == 3
+    assert out.err == "".join(f"retry {n} NODE-0050: Node observation capacity reached\n" for n in (1, 2))
 
 
 def test_begin_stops_at_once_for_everything_else(step):
@@ -123,22 +126,33 @@ def test_begin_stops_at_once_for_everything_else(step):
     step.use(Broken())
     with pytest.raises(DomainError) as seen:                # NODE-0050 as well, but another sentence
         step.begin()
-    assert Broken.calls == 1 and not app.overtaken(seen.value)
+    assert Broken.calls == 1 and not app.overtaken(seen.value, True)
     race = Race(step.e, step.r, step.proof[2], 99)
     step.use(race)
     with pytest.raises(DomainError):
         step.begin(until=time.time() - 1)                   # no time left
     assert race.calls == 1
-    for change in (dict(code="NODE-0062"), dict(detail="Heartbeat epoch differs"), dict(status=403), dict(retryable=False)):
-        value = dict(dict(code=app.ORDER[0], detail=app.ORDER[1], status=409, retryable=True), **change)
-        assert not app.overtaken(DomainError(**value))
-    for change in (dict(code="NODE-0030"), dict(detail="Node delivery unconfirmed; observe the same command"), dict(status=429), dict(retryable=False)):
-        value = dict(dict(code=app.BUSY[0], detail=app.BUSY[1], status=503, retryable=True), **change)
-        assert not app.overtaken(DomainError(**value))
-        wrapped = DomainError("NODE-0050", "Authenticated observation required.", 409)
-        wrapped.__cause__ = DomainError(**value)
-        assert not app.overtaken(wrapped)
-    assert not app.overtaken(ValueError("fresh authenticated heartbeat required"))
+    def error(kind, **change):
+        return DomainError(**dict(zip(("code", "detail", "status", "retryable"), kind), **change))
+
+    def held(cause, **change):
+        value = error(app.HELD, **change)
+        value.__cause__ = cause
+        return value
+    changes = (dict(code="NODE-0062"), dict(detail="Heartbeat epoch differs"), dict(status=403))
+    for holding in (True, False):
+        assert app.overtaken(error(app.ORDER), holding)
+        for change in (*changes, dict(retryable=False)):
+            assert not app.overtaken(error(app.ORDER, **change), holding)
+            assert not app.overtaken(error(app.BUSY, **change), holding)
+            assert not app.overtaken(held(error(app.BUSY, **change)), holding)
+        for change in (*changes, dict(retryable=True)):
+            assert not app.overtaken(held(error(app.BUSY), **change), holding)
+        down = error(("NODE-0030", "Node delivery unconfirmed; observe the same command", 503, False))
+        for other in (down, held(down), held(None), held(held(error(app.BUSY))), ValueError("fresh authenticated heartbeat required")):
+            assert not app.overtaken(other, holding)
+    assert app.overtaken(held(error(app.BUSY)), True) and not app.overtaken(error(app.BUSY), True)
+    assert app.overtaken(error(app.BUSY), False) and not app.overtaken(held(error(app.BUSY)), False)
 
 
 def test_begin_does_not_repeat_once_a_fence_exists(step):
@@ -190,7 +204,7 @@ def test_verify_repeats_only_the_observation(step, monkeypatch):
     race = Race(step.e, step.r, step.proof[2], 99)
     with pytest.raises(DomainError) as seen:
         finish(step, monkeypatch, race)
-    assert race.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] == "restarting"
+    assert race.calls == 3 and app.overtaken(seen.value, False) and step.r.status()["phase"] == "restarting"
     assert [rows(step.e, t) for t in TABLES] == before
     late = Race(step.e, step.r, step.proof[2], 99)
     with pytest.raises(DomainError):
@@ -216,7 +230,7 @@ CHANGES = dict(
     receipt=lambda s: (s.home / "accepted.json").write_bytes(b"[]"))
 
 
-@pytest.mark.parametrize("when", ["before", "meanwhile"])
+@pytest.mark.parametrize("when", ["before", "meanwhile", "pause"])
 @pytest.mark.parametrize("change", CHANGES)
 @pytest.mark.parametrize("stage", ["begin", "verify"])
 def test_the_words_alone_are_never_enough(step, monkeypatch, stage, change, when):
@@ -231,13 +245,15 @@ def test_the_words_alone_are_never_enough(step, monkeypatch, stage, change, when
     ask = busy.probe
     if when == "before":
         CHANGES[change](step)
-    else:
+    elif when == "meanwhile":
         busy.probe = lambda *a: (CHANGES[change](step), ask(*a))
+    else:
+        monkeypatch.setattr(app.time, "sleep", lambda _: CHANGES[change](step))
     step.use(busy)
     phase = step.r.status()["phase"]
     with pytest.raises(DomainError) as stopped:
         step.begin() if stage == "begin" else finish(step, monkeypatch, busy)
-    assert busy.calls == 1 and app.overtaken(stopped.value) and step.r.status()["phase"] == phase
+    assert busy.calls == 1 and app.overtaken(stopped.value, stage == "begin") and step.r.status()["phase"] == phase
 
 
 def test_verify_asks_again_when_the_place_was_taken(step, monkeypatch):
@@ -249,7 +265,7 @@ def test_verify_asks_again_when_the_place_was_taken(step, monkeypatch):
     busy = Busy(step.proof[2], 99)
     with pytest.raises(DomainError) as seen:
         finish(step, monkeypatch, busy)
-    assert busy.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] == "restarting"
+    assert busy.calls == 3 and app.overtaken(seen.value, False) and step.r.status()["phase"] == "restarting"
     assert [rows(step.e, t) for t in TABLES] == before
     monkeypatch.setattr(app, "AFTER_PERMIT", 0)             # the twenty seconds after a stop permit are over
     busy = Busy(step.proof[2], 99)
@@ -277,3 +293,18 @@ def mixed(both, poll, step, channel, request):
     answer = step.proof[2].probe(channel, request)
     poll(step.r.node)
     return answer
+
+
+def test_a_failed_reading_or_the_deadline_during_the_pause_stops(step, monkeypatch):
+    busy = Busy(step.proof[2], 99)
+    step.use(busy)
+    journal = step.state / "leaf-rotation-batch.json"
+    with monkeypatch.context() as m:
+        m.setattr(app.time, "sleep", lambda _: journal.unlink())
+        with pytest.raises(DomainError):
+            step.begin()
+    assert busy.calls == 1
+    journal.write_bytes(b"{}")
+    with pytest.raises(DomainError):
+        step.begin(until=time.time() + .3)                  # passes during the pause
+    assert busy.calls == 2 and step.r.status()["phase"] is None

@@ -78,19 +78,21 @@ class ExpiredPermit(ValueError):
 
 
 # The server's observer asks every node at the same time as we do. A node has one place for such questions, and the server
-# keeps one order of answers. The product then refuses with one of these two errors and keeps no answer of ours. The words
-# alone are never enough: see same(). At most three tries in all, whatever the reasons were.
+# keeps one order of answers. Only these two refusals are ever asked again, and never for their words alone: see seen().
+# At most three tries in all, whatever the reasons were. "fresh authenticated heartbeat required" is not among them: it also
+# means an old heartbeat or another challenge, and comes after the product has recorded an answer. A person compares the state.
 ORDER=("NODE-0050","Out-of-order heartbeat rejected",409,True)
-BUSY=("NODE-0050","Node observation capacity reached",503,True)    # the product says this only after the node's own 429
+BUSY=("NODE-0050","Node observation capacity reached",503,True)    # only after the node's own 429
+# The product's hold puts this in place of every failed question, also of a dead node. Only its direct cause tells them apart.
+HELD=("NODE-0050","Authenticated observation required. If offline, use node recovery instead of regular renewal.",409,False)
 TRIES=3
 PAUSE=.5    # the observer holds the place for some 0.2 seconds
 AFTER_PERMIT=20
 
 
-def overtaken(error):
+def overtaken(error,holding):
     key=lambda e:tuple(getattr(e,k,None) for k in ("code","detail","status","retryable"))
-    # The product's hold replaces every failed question by one advice, also for a dead node. Only its cause tells them apart.
-    return key(error) in (ORDER,BUSY) or key(error)[0]=="NODE-0050" and key(error.__cause__)==BUSY
+    return key(error)==ORDER or (key(error)==HELD and key(error.__cause__)==BUSY if holding else key(error)==BUSY)
 
 
 def seen(r,state,d):
@@ -132,18 +134,18 @@ def renewal(p,q):
     return Renewal(db,NodePrincipal(str(UUID(p["tenant"])),p["node"]),UUID(q["attempt"]),q["batch"],q["publication"]),client
 
 
-def again(act,look,until):
+def again(act,look,until,holding):
     """act, and only after such a refusal with everything else as it was before, act once more."""
     before=look()
     for n in range(1,TRIES+1):
         try:return act()
         except Exception as error:
-            if n==TRIES or before is None or not overtaken(error) or time.time()+PAUSE>=until:raise
-            try:same=look()==before
-            except Exception:same=False
-            if not same:raise
-            print("retry",n,told(error),file=sys.stderr,flush=True)
+            if n==TRIES or before is None or not overtaken(error,holding):raise
             time.sleep(PAUSE)
+            try:same=look()==before     # read right before the next question, not before the pause
+            except Exception:same=False
+            if not same or time.time()>=until:raise
+            print("retry",n,told(error) if not holding or told(error)==": ".join(ORDER[:2]) else ": ".join(BUSY[:2]),file=sys.stderr,flush=True)
 
 
 def begin(state,d,p,q,until):
@@ -158,7 +160,7 @@ def begin(state,d,p,q,until):
             r,client=renewal(p,q)
             act=lambda:r.publish(lambda *_:None,client=client)
             # Once the node is held, a second question would belong to another hold. It is asked once, as before.
-            now=again(act,lambda:seen(r,state,d),min(until,time.time()+30)) if now is None else act()
+            now=again(act,lambda:seen(r,state,d),min(until,time.time()+30),True) if now is None else act()
         require(now in ("restarting","verified"),"fence not ready")
         print(now,flush=True)
 
@@ -421,7 +423,7 @@ def finish(role,slot,h,step,node,state,bundle,j,d,p,q,fewer,until):
         cert=read(part/"node-cert.pem")
         # Every try has a new nonce and a new signed floor. The stop permit and the restart are never repeated.
         require(again(lambda:r.verify(observe,cert,client),lambda:seen(r,state,d),
-                      min(until,time.time()+AFTER_PERMIT))=="verified","verification failed")
+                      min(until,time.time()+AFTER_PERMIT),False)=="verified","verification failed")
         print("verified",flush=True)
 
 
