@@ -19,6 +19,8 @@ def allowed(c,a,x,b,y):
     if (a,b)==("ubuntu24","pc3"):
         return x==y==P("/var/tmp/pg-client-proof/postgresql-client-16.deb")
     if (a,b)==("pc3","pc4"):
+        if n=="release.tar.age":
+            return (x.parent,y.parent) in c.get("release_transfers",set()) and x.parent.parent==P(c["middle"]["dirs"]["pc3"]) and bool(re.fullmatch(r"release\.[A-Za-z0-9]{8}",x.parent.name))
         if n=="space.json":
             return x==P("/root/continuous/space.json") and y==P("/root/continuous/move/pc4/space.json")
         return n in ("manifest.json","snapshot.dump") and x.parent==P("/root/continuous/move/old") and y.parent==P("/root/continuous/move/pc4")
