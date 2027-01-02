@@ -1,0 +1,53 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+WHEN='<capture, begin, after 중 하나>' TENANT='<조직 UUID>' EPOCH='<복구 세대 UUID>'
+FOUNDING='<S10에서 조립하고 승인받은 founding.json의 절대 경로>' OUT='<capture면 none, 나머지는 NB-136b의 OUT>'
+filled "$TENANT" "$EPOCH" "$OUT"; files "$FOUNDING"
+case "$WHEN" in capture) [ "$OUT" = none ];; begin|after) files "$OUT/stopped.json";; *) false;; esac || { echo '중단: WHEN은 capture(OUT은 none), begin 또는 after(OUT은 폴더)입니다' >&2; exit 2; }
+for v in "$TENANT" "$EPOCH"; do [[ $v =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo '중단: UUID 형식이 아닙니다' >&2; exit 2; }; done
+q() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "$1"; }
+begun="$(q "SELECT count(*) FROM sv_transition.operations WHERE split_part(scope,'/',1)='$TENANT'")" || { echo '중단: DB에서 창설 기록을 읽지 못했습니다. 서버를 켜지 않은 채 알립니다' >&2; exit 2; }
+if [ "$WHEN" = after ]; then [ "$begun" != 0 ] || { echo '중단: begin의 기록이 없습니다. after가 아니라 capture나 begin으로 붙입니다' >&2; exit 2; }
+else [ "$begun" = 0 ] || { echo '중단: begin이 이미 기록되었습니다. 서버를 켜지 말고 begin도 다시 하지 않습니다. WHEN을 after로 바꿔 다시 붙입니다' >&2; exit 4; }; fi
+up="$(docker ps --format '{{.Names}}')" || { echo '중단: 켜진 컨테이너를 조회하지 못했습니다' >&2; exit 2; }
+if grep -Eq '^(saintvision-(control-plane|worker|observer)|(saintvision-)?control-plane-approval-only)$' <<<"$up"; then echo '중단: 서버가 켜져 있습니다. 이 정지는 깨졌습니다. 증거를 쓰지 말고 알립니다' >&2; exit 2; fi
+"${PYTHON_BIN:?}" -I - "$WHEN" "$TENANT" "$EPOCH" "$FOUNDING" "$OUT/stopped.json" <<'PY'
+import json, sys
+from datetime import datetime, timedelta, timezone
+when, tenant, epoch, founding, stopped = sys.argv[1:]
+now = datetime.now(timezone.utc)
+def end(path, name):
+    try:
+        doc = json.load(open(path, encoding="utf-8"))
+        at = datetime.fromisoformat(doc["expires"].replace("Z", "+00:00"))
+        if at.tzinfo is None or (doc["tenant"], doc["epoch"]) != (tenant, epoch):
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        raise SystemExit("중단: " + name + "을 읽지 못했거나 다른 조직, 다른 세대의 것입니다. 서버를 켜지 않은 채 알립니다")
+    print(name, "남은 분:", int((at - now).total_seconds() // 60))
+    return at
+minutes = lambda n: timedelta(minutes=n)
+plan = end(founding, "창설 원문")
+if when == "after":
+    proof = end(stopped, "정지 증거")
+    if now >= plan:
+        print("EXPIRED 서버를 켜지 않습니다. SEQUENCE 4.4절에서 지금 상태의 줄을 따릅니다")
+        raise SystemExit(6)
+    if now >= proof:
+        print("REDO_EVIDENCE 서버를 켜지 않은 채 NB-136b부터 NB-136d까지 새 OUT으로 하고 after로 다시 붙입니다")
+        raise SystemExit(3)
+    print("CONTINUE begin을 다시 하지 않고 지금 단계를 이어 갑니다")
+    raise SystemExit(0)
+last = plan - minutes(75)
+if when == "begin":
+    last, redo = min(plan - minutes(60), end(stopped, "정지 증거") - minutes(45)), last
+if now <= last:
+    print("GO 마지막 시각(한국 시간)", last.astimezone(timezone(timedelta(hours=9))).strftime("%m-%d %H:%M:%S"))
+elif when == "begin" and now <= redo:
+    print("REDO_EVIDENCE 서버를 켜지 않은 채 NB-136b부터 새 OUT으로 다시 합니다")
+    raise SystemExit(3)
+else:
+    print("GIVE_UP begin을 하지 않습니다. NB-263b로 서버를 켭니다")
+    raise SystemExit(5)
+PY
+)
