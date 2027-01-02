@@ -230,9 +230,9 @@ ok("없으면 새로 만들어 끝냄", code == 0 and "OBSERVER PREPARED" in out
 subprocess.run(["icacls", str(HIDDEN), "/grant", "*S-1-5-32-545:R"], check=True, capture_output=True)
 kept("다른 계정이 읽는 비밀값 파일 거절")
 subprocess.run(["icacls", str(HIDDEN), "/remove:g", "*S-1-5-32-545"], check=True, capture_output=True)
-os.link(HIDDEN, TEMP / "second-name")
+os.link(HIDDEN, PD / "second-name")
 kept("다른 이름으로도 연결된 비밀값 파일 거절", "다른 이름으로도")
-(TEMP / "second-name").unlink()
+(PD / "second-name").unlink()
 HIDDEN.write_bytes(b"")     # the window was closed between the empty file and its content
 code, out = block(place(), [MATCH, PASTE])
 ok("같은 블록으로 이어서 끝냄", code == 0 and "OBSERVER PREPARED" in out and str(python) in out, out)
