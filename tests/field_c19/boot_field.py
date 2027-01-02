@@ -288,7 +288,11 @@ def check(linux, number, cycle):
         ok("unpause", *common)
 
     docker("kill", *(linux.live[s][0] for s in FOUR))
+    assert publish(linux, cycle, SLOT)  # registered once, its mark removed: the product asks for the mark again
+    say(number, "RESUME_PUBLICATION_REFUSED_WITHOUT_THE_PAUSE_MARK")
+    ok("pause", *common, "--supervision-only")
     assert all(publish(linux, cycle, s) == 0 for s in FOUR)
+    ok("unpause", *common)
     time.sleep(3)
     say(number, "FOUR_RETURNED_BY_RESUME_PUBLICATION OBSERVED", seen())
     with patch.dict(os.environ), patch("node_fixed_backup.datetime") as clock:
@@ -434,7 +438,7 @@ def blocks(linux, root, tools, cid, seen):
                     place = lambda s: {"가장 최근에 마감한 묶음에서 이 노드의 폴더. 절대 경로": bundle.bundle / "nodes" / linux.ids[s], "그 묶음에서 이 노드의 전환 확인서. 절대 경로": bundle.output / "commits" / (linux.ids[s] + ".json")}
                     line = lambda s: {"PC3 화면의 RETURN_ALLOWED 줄 전체": lines[s]}
                     if slot == SLOT:
-                        one.no("the mark is gone", "NB-239d", {**line(slot), **place(slot)})
+                        one.no("the mark is gone", "NB-239d", {**line(slot), **place(slot)}, "alone을 붙인 뒤", 3)
                         one.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
                     other = next(s for s in FOUR if s != slot)
                     one.no("another node's line", "NB-239d", {**line(other), **place(slot)}, "이 노드의 RETURN_ALLOWED", 2)
