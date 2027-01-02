@@ -82,12 +82,12 @@ function Next-Key { [guid]::NewGuid().ToString('N') }
 function Test-FailedAttempt {
  $a=Next-Key
  $b=Next-Key
- $script:readCount=0
+ $probeState=@{Reads=0}
  function Get-ScheduledTaskInfo {
   param($InputObject,$ErrorAction)
-  $script:readCount++
+  $probeState.Reads++
   $r=ScheduledTasks\Get-ScheduledTaskInfo -InputObject $InputObject
-  if($script:readCount -eq 2){return @{NextRunTime=$r.NextRunTime.AddMinutes(1)}}
+  if($probeState.Reads -eq 2){return @{NextRunTime=$r.NextRunTime.AddMinutes(1)}}
   return $r
  }
  Test-Step Hold $base $n $a 'next run changed'
@@ -101,6 +101,7 @@ function Test-Interrupt($point) {
  $taskName="$point-$id"
  New-Example $base $taskName $trigger
  $ticket=Next-Key
+ $enableState=@{Calls=0}
  function Disable-ScheduledTask {
   param($InputObject,$ErrorAction)
   $null=ScheduledTasks\Disable-ScheduledTask -InputObject $InputObject
@@ -108,6 +109,7 @@ function Test-Interrupt($point) {
  }
  function Enable-ScheduledTask {
   param($InputObject,$ErrorAction)
+  $enableState.Calls++
   $null=ScheduledTasks\Enable-ScheduledTask -InputObject $InputObject
   throw 'after enable'
  }
@@ -124,6 +126,7 @@ function Test-Interrupt($point) {
   Test-Step Restore $base $taskName $ticket 'restore unconfirmed'
   Assert-Example $base $taskName $false
  }
+ if($point -eq 'on' -and $enableState.Calls -ne 1){throw 'enable retried'}
  Test-Step Hold $base $taskName (Next-Key) 'pending hold'
 }
 Test-Interrupt off
