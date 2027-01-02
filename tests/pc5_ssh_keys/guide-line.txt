@@ -1,0 +1,1 @@
+$F = '<New-SvSsh.ps1의 경로>'; if ((Get-FileHash $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $F -Owner

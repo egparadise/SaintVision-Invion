@@ -1,0 +1,24 @@
+name: PC5 SSH key helper in Windows PowerShell
+on:
+  push:
+    branches: [ci/claude/pc5-ssh-keys]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip -q install pywinpty==2.0.15
+      - name: The helper
+        shell: powershell
+        run: python -u -B tests/pc5_ssh_keys/trial.py start
