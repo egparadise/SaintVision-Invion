@@ -1,0 +1,31 @@
+name: Offline owner practice
+on:
+  push:
+    branches: [ci/codex/owner-seat-practice]
+permissions:
+  contents: read
+jobs:
+  rehearsal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if ($PSVersionTable.PSVersion.Major -ne 5 -or $PSVersionTable.PSVersion.Minor -ne 1) {throw '5.1 required'}
+          Write-Output $PSVersionTable.PSVersion
+          python -I -B -X utf8 practice-offline/pack.py
+          $rc=$LASTEXITCODE
+          if ($rc -ne 0) {throw $rc}
+      - if: runner.os == 'Linux'
+        run: |
+          python3 -I -B -X utf8 practice-offline/pack.py
+          rc=$?
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
