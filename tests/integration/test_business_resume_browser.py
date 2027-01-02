@@ -8,7 +8,6 @@ faked; some responses are lost on purpose.
 from contextlib import contextmanager
 import json
 import re
-import socket
 import sys
 import time
 from types import SimpleNamespace
@@ -32,6 +31,7 @@ from test_start_browser import served, sign_in, watched
 from test_studio_browser import synthetic_idp
 from test_workspace_start import first  # noqa: F401
 from browser_routing import stop_routing
+from held_port import hold_port
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Workspace Node")]
 
@@ -65,9 +65,7 @@ def record_reads(page, who):
 def portal(first, monkeypatch, tmp_path, request):  # noqa: F811
     f = first
     f.runtime.observe()
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = hold_port()
     origin = f"http://127.0.0.1:{port}"
     from jwt_support import jwt_fixture
     realm, root = tmp_path / "resume-browser", tmp_path / "restore"

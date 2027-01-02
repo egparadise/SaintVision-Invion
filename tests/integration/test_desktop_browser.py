@@ -2,7 +2,6 @@
 Synthetic JWT is injected in memory; no mocked HTTP and no operational SSO claim.
 """
 import os
-import socket
 import psycopg
 import pytest
 from test_approval_browser import browser_page
@@ -11,13 +10,12 @@ from test_storage_catalog_api import catalogue, business_login
 from test_model_view import view, storage_subject
 from test_model_commit import model
 from test_storage_commit import sample
+from held_port import hold_port
 
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser acceptance lane required')]
 
 def port():
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        return sock.getsockname()[1]
+    return hold_port()
 
 def mount(page, token, project, view):
     page.wait_for_function('typeof window.mountDesktopTest === "function"')

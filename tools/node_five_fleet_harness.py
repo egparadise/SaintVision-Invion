@@ -683,13 +683,16 @@ class Harness:
 
         host_socket_gid = Path("/var/run/docker.sock").stat().st_gid
         self.expired_logs = {}
+        self.reservations = reservations = []
         for slot in SLOTS:
             config = self.work / "nodes" / slot / "config"
             state = config / "state"
             address = self.node_addresses[slot]
-            with socket.socket() as reservation:
-                reservation.bind((address, 0))
-                self.node_ports[slot] = reservation.getsockname()[1]
+            reservation = socket.socket()  # bound but not listening, so nothing else is given this port before its server starts
+            reservation.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            reservation.bind((address, 0))
+            reservations.append(reservation)
+            self.node_ports[slot] = reservation.getsockname()[1]
             requested_group = self.socket_gids.get(slot, host_socket_gid)
             argv = ["create", "--name", self.containers[slot], "--hostname", "synthetic-" + slot,
                     "--network", "bridge", "--memory", "128m", "--cpus", "0.5", "--pids-limit", "64",

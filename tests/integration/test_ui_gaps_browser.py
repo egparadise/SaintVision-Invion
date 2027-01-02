@@ -9,7 +9,6 @@ import mimetypes
 import os
 from pathlib import Path
 import secrets
-import socket
 import subprocess
 import sys
 from threading import Thread
@@ -30,6 +29,7 @@ from test_approval_browser import pytestmark, ROOT
 from inv.ids import new_id as kernel_id
 from saintvision.ids import new_id as business_id
 from measurement_support import insert_measurement_psycopg
+from held_port import hold_port
 
 DIST_DIR = ROOT / 'apps' / 'web' / 'dist'
 
@@ -161,9 +161,7 @@ def running_business_server(env, tmp_path, identity, *, allowed_origins=(), with
     config = cfg_dir / 'api.json'
     config.write_text(json.dumps(settings), encoding='utf-8')
     config.chmod(0o600)
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        port = probe.getsockname()[1]
+    port = hold_port()
     child_env = {
         **os.environ,
         'INV_API_CONFIG': str(config),
@@ -339,9 +337,7 @@ def test_prod_bundle_hides_simulation_tabs_and_routes(studio_business, tmp_path)
     from playwright.sync_api import expect
 
     a = studio_business
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     browser_errors = []
 
@@ -395,9 +391,7 @@ def test_idempotent_project_create_after_lost_response(studio_business, tmp_path
     from playwright.sync_api import expect
 
     a = studio_business
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     browser_errors = []
     project_code = 'e2e-proj-' + secrets.token_hex(4)
@@ -446,9 +440,7 @@ def test_workspace_create_and_503_without_storage(studio_business, tmp_path):
     from playwright.sync_api import expect
 
     a = studio_business
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     browser_errors = []
     project_code = 'e2e-wsp-' + secrets.token_hex(4)
@@ -514,9 +506,7 @@ def test_workspace_ready_recovery_with_configured_storage(studio_business, tmp_p
             (wsp_id, a.e.tenant, a.e.project, alice_user),
         )
 
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     browser_errors = []
 
@@ -560,9 +550,7 @@ def test_unauthorized_user_sees_auth_project_scope_korean_and_disabled_model_dep
             (wsp_id, a.e.tenant, a.e.project, requester_user),
         )
 
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0))
-        port = sock.getsockname()[1]
+    port = hold_port()
     origin = f'http://127.0.0.1:{port}'
     browser_errors = []
 
@@ -654,9 +642,7 @@ def test_three_account_model_deployment_approval_and_idempotent_record_in_postgr
     a = studio_business
     ports = []
     for _ in range(3):
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            ports.append(sock.getsockname()[1])
+        ports.append(hold_port())
     origins = [f'http://127.0.0.1:{p}' for p in ports]
     browser_errors = []
 
@@ -910,9 +896,7 @@ def test_expired_and_denied_model_deployment_approvals_show_korean_reasons(studi
 
     ports = []
     for _ in range(2):
-        with socket.socket() as sock:
-            sock.bind(('127.0.0.1', 0))
-            ports.append(sock.getsockname()[1])
+        ports.append(hold_port())
     origins = [f'http://127.0.0.1:{p}' for p in ports]
     browser_errors = []
 

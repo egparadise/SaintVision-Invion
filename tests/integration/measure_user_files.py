@@ -27,6 +27,7 @@ from inv import user_uploads as files
 from inv.s3_client import S3Client, S3Config
 from inv.s3_object_store import S3Objects
 from test_user_uploads import configure, begin, put
+from held_port import hold_port
 
 
 def serve(sock, dsn, epoch, tenant, issuer, audience, path, size):
@@ -61,9 +62,7 @@ def gateway(tmp_path, source, upstream):
         block = re.sub(r"proxy_pass [^;]+;", "proxy_pass "+upstream+";", block)
         block = re.sub(r"^\s*(?:include |proxy_ssl_).*?;", "", block, flags=re.M)
         blocks.append(block)
-    with socket.socket() as port:
-        port.bind(("127.0.0.1",0))
-        address = f"127.0.0.1:{port.getsockname()[1]}"
+    address = f"127.0.0.1:{hold_port()}"
     config=tmp_path/"nginx.conf"
     config.write_text("daemon off; worker_processes 1; pid nginx.pid; error_log stderr warn; events {} "
         "http { access_log off; client_body_temp_path body; proxy_temp_path proxy; "

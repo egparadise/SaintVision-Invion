@@ -75,9 +75,12 @@ def main():
 
     server = ThreadingHTTPServer(('127.0.0.1', 0), Fixture)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        port = probe.getsockname()[1]
+    probe = socket.socket()  # bound but not listening, so nothing else is given this port before its server starts
+    probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    probe.bind(('127.0.0.1', 0))
+    port = probe.getsockname()[1]
+    if os.name == "nt":
+        probe.close()
     origin = f'http://127.0.0.1:{port}'
     argv = [shutil.which('node'), 'node_modules/vite/bin/vite.js', '--config', 'vite.config.ts',
             '--host', '127.0.0.1', '--port', str(port), '--strictPort']

@@ -3,7 +3,6 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
-import socket
 import subprocess
 import time
 from uuid import uuid4
@@ -13,6 +12,7 @@ import pytest
 from test_approvals import approval, request
 from test_control_api import api
 from test_configured_server import running_server
+from held_port import hold_port
 pytestmark = [pytest.mark.postgres, pytest.mark.skipif(os.getenv('INV_BROWSER_TEST') != '1', reason='Explicit browser test opt-in required')]
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -63,8 +63,7 @@ def mount(page, a, actor):
 def test_actual_browser_quorum_snapshot_and_no_duplicate_vote(api, tmp_path):
     from playwright.sync_api import expect
     a = api; row = request(a)
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    port = hold_port()
     with running_server(a.e, tmp_path, a.jwt, allowed_origins=[f'http://127.0.0.1:{port}']) as server, browser_page(server.base_url, port) as page:
         mount(page, a, 'alice')
         expect(page.get_by_role('heading', name='승인할 작업 스냅샷')).to_be_visible()
@@ -97,8 +96,7 @@ def test_actual_browser_quorum_snapshot_and_no_duplicate_vote(api, tmp_path):
 def test_actual_browser_stale_run_and_revoked_review_are_rejected(api, tmp_path):
     from playwright.sync_api import expect
     a = api; row = request(a)
-    with socket.socket() as sock:
-        sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+    port = hold_port()
     with running_server(a.e, tmp_path, a.jwt, allowed_origins=[f'http://127.0.0.1:{port}']) as server, browser_page(server.base_url, port) as page:
         mount(page, a, 'alice')
         button = page.get_by_role('button', name='승인 확정', exact=True)
