@@ -4,8 +4,10 @@ from pathlib import Path
 import winpty
 from cryptography.hazmat.primitives import serialization
 assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.name=="nt"
-sys.path.insert(0,str(Path("owner/tests/field_c19").resolve()))
-from keys_windows import own_files
+import ast
+source=Path("owner/tests/field_c19/keys_windows.py")
+fn,=[f for f in ast.parse(source.read_bytes()).body if isinstance(f,ast.FunctionDef) and f.name=="own_files"]
+exec(compile(ast.Module(body=[fn],type_ignores=[]),str(source),"exec"))
 own_files()
 os.environ.pop("PSModulePath",None)
 sys.path.insert(0,str(Path("tools").resolve()))
