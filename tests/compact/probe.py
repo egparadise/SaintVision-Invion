@@ -88,3 +88,27 @@ def branches(h):
     assert h.narrow('256.1.open.pc3','LEDGER','owner_a owner_b')
     print('OTHERS_OK none same missing changed token card duplicate LEDGER_OK')
 branches(h)
+if os.name=='nt':
+    with tempfile.TemporaryDirectory() as tmp:
+        folder=Path(tmp)
+        lines=(base/'start.ps1').read_text('utf8').splitlines(True)
+        assert 'IsInputRedirected' in lines[1]
+        (folder/'start.ps1').write_bytes((''.join(lines[:1]+lines[2:])).encode())
+        (folder/'human.py').write_bytes(b"""import sys,base64,os
+op,pc,phase,card,pin,state,n,rc=sys.argv[1:]
+if op=='open':print('1 2 3 4')
+elif op=='finish':
+    assert rc=='0'
+    if n=='1':print(phase)
+elif op=='prepare':
+    if n in ('2','3'):
+        assert os.getenv('SV_OTHERS')==phase
+        if phase=='empty':
+            print('-|SKIP')
+            sys.exit(0)
+    print('-|'+base64.b64encode(("if($env:SV_OTHERS){throw 'leak'}; 'BODY"+n+"'").encode()).decode())
+""")
+        for role,expected in [('empty',['BODY1','BODY4']),('list',['BODY1','BODY2','BODY3','BODY4'])]:
+            got=subprocess.check_output(['powershell.exe','-NoProfile','-File',str(folder/'start.ps1'),sys.executable,role,'card','pin','state'],cwd=folder)
+            assert got.decode('ascii').splitlines()==expected+['STAGE END'],got
+        print('PS51_WRAPPER_OK mock empty list no-env')

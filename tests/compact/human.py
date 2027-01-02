@@ -49,7 +49,7 @@ def restore(raw,done,edits):
 
 
 HERE=Path(__file__).resolve().parent
-PLAN='43b48e0f1345846f2a862961122c0f2d78151347e63d9dd994963cd1525075c6'
+PLAN='5b959bb65dfac6f16a7fcb696039bd9c577934c3bbef9bc8c5b6c9894517325c'
 REG='d668f3af6373be111a0c041536db76f580cc194933b7d44e8a72d96b89f33178'
 def load():
     return checked(readfile(HERE/'plan.json'),PLAN),checked(readfile(HERE/'blocks.json'),REG)
@@ -190,7 +190,7 @@ def run():
         if folder.exists():
             for step in steps:
                 label=str(step['seq'])
-                say(label,step['key'],'완료' if (folder/(label+'.done')).exists() else '상태 미확인' if (folder/label).exists() else '미시작')
+                say(label,step['key'],'완료' if (folder/(label+'.done')).exists() else '생략' if (folder/(label+'.skip')).exists() else '상태 미확인' if (folder/label).exists() else '미시작')
             raise ValueError
         require(Path(state).is_absolute() and not Path(state).is_symlink())
         checked(readfile(Path(path)),pin)
