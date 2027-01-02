@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   move:
+    if: "!contains(github.event.head_commit.message, '[reference]')"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -66,3 +67,24 @@ jobs:
             cat /root/marks
             if [[ $CASE = normal ]]; then grep -q "^READY_91 " /root/marks; else grep -q "^ORIGINAL_68_RESTARTED " /root/marks; fi
           '
+
+  reference:
+    if: "contains(github.event.head_commit.message, '[reference]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: e3bb533b7185dc32cdc8746c1be666a9450700fa, path: product}
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 96afd799d49717fd40e4ddabd538d82accbe1958, path: former}
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 85192d91d1a1a809baeb6f92e2aa1204113fccaf, path: client}
+      - run: bash tests/solo/reference.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: clean-reference
+          path: out/ref.json
+          if-no-files-found: error
+          retention-days: 7
