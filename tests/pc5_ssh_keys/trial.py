@@ -51,12 +51,19 @@ def refused(profile, label, **more):
 def good(profile, label, owner=True):
     code, out = guide(profile, owner); assert code == 0 and re.search("(?m)^SSH KEYS OK$", out) and names(profile) == (FULL if owner else [n for n in FULL if "owner" not in n]), (code, hide(out)[-900:], names(profile)); say("OK", label)
 def judge(profile, label):
-    d = profile / "SvSsh"; wide = False
-    for p in (d, *sorted(d.iterdir())):
-        owner, rows = access(p); who = sorted({a for a, _, t, _ in rows}); say("SEEN", label, p.name, "owner", owner, "|", "; ".join(" ".join(r) for r in rows))
-        assert owner == "ME" and {a for a, _, _, _ in rows} <= set(NAME.values()) and {r[1] for r in rows if r[0] == "ME"} <= {"FullControl", "Modify, Synchronize"} and any(r[0] == "ME" for r in rows) and all(r[2] == "Allow" for r in rows), (p.name, owner, rows)
-        ok, alone = product(p), product(p, "1"); assert ok, (p.name, "the product's rule refuses it"); assert alone == (who == ["ME"]); wide |= not alone
-    say("RULE", label, "the product's rule for private files accepts all", len(list(d.iterdir())) + 1, "| also open to SYSTEM and Administrators:", wide); return wide
+    """The folder and the private keys: the product's rule. A public key may be read by anyone, but changed by these three alone."""
+    d = profile / "SvSsh"; wide, wrong = False, []; seen = [(p, *access(p)) for p in (d, *sorted(d.iterdir()))]
+    for p, owner, rows in seen: say("SEEN", label, p.name, "owner", owner, "|", "; ".join(" ".join((NAME.get(r[0], "Everyone" if r[0] == "S-1-1-0" else r[0]), *r[1:])) for r in rows))
+    for p, owner, rows in seen:
+        who = sorted({r[0] for r in rows}); others = [r for r in rows if r[0] not in NAME.values()]
+        if owner != "ME" or any(r[2] != "Allow" for r in rows) or not any(r[0] == "ME" and r[1] in ("FullControl", "Modify, Synchronize") for r in rows): wrong.append((p.name, "owner or rights")); continue
+        if p.suffix == ".pub":
+            if any(r[0] != "S-1-1-0" or r[1] not in ("ReadAndExecute, Synchronize", "Read, Synchronize") for r in others): wrong.append((p.name, "others may change it"))
+            continue
+        ok, alone = product(p), product(p, "1"); wide |= not alone
+        if others or not ok or alone != (who == ["ME"]): wrong.append((p.name, "the product's rule", ok, alone))
+    assert not wrong, wrong
+    say("RULE", label, "the product's rule for private files accepts the folder and each private key | also open to SYSTEM and Administrators:", wide); return wide
 def setacl(path, aces):
     """Exactly these permissions, without the mark that they are handed down."""
     api, sd = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.c_void_p()
@@ -91,7 +98,7 @@ def stops():
     import winpty
     child = winpty.PtyProcess.spawn(["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"], dimensions=(50, 2000)); got = ""; child.write(f"$env:USERPROFILE='{a}'\r"); child.write(line() + "\r"); end = time.monotonic() + 60
     while "(empty for no passphrase): " not in got: assert time.monotonic() < end, hide(got)[-600:]; got += child.read(4096)
-    sp.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True); child.terminate(force=True); end   # the window and everything in it, as when it is closed or the PC stops = time.monotonic() + 20
+    sp.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True); end   # the window and everything in it, as when it is closed or the PC stops = time.monotonic() + 20
     while "ssh-keygen.exe" in sp.run(["tasklist"], capture_output=True, text=True, errors="replace").stdout:
         assert time.monotonic() < end, "ssh-keygen still runs after its window closed"; time.sleep(1)
     left = names(a); assert left == ["issue", "issue.pub", "relay", "relay.pub"], left; say("SEEN the window closed at the phrase. Left:", *left); refused(a, "keys without the owner's after a stop"); remove(a, "half made folder"); good(a, "the same line again after that"); remove(a, "finished folder")
