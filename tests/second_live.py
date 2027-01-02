@@ -22,6 +22,7 @@ from node_offline_renewal import canonical
 from node_transition_approval import TRUST, digest
 from pg_founding_handover import BLOCKS, sha, clean
 from receipt_trial import run, WRITERS, SCRIPT
+from settings_mounts import configured, same, settings
 
 
 def info(name):
@@ -250,9 +251,10 @@ class Servers:
             spec=info(name)
             self.started[name]=(spec["Id"],spec["State"]["StartedAt"])
             assert spec["RestartCount"]==0 and spec["State"]["Running"]
-            mount=next(x for x in spec["Mounts"] if x["Destination"].startswith("/run/saintvision"))
-            assert (self.l.state/"control-cert.pem").read_bytes() in [
-                p.read_bytes() for p in Path(mount["Source"]).glob("*.pem") if "cert" in p.name or p.name=="client.pem"]
+            same(name,configured(self.args["API_VOLUME"],self.args["WORKER_VOLUME"])[name],spec)
+            for path,mount in settings(name,spec).items():
+                assert (self.l.state/"control-cert.pem").read_bytes() in [
+                    p.read_bytes() for p in Path(mount["Source"]).glob("*.pem") if "cert" in p.name or p.name=="client.pem"],(name,path,"another server certificate")
         self.online(n+1)
 
     def negative(self):
