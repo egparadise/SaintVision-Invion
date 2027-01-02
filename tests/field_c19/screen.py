@@ -67,7 +67,8 @@ def typed(text, answers=(), setup="", limit=300):
             quiet(0.5)
             if left and left[0][0] in clean(got[seen:]):
                 seen = len(got)
-                child.write(left.pop(0)[1] + "\r")
+                word = left.pop(0)[1]
+                child.write((word() if callable(word) else word) + "\r")  # a word may need something done first
             elif PROMPT.search(clean(got[begin:]).rstrip("\r\n")):
                 break
         out = clean(got[begin:])

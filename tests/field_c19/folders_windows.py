@@ -48,7 +48,7 @@ def main():
     want[1].rmdir()
     want[1].write_text("")
     no("a file of that name", "not a folder")
-    sys.path.insert(0, str(REPO / "tools"))
+    sys.path[:0] = [str(REPO / "tools"), str(REPO / "deploy/lan")]
     want[1].unlink()
     code, out = paste("NB-271b", values)
     assert code == 0, out[-900:]

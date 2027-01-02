@@ -70,7 +70,8 @@ def main():
         plan.parent.mkdir(mode=0o700, parents=True)
         plan.write_text("{}")
         home = ISSUANCE / "recovery"
-        (home / OTHER).mkdir(mode=0o700, parents=True)
+        home.mkdir(mode=0o700)
+        (home / OTHER).mkdir(mode=0o700)
         no("the record of another tenant", TENANT, "비어 있지 않습니다", 3)
         (home / OTHER).rmdir()
         tools = Path("/opt/saintvision")
