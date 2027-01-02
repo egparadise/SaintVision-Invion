@@ -33,6 +33,7 @@ def initialize(c,log):
     c['screen_key_pin']=cmd('ssh-keygen','-lf',base/'fixture.pub').split()[1]
     cmd('/usr/local/sbin/sv-screen','add','192.0.2.5',base/'fixture.pub')
     assert cmd('/usr/local/sbin/sv-screen','check')=='SCREEN CLOSED'
+    cmd('systemctl','is-active','--quiet','ssh.service')
     c['listen_pin']=listener()
     log('SCREEN_CLOSED')
 

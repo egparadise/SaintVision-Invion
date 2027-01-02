@@ -95,6 +95,7 @@ def run():
         need(made.resolve()==made and made.stat().st_uid==0 and made.stat().st_mode==stat.S_IFREG|0o600)
         _,line=made.read_bytes().splitlines()
         need(reg.resolve()==reg and reg.read_bytes()==line+b'\n' and command('ssh-keygen','-lf',str(reg)).split()[1]==cfg['SCREEN_KEY_PIN'])
+        command('systemctl','is-active','--quiet','ssh.service')
         rows=command('ss','-H','-lntp').splitlines()
         outside=sorted((r.split()[3],sorted(set(re.findall(r'"([^"]+)"',r)))) for r in rows if not r.split()[3].startswith(('127.','[::1]:')))
         need(sha(json.dumps(outside,sort_keys=True).encode())==cfg['LISTEN_PIN'])

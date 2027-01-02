@@ -60,6 +60,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y age openssh-server
           sudo systemctl start ssh.socket
+          sudo systemctl start ssh.service
+          sudo systemctl is-active --quiet ssh.service
           export CLIENT="$GITHUB_WORKSPACE/client"
           export DRIVER="$GITHUB_WORKSPACE/tests/solo" OLD="$GITHUB_WORKSPACE/former"
           export PRODUCT=$(git rev-parse HEAD) PRIOR=$(git -C "$OLD" rev-parse HEAD)

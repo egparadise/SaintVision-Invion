@@ -54,6 +54,7 @@ inspect() (
 )
 [[ $SPACE = keep || $SPACE = later || $SPACE = replace ]]
 if [[ $SPACE = replace ]]; then
+  systemctl is-active --quiet ssh.service || { echo 'STOP ssh.service' >&2; exit 3; }
   readonly OLD_RUNS_PIN SCREEN_KEY_PIN LISTEN_PIN
   export OLD_RUNS_PIN SCREEN_KEY_PIN LISTEN_PIN
   export SPACE_RECORD SPACE_PIN OLD_API OLD_API_PIN OLD_FOLDERS_SHA NEW_FOLDERS_SHA MOVE_SYSTEM MOVE_OID
