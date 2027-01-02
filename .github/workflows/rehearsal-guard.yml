@@ -37,11 +37,11 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/tty"
           "$RUNNER_TEMP/tty/bin/pip" -q install --no-cache-dir pexpect==4.9.0
           # Where it stands, when it takes far longer than it should.
-          ( for n in 1 2; do
-              sleep 240
+          ( for n in 1 2 3 4; do
+              sleep 120
               echo "TRIAL_SLOW $n"; ps -eo pid,ppid,stat,wchan:24,etimes,args --forest | grep -v '\]$' | tail -40
               for p in $(pgrep -f 'bin/python -B tests/continuous/guard/trial_guard.py'); do
-                case "$(readlink "/proc/$p/exe" || sudo readlink "/proc/$p/exe")" in *python*) echo "TRIAL_STACK $p"; sudo kill -USR1 "$p"; sleep 1 ;; esac
+                case "$(sudo readlink "/proc/$p/exe")" in *python*) echo "TRIAL_STACK $p"; sudo kill -USR1 "$p"; sleep 1; [ $n != 4 ] || sudo kill -KILL "$p" ;; esac
               done
             done ) &
           sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" DOCKER_CONFIG="$RUNNER_TEMP/docker" "$RUNNER_TEMP/tty/bin/python" -B tests/continuous/guard/trial_guard.py "${{ matrix.mode }}"
