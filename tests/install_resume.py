@@ -80,8 +80,17 @@ def run(linux, doc, csrs, secret, normal):
         if slot in CLOSING:
             command(cycle.worker, ["finalize", *base(node), *more], case=CLOSING[slot], output=cycle.output)
             say("CUT finalize", slot, CLOSING[slot], "phase", phase(node), "running", running(slot))
-            checked_json(cycle.worker, "resume-publication", *base(node), *more)
-            assert running(slot)
+            was = running(slot)
+            try:                        # the same permit again, as the field guide says
+                checked_json(cycle.worker, "finalize", *base(node), *more)
+                again = True
+            except RuntimeError:
+                again = False
+            say("FINALIZE again", slot, "accepted" if again else "refused", "running", was)
+            assert again is was, "only a stopped member needs resume-publication"
+            if not again:
+                checked_json(cycle.worker, "resume-publication", *base(node), *more)
+                assert running(slot)
         checked_json(cycle.worker, "finalize", *base(node), *more)
         say("FINALIZED", slot, "after a cut" if slot in CLOSING else "")
         path = cycle.output / "settled" / (node + ".json")
