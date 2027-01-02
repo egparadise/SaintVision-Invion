@@ -383,7 +383,9 @@ def run(linux, doc):
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
     if os.getenv("INV_STUCK"):
-        if os.environ["INV_STUCK"].startswith("resume"):
+        if os.environ["INV_STUCK"].startswith("resume-pc5"):
+            from install_resume_pc5 import run as stuck
+        elif os.environ["INV_STUCK"].startswith("resume"):
             from install_resume import run as stuck
         else:
             from install_departure import run as stuck

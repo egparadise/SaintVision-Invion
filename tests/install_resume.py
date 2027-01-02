@@ -50,7 +50,8 @@ def run(linux, doc, csrs, secret, normal):
             refused("the old permit", cycle.worker, "install", *base(node), "--fleet-check", grant)
             refused("a new inspection of a changed but unrecorded member", cycle.worker, "inspect-install", *base(node), "--nonce", "a" * 64)
             assert node not in read(journal(cycle))["stagedNodeIds"] and running(slot)
-            say("DONE resume-late: the member runs but cannot be recorded any more")
+            say("LOST the member runs but cannot be recorded any more")
+            say("DONE resume-late")
             return
         checked_json(cycle.worker, "resume-publication", *base(node))
         assert running(slot)
