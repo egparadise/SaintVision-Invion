@@ -52,6 +52,42 @@ value,out=safe_probe()
 report=json.loads(out.splitlines()[-1])
 assert len(report['tlsEndings'])==3 and len(set(report['tlsEndings']))==1 and report['loadedConfigReviewRequired']
 print('DEFAULT_444',report['tlsEndings'][0],3,flush=True)
+# Dedicated test server on loopback. The second TLS connection drops after the request.
+ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(tls/'cp.crt',tls/'cp.key')
+count=[]
+def serve(listener):
+    for ordinal in (2,):
+        conn,_=listener.accept()
+        with ctx.wrap_socket(conn,server_side=True) as peer:
+            assert peer.recv(8192).startswith(b'GET /callback ')
+            count.append(ordinal)
+            if ordinal==2:peer.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
+with socket.socket() as listener:
+    listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+    listener.bind(('127.0.0.1',0))
+    listener.listen()
+    listener.settimeout(10)
+    thread=threading.Thread(target=serve,args=(listener,),daemon=True)
+    thread.start()
+    # First request goes to the real default gateway. Only request two uses the drop fixture.
+    import unittest.mock as mock
+    connect=socket.create_connection
+    attempts=[]
+    def connect_trial(address,*args,**options):
+        assert address==('127.0.0.1',443)
+        attempts.append(address)
+        return connect(address if len(attempts)==1 else listener.getsockname(),*args,**options)
+    with mock.patch.object(socket,'create_connection',connect_trial):
+        try:safe_probe()
+        except ConnectionResetError:print('SECOND_RESET_REFUSED',flush=True)
+        except ValueError as e:
+            assert any(x.name in ('expect_close','collect') for x in traceback.extract_tb(e.__traceback__))
+            print('SECOND_RESET_REFUSED_BY_ENDING_CHECK',flush=True)
+        else:raise AssertionError()
+    thread.join(10)
+    assert count==[2] and len(attempts)==2 and not thread.is_alive()
+control()
 default.write_text(default.read_text().replace('return 444;', 'return 200 "local";'))
 call('docker','exec','trial-edge','nginx','-s','reload')
 time.sleep(2)
@@ -61,35 +97,3 @@ except ValueError as e:
     assert any(x.name=='expect_close' for x in traceback.extract_tb(e.__traceback__))
 else:raise AssertionError()
 print('HTTP_RESPONSE_REFUSED',flush=True)
-call('docker','rm','-f','trial-edge')
-# Dedicated test server on loopback. The second TLS connection drops after the request.
-ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-ctx.load_cert_chain(tls/'cp.crt',tls/'cp.key')
-count=[]
-def serve(listener):
-    for ordinal in (1,2):
-        conn,_=listener.accept()
-        with ctx.wrap_socket(conn,server_side=True) as peer:
-            assert peer.recv(8192).startswith(b'GET /callback ')
-            count.append(ordinal)
-            if ordinal==2:peer.setsockopt(socket.SOL_SOCKET,socket.SO_LINGER,struct.pack('ii',1,0))
-with socket.socket() as listener:
-    listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-    listener.bind(('127.0.0.1',443))
-    listener.listen()
-    listener.settimeout(10)
-    thread=threading.Thread(target=serve,args=(listener,),daemon=True)
-    thread.start()
-    # Preserve the successful inspection as this case exercises only the transport.
-    import unittest.mock as mock
-    inspect=json.dumps(dict(status='INSPECTED',manager='container:trial-edge',portalPresent=False,address='127.0.0.1'))
-    backend=check.run
-    def local(*args):
-        return inspect if 'inspect' in args and '--live' in args else backend(*args)
-    with mock.patch.object(check,'run',local):
-        try:safe_probe()
-        except ConnectionResetError:pass
-        else:raise AssertionError()
-    thread.join(10)
-    assert count==[1,2] and not thread.is_alive()
-print('SECOND_RESET_REFUSED',flush=True)
