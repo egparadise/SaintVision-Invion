@@ -1,0 +1,30 @@
+name: Server switch blocks
+on:
+  push:
+    branches: [ci/claude/server-switch]
+permissions:
+  contents: read
+jobs:
+  switch:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - run: |
+          set -euo pipefail
+          git diff --exit-code 825de23c349467ee959921bf426ded0194bdb7a8 HEAD -- services packages tools deploy apps docker-compose.prod.yml
+          python3 tools/ci_images.py postgres:16-alpine postgres:16 python:3.12-slim
+          minio=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          docker build -q --pull=false --build-arg INV_RELEASE_SOURCE_SHA="$GITHUB_SHA" -f deploy/Dockerfile.backend -t second-worker .
+          docker tag second-worker second-observer; docker tag second-worker second-control-plane
+          sudo cp -r "$PWD" /opt/trial-repo; sudo chown -R root:root /opt/trial-repo; sudo mkdir -m700 /root/private
+          sudo python3 -m venv --system-site-packages /opt/trial-venv; sudo /opt/trial-venv/bin/python -m pip install -q cryptography psycopg[binary]
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" SV_REPO=/opt/trial-repo SV_MINIO="$minio" /opt/trial-venv/bin/python -B tests/switch/switch_trial.py | tee "$RUNNER_TEMP/log"
+          grep '^SWITCH_TRIAL_DONE' "$RUNNER_TEMP/log"
