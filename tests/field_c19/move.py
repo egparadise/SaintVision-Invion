@@ -365,6 +365,76 @@ def config(t, old, out, env, hidden):
     t.no("a second time", "NB-232", values, "아직 없어야", 2)
 
 
+def expiry(t, out, env):
+    """NB-269 reads the certificate the new server will use out of the two volumes, and refuses whenever it cannot."""
+    import hashlib
+    from server_config import IMAGE
+    worker = env["INV_WORKER_CONFIG_VOLUME"]
+    real = (PRIVATE / "s4-new/CP.pem").read_bytes()
+    ENV, PIN = "NB-232에 쓴 server.env의 절대 경로", "NB-232에 적은 CP_PIN과 같은 64자"
+    values = lambda raw=real, at=out / "server.env": {ENV: at, PIN: hashlib.sha256(raw).hexdigest()}
+    back = "옛 서버로 돌아갈 수 있습니다"
+
+    def inside(script, volume, raw=None):
+        done = subprocess.run(["docker", "run", "--rm", "-i", "--pull=never", "--network", "none", "--user", "0:0", "--entrypoint", "/bin/sh", "-v", volume + ":/c", IMAGE, "-c", script], input=raw, capture_output=True, timeout=60)
+        assert done.returncode == 0, done.stderr[-300:]
+
+    def place(raw, *volumes):
+        for volume in volumes or (worker, worker + "-observer"):
+            at = "/c/client.pem" if volume.endswith("-observer") else "/c/server-cert.pem"
+            inside(f"cat >{at} && chown 65532:65532 {at} && chmod 600 {at}", volume, raw)
+
+    def chain(leaf_end, middle_end=72, start=-1):
+        root = issue("root")
+        middle = issue("issuing", root, end=middle_end)
+        return text(issue("server", middle, ca=False, start=start, end=leaf_end)[1], middle[1])
+
+    def volumes():
+        return docker("volume", "ls", "-q").split(), docker("ps", "-aq").split()
+    before = volumes()
+    got = t.ok("NB-269", values(), "SERVER_CERT_48H_OK")
+    assert len(re.findall(r"서버 인증서 끝 \S+Z 남은 시간 7[01]\.\d", got)) == 2, got[-400:]
+    t.no("another certificate than approved", "NB-269", values(b"x"), "그 파일이 아닙니다", 3)
+    from server_config import NOW
+    import datetime
+    gone = (datetime.datetime.now(datetime.timezone.utc) - NOW).total_seconds() / 3600
+    for label, raw, said in (
+            ("one minute less than 48 hours", chain(gone + 48 - 1 / 60), "47.9시간 남았습니다. 48시간보다 적습니다"),
+            ("the issuing certificate ends first", chain(72, gone + 30), "48시간보다 적습니다"),
+            ("already over", chain(gone - 0.1), "0.0시간 남았습니다"),
+            ("not begun", chain(72, start=gone + 1), "아직 시작하지 않았습니다")):
+        place(raw)
+        assert back in t.no(label, "NB-269", values(raw), said, 3)
+    enough = chain(gone + 48 + 5 / 60)
+    place(enough)
+    assert "남은 시간 48.0" in t.ok("NB-269", values(enough), "SERVER_CERT_48H_OK")
+    place(chain(gone + 20), worker + "-observer")
+    t.no("only the observer has another one", "NB-269", values(enough), "그 파일이 아닙니다", 3)
+    for label, raw in (("half a file", real[:300]), ("no certificate at all", b"nothing\n"), ("an empty file", b"")):
+        place(raw)
+        assert back in t.no(label, "NB-269", values(raw), "읽지 못했습니다", 2)
+    inside("rm /c/server-cert.pem", worker)
+    assert back in t.no("no such file", "NB-269", values(), "서버 인증서를 읽지 못했습니다", 2)
+    other = out / "other.env"
+    other.write_text((out / "server.env").read_text() + "\nINV_WORKER_CONFIG_VOLUME=absent\n")
+    other.chmod(0o600)
+    assert back in t.no("no such volume", "NB-269", values(at=other), "설정 볼륨을 읽지 못했습니다", 2)
+    other.unlink()
+    place(real)
+    docker("rename", "saintvision-postgres", "postgres-away")
+    assert back in t.no("no database container to take the image from", "NB-269", values(), "이미지를 찾지 못했습니다", 2)
+    docker("rename", "postgres-away", "saintvision-postgres")
+    shim = Path("/root/deaf-bin")
+    (shim / "docker").write_text(f'#!/bin/sh\ncase "$*" in run*) exit 125;; esac\nexec {shutil.which("docker")} "$@"\n')
+    t.paste("PATH=/root/deaf-bin:$PATH; hash -r")
+    assert back in t.no("Docker does not start the reader", "NB-269", values(), "서버 인증서를 읽지 못했습니다", 2)
+    t.paste("PATH=${PATH#/root/deaf-bin:}; hash -r")
+    t.no("no number to compare with", "NB-269", {ENV: out / "server.env", PIN: "none"}, "CP_PIN은 64자", 2)
+    t.ok("NB-269", values(), "SERVER_CERT_48H_OK")
+    after = volumes()
+    assert sorted(after[0]) == sorted(before[0]) and sorted(after[1]) == sorted(before[1]), "something was left"
+    note("OK NB-269 leaves no volume and no container behind")
+
 def serve(out, env, dsn):
     """Not a block: the product's own three servers must start from what the blocks made, after 0091."""
     from pg_full_schema import upgrade
@@ -395,6 +465,7 @@ def main():
         at, names, first = stack(t, old)
         out, env, dsn, hidden = fresh(t, old, at)
         config(t, old, out, env, hidden)
+        expiry(t, out, env)
         serve(out, env, dsn)
         t.no("the new server exists", "NB-230", at("back"), "새 서버를 만든 적이 있습니다", 3)
         assert [s.split()[1] for s in state(*names)] == ["false"] * 7 + ["true"]
