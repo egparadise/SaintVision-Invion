@@ -1,0 +1,81 @@
+"""Disposable hosted trial. A member is cut off inside its installation or closing and then goes on.
+
+Uses only the commands the field tools may call: resume-publication, a new permit, the same step again.
+"""
+import os
+import time
+
+from fixed_renewal_interruptions import command, inspect
+from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
+from install_departure import check_fleet, journal, permit, read, refused, say
+
+# One member for each point of the installation, in this order.
+POINTS = [("node1", "write-before"), ("node2", "write-after"), ("node3", "stopped"), ("node4", "started"), ("node5", "stopped")]
+CLOSING = {"node1": "final-policy-replaced", "node2": "stopped", "node5": "started"}
+
+
+def run(linux, doc, csrs, secret, normal):
+    from first_founding_real import authorize, split
+    r, late = linux.r, os.environ["INV_STUCK"] == "resume-late"
+    slots = {n: s for s, n in linux.ids.items()}
+    cycle = RegularCycle(pilot=normal / "tools/lan_pilot.py", worker=normal / "deploy/lan/worker_leaf_rotation.py", state=linux.state,
+                         worker_roots={n: linux.workers[s] for s, n in linux.ids.items()}, output=r.tmp / "output-1", bundle=r.tmp / "round-1")
+    split(linux, cycle, csrs, 1, secret)
+    running = lambda slot: inspect(linux.live[slot][0])["State"]["Running"]
+    phase = lambda node: read(cycle.workers[node] / "leaf-rotation.json")["phase"]
+
+    def base(node):
+        return ["--worker-root", cycle.workers[node], "--bundle", cycle.bundle / "nodes" / node]
+
+    def stage(node, value):
+        path = cycle.output / "installed" / (node + ".json")
+        publish_json(path, value)
+        cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", path)
+
+    for slot, point in POINTS:
+        node = linux.ids[slot]
+        check_fleet(cycle)          # members already recorded are accepted again
+        began = time.monotonic()
+        grant = permit(cycle, node)
+        command(cycle.worker, ["install", *base(node), "--fleet-check", grant], case=point, output=cycle.output)
+        say("CUT install", slot, point, "phase", phase(node), "running", running(slot))
+        command(cycle.worker, ["rollback", *base(node)], reject=True)
+        if late and slot == "node5":
+            checked_json(cycle.worker, "resume-publication", *base(node))
+            assert running(slot)
+            say("RESUMED install", slot, "running", True)
+            time.sleep(max(0, 605 - (time.monotonic() - began)))
+            refused("permit from a fleet check older than ten minutes", cycle.pilot.with_name("node_fleet_preflight.py"),
+                    "--state", cycle.state, "--bundle", cycle.bundle, "--checked", cycle.output / "fleet-checked.json", "--node", node)
+            refused("the old permit", cycle.worker, "install", *base(node), "--fleet-check", grant)
+            refused("a new inspection of a changed but unrecorded member", cycle.worker, "inspect-install", *base(node), "--nonce", "a" * 64)
+            assert node not in read(journal(cycle))["stagedNodeIds"] and running(slot)
+            say("DONE resume-late: the member runs but cannot be recorded any more")
+            return
+        checked_json(cycle.worker, "resume-publication", *base(node))
+        assert running(slot)
+        again = permit(cycle, node)     # from the same whole-fleet check, inside its ten minutes
+        value = checked_json(cycle.worker, "install", *base(node), "--fleet-check", again)
+        assert checked_json(cycle.worker, "install", *base(node), "--fleet-check", again) == value
+        stage(node, value)
+        say("RESUMED install", slot, point, "seconds", int(time.monotonic() - began))
+    commits = cycle.output / "commits"
+    retain_control_certificate(cycle.state, r.tmp / "retired-control")
+    cycle.cp("commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits)
+    settled = []
+    for node in cycle.workers:
+        slot = slots[node]
+        more = ["--commit-receipt", commits / (node + ".json"), *authorize(linux, doc, cycle, node, commits)]
+        if slot in CLOSING:
+            command(cycle.worker, ["finalize", *base(node), *more], case=CLOSING[slot], output=cycle.output)
+            say("CUT finalize", slot, CLOSING[slot], "phase", phase(node), "running", running(slot))
+            checked_json(cycle.worker, "resume-publication", *base(node), *more)
+            assert running(slot)
+        checked_json(cycle.worker, "finalize", *base(node), *more)
+        say("FINALIZED", slot, "after a cut" if slot in CLOSING else "")
+        path = cycle.output / "settled" / (node + ".json")
+        publish_json(path, checked_json(cycle.worker, "attest-finalized", *base(node)))
+        settled.extend(["--finalized-receipt", path])
+    cycle.cp("retire-leaf-rotation-batch", "--bundle", cycle.bundle, *settled)
+    assert read(journal(cycle))["phase"] == "finalized"
+    say("DONE", os.environ["INV_STUCK"])

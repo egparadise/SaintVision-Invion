@@ -383,7 +383,10 @@ def run(linux, doc):
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
     if os.getenv("INV_STUCK"):
-        from install_departure import run as stuck
+        if os.environ["INV_STUCK"].startswith("resume"):
+            from install_resume import run as stuck
+        else:
+            from install_departure import run as stuck
         return stuck(linux, doc, csrs, secret, normal)
     labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
     for number, label in enumerate(labels, 1):

@@ -1,7 +1,7 @@
 name: Member stops during a renewal
 on:
   push:
-    branches: [ci/claude/live-departure]
+    branches: [ci/claude/live-resume]
 permissions:
   contents: read
 jobs:
@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         expect: [done]
-        case: [prepared, recorded, placed, stopped, started, staged, switched, held, regular-install, regular-switched]
+        case: [resume, resume-late]
     steps:
       - uses: actions/checkout@v4
         with:
