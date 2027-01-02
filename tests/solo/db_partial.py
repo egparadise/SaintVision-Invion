@@ -78,7 +78,14 @@ def main():
     env=os.environ
     def image(tag):return docker('image','inspect','-f','{{.Id}}',tag)
     pg=image('postgres:16-alpine')
-    source='postgres@'+(Path(env['CLIENT'])/'tests/public_pg_pin').read_text().strip()
+    source='postgres@'+Path(__file__).with_name('pg-source.digest').read_text().strip()
+    for tag,version in ((source,'16.10'),('postgres:16-alpine','16.16')):
+        info,=json.loads(docker('image','inspect',tag))
+        assert info['Os']=='linux' and info['Architecture']=='amd64'
+        assert [v for v in info['Config']['Env'] if v.startswith('PG_VERSION=')]==['PG_VERSION='+version]
+        if tag==source:assert info['Id']!=pg and any(ref.endswith('@'+source.split('@')[1]) for ref in info['RepoDigests'])
+        else:assert any(ref.endswith('@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93') for ref in info['RepoDigests'])
+    log('SOURCE_16_10_TARGET_16_16_VERIFIED')
     login=docker('run','-d','--name','trial-login','--network','none','--entrypoint','sleep',source,'infinity')
     project='pc3fixture'
     store=env.get('MINIO_IMAGE') or 'docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629'

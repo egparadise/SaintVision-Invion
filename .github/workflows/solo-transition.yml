@@ -47,7 +47,7 @@ jobs:
           import sys,subprocess
           sys.path.insert(0,'tools')
           import ci_images
-          src='postgres@'+open('../client/tests/public_pg_pin').read().strip()
+          src='postgres@'+open('../tests/solo/pg-source.digest').read().strip()
           subprocess.run(['docker','pull',src],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
           subprocess.run(['docker','tag',src,'sample:source'],check=True)
           PY
