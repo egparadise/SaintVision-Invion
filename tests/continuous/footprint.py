@@ -1358,7 +1358,9 @@ def origin(path, allow):
     hosted()
     doc = check_allow(json.loads(Path(allow).read_bytes()))
     # The hosted image's own timers (package updates, disk checks) would change files hours later.
-    timers = [line.split()[0] for line in subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", "--type=timer"], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()]
+    # So would the log collection of the cloud's own agent, which starts a program at a time of its choosing.
+    units = lambda *what: [line.split()[0] for line in subprocess.run(["systemctl", "list-units", "--no-legend", "--plain", *what], capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()]
+    timers = units("--type=timer") + units("walinuxagent.service", "collect-logs.scope")
     subprocess.run(["systemctl", "stop", *timers], check=True, timeout=120)
     host = Machine("pc3", [], [r["path"] for r in doc["noise"]])
     with ThreadPoolExecutor(1) as pool:

@@ -288,6 +288,13 @@
   {"id": "old-db-db-grant", "machine": "pc3", "kind": "db-grant", "what": "fixture-old-db/*", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"},
   {"id": "old-db-db-rows", "machine": "pc3", "kind": "db-rows", "what": "fixture-old-db/*", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"},
   {"id": "old-db-db-schema", "machine": "pc3", "kind": "db-schema", "what": "fixture-old-db/*", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"},
-  {"id": "old-process", "machine": "pc3", "kind": "process", "what": "fixture-old-*:*", "change": ["started"], "stage": "machines", "category": "virtual-pc", "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"}
+  {"id": "old-process", "machine": "pc3", "kind": "process", "what": "fixture-old-*:*", "change": ["started"], "stage": "machines", "category": "virtual-pc", "reason": "현장에서 이미 돌고 있는 옛 DB를 대신하는 합성 DB. 안의 자료도 모두 지어낸 것이다"},
+  {"id": "old-api", "machine": "pc3", "kind": "container", "what": "fixture-old-api", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다"},
+  {"id": "old-api-image", "machine": "pc3", "kind": "image", "what": "trial-old-api:latest@*", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다"},
+  {"id": "old-observer", "machine": "pc3", "kind": "container", "what": "fixture-old-observer", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다. 네트워크 없이 잠만 자는 대역"},
+  {"id": "old-screen0", "machine": "pc3", "kind": "container", "what": "fixture-old-screen0", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다. 네트워크 없이 잠만 자는 대역"},
+  {"id": "old-screen1", "machine": "pc3", "kind": "container", "what": "fixture-old-screen1", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다. 네트워크 없이 잠만 자는 대역"},
+  {"id": "old-screen2", "machine": "pc3", "kind": "container", "what": "fixture-old-screen2", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다. 네트워크 없이 잠만 자는 대역"},
+  {"id": "old-screen3", "machine": "pc3", "kind": "container", "what": "fixture-old-screen3", "change": ["made"], "stage": "machines", "category": "virtual-pc", "reason": "현장에 이미 있는 옛 서버를 대신하는 것. 봉인 전에만 만들고 새 이름 있는 볼륨은 쓰지 않는다. 네트워크 없이 잠만 자는 대역"}
  ]
 }
