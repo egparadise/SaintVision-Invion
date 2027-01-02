@@ -77,8 +77,14 @@ def prepare68(c):
     env=dict(os.environ,POSTGRES_PASSWORD=pw)
     image=c['source_image']
     require(re.fullmatch('postgres@sha256:[a-f0-9]{64}',image),'pinned source')
-    docker('volume','create','fixture_source_data')
-    box=docker('run','-d','--pull=never','--network','host','--restart','unless-stopped','--name','fixture-old-db','-v','fixture_source_data:/sample','-e','PGDATA=/sample/sub','-e','PGPORT=25434','-e','POSTGRES_DB=sample','-e','POSTGRES_PASSWORD',image,'postgres','-c','listen_addresses=127.0.0.1','-p','25434',env=env)
+    import old_db_shape
+    require(image==old_db_shape.IMAGE,'source digest')
+    ask=os.environ['SHAPE']=='ask'
+    box=old_db_shape.start('fixture-old-db','sample',pw,port=25434,image=image,direct=not ask,ask=ask)
+    state=docker('exec','-u','postgres',box,'sh','-ec','[ -d /var/lib/postgresql/data ] && test -z "$(ls -A /var/lib/postgresql/data)" && sed -n "2p;4,5p" /proc/1/cwd/postmaster.pid').splitlines()
+    require(state==['/keep/cluster','25434','/var/tmp'],'source shape')
+    require(sp.run(['docker','exec','-u','postgres',box,'psql','-XAtc','select 1'],capture_output=True).returncode!=0,'defaults must not answer')
+    log(c,'OLD_DATABASE_USES_NO_DEFAULT',os.environ['SHAPE'])
     target(c,'old',25434,'sample',pw)
     old=c['targets']['old']
     env=dict(os.environ,PGSERVICE='move',PGSERVICEFILE=str(old['service']),PGPASSFILE=str(old['pass']),PYTHONPATH=str(c['legacy_repo']/'tools'),INV_MIGRATION_DSN='postgresql+psycopg:///?service=move')

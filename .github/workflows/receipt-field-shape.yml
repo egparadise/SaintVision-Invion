@@ -1,0 +1,98 @@
+name: receipt on a field-shaped old database
+on:
+  push:
+    branches: [ci/claude/receipt-field-shape]
+permissions:
+  contents: read
+jobs:
+  move:
+    if: "!contains(github.event.head_commit.message, '[reference]')"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal]
+        os: [ubuntu-24.04, ubuntu-26.04]
+        shape: [direct, ask]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: former
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, ref: 85192d91d1a1a809baeb6f92e2aa1204113fccaf, path: client}
+      - name: The distribution's own Python
+        run: |
+          set -eu
+          . /etc/os-release
+          sudo install -d -o "$USER" /opt/saintvision
+          /usr/bin/python3 -I -m venv /opt/saintvision/venv
+          echo /opt/saintvision/venv/bin >> "$GITHUB_PATH"
+          echo "HOST $PRETTY_NAME $(/usr/bin/python3 -V) docker $(docker version -f '{{.Server.Version}}') $(docker info -f '{{.Driver}}') $(docker compose version --short)"
+      - working-directory: product
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          python -B ../tests/solo/test_before91.py
+          python -m pip install -q -r requirements-backend.txt -r requirements-test.txt playwright==1.62.0
+          PYTHONPATH=".:deploy/lan:tools:src:services/control-plane/src" python -B -m pytest -q --tb=short -p no:cacheprovider --noconftest ../tests/solo/check_signed.py
+          python -m pip install -q pexpect
+          python tools/ci_images.py pgvector/pgvector:pg16
+          python tools/ci_images.py --github-env postgres:16-alpine python:3.12-slim docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+          echo "NGINX_IMAGE=$(python3 tools/ci_images.py --ref nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce)" >> "$GITHUB_ENV"
+          python - <<'PY'
+          import sys,subprocess
+          sys.path.insert(0,'tools')
+          import ci_images
+          src='postgres@'+open('../tests/solo/pg-source.digest').read().strip()
+          subprocess.run(['docker','pull',src],check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+          subprocess.run(['docker','tag',src,'sample:source'],check=True)
+          PY
+      - working-directory: product
+        env:
+          CASE: ${{ matrix.scenario }}
+          SHAPE: ${{ matrix.shape }}
+        run: |
+          set -eu
+          for i in {1..6}; do sudo ip addr add "192.0.2.$i/32" dev lo; done
+          sudo apt-get update -qq
+          sudo apt-get install -y age openssh-server
+          sudo systemctl start ssh.socket
+          sudo systemctl start ssh.service
+          sudo systemctl is-active --quiet ssh.service
+          export CLIENT="$GITHUB_WORKSPACE/client"
+          export DRIVER="$GITHUB_WORKSPACE/tests/solo" OLD="$GITHUB_WORKSPACE/former"
+          export PRODUCT=$(git rev-parse HEAD) PRIOR=$(git -C "$OLD" rev-parse HEAD)
+          mkdir -p "$RUNNER_TEMP/native"
+          docker run --rm -v "$CLIENT:/src:ro" -v "$RUNNER_TEMP/native:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
+          deb=$(find "$RUNNER_TEMP/native" -name 'postgresql-client-16_*_amd64.deb')
+          echo "035f46ef7c74e717ee1136f6483640ddd7295b516086d5c1df9bf5f840044587  $deb" | sha256sum -c -
+          sudo dpkg-deb -x "$deb" /opt/test-client
+          sudo mkdir -p /usr/lib/postgresql/16/bin
+          sudo mount --bind /opt/test-client/usr/lib/postgresql/16/bin /usr/lib/postgresql/16/bin
+          /usr/lib/postgresql/16/bin/pg_dump --version
+          export GITHUB_WORKSPACE=$PWD
+          export INV_PYTHON_NODE_IMAGE=sha256:$(printf '%064d' 1)
+          sudo chown -R root:root "$OLD" "$PWD" "$DRIVER" /opt/saintvision
+          (umask 077; export -p > "$RUNNER_TEMP/exported")
+          sudo bash -euc '. "$1"; shift; exec env "$@"' run "$RUNNER_TEMP/exported" HOME=/root PATH="/usr/lib/postgresql/16/bin:$PATH" PYTHONPATH=".:deploy/lan:src:services/control-plane/src:tools:tests:tests/integration:$DRIVER" PYTHONDONTWRITEBYTECODE=1 bash -euc '
+            umask 077
+            cp -a "$PWD" /root/candidate
+            cd /root/candidate
+            export GITHUB_WORKSPACE=$PWD
+            psql --version; /usr/bin/psql --version; /usr/bin/pg_dump --version
+            install -m600 "$DRIVER/approved-ref.json" /root/approved-ref.json
+            python -B "$DRIVER/db_partial.py" 3>/root/marks >/root/solo.log 2>&1 || { cat /root/marks; exit 1; }
+            cat /root/marks
+            if [[ $CASE = normal ]]; then grep -q "^API_REOPENED_SAME_DATABASE" /root/marks; else grep -q "^ORIGINAL_68_RESTARTED" /root/marks; fi
+          '

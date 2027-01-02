@@ -73,7 +73,7 @@ def statistics(c):
     assert rc==0 and 'WAL_STATS_OK' in out and first==identity()
     log('TRIAL_60S_OK')
 def main():
-    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/codex/solo-transition'
+    assert os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.geteuid()==0 and os.environ['GITHUB_REF']=='refs/heads/ci/claude/receipt-field-shape'
     os.umask(0o077);p.mkdir()
     env=os.environ
     def image(tag):return docker('image','inspect','-f','{{.Id}}',tag)
