@@ -173,41 +173,21 @@ def field_environment():
     return dict(clean(),PYTHONPATH=os.pathsep.join(map(str,roots)))
 
 
-def failure_telemetry():
-    # Disposable runner only. Emit no exception text, arguments, paths or identifiers.
-    assert os.getuid()==0 and os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
-    path=BASE/"repo/sitecustomize.py"
-    with path.open("x") as out:
-        out.write("""import os,sys
-def trace(code,offset,exc):
-    name=os.path.basename(code.co_filename)
-    if name in {
-        "renewal_step.py","renewal_relay.py","renewal_endpoint.py","node_renewal_control.py",
-        "node_renewal.py","observation.py","renewal_roster.py","node_transport.py"}:
-        line=next((n for a,b,n in code.co_lines() if a<=offset<b),None)
-        with open("/root/four/trace-lines","a") as log:
-            print(name,line,type(exc).__name__,file=log)
-            if type(exc).__name__=="DomainError":
-                import re
-                if re.fullmatch(r"[A-Z]+-[0-9]{4}",exc.code):
-                    print("domain",exc.code,exc.status,exc.retryable,file=log)
-            if type(exc).__name__=="CalledProcessError":
-                import re
-                stderr=exc.stderr or b""
-                if isinstance(stderr,bytes):
-                    stderr=stderr.decode("utf8","replace")
-                for message in stderr.splitlines()[-8:]:
-                    text=re.fullmatch(r"(?:STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception): .*)",message)
-                    if text:
-                        print("exit",exc.returncode,message.split(":")[0],file=log)
-                print("exit",exc.returncode,"bytes",len(stderr),file=log)
-if os.getuid()==0:
-    m=sys.monitoring
-    m.use_tool_id(3,"hosted-test")
-    for event in (m.events.RAISE,m.events.PY_UNWIND):
-        m.register_callback(3,event,trace)
-    m.set_events(3,m.events.RAISE|m.events.PY_UNWIND)
-""")
+def replay_checked(linux,renewal,slot,receipt,command):
+    from second_live import info
+    def snapshot():
+        with psycopg.connect(linux.r.owner) as db:
+            rows=db.execute("""SELECT kind,nonce,expires_at FROM inv.renewal_stop_events
+                WHERE attempt_id=%s ORDER BY kind,nonce""",(renewal.key[0],)).fetchall()
+        assert rows and renewal.status()["phase"]=="verified"
+        node=info(linux.live[slot][0])
+        assert node["State"]["Running"]
+        return (rows,node["Id"],node["State"]["StartedAt"],node["RestartCount"],
+                sha(receipt),receipt.stat().st_mtime_ns)
+    before=snapshot()
+    again=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
+    assert again.returncode==0 and (slot+" already verified").encode() in again.stdout
+    assert b"published" not in again.stdout and snapshot()==before
 
 
 def journey(linux, cycle, doc):
@@ -220,7 +200,6 @@ def journey(linux, cycle, doc):
         assert sha(exchange/"batch.json")==batch
         r.mark("SECOND_ROUND_READY")
         svc=linux.svc
-        failure_telemetry()
         svc.drain("out")
         receipts = []
         for action in ("install","finalize"):
@@ -231,33 +210,24 @@ def journey(linux, cycle, doc):
             for slot in SLOTS:
                 renewal = authority(r.handover,batch,action,slot)
                 command=[sys.executable,BASE/"repo/fieldtrial/renewal_step.py",action,batch,slot]
-                trail=LAB/"trace-lines"
-                trail.write_bytes(b"")
                 proc=sp.run(command,stdin=sp.DEVNULL,capture_output=True,timeout=270,env=field_environment())
-                phase=renewal.status()["phase"]
                 if proc.returncode:
-                    svc.mark("relay-stop")
-                    for line in trail.read_text().splitlines()[-80:]:
-                        if re.fullmatch(r"[a-z_]+[.]py [0-9]+ [a-zA-Z0-9_]+|domain [A-Z]+-[0-9]{4} [0-9]+ (?:True|False)",line):
-                            print("RELAY_FRAME",line,flush=True)
-                        elif re.fullmatch(r"exit -?[0-9]+ (?:bytes [0-9]+|STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]|refused [A-Za-z]+|[a-zA-Z.]+(?:Error|Exception))",line):
-                            print("RELAY_FRAME",line,flush=True)
+                    print("RELAY_STOP",action,slot,proc.returncode,flush=True)
                     for line in proc.stderr.splitlines():
                         if re.fullmatch(rb"STOP [A-Za-z]+[.] Check PC3 and worker records; retry the same step only[.]",line):
-                            print("RELAY_STOP",proc.returncode,line.decode("ascii"),flush=True)
+                            print("RELAY_STOP",line.decode("ascii"),flush=True)
+                phase=renewal.status()["phase"]
+                if proc.returncode:
                     reason=re.findall(rb"STOP ([A-Za-z]+)\.",proc.stderr)
                     print("RELAY_STOP",action,slot,phase,reason,b"published" in proc.stdout,flush=True)
-                    try:
-                        with psycopg.connect(r.owner) as db:
-                            print("RELAY_HEALTH",[(s,v,ok,None if age is None else round(age,1))
-                                                 for _,s,_,v,ok,age in svc.sample(db)],flush=True)
-                    except Exception as exc:
-                        print("RELAY_HEALTH failed",type(exc).__name__,flush=True)
                     raise RuntimeError("relay refused",action,slot,phase)
                 assert (slot+" verified").encode() in proc.stdout and phase=="verified"
                 svc.mark(action+"-"+slot)
                 receipt = PLANS/batch/action/slot/"issue/accepted.json"
                 assert receipt.is_file()
+                if slot in ("node1","node5"):
+                    replay_checked(linux,renewal,slot,receipt,command)
+                    svc.mark("replayed-"+action+"-"+slot)
                 if action=="finalize":
                     receipts.extend(["--finalized-receipt",receipt])
                 print("SECOND_RELAY_VERIFIED",action,slot,flush=True)
