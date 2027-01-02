@@ -51,8 +51,10 @@ $hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 18082); $hold.
 $hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 18443); $hold.Start(); $o = Run Start; Check '화면이 열려 있으면 거절' ($code -and $o -match 'NB-199e') $o; $hold.Stop()
 $curl = { param($port) $ErrorActionPreference = 'Continue'; & curl.exe -s -m 8 -o NUL -w '%{http_code} %{errormsg}' -H 'Authorization: Bearer GOODTOKEN' "http://127.0.0.1:$port/v1/projects/$project/nodes" }
 $o = & $curl 8080; Check 'PC3 API의 대역이 답함' ($o -match '^200') "$o $($api.HasExited)"
+$null = New-Item -ItemType Directory C:\diag; & ssh-keygen.exe -q -t ed25519 -N '""' -f C:\diag\id; Add-Content C:\keys\sv-screen ([IO.File]::ReadAllText('C:\diag\id.pub'))
+& $python -B "$PSScriptRoot\win_diag.py" $me
 $o = Run Start; Check 'Start' (-not $code -and $o -match 'LINK READY') $o; $o
-if ($code) { $null = New-Item -ItemType Directory C:\diag; & ssh-keygen.exe -q -t ed25519 -N '""' -f C:\diag\id; Add-Content C:\keys\sv-screen ([IO.File]::ReadAllText('C:\diag\id.pub')); & $python -B "$PSScriptRoot\win_diag.py" $me; exit 1 }
+if ($code) { Start-ScheduledTask SaintVisionObserverLink; Start-Sleep 6; & $python -B "$PSScriptRoot\win_diag.py" $me receiver; exit 1 }
 Get-ChildItem "$root\state" | ForEach-Object { Get-Content $_.FullName }
 $o = Run Start; Check '두 번째 Start 거절' ($code -and $o -match '이미 켜져') $o
 Check '루프백에만 열림' (-not (Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 18082, 18444 -and $_.LocalAddress -ne '127.0.0.1' }))
