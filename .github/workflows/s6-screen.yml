@@ -34,6 +34,12 @@ jobs:
               Write-Host "HOST_AGENT_STATE $($_.State)"
               foreach($action in $_.Actions){Write-Host ('HOST_AGENT_EXE '+[IO.Path]::GetFileName($action.Execute))}
           }
+          $docker=Get-Service -Name docker -ErrorAction Stop
+          Write-Host "ENGINE $($docker.Status)"
+          if($docker.Status -ne 'Running'){
+            Start-Service -Name docker
+            (Get-Service docker).WaitForStatus('Running',[TimeSpan]::FromSeconds(40))
+          }
           $image='mcr.microsoft.com/windows/servercore:ltsc2022'
           docker pull $image
           $rc=$LASTEXITCODE
