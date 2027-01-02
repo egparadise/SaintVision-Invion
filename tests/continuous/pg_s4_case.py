@@ -1,4 +1,4 @@
-"""Disposable GitHub-hosted PC3. Exercise exact Python payloads with simulated DB/TTY and real Linux publication."""
+"""Disposable GitHub-hosted PC3. Real PG16 and PTY, synthetic S3 inputs."""
 from pathlib import Path
 import os,sys,hashlib,json,subprocess,signal,io,re,contextlib
 from types import SimpleNamespace
@@ -29,8 +29,6 @@ tenant,op,person,epoch=[str(uuid4()) for _ in range(4)]
 trust=Path("/etc/saintvision/node-transition-approval")
 state=trust.parent/"founding-server"
 uid="usr_"+"0"*26
-put(state/"operator.id",(uid+"\n").encode())
-put(state/"requester.uuid",(person+"\n").encode())
 args={k:"1"*64 for k in re.findall(r"^([A-Z0-9_]+)='<",(base/"296.1").read_text(),re.M)}
 for name in ["NEW_ENV","OLD_API","SPACE_RECORD","CP_FILE","FROZEN_DIR","DIR","RECEIPT"]:args[name]=str(private/name)
 args.update(MOVE_SYSTEM="88",MOVE_OID="99",TEMP_OPERATION=op,SCREEN_KEY_PIN="SHA256:"+"Z"*43,
@@ -101,6 +99,16 @@ with psycopg.connect("host=127.0.0.1 user=postgres dbname=saintvision passfile=/
 grant=trust/"issuance/bootstrap"/tenant/"installation.json"
 grant.write_bytes(json.dumps(dict(epoch=epoch,systemIdentifier=args["MOVE_SYSTEM"],tenant=tenant)).encode())
 args["INSTALL_PIN"]=digest(grant.read_bytes())
+access("close")
+(state/"public").mkdir(mode=0o700,parents=True)
+for n in ("control-key.pem","signer-key.pem","signer.pub"):put(state/n,b"fixture")
+paste(256,"ADMIN_DSN_PLACED",STEP="state",LEDGER="none",WHO="none",OUT=private,PIN=pin)
+empty=dict(SERVICE="none",SERVICE_FILE="none",PASS_FILE="none")
+common=dict(STATE=state,TENANT=tenant,EPOCH=epoch)
+paste(180,"ADMIN_DSN 계정=postgres",STEP="read",OWNER="none",BEFORE="none",**common,**empty)
+put(state/"operator.id",(uid+"\n").encode())
+put(state/"requester.uuid",(person+"\n").encode())
+access("open")
 args["LISTEN_PIN"],=re.findall(r"LISTEN_PIN ([a-f0-9]{64})",paste(295,"LISTEN_PIN"))
 for _ in range(2):paste(296,"CARD_READY",[("MAKE 입력: ","MAKE")],**args)
 migrate("0091")
@@ -113,12 +121,20 @@ for n in (297,298,299):paste(n,"STOP CARD_PIN",refusal=True,CARD_PIN="0"*64)
 for _ in range(2):
     paste(297,"TRANSITION_RIGHTS_OK",[("창설 표 계정 입력: ",owner)],CARD_PIN=card)
     paste(298,"TRANSITION_PROFILE_OK",CARD_PIN=card)
+paste(180,"FOUNDING_LOGIN_OK",[(r"번호 ([0-9]{4}): ",lambda m:owner+" "+m[1])],STEP="swap",OWNER=owner,BEFORE=digest((state/"admin.dsn").read_bytes()),SERVICE="sv_install",SERVICE_FILE="/run/sv-install-db/service.conf",PASS_FILE="/run/sv-install-db/pass",**common)
+paste(180,"FOUNDING_LOGIN_OK",STEP="check",OWNER=owner,BEFORE="none",**common,**empty)
 access("close")
 access("open",owner)
+for name,content,reason in (("operator.id","usr_"+"1"*26,"account"),("requester.uuid",str(uuid4()),"requester")):
+    f=state/name
+    prior=f.read_bytes()
+    f.write_bytes((content+"\n").encode())
+    paste(299,"STOP "+reason,refusal=True,CARD_PIN=card)
+    f.write_bytes(prior)
 paste(299,"STOP cancel",[("사용자 번호 입력: ","decline")],True,CARD_PIN=card)
 for i in range(2):
     out=paste(299,"OPERATOR_GRANTS_OK",[("사용자 번호 입력: ",uid)]*(3 if not i else 0),CARD_PIN=card)
     assert out.count("GRANT_OK ")==3
 access("close")
 assert not Path("/run/sv-install-db").exists()
-print("S4_REAL_PG_OK SYNTHETIC_INPUTS NO_NB180_NO_NB229D")
+print("S4_REAL_PG_OK SYNTHETIC_INPUTS NB180_INCLUDED NO_NB229D")
