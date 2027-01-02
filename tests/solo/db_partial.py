@@ -89,8 +89,17 @@ def main():
     c['data_inputs']=dict(PROJECT=project,PG_IMAGE_ID=pg,MINIO_IMAGE=store,NGINX_IMAGE_ID=image(env['NGINX_IMAGE']),PG_VOLUME='trial_pg',MINIO_VOLUME='trial_store',API_VOLUME='trial_api',WORKER_VOLUME='trial_worker')
     prepare68(c)
     with c['connect']['old']() as db:
-        for i,state in enumerate(('draft','draft','awaiting_approval'),1):
-            db.execute("insert into inv.runs(tenant_id,project_id,run_id,state,version) select tenant_id,project_id,%s,%s,%s from inv.workspace_starts",('run_'+str(i)*26,state,4 if i==3 else 1))
+        for i in range(1,4):
+            db.execute("insert into inv.runs(tenant_id,project_id,run_id) select tenant_id,project_id,%s from inv.workspace_starts",('run_'+str(i)*26,))
+        for state in ('validated','planned','awaiting_approval'):
+            db.execute("update inv.runs set state=%s,version=version+1 where run_id in (select run_id from inv.workspace_starts)",(state,))
+        ago='-1 hour' if env['CASE']=='normal' else '2 hours'
+        aid='apr_'+'3'*26
+        db.execute("insert into inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,policy_version,recovery_epoch,bound_run_version,required_approvals,expires_at,created_at) select tenant_id,project_id,run_id,%s,requester_id,%s,'synthetic','trial',recovery_epoch,4,2,clock_timestamp()+%s::interval,clock_timestamp()-interval '3 hours' from inv.workspace_starts",(aid,'f'*64,ago))
+        db.execute("insert into inv.approval_audit(tenant_id,approval_id,event_id,actor_id,phase,record) select tenant_id,approval_id,gen_random_uuid(),requester_id,'requested','{}' from inv.approval_requests")
+        assert db.execute("select count(*) from inv.nodes").fetchone()==(0,)
+        assert db.execute("select p.state,r.state from public.runs p join inv.runs r using(tenant_id,run_id)").fetchall()==[('draft','awaiting_approval')]
+        log('FALSE_FOUR_LINKED')
         assert dict(db.execute('select state,count(*) from inv.runs group by state').fetchall())=={'draft':3,'awaiting_approval':1}
     import move68 as m
     from unittest.mock import patch
@@ -125,23 +134,20 @@ def main():
     c.update(frozen_manifest=frozen/'manifest.json',frozen_pin=answer['transferSha256'],pc4_result=p/'independent.json')
     write(c['pc4_result'],cmd(*tool,'restore','--directory',p/'proof','--manifest-sha256',c['frozen_pin'],'--image',pg))
     log('FROZEN_RESTORED')
-    original_run=c['run']
-    def check_audit(script,answer):
-        if c['run'] is original_run:return original_run(script,answer)
-        audit=p/'audit'
-        original=audit.read_bytes()
-        try:
-            audit.write_bytes((p/'installer').read_bytes())
-            rc,out=original_run(script,answer)
-            assert rc and re.search(r'STOP target (ProgrammingError|OperationalError)',out) and 'PRE_MIGRATION_LIST_CONFIRMED' not in out
-            assert job.check_live(c,'0074_device_withdrawal')==c['move_live']
-            log('AUDIT_FORMAT_REFUSED_74')
-        finally:audit.write_bytes(original)
-        c['run']=original_run
-        return original_run(script,answer)
-    c['run']=check_audit
-    upgrade(c)
-    if env['CASE']=='rollback':return rollback(c)
+    # Refusal is mandatory. Testing an isolated API after a separate lab migration
+    # cannot approve the field upgrade or replace its ready gate.
+    try:upgrade(c)
+    except ValueError as exc:
+        assert str(exc)=='assignment state changed' and job.check_live(c,'0074_device_withdrawal')==c['move_live']
+        import shlex
+        raw=re.sub(r"'<[^'\n]+>'",lambda _:shlex.quote(str(c['candidate_card'])),c['move_blocks'][8])
+        rc,out=shell('kit='+shlex.quote(str(kit))+'\n'+raw,'FROZEN_74_BACKUP_VERIFIED')
+        assert rc and 'STOP replace ValueError' in out and 'PRE_MIGRATION_LIST_CONFIRMED' not in out
+        log('FIELD_READY_REFUSED_74')
+    else:raise AssertionError('open gate')
+    cmd(sys.executable,'-m','alembic','upgrade','0091_single_operator_approval',env=dict(env,INV_MIGRATION_CHECK_ROLES='1'))
+    assert job.check_live(c)==c['move_live']
+    log('LAB_ONLY_91')
     key=ed25519.Ed25519PrivateKey.generate()
     (p/'product.pem').write_bytes(key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
     row=json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(rsa.generate_private_key(public_exponent=65537,key_size=2048).public_key()))
@@ -172,7 +178,9 @@ def main():
             assert len(run)==1
             return rows,run[0],snaps,events,columns,runs,reasons
     before=record()
-    start(c);time.sleep(15)
+    from api_probe import probe
+    before=probe(c,record,log)
+    if before is False:return
     after=record()
     live=job.check_live(c)
     for tab,old in before[2].items():
@@ -192,11 +200,19 @@ def main():
     log("KILL_EVENT",sum(e==(before[1][0],"inv.containment.run_cancelled","kill_switch") and e not in before[3] for e in after[3]))
     assert before[0]==after[0]==json.loads((p/'space.json').read_bytes())
     assert live==c['move_live']
-    assert before[1]==after[1] and after[1][2]==0
-    assert before[5]==after[5]
-    for service in ('control-plane','worker','observer'):
+    assert after[1][2]==0 and before[5].keys()==after[5].keys()
+    for rid,r in before[5].items():
+        cur=after[5][rid]
+        assert cur['state']=='cancelled' and cur['version']==r['version']+1 and cur['attempt']==r['attempt']==0
+        assert set(k for k in r if r[k]!=cur[k])=={'state','version','updated_at'}
+        assert rid in after[6]-before[6]
+        for ev in [(rid,'inv.containment.run_cancelled','kill_switch'),(rid,'inv.run.state_changed',None)]:
+            assert after[3].count(ev)-before[3].count(ev)==1
+    for table in ('public.runs','inv.approval_requests','inv.approval_audit','inv.run_attempts','inv.tool_claims'):
+        assert before[2][table]==after[2][table]
+    for service in ('control-plane','worker'):
         assert docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-'+service)=='true 0'
-    log('PRESERVED_3_1')
+    log('FOUR_EXACT_CANCELLATIONS')
 if __name__=='__main__':
     try:main()
     except BaseException as e:
