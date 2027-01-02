@@ -112,6 +112,23 @@ def audit(path,ref,base):
         if row[0]=="ok" and row[1]==flagged[name]:
             candidates.setdefault(row[2],row[3])
     proofs=wheels(base,installed,candidates)
+    orphaned=[row[2] for row in caches.values() if row[0]=="ok" and row[2] not in proofs]
+    get_base="""from pathlib import Path
+import sys,hashlib,json
+data={}
+for name in json.load(sys.stdin):
+    p=Path("/")/name
+    if p.resolve()==p and p.is_file():
+        data[name]=hashlib.sha256(p.read_bytes()).hexdigest()
+print(json.dumps(data))"""
+    baseline=json.loads(run("docker","run","-i","--rm","--pull=never","--network=none","--read-only",
+        "--entrypoint","/usr/local/bin/python3",base,"-ISB","-c",get_base,raw=json.dumps(orphaned).encode()))
+    for name in orphaned:
+        if baseline.get(name)==candidates[name]:
+            proofs[name]=dict(base=base,file=baseline[name])
+    print("CACHE_SOURCES",dict(Counter("wheel" if "wheel" in proofs.get(row[2],{}) else
+        "base-pip" if "base" in proofs.get(row[2],{}) and "/site-packages/" in row[2] else
+        "base-stdlib" if "base" in proofs.get(row[2],{}) else "unknown" for row in caches.values() if row[0]=="ok")),flush=True)
     results=Counter()
     for name,row in caches.items():
         if row[0]!="ok":results[row[0]]+=1

@@ -5,8 +5,8 @@ def digest(b):return hashlib.sha256(b).hexdigest()
 def paths(code,path):
     return code.co_filename==path and all(paths(c,path) for c in code.co_consts if isinstance(c,types.CodeType))
 def verify(path):
-    m=re.fullmatch(r"(/usr/local/lib/python3\.12/site-packages/[\w./+-]*?)__pycache__/([\w.-]+)\.cpython-312(?:\.opt-([12]))?\.pyc",path)
-    if not m:return ["name"]
+    m=re.fullmatch(r"(/usr/local/lib/python3\.12/[\w./+-]*?)__pycache__/([\w.-]+)\.cpython-312(?:\.opt-([12]))?\.pyc",path)
+    if not m:return ["unexpected-path"]
     src=Path(importlib.util.source_from_cache(path))
     file=Path(path)
     if src.resolve()!=src or file.resolve()!=file or not src.is_file() or not file.is_file():return ["source"]
