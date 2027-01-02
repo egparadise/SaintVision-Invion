@@ -427,6 +427,9 @@ def old_store():
         late.unlink()
         with half(t, "*'network inspect'*"):
             t.no("the kind of network is shown but the reading failed", nb, look, "알 수 없습니다", 3)
+        for answer in ("", "0", "12x"):
+            with half(t, "*State.Pid*", answer):
+                t.no("the process number is shown but the reading failed" if not answer else "no process number: " + answer, nb, look, "연결을 읽지 못했습니다", 3)
         with half(t, "*StartedAt*"):
             t.no("the start is shown but the reading failed", nb, stop, "연결을 읽지 못했습니다", 3)
         with half(t, "*StartedAt*", "unknown"):

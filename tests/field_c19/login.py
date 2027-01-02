@@ -75,11 +75,16 @@ def installer_files(dsn, secret, state):
             c.execute(f"ALTER ROLE {READER} CREATEROLE")
             t.no("the named account can do too much", nb, placed("open", READER), "권한이 큽니다")
             c.execute(f"ALTER ROLE {READER} NOCREATEROLE")
+            c.execute(f"GRANT pg_write_all_data TO {READER}")
+            t.no("the named account can do too much through another role", nb, placed("open", READER), "권한이 큽니다")
+            c.execute(f"REVOKE pg_write_all_data FROM {READER}")
+            c.execute(f"GRANT pg_read_all_stats TO {READER}")
         nothing()
         t.ok(nb, placed("open", READER), "INSTALL_DB_OPEN")
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         nothing()
         with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute(f"REVOKE pg_read_all_stats FROM {READER}")
             c.execute(f"ALTER ROLE {READER} NOLOGIN")
         t.no("another list than approved", nb, placed("state", "none", **{FILES[2]: "0" * 64}), "승인한 것이 아닙니다")
         put(DATA / "server.env", env.replace("sv-new", "sv-old"))
@@ -112,6 +117,9 @@ def installer_files(dsn, secret, state):
         for at in (1, 2):
             t.cut(nb, placed("open"), at=at, path="/usr/bin:/bin")
             assert not (home / "service.conf").exists()
+            left = {p.name: p.read_bytes() for p in home.iterdir()}
+            t.no("a file half written", nb, placed("close"), "쓰다 만 파일이 남았습니다")
+            assert left == {p.name: p.read_bytes() for p in home.iterdir()}
         out = t.ok(nb, placed("open"), "INSTALL_DB_OPEN PGSERVICE=sv_install")
         opened = re.search(r"PGSERVICE=(\S+) SERVICE_FILE=(\S+) PASS_FILE=(\S+)", out).groups()
         kept = [Path(p).read_bytes() for p in opened[1:]]
@@ -120,6 +128,8 @@ def installer_files(dsn, secret, state):
         assert home.stat().st_mode & 0o777 == 0o700 and all(Path(p).stat().st_mode & 0o777 == 0o600 for p in opened[1:])
         put(home / "pass", "other\n")
         t.no("another file is there", nb, placed("open"), "내용이 다른 파일")
+        t.no("another file, and closing", nb, placed("close"), "이 블록이 놓은 내용이 아닙니다")
+        assert (home / "pass").read_text() == "other\n"
         put(home / "pass", kept[1].decode())
         put(home / "notes", "x")
         t.no("a file nobody knows", nb, placed("close"), "모르는 파일")
