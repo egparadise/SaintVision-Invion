@@ -54,7 +54,7 @@ def archive(path,tag,revision):
         files={}
         for m in t:
             if m.isdir():continue
-            need(m.isfile() and m.name not in files and re.fullmatch(r"manifest.json|index.json|oci-layout|blobs/sha256/[a-f0-9]{64}",m.name),"tar layout")
+            need(m.isfile() and m.name not in files and re.fullmatch(r"manifest\.json|index\.json|oci-layout|repositories|blobs/sha256/[a-f0-9]{64}",m.name),"tar layout")
             files[m.name]=m
         def raw(name):
             need(files[name].size<16*1024*1024,"metadata size")
@@ -67,6 +67,11 @@ def archive(path,tag,revision):
             with t.extractfile(files[name]) as stream:
                 need(hashlib.file_digest(stream,"sha256").hexdigest()==digest[7:],"blob hash")
             return name
+        if "repositories" in files:
+            repo,version=tag.rsplit(":",1)
+            legacy=parse(raw("repositories"))
+            need(set(legacy)=={repo} and set(legacy[repo])=={version} and
+                 re.fullmatch("[0-9a-f]{64}",legacy[repo][version]),"legacy tag")
         item,=parse(raw("manifest.json"))
         need(item["RepoTags"]==[tag],"archive tag")
         top,=parse(raw("index.json"))["manifests"]

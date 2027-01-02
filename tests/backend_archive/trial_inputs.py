@@ -30,10 +30,13 @@ def images():
     shutil.copyfile(kit/"receive_images.py",D/"receive_images.py")
     (D/"receive_images.py").chmod(0o600)
     doc=dict(revision=rev,tree=tree,project=project)
-    for name,kind,target in (("sv-node-candidate","node","node-image.tar"),("saintvision-backend","backend","backend.tar")):
-        raw,record=pack(layer({kind:(b"synthetic payload",0o644)}),{"Cmd":["/bin/false"]},name,rev)
-        (D/target).write_bytes(raw)
-        doc[kind]=record
+    raw,doc["node"]=pack(layer({"node":(b"synthetic payload",0o644)}),{"Cmd":["/bin/false"]},"sv-node-candidate",rev)
+    (D/"node-image.tar").write_bytes(raw)
+    server=Path(sys.argv[2])
+    saved=json.loads((server/"evidence.json").read_bytes())
+    need(saved["revision"]==rev and saved["tree"]==tree and saved["kind"]=="rehearsal","wrong rehearsal package")
+    shutil.copyfile(server/"backend.tar",D/"backend.tar")
+    doc["backend"]={k:saved[k] for k in doc["node"]}
     card=D/"approval.json"
     card.write_bytes(encode(doc))
     def load(good,pc="PC3",pin=None):
@@ -60,12 +63,12 @@ def images():
         need(text.count("SERVICE_IMAGE ")==3 and text.count("IMAGES_READY PC3 ")==1,"receipt")
         need(inspect(doc["node"]["tag"])["Id"]==node,"existing node changed")
     log("RESUME_AND_REPEAT_OK")
-    # Existing executable after an interrupted copy, synthetic image and bytes.
     home=Path("/etc/saintvision")
-    executable=home/"node-transition-approval/executables/cp"
-    executable.write_bytes(b"synthetic cp")
+    image=inspect(doc["backend"]["tag"])["Id"]
+    digest=docker("run","--rm","--read-only","--network=none","--entrypoint","/usr/local/bin/python3",image,
+                  "-IBc","import hashlib;print(hashlib.file_digest(open('/proc/self/exe','rb'),'sha256').hexdigest())")
     ip=sp.check_output(["hostname","-I"]).decode().split()[0]
-    v=dict(STEP="server",CP_ID=inspect(doc["backend"]["tag"])["Id"],CP_SHA=filehash(executable),CP_IP=ip)
+    v=dict(STEP="server",CP_ID=image,CP_SHA=digest,CP_IP=ip)
     first=run("195",**v)
     pin,=re.findall(r"^Review CP ([a-f0-9]{64})$",first,re.M)
     run("195",False,**v)
