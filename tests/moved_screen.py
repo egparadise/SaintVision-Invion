@@ -26,91 +26,117 @@ def check(c, context, log):
           where u.external_subject=%s and u.tenant_id=%s and g.enabled and g.can_request order by w.workspace_id""",
           (subject,c['tenant'])).fetchall()
         assert len(rows)==3 and len({r[0] for r in rows})==3 and all(r[2]=='ready' for r in rows)
-        assert len({r[3] for r in rows})==1
+        assert len({r[3] for r in rows})==1 and [r[0] for r in rows]==c["workspace_ids"]
     log('REPLACE_91_MAKER_AND_GRANT_3')
     data = Path('/var/lib/saintvision')
     folders = [data / name for name in ('working','objects','restore')]
     assert all(p.is_dir() and not any(p.iterdir()) for p in folders)
     log('EMPTY_ROOTS_3')
-    ca = j.authority()
-    control = j.issue(ca, f"spiffe://saintvision.ai/tenant/{c['tenant']}/control-plane/epoch/{c['epoch']}")
-    tls = j.credentials(root,ca,control,prefix='control')
-    key = root/'signer.pem'
-    key.write_bytes(j.Ed25519PrivateKey.generate().private_bytes(j.Encoding.PEM,j.PrivateFormat.PKCS8,j.NoEncryption()))
-    profile = asdict(j.SandboxProfile('training:renewable:2',frozenset({os.environ['INV_PYTHON_NODE_IMAGE']}),
-                      frozenset({'/usr/local/bin/python3'}),max_timeout_seconds=120,renewable=True))
-    for k in ('images','executables'):profile[k]=sorted(profile[k])
-    cfg=root/'api.json'
-    cfg.write_text(json.dumps(dict(
-        identity=dict(tenant_id=c['tenant'],issuer=idp.issuer,audience=idp.audience,client_ids=[idp.client_id],jwks_file=str(idp.path)),
-        allowedOrigins=[idp.origin],business=True,
-        workspace=dict(workingRoot=str(folders[0]),snapshotObjectRoot=str(folders[1]),restoreRoot=str(folders[2]),
-           signingKeyFile=str(key),policyVersion='journey-policy:1',tls={k:str(v) for k,v in tls.items()},
-           nodeId='nod_'+'1'*26,resources=dict(cpu=j.new_id('res'),memory=j.new_id('res')),profile=profile,gitRepositories=[]))))
-    env=dict(line.split('=',1) for line in c['env_file'].read_text().splitlines())
-    for k in ('INV_RUNTIME_DSN','INV_BUSINESS_DSN'):
-        assert '@postgres:5432/' in env[k]
-        os.environ[k]=env[k].replace('@postgres:5432/','@127.0.0.1:5432/')
-    os.environ.update(INV_API_CONFIG=str(cfg),INV_RECOVERY_EPOCH=c['epoch'])
-    log('PREPARE_HOST_APP')
-    app=j.create_app()
-    idp.add_return_address(app)
-    j.mount_prod_spa(app)
-    with j.served_prod_app(app,port,idp.tls['portal.test']),sync_playwright() as pw:
-        browser=pw.chromium.launch(headless=True,env={**os.environ,'HOME':str(idp.home)})
-        log('BROWSER_OPEN')
-        idp.enroll(browser)
-        page=browser.new_page(viewport={'width':1520,'height':980})
-        page.set_default_timeout(15000)
-        page.add_init_script(idp.config)
-        page.goto(idp.origin+'/')
-        button=lambda s:page.get_by_role('button',name=s,exact=True)
-        button('조직 계정으로 로그인').click()
-        idp.sign_in(page,'requester')
-        expect(button('로그아웃')).to_be_visible(timeout=20000)
-        log('SAME_LOGIN')
-        t=page.get_by_test_id
-        if t('project-selector').input_value()!=rows[0][3]:t('project-selector').select_option(rows[0][3])
-        mutations=[]
-        def capture(resp):
-            if '/v1/' in resp.url and resp.request.method in ('PUT','PATCH','POST'):
-                mutations.append(resp.status)
-        page.on('response',capture)
-        for i,(wid,name,_,_) in enumerate(rows,1):
-            button('Workspaces (S03)').click()
-            card=t('workspace-card-'+wid)
-            expect(card).to_contain_text(name)
-            log('LISTED',i)
-            card.get_by_role('button',name='Studio에서 열기').click()
-            expect(t('studio-workspace-chip')).to_contain_text(wid)
-            log('STUDIO',i)
-            button('다음: 자원 배치 & 노드 검토 →').click()
-            button('다음: 코드 편집 & 실행 설정 →').click()
-            path=f'scripts/reopen{i}.py'
-            t('studio-new-file-path').fill(path)
-            button('파일 만들기').click()
-            editor=page.locator('textarea').first
-            editor.fill('print(123)')
-            expect(editor).to_have_value('print(123)')
-            log('EDIT',i)
-            ready=t('studio-run-prepare-button')
-            expect(ready).to_be_visible()
-            expect(ready).not_to_contain_text('확인 중')
-            log('PREPARE_AVAILABLE',i,ready.is_enabled())
-            log('PREPARE_HELD',i,'실행 준비 보류' in ready.inner_text())
-            log('PREPARE_UNREAD',i,'조회 실패' in ready.inner_text())
-            log('SAVE_BUTTONS',i,page.get_by_role('button',name='저장',exact=True).count())
-            page.reload()
-            expect(button('로그아웃')).to_be_visible()
-            button('Workspaces (S03)').click()
-            t('workspace-card-'+wid).get_by_role('button',name='Studio에서 열기').click()
-            expect(t('studio-workspace-chip')).to_contain_text(wid)
-            button('다음: 자원 배치 & 노드 검토 →').click()
-            button('다음: 코드 편집 & 실행 설정 →').click()
-            expect(t('studio-new-file-path')).to_be_visible()
-            log('REOPEN_LOCAL_FILE',i,page.get_by_role('button',name=path+' 빼기').count())
-        log('HTTP_WRITES',len(mutations))
-        log('EMPTY_AFTER_EDIT',all(not any(p.iterdir()) for p in folders))
-        browser.close()
+    # Only this throwaway host runs the API directly as the test process.
+    assert os.environ.get('RUNNER_ENVIRONMENT')=='github-hosted' or os.environ.get('GITHUB_ACTIONS')=='true'
+    assert all(p.resolve()==p and p.stat().st_uid==65532 and p.stat().st_mode & 0o777==0o700 for p in folders)
+    try:
+        for p in folders:
+            os.chown(p,os.geteuid(),os.getegid(),follow_symlinks=False)
+        log('EMPTY_ROOTS_BOUND_TO_TEST_PROCESS')
+        ca = j.authority()
+        control = j.issue(ca, f"spiffe://saintvision.ai/tenant/{c['tenant']}/control-plane/epoch/{c['epoch']}")
+        tls = j.credentials(root,ca,control,prefix='control')
+        key = root/'signer.pem'
+        key.write_bytes(j.Ed25519PrivateKey.generate().private_bytes(j.Encoding.PEM,j.PrivateFormat.PKCS8,j.NoEncryption()))
+        profile = asdict(j.SandboxProfile('training:renewable:2',frozenset({os.environ['INV_PYTHON_NODE_IMAGE']}),
+                          frozenset({'/usr/local/bin/python3'}),max_timeout_seconds=120,renewable=True))
+        for k in ('images','executables'):profile[k]=sorted(profile[k])
+        cfg=root/'api.json'
+        cfg.write_text(json.dumps(dict(
+            identity=dict(tenant_id=c['tenant'],issuer=idp.issuer,audience=idp.audience,client_ids=[idp.client_id],jwks_file=str(idp.path)),
+            allowedOrigins=[idp.origin],business=True,
+            workspace=dict(workingRoot=str(folders[0]),snapshotObjectRoot=str(folders[1]),restoreRoot=str(folders[2]),
+               signingKeyFile=str(key),policyVersion='journey-policy:1',tls={k:str(v) for k,v in tls.items()},
+               nodeId='nod_'+'1'*26,resources=dict(cpu=j.new_id('res'),memory=j.new_id('res')),profile=profile,gitRepositories=[]))))
+        env=dict(line.split('=',1) for line in c['env_file'].read_text().splitlines())
+        for k in ('INV_RUNTIME_DSN','INV_BUSINESS_DSN'):
+            assert '@postgres:5432/' in env[k]
+            os.environ[k]=env[k].replace('@postgres:5432/','@127.0.0.1:5432/')
+        os.environ.update(INV_API_CONFIG=str(cfg),INV_RECOVERY_EPOCH=c['epoch'])
+        log('PREPARE_HOST_APP')
+        try:
+            app=j.create_app()
+        except RuntimeError as err:
+            import traceback
+            cause=err.__context__
+            if cause:
+                log('FACTORY_STOP',type(cause).__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(cause.__traceback__)[-5:]])
+            raise
+        idp.add_return_address(app)
+        j.mount_prod_spa(app)
+        with j.served_prod_app(app,port,idp.tls['portal.test']),sync_playwright() as pw:
+            browser=pw.chromium.launch(headless=True,env={**os.environ,'HOME':str(idp.home)})
+            log('BROWSER_OPEN')
+            idp.enroll(browser)
+            page=browser.new_page(viewport={'width':1520,'height':980})
+            page.set_default_timeout(15000)
+            page.add_init_script(idp.config)
+            page.goto(idp.origin+'/')
+            button=lambda s:page.get_by_role('button',name=s,exact=True)
+            button('조직 계정으로 로그인').click()
+            idp.sign_in(page,'requester')
+            expect(button('로그아웃')).to_be_visible(timeout=20000)
+            log('SAME_LOGIN')
+            t=page.get_by_test_id
+            if t('project-selector').input_value()!=rows[0][3]:t('project-selector').select_option(rows[0][3])
+            mutations=[]
+            def capture(resp):
+                if '/v1/' in resp.url and resp.request.method in ('PUT','PATCH','POST'):
+                    mutations.append(resp.status)
+            page.on('response',capture)
+            for i,(wid,name,_,_) in enumerate(rows,1):
+                button('Workspaces (S03)').click()
+                card=t('workspace-card-'+wid)
+                expect(card).to_contain_text(name)
+                log('LISTED',i)
+                card.get_by_role('button',name='Studio에서 열기').click()
+                expect(t('studio-workspace-chip')).to_contain_text(wid)
+                log('STUDIO',i)
+                button('다음: 자원 배치 & 노드 검토 →').click()
+                button('다음: 코드 편집 & 실행 설정 →').click()
+                path=f'scripts/reopen{i}.py'
+                t('studio-new-file-path').fill(path)
+                button('파일 만들기').click()
+                tab=page.get_by_role('button',name='📄 '+Path(path).name,exact=True)
+                expect(tab).to_have_count(1)
+                editor=page.get_by_role('textbox',name=path,exact=True)
+                editor.fill('print(123)')
+                expect(editor).to_have_value('print(123)')
+                log('EDIT',i)
+                ready=t('studio-run-prepare-button')
+                expect(ready).to_be_visible()
+                expect(ready).not_to_contain_text('확인 중')
+                log('PREPARE_AVAILABLE',i,ready.is_enabled())
+                log('PREPARE_HELD',i,'실행 준비 보류' in ready.inner_text())
+                log('PREPARE_UNREAD',i,'조회 실패' in ready.inner_text())
+                log('SAVE_BUTTONS',i,page.get_by_role('button',name='저장',exact=True).count())
+                page.reload()
+                expect(button('로그아웃')).to_be_visible()
+                button('Workspaces (S03)').click()
+                t('workspace-card-'+wid).get_by_role('button',name='Studio에서 열기').click()
+                expect(t('studio-workspace-chip')).to_contain_text(wid)
+                button('다음: 자원 배치 & 노드 검토 →').click()
+                button('다음: 코드 편집 & 실행 설정 →').click()
+                expect(t('studio-new-file-path')).to_be_visible()
+                expect(t('studio-workspace-chip')).to_contain_text(wid)
+                count=tab.count()
+                log('REOPEN_LOCAL_FILE',i,count)
+                assert count in (0,1)
+                if count:
+                    tab.click()
+                    expect(editor).to_be_visible()
+                log('REOPEN_TEXT',i,bool(count and editor.input_value()=='print(123)'))
+            log('HTTP_WRITES',len(mutations))
+            log('EMPTY_AFTER_EDIT',all(not any(p.iterdir()) for p in folders))
+            browser.close()
+    finally:
+        for p in folders:
+            os.chown(p,65532,65532,follow_symlinks=False)
     KEPT.close()
     log('SCREEN_COMPLETE')
