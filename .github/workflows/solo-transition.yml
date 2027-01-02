@@ -60,6 +60,14 @@ jobs:
           export CLIENT="$GITHUB_WORKSPACE/client"
           export DRIVER="$GITHUB_WORKSPACE/tests/solo" OLD="$GITHUB_WORKSPACE/former"
           export PRODUCT=$(git rev-parse HEAD) PRIOR=$(git -C "$OLD" rev-parse HEAD)
+          mkdir -p "$RUNNER_TEMP/native"
+          docker run --rm -v "$CLIENT:/src:ro" -v "$RUNNER_TEMP/native:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
+          deb=$(find "$RUNNER_TEMP/native" -name 'postgresql-client-16_*_amd64.deb')
+          echo "035f46ef7c74e717ee1136f6483640ddd7295b516086d5c1df9bf5f840044587  $deb" | sha256sum -c -
+          sudo dpkg-deb -x "$deb" /opt/test-client
+          sudo mkdir -p /usr/lib/postgresql/16/bin
+          sudo mount --bind /opt/test-client/usr/lib/postgresql/16/bin /usr/lib/postgresql/16/bin
+          /usr/lib/postgresql/16/bin/pg_dump --version
           export GITHUB_WORKSPACE=$PWD
           export INV_PYTHON_NODE_IMAGE=sha256:$(printf '%064d' 1)
           sudo chown -R root:root "$OLD" "$PWD" "$DRIVER"

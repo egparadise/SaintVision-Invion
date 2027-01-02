@@ -87,7 +87,17 @@ def main():
     assert store in digests
     c=dict(product=env['PRODUCT'],private=p,repo=repo,kit=kit,ref=Path('/root/approved-ref.json'),legacy_repo=Path(env['OLD']),python=Path('/opt/saintvision/venv/bin/python'),tenant=str(uuid4()),epoch=str(uuid4()),source_image=source,login_id=login,db_log=log,run=shell,sure_run=lambda body:shell(body,sure=True),channels={'pc3':shell,'pc4':shell},copy=copy,origin='https://portal.sv.lan',issuer='https://synthetic-idp.invalid/realm',trust=Path('/etc/saintvision/node-transition-approval'),db_blocks=json.loads((kit/'db_blocks.json').read_bytes()),move_blocks=json.loads((kit/'blocks.json').read_bytes()),snapshot_after_233=snapshot,prepare188a=lambda c:True,receipt193=receipt,negative=negatives,config_dir=p/'config',receipt=p/'receipt.json')
     c['data_inputs']=dict(PROJECT=project,PG_IMAGE_ID=pg,MINIO_IMAGE=store,NGINX_IMAGE_ID=image(env['NGINX_IMAGE']),PG_VOLUME='trial_pg',MINIO_VOLUME='trial_store',API_VOLUME='trial_api',WORKER_VOLUME='trial_worker')
-    prepare68(c);move(c)
+    prepare68(c)
+    import move68 as m
+    from unittest.mock import patch
+    old=c['targets']['old']
+    with patch.dict(os.environ,PGSERVICE='move',PGSERVICEFILE=str(old['service']),PGPASSFILE=str(old['pass'])), c['connect']['old']() as db:
+        db.execute('set transaction isolation level repeatable read read only')
+        m.settings(db)
+        native=json.loads(c['ref'].read_bytes())['native']
+        current=m.ref(db,True)
+        log('REFERENCE_COMPARE',m.pin(native['schema'])==m.pin(current['schema']),[k for k,v in native['shape'].items() if m.pin(v)!=m.pin(current['shape'][k])])
+    move(c)
     env.update(dict(x.split('=',1) for x in c['env_file'].read_text().splitlines()))
     env.update(PRIVATE=str(p),FIXTURE_TENANT=c['tenant'],INV_MIGRATION_DSN=c['installer']().replace('postgresql:','postgresql+psycopg:'),INV_RELEASE_BACKUP_RECEIPT=str(c['receipt']),INV_RELEASE_SOURCE_SHA=c['product'],INV_RELEASE_EXECUTE='1',INV_RELEASE_APPROVED_SHA=c['product'])
     statistics(c)
