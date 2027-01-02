@@ -218,6 +218,10 @@ def before_first_renewal(linux):
         assert observe() == 5
         returned(linux, pc3)
     say(0, "FOUR_RETURNED_BY_BLOCKS")
+    # Node 5 is a Windows PC and has no such service. Here it shares the one service file, and the product asks every folder for a mark.
+    for slot in linux.ids:
+        if slot not in FOUR:
+            linux.r.put(linux.workers[slot] / "boot-paused", b"maintenance")
     say(0, "DONE")
 
 

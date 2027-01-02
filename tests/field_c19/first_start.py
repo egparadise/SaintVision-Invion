@@ -137,7 +137,8 @@ def prepare(self, doc):
     expires = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"승인된 Python의 절대 경로": python, "후보 저장소 폴더의 절대 경로": REPO, "SaintVisionIssuance 아래 founding.json의 절대 경로": WORK / "founding.json",
             "따로 적어 둔 창설 원문의 SHA-256 64자": digest(canonical(doc)), "승인된 노드 이미지의 sha256: ID": self.node_image,
-            "승인된 배치의 만료 시각. 예: 2027-01-31T00:00:00Z": expires}
+            "창설일부터 1년이 되는 시각. 예: 2028-01-10T00:00:00Z": (datetime.now(timezone.utc) + timedelta(days=364)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "발급 CA가 끝나는 시각": expires, "승인된 종료일과 교체일 가운데 가장 이른 시각": "2099-01-01T00:00:00Z"}
 
 
 def look(self, t, slot, good=True):
@@ -166,6 +167,7 @@ def five(self, doc):
             code, out = pwsh("NB-152", values)
             after, kept = states(self), hosts(self)
             running = re.findall(r"(?m)^(node\d) running [0-9a-f]{64}\r?$", out)
+            assert "NODE_GRANT_UNTIL " + values["발급 CA가 끝나는 시각"] in out
             assert re.findall(r"(?m)^(node\d) verified ", out) == slots and running == slots[:len(running)], (code, out[-900:])
             # Nothing that had run is started again, and no record on a host is replaced.
             assert all(after[s] == before[s] for s in slots if before[s].startswith("running"))
@@ -201,6 +203,14 @@ def none_started(self, values, rows):
     from node_layout_endpoint import paths
     before, wrong, odd = states(self), WORK / "use-wrong", paths("node3")[1] / "fixed-host.sig"
     assert all(s.startswith("created ") for s in before.values())
+
+    first, second, third = [k for k in values if k.startswith("창설일부터")] + ["발급 CA가 끝나는 시각", "승인된 종료일과 교체일 가운데 가장 이른 시각"]
+    far = (datetime.now(timezone.utc) + timedelta(days=366)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for label, change, say in (("no end date agreed", {third: "미정"}, "정해지지 않은 것이 있으면"), ("more than a year", {first: far}, "1년보다 깁니다"),
+                               ("an end already past", {second: "2026-01-01T00:00:00Z"}, "이미 지난 시각입니다")):
+        code, out = pwsh("NB-152", {**values, **change})
+        assert code and flat(say) in flat(out) and " verified " not in out and states(self) == before and rows == ledger(self), (label, code, out[-600:])
+        note("REFUSED NB-152", label)
 
     def stop(label, verified, **change):
         code, out = pwsh("NB-152", {**values, **change})

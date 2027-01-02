@@ -43,7 +43,7 @@ def overlap(dsn, tenant, epoch, service, passwords, hide):
     request, bundle = PRIVATE / "request.json", PRIVATE / "overlap-bundle"
     bundle.mkdir(exist_ok=True)
 
-    def give(channels, seconds, *, made=None, batch=None, nodes=None, scope=None, names=NODES):
+    def give(channels, seconds, *, made=None, batch=None, nodes=None, scope=None, names=NODES, until=300):
         made = made or now - timedelta(minutes=30)
         body = dict(tenant=tenant, epoch=scope or epoch, overlapSeconds=seconds, created=stamp(made), expires=stamp(made + timedelta(hours=4)),
                     nodes={n: dict(channel=c) for n, c in zip(names, channels)})
@@ -52,7 +52,7 @@ def overlap(dsn, tenant, epoch, service, passwords, hide):
             (bundle / "batch.json").write_text(json.dumps(dict(createdAt=stamp(now), overlapExpiresAt=stamp(now + timedelta(seconds=batch)),
                                                                nodes=[dict(nodeId=n) for n in (nodes or body["nodes"])])))
         return {"이번 갱신의 request.json 절대 경로": request, "none 또는 묶음 폴더의 절대 경로": bundle if batch else "none",
-                "원본 DB의 PGSERVICE": "fixture", "서비스 파일": service, "암호 파일": passwords}
+                "원본 DB의 PGSERVICE": "fixture", "서비스 파일": service, "암호 파일": passwords, "NB-152가 낸 NODE_GRANT_UNTIL의 시각": stamp(now + timedelta(days=until))}
     with Site(pc3=True, hide=hide) as t:
         t.no("no closed founding", "NB-179", give([1] * 5, 14400), "끝난 창설 기록이 하나가 아닙니다")
         open_one = found(dsn, tenant, epoch, phase="switched")
@@ -60,6 +60,10 @@ def overlap(dsn, tenant, epoch, service, passwords, hide):
         forget(dsn, open_one)
         straight = found(dsn, tenant, epoch)
         out = t.ok("NB-179", give([1] * 5, 14400), "OVERLAP_OK 첫 갱신 14400초")
+        assert "NODE_GRANT_OK" in out and "ENDS_SOON" not in out
+        for days in (29, -1):
+            assert "NODE_GRANT_ENDS_SOON" in t.ok("NB-179", give([1] * 5, 14400, until=days), "OVERLAP_OK 첫 갱신 14400초")
+        t.no("no end of the permission", "NB-179", {**give([1] * 5, 14400), "NB-152가 낸 NODE_GRANT_UNTIL의 시각": "later"}, "노드 허가의 만료 시각을 적어야")
         assert "자리를 비우지 않습니다" in out and "설치의 마지막 시각" in out
         t.ok("NB-179", give([2] * 5, 21600), "OVERLAP_OK 둘째 이후 갱신 21600초")
         out = t.ok("NB-179", give([2, 2, 2, 3], 21600, batch=21600), "마감의 마지막 시각")
