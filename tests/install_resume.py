@@ -6,6 +6,7 @@ import os
 import time
 
 from fixed_renewal_interruptions import command, inspect
+from founding_linux import docker
 from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
 from install_departure import check_fleet, journal, permit, read, refused, say
 
@@ -87,8 +88,16 @@ def run(linux, doc, csrs, secret, normal):
             except RuntimeError:
                 again = False
             say("FINALIZE again", slot, "accepted" if again else "refused", "running", was)
-            assert again is was, "only a stopped member needs resume-publication"
+            assert again is (CLOSING[slot] == "started"), "only a member that runs with the final policy is finished at once"
             if not again:
+                if was:                 # the final policy is on disk, the overlap policy is in the process
+                    try:
+                        checked_json(cycle.worker, "resume-publication", *base(node), *more)
+                        raise AssertionError("resumed while it still ran with the overlap policy")
+                    except RuntimeError:
+                        say("RESUME while running refused", slot)
+                    docker("stop", linux.live[slot][0])     # what finalize itself would have done next
+                    assert not running(slot)
                 checked_json(cycle.worker, "resume-publication", *base(node), *more)
                 assert running(slot)
         checked_json(cycle.worker, "finalize", *base(node), *more)

@@ -10,6 +10,7 @@ import subprocess as sp
 import pc5_manager
 import pc5_renewal
 from fixed_renewal_interruptions import command, inspect
+from founding_linux import docker
 from five_fleet_regular_cycle import RegularCycle, checked_json, publish_json, retain_control_certificate
 from install_departure import check_fleet, journal, permit, read, say
 from node_transition_approval import digest
@@ -109,10 +110,20 @@ def run(linux, doc, csrs, secret, normal):
                     say("FINALIZED at once", name)
                 except sp.CalledProcessError:
                     say("FINALIZE refused before resume", name, "running", was)
+                    assert was is (closing_cut == "final-policy-replaced")
                     key = rounds + "/finalize/" + pc5_renewal.fingerprint(files)
-                    resume("--commit-receipt", key + "/commit-receipt.json", "--first-operation", read(inbox / "finalize/first-release.json")["operation"],
+                    flags = ("--commit-receipt", key + "/commit-receipt.json", "--first-operation", read(inbox / "finalize/first-release.json")["operation"],
                            "--first-batch-manifest", rounds + "/inspect-install/batch.json", "--first-release", key + "/first-release.json",
                            "--first-release-signature", key + "/first-release.sig")
+                    if was:             # the final policy is on disk, the overlap policy is in the process
+                        try:
+                            resume(*flags)
+                            raise RuntimeError("resumed while it still ran with the overlap policy")
+                        except AssertionError:
+                            say("RESUME while running refused", name)
+                        docker("stop", linux.live["node5"][0])  # what finalize itself would have done next
+                        assert not running()
+                    resume(*flags)
                     renew("finalize")
                     say("FINALIZED after resume", name)
             else:
