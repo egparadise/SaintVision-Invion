@@ -3,6 +3,7 @@ name: Field blocks pasted on disposable machines
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
+    paths: [tests/field_c19/ALL]  # the whole set runs when this file changes
 permissions:
   contents: read
 jobs:

@@ -33,8 +33,8 @@ class Site(Terminal):
             text = re.sub(r"(?m)^.*# 로그인 공개키$\n", "", text)
         return super().paste(text, *args, **kw)
 
-    def ok(self, name, values=(), wanted="", **kw):
-        code, out, _ = self.paste(block(name, values), **kw)
+    def ok(self, name, values=(), wanted="", bare=(), **kw):
+        code, out, _ = self.paste(block(name, values, bare=bare), **kw)
         if code or wanted not in out:
             note("FAIL", name, code, re.sub(r"[0-9a-f]{32,}", "<hex>", out)[-900:])
             raise AssertionError(name)
@@ -55,8 +55,8 @@ class Site(Terminal):
         note("CUT", name, "at placing", at)
         return out
 
-    def no(self, label, name, values=(), wanted="", code=None, **kw):
-        got, out, _ = self.paste(block(name, values), **kw)
+    def no(self, label, name, values=(), wanted="", code=None, bare=(), **kw):
+        got, out, _ = self.paste(block(name, values, bare=bare), **kw)
         if not got or wanted not in out or (code is not None and got != code):
             note("FAIL", name, label, got, re.sub(r"[0-9a-f]{32,}", "<hex>", out)[-900:])
             raise AssertionError((name, label))

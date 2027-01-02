@@ -321,4 +321,5 @@ def first(at, fake, batch):
     assert code and "빈칸을 확인" in out, out[-800:]
 
 
-main()
+if __name__ == "__main__":
+    main()

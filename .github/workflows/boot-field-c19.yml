@@ -2,7 +2,7 @@ name: Field boot c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/boot_field.py, tests/first_founding_real.py, .github/workflows/boot-field-c19.yml]
+    paths: [tests/field_c19/boot_field.py, tests/field_c19/boot_sign.py, tests/first_founding_real.py, .github/workflows/boot-field-c19.yml]
 permissions:
   contents: read
 jobs:
@@ -30,6 +30,13 @@ jobs:
         run: |
           git fetch -q --depth=1 origin 736110dbd8f936062c1dde79c3ea8722eb84a9c5
           git checkout -q FETCH_HEAD -- tests/founding_linux.py tests/pg_founding_crash.py tests/pg_founding_restricted.py
+      - name: The places the site blocks name
+        run: |
+          set -euo pipefail
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision /opt/saintvision/venv/bin
+          sudo setfacl -b -k /opt /opt/saintvision 2>/dev/null || true
+          sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
+          sudo ln -s "$(command -v python)" /opt/saintvision/venv/bin/python
       - name: Install disposable test dependencies
         run: |
           sudo apt-get -o Acquire::Retries=3 update -qq
@@ -108,6 +115,7 @@ jobs:
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" '${{ matrix.target }}' | tee "$RUNNER_TEMP/founding.log"
           test "$(grep -cE '^BOOT_FIELD [12] DONE' "$RUNNER_TEMP/founding.log")" = 2
+          grep -qx 'BOOT_FIELD BLOCKS_DONE' "$RUNNER_TEMP/founding.log"
           grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
           if test "$INV_FOUR_RELAY" = 1; then
             for line in FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED FOUR_DEPARTURE_CLOSED FOUR_ACCESS_OPEN FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED FOUR_REMOVED_WRITE_REFUSED FOUR_ACTIVE_UNREACHABLE_STOPPED FOUR_CLOCK FOUR_LATE_INSTALL_REFUSED FOUR_FINALIZE_DISCONNECTED FOUR_RELAY_RETIRED; do

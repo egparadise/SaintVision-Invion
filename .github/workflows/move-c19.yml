@@ -1,0 +1,70 @@
+name: Field move c19
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [tests/field_c19/move.py, tests/field_c19/boot_windows.py, tests/field_c19/hygiene.py, .github/workflows/move-c19.yml]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [move, quiet]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Root-owned copy and Python, as on the site
+        run: |
+          set -euo pipefail
+          sudo chmod 755 /opt && sudo install -d -m 755 /opt/saintvision
+          command -v setfacl >/dev/null || sudo apt-get install -qq -y acl >/dev/null
+          sudo setfacl -b -k /opt /opt/saintvision  # the image sets default ACLs there, which override umask
+          sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
+          loose=$(sudo find /opt/saintvision/repo -perm /022 ! -type l -printf '%m %P\n' -quit); test -z "$loose" || { echo "LOOSE $loose"; exit 1; }
+          test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
+          sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv'
+          sudo sh -c 'umask 022; exec "$@"' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
+          /opt/saintvision/venv/bin/python -V
+      - name: Images
+        run: |
+          set -euo pipefail
+          python3 tools/ci_images.py python:3.12-slim
+          mkdir "$RUNNER_TEMP/node"
+          printf 'FROM python:3.12-slim\nRUN cp /bin/sleep /inv-node\nENTRYPOINT ["/inv-node"]\n' > "$RUNNER_TEMP/node/Dockerfile"
+          docker build --pull=false -q -t old-node:trial "$RUNNER_TEMP/node"
+          if test '${{ matrix.part }}' = move; then
+            python3 tools/ci_images.py postgres:16-alpine
+            echo "MINIO_IMAGE=$(python3 tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)" >> "$GITHUB_ENV"
+            echo "NGINX_IMAGE=$(python3 tools/ci_images.py --ref nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce)" >> "$GITHUB_ENV"
+            docker build --pull=false -q -f deploy/Dockerfile.backend -t founding-api:trial .
+          fi
+      - name: Paste the blocks
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          set -euo pipefail
+          cd /opt/saintvision/repo
+          case "$PART" in move) file=move.py;; *) file=hygiene.py;; esac
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_WORKSPACE,MINIO_IMAGE,NGINX_IMAGE env PYTHONPATH="$PWD/tests/field_c19:$PWD/tests" \
+            /opt/saintvision/venv/bin/python -B "tests/field_c19/$file" "$PART" > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || true; exit 1; }
+          sudo cat /var/tmp/field-steps
+          test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = 1
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -q . ./services/control-plane pywinpty
+      - run: python tests/field_c19/boot_windows.py
+        env:
+          PYTHONUTF8: '1'

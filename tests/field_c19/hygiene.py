@@ -1,4 +1,5 @@
 """NB-166 on a real login server with a throwaway administrator, and NB-167 on the runner itself."""
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -7,7 +8,7 @@ import subprocess
 import sys
 import time
 
-from common import Site, note, run
+from common import BLOCKS, Site, note, run
 from terminal import where
 
 ID, ADMIN = "로그인 서버 컨테이너 번호 64자", "관리자 로그인 이름"
@@ -63,6 +64,28 @@ def quiet():
         (folder / "sv-keytime.sh").write_text("touch /root/ran\n")
         t.no("another script", "NB-167", at)
         assert not Path("/root/ran").exists()
+        # From here the pinned hash is this stand-in's own, so only the container check before it is proved.
+        (folder / "sv-keytime.sh").write_text('echo "KEY_USE_CLEAR $1"\n')
+        made = hashlib.sha256((folder / "sv-keytime.sh").read_bytes()).hexdigest()
+        BLOCKS["NB-167"]["text"], n = re.subn(r"= '[0-9a-f]{64}  -' \]", "= '" + made + "  -' ]", BLOCKS["NB-167"]["text"])
+        assert n == 1
+        hold = {**at, "hold, check, release 가운데 하나": "hold"}
+        t.ok("NB-167", hold, "KEY_USE_CLEAR hold")
+        start = lambda *args, entry="sleep": run("docker", "run", "-d", "--pull=never", *args, "--entrypoint", entry, "old-node:trial", "infinity")
+        fine = start("-v", "/srv:/srv:ro")
+        t.ok("NB-167", hold, "KEY_USE_CLEAR hold")
+        for label, args in (("a container with the Docker socket", ("-v", "/var/run/docker.sock:/var/run/docker.sock")), ("a folder above the socket", ("-v", "/run:/host")),
+                            ("the whole disk", ("-v", "/:/host:ro")), ("privileged", ("--privileged",)), ("the PC's own processes", ("--pid=host",))):
+            cid = start(*args)
+            for step in ("hold", "check"):
+                out = t.no(label, "NB-167", {**at, "hold, check, release 가운데 하나": step}, "NOT CLEAR", 3)
+                assert "KEY_USE_CLEAR" not in out
+            t.ok("NB-167", {**at, "hold, check, release 가운데 하나": "release"}, "KEY_USE_CLEAR release")
+            run("docker", "stop", "-t", "1", cid)
+            t.ok("NB-167", hold, "KEY_USE_CLEAR hold")  # stopped, its mounts do not count
+        node = start(entry="/inv-node")
+        t.no("a node program", "NB-167", hold, "NOT CLEAR", 3)
+        run("docker", "rm", "-f", node, fine)
     note("quiet PASS")
 
 
