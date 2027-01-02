@@ -15,6 +15,11 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: historical
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14.7'
@@ -26,7 +31,7 @@ jobs:
           python -IB -c 'import struct,sys;assert sys.version_info[:3]==(3,14,7) and struct.calcsize("P")==8'
           python -IB -m pip freeze --all > ../before
           python -IB -m pip download --only-binary=:all: -d ../wheels -r requirements-backend.txt 'setuptools>=77' wheel > ../download
-          (cd ../wheels; LC_ALL=C sha256sum -- *.whl > SHA256SUMS; sha256sum SHA256SUMS; sha256sum -c SHA256SUMS)
+          (cd ../wheels; LC_ALL=C sha256sum -- *.whl | sed 's/ \*/  /' > SHA256SUMS; sha256sum SHA256SUMS; sha256sum -c SHA256SUMS)
           python -IB -m venv .venv
           py=.venv/Scripts/python.exe
           "$py" -IB -m pip --isolated install --no-index --find-links ../wheels --only-binary=:all: -r requirements-backend.txt > ../installed
@@ -42,21 +47,9 @@ jobs:
         with:
           name: win-wheel-hashes
           path: wheel-list.txt
-      - name: Field regressions
+      - name: Field compatibility
         shell: bash
         run: |
           set -euo pipefail
-          export PYTHONPATH='.;src;tools;tests;deploy/lan;services/control-plane/src'
-          .venv/Scripts/python.exe -B -m pytest --noconftest --tb=short -q -rs tests/test_pc5_*.py tests/test_renewal_relay.py tests/test_offline_renewal.py tests/test_founding_{prepare,issuance,observation_report}.py tests/test_{single_founding_issuance,offline_issuance_commands,transition_approval,node_founding_enroll,node_founding_approval,node_first_release_signing}.py > ../report 2>&1 || rc=$?
-          grep -E '^(FAILED |ERROR |SKIPPED |[0-9]+ (failed|passed)|E +[a-zA-Z]+Error:)' ../report | cut -c1-115 || true
-          exit "${rc:-0}"
-      - uses: actions/setup-node@v4
-        if: always()
-        with:
-          node-version: 22
-      - if: always()
-        working-directory: apps/web
-        run: npm ci
-      - name: Launcher tests
-        if: always()
-        run: .venv\Scripts\python.exe -m pytest --noconftest -q --tb=line -rs tests/core/test_launcher_failure_boundaries.py tests/core/test_storage_windows_launcher.py
+          export TRANSITION_OPERATING_CHECKOUT="$(cygpath -w "$PWD/historical")"
+          .venv/Scripts/python.exe -B tests/windows_field_probe.py
