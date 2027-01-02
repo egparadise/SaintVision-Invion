@@ -84,6 +84,36 @@ def close_by_four(linux, cycle):
 '''
 
 
+# The pilot names only the kind of a refusal. This prints the product's own file and line of it, never a value or a message.
+LINES = '''import re
+import runpy
+import sys
+from pathlib import Path
+
+target = Path(sys.argv[1]).resolve(strict=True)
+assert target.name == "lan_pilot.py"
+sys.argv = [str(target), *sys.argv[2:]]
+sys.path[0] = str(target.parent)
+watch = sys.monitoring
+watch.use_tool_id(watch.DEBUGGER_ID, "lines")
+
+
+def handled(code, offset, error):
+    if code.co_filename == str(target) and code.co_name == "main":
+        tb = error.__traceback__
+        while tb:
+            path = Path(tb.tb_frame.f_code.co_filename)
+            if path.parent.name in ("tools", "lan") and re.fullmatch(r"[a-z_][a-z_0-9]*[.]py", path.name):
+                print(f"worker-frame {path.name}:{tb.tb_lineno}", file=sys.stderr)
+            tb = tb.tb_next
+
+
+watch.register_callback(watch.DEBUGGER_ID, watch.events.EXCEPTION_HANDLED, handled)
+watch.set_events(watch.DEBUGGER_ID, watch.events.EXCEPTION_HANDLED)
+runpy.run_path(str(target), run_name="__main__")
+'''
+
+
 def change(name, *pairs):
     path = Path("tests") / name
     text = path.read_text(encoding="utf-8")
@@ -100,6 +130,8 @@ def main():
     for name in ("NB-41b", "NB-48"):
         (Path("tests/founding_blocks") / (name + ".bash")).write_text(blocks[name]["text"], encoding="utf-8", newline="\n")
     change("field_first.py", ('        linux.svc.block(144,**args,PROOFS=central/"proofs")\n', '        cycle.field_proofs=central/"proofs"\n'))
+    (Path("tests") / "pilot_lines.py").write_text(LINES, encoding="utf-8", newline="\n")
+    change("five_fleet_regular_cycle.py", ("    result = fleet_child.run(stage, argv, check=False,\n", '    if Path(program).name == "lan_pilot.py":\n        argv.insert(1, str(Path(__file__).with_name("pilot_lines.py")))\n    result = fleet_child.run(stage, argv, check=False,\n'))
     path = Path("tests/loss_window.py")
     text = path.read_text(encoding="utf-8")
     head, tail = text.split("def after_close(linux, cycle):\n")
