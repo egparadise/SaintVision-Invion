@@ -1,0 +1,30 @@
+name: Relay only
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+jobs:
+  explore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: d85d316af3402935e0effdac77b8ae4974c5bf7e
+          path: product-source
+          persist-credentials: false
+      - name: Verify four relay connections
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/ci/codex/field-linkage
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0
+          cd tests/continuous
+          "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF env PATH="$PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py --relay-only
