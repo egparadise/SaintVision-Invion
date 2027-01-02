@@ -47,7 +47,7 @@ def clean():
     for n in ("identity315.py", "place_public.py"): Path("/root", n).unlink(missing_ok=True)
 def checkout():
     sp.run(["sh", "-c", f"umask 022; git -c safe.directory='*' clone -q --no-hardlinks '{os.environ['GITHUB_WORKSPACE']}' {V}/repo"], check=True)
-COUNT = {"PC1": (17, 7, 22), "PC2": (20, 7, 32), "PC3": (63, 8, 76), "PC4": (22, 7, 27)}   # as the document says
+COUNT = {"PC1": (17, 7, 22), "PC2": (20, 7, 32), "PC3": (66, 8, 79), "PC4": (22, 7, 27)}   # as the document says
 def tools(t, pc):
     first, rest, cut = COUNT[pc]; n = pc[2]
     with shell(USER) as u: expect(f"313 {pc} not root", go(u, pc, "first"), 2, "root 창에서")
