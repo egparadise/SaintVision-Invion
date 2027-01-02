@@ -1,5 +1,6 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
-import copy, json, unittest
+import copy, importlib.util, json, unittest
+from pathlib import Path
 from unittest import mock
 import footprint
 from footprint import Blocks, Refused, Window, absent, blocks_in, carry, check_allow, choices, compare, empties, excuses, managed, place, places, plain_hosts, read_all, settings, sha, shown
@@ -198,6 +199,20 @@ class Differences(unittest.TestCase):
         self.assertTrue(excuses({}, choices(state) | {page: link(chosen)}, set(owned), set())(page, ("made",)))
         for to in ("/etc/alternatives/b.1.gz", "/etc/other"):
             self.assertFalse(excuses({}, choices(state) | {page: link(to)}, set(owned), set())(page, ("made",)), to)
+
+
+class Lists(unittest.TestCase):
+    def test_both_lists_hold_and_the_second_only_adds(self):
+        here = Path(__file__).resolve().parent
+        spec = importlib.util.spec_from_file_location("make_s04", here / "guard/make_s04.py")
+        make = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(make)
+        common, s04 = (json.loads((here / n).read_bytes()) for n in ("rehearsal-allow.json", "rehearsal-allow-s04.json"))
+        self.assertEqual(s04, make.build(common))
+        for doc in (common, s04):
+            check_allow(doc)
+        self.assertEqual(s04["allow"][:len(common["allow"])], common["allow"])
+        self.assertTrue(all(r["id"].startswith("s04-") for r in s04["allow"][len(common["allow"]):]))
 
 
 class Reading(unittest.TestCase):
