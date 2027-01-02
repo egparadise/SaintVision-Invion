@@ -72,10 +72,14 @@ print("RESULT again: same, nothing changed",flush=True)
 (N/"tools/more.py").write_text("x"); no("already another content",good,pin,"다른 내용이나 권한"); (N/"tools/more.py").unlink()
 (N/"tools/lan_pilot.py").chmod(0o664); no("already another mode",good,pin,"다른 내용이나 권한"); (N/"tools/lan_pilot.py").chmod(0o644)
 # The readers' own checks.
-sys.path.insert(0,sys.argv[2]+"/tools"); from node_bootstrap_issuance import secure; from build_normal_renewal_pilot import RESULT
+TREE=sys.argv[2]; sys.path[:0]=[TREE+"/tools",TREE+"/deploy/lan"]; from node_bootstrap_issuance import secure; from build_normal_renewal_pilot import RESULT
 for n in GOOD:secure(N/n)
 assert sha((N/"tools/lan_pilot.py").read_bytes())==RESULT
+bad=[]
 for n in ("tools/node_fleet_preflight.py","deploy/lan/worker_leaf_rotation.py","deploy/lan/node_first_release_cli.py","tools/node_offline_renewal.py"):
-    done=sp.run([sys.executable,"-B",str(N/n),"--help"],capture_output=True,text=True,env={"PATH":"/usr/bin:/bin","PYTHONPATH":sys.argv[2]+"/services/control-plane/src"},cwd="/"); assert done.returncode==0,(n,done.stderr[-500:])
+    path=":".join((str(N/"tools"),str(N/"deploy/lan"),TREE+"/services/control-plane/src",TREE))
+    done=sp.run([sys.executable,"-B",str(N/n),"--help"],capture_output=True,text=True,env={"PATH":"/usr/bin:/bin","PYTHONPATH":path},cwd="/")
+    if done.returncode or "usage:" not in done.stdout:bad.append((n,done.returncode,done.stderr[-400:]))
+assert not bad,bad
 assert tree()==was
 print("RESULT readers accept it; NB250_DONE",flush=True)
