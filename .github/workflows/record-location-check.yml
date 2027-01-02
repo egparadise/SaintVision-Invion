@@ -5,18 +5,19 @@ on:
 permissions:
   contents: read
 jobs:
-  packages:
+  native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {os: '26.04', role: pc2}
-          - {os: '26.04', role: pc3}
-          - {os: '24.04', role: pc4}
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: docker run --rm -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} bash /src/tests/ubuntu_package_trial.sh ${{ matrix.role }}
+      - name: Official client package
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/pg"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/pg:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/pg:/in:ro" ubuntu:26.04 bash /src/tests/ubuntu_native.sh pg
+      - name: Offline venv without ensurepip
+        if: always()
+        run: docker run --rm -v "$PWD:/src:ro" ubuntu:24.04 bash /src/tests/ubuntu_native.sh venv
