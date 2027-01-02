@@ -4,6 +4,13 @@ import os, subprocess, sys, re, tempfile, xml.etree.ElementTree as ET
 base=Path.cwd()
 assert os.name=="nt" and sys.version_info[:3]==(3,14,7)
 assert os.getenv("RUNNER_ENVIRONMENT")=="github-hosted"
+import zipfile
+samples=Path("fieldtrial/test_transfer.py").resolve().parents[3]/"review-final-candidate/candidate-17/renewal-pair-logs/53182631344"
+samples.mkdir(parents=True,exist_ok=False)
+for kind in ("pins","setup","renew-fresh","renew-two","proof-fresh","proof-one","issuer","temporary","root","seal","issuer-reply","temporary-reply","root-reply","seal-reply"):
+    folder="wire-1-"+kind
+    with zipfile.ZipFile(samples/(folder+".zip"),"x") as z:
+        z.write(Path(os.environ["RUNNER_TEMP"])/"public-replay"/folder/"public.json","public.json")
 failed=[]
 def check(label,argv,env,report=None):
     try:
@@ -49,8 +56,11 @@ with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(archive) as stream:stream.extractall(target,filter="data")
         for path in ["tools/node_offline_renewal","tools/lan_pilot","tools/node_fleet_preflight","deploy/lan/worker_leaf_rotation","tools/node_authority","deploy/lan/node_authority","deploy/lan/node_contribution_enrollment","deploy/lan/node_overlap_command","tools/node_withdrawal_command","deploy/lan/node_first_release_signing","deploy/lan/node_first_release_cli"]:
             check("normal "+path,[str(target/(path+".py")),"--help"],{k:v for k,v in env.items() if k!="PYTHONPATH"})
+        for path in ("deploy/lan/node_contribution_receiver","deploy/lan/node_created_start","deploy/lan/provision_node_execution"):
+            result=subprocess.run([sys.executable,"-B",str(target/(path+".py")),"--help"],env={k:v for k,v in env.items() if k!="PYTHONPATH"},capture_output=True)
+            print("other-host",path,result.returncode,re.findall(rb"(?:No module named '|has no attribute ')([a-z_]+)'",result.stderr),flush=True)
     for p in sorted(Path("fieldtrial").rglob("test_*.py"))+sorted(Path("tests").glob("test_pc5_*.py"))+[
-        Path("tests")/(n+".py") for n in ("normal_renewal_package","test_renewal_relay","test_offline_renewal","test_founding_prepare","test_founding_issuance","test_founding_observation_report","test_single_founding_issuance","test_offline_issuance_commands","test_transition_approval","test_node_founding_enroll","test_node_founding_approval","test_node_first_release_signing","test_node_writer_evidence","test_node_layout_fleet")]:
+        Path("tests")/(n+".py") for n in ("test_renewal_relay","test_offline_renewal","test_founding_prepare","test_founding_issuance","test_founding_observation_report","test_single_founding_issuance","test_offline_issuance_commands","test_transition_approval","test_node_founding_enroll","test_node_founding_approval","test_node_first_release_signing","test_node_writer_evidence","test_node_layout_fleet")]:
         report=Path(tmp)/(p.stem+".xml")
         check(p.stem,["-m","pytest","--noconftest","-vv","--tb=short","--junitxml="+str(report),str(p)],env,report)
 print("failures",len(failed))

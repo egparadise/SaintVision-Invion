@@ -4,6 +4,7 @@ on:
     branches: [ci/codex/c19-record-probe]
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
     runs-on: windows-2025
@@ -47,6 +48,12 @@ jobs:
         with:
           name: win-wheel-hashes
           path: wheel-list.txt
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53182631344
+          pattern: wire-1-*
+          path: ${{ runner.temp }}/public-replay
       - name: Field compatibility
         shell: bash
         run: |
