@@ -23,7 +23,7 @@ def test_store():
     blocks=Path("tests/founding_blocks")
     raw="".join((blocks/f"NB-{n}.bash").read_text() for n in ("T0","T1",193))
     args=dict(REPO=Path.cwd(),PYTHON_BIN=sys.executable,APPROVED_SHA=output("git","rev-parse","HEAD"),
-              PRIVATE=base,STAGE="S4",NB193=base/"release_receipt.py",ENV_FILE=base/"trial.env",
+              PRIVATE=base,STAGE="S4-new",NB193=base/"release_receipt.py",ENV_FILE=base/"trial.env",
               SERVICE="trial",RECIPIENT=output("age-keygen","-y",base/"identity"),SET="none",REMOTE="none")
     def command(step,d,**extra):
         vals={**args, "STEP": step, "D": d, **extra}
@@ -36,16 +36,20 @@ def test_store():
         with path.open("rb") as stream:
             return hashlib.file_digest(stream, "sha256").hexdigest()
 
-    def refuse(*argv):
+    def refuse(reason,*argv):
         result=sp.run(argv, capture_output=True, timeout=90)
-        assert result.returncode != 0
+        assert result.returncode != 0 and reason in result.stderr
 
     assert set(output("docker","ps","-a","--format","{{.Names}}").splitlines()) == {
         "saintvision-postgres","saintvision-minio"}
-    refuse(*command("copy","none",STAGE="S12"))
+    for stage in ("S4","S12"):
+        refuse(b"missing application service",*command("copy","none",STAGE=stage))
+    output("docker","create","--name","control-plane-approval-only","--network","none","postgres:16","true")
+    refuse(b"unexpected approval service",*command("copy","none"))
+    output("docker","rm","control-plane-approval-only")
     trial=Path("/var/lib/saintvision/working/trial")
     trial.write_bytes(os.urandom(32))
-    refuse(*command("copy","none"))
+    refuse(b"new workspace not empty or invalid",*command("copy","none"))
     trial.unlink()
     assert not list(base.glob("release.*/control.dump"))
     print("S12_AND_NONEMPTY_REFUSED",flush=True)
@@ -70,9 +74,10 @@ def test_store():
     assert hashes=={"set.json":sha(d/"set.json"),**meta["hashes"]}
     finish=command("finish",d,SET=sha(d/"set.json"),REMOTE=sha(copy))
     output("docker","create","--name","saintvision-worker","--network","none","postgres:16","true")
-    refuse(*finish)
+    refuse(b"unexpected application service",*finish)
     assert not (d/"receipt.json").exists()
     output("docker","rm","saintvision-worker")
+    refuse(b"stage",*command("finish",d,STAGE="S4",SET=sha(d/"set.json"),REMOTE=sha(copy)))
     assert "RELEASE_RECEIPT_OK S4" in output(*finish)
     receipt=json.loads((d/"receipt.json").read_bytes())
     assert receipt["stage"]=="S4" and receipt["encryptedSha256"]==sha(copy)

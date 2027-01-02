@@ -38,9 +38,11 @@ jobs:
           printf '[trial]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n' >/root/.pg_service.conf
           printf '127.0.0.1:5432:saintvision:postgres:%s\n' "$POSTGRES_PASSWORD" >/root/.pgpass
           printf 'INV_POSTGRES_VOLUME=trial-db\nINV_MINIO_VOLUME=trial-store\nINV_MINIO_IMAGE=%s\nMINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$img" "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD" >"$d/trial.env"
+          ready=0
           for i in {1..60}; do
-            if psql -XAtw service=trial -c 'select 1' && docker exec saintvision-minio sh -ec 'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; mc ls local/' >/dev/null 2>&1; then break; fi
+            if psql -XAtw service=trial -c 'select 1' && docker exec saintvision-minio sh -ec 'export MC_HOST_local="http://$MINIO_ROOT_USER:$MINIO_ROOT_PASSWORD@127.0.0.1:9000"; mc ls local/' >/dev/null 2>&1; then ready=1; break; fi
             sleep 1
           done
+          test "$ready" = 1
           python3 tests/initial_store_trial.py
           INNER
