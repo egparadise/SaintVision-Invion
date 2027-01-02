@@ -37,6 +37,8 @@ def inspect_bytes(data):
 
 def audit(path,ref,base):
     from distribution import base_layers,digest_layer,wheels,debs
+    from installation import installation_stage,member as snapshot,complete,environment
+    rows=[]
     known=base_layers(base)
     flagged={}
     installed={}
@@ -55,11 +57,15 @@ def audit(path,ref,base):
     exempt={}
     counts=Counter()
     def review(group,data):
+        if environment(data):counts[group+"-builder"]+=1
         for category in inspect_bytes(data):counts[group+"-"+category]+=1
     review("metadata",docker("image","inspect",ref).encode())
     review("history",docker("history","--no-trunc","--format","{{.CreatedBy}}",ref).encode())
     with tarfile.open(path) as t:
         entry,=json.load(t.extractfile("manifest.json"))
+        cfg=parse(t.extractfile(entry["Config"]).read())
+        history=[h["created_by"] for h in cfg["history"] if not h.get("empty_layer")]
+        need(len(history)==len(entry["Layers"]),"layer map")
         for member in t:
             review("outer",header(member))
             if member.isfile() and member.name not in entry["Layers"]:
@@ -69,12 +75,15 @@ def audit(path,ref,base):
             if i<len(known):
                 need(digest_layer(t.extractfile(layer))==known[i],"base layer mismatch")
                 continue
+            stage=installation_stage(history[i])
             with tarfile.open(fileobj=t.extractfile(layer),mode="r|*") as content:
                 for m in content:
                     parts=Path(m.name).parts
                     need(not Path(m.name).is_absolute() and not {"..",".git",".env",".work"}.intersection(parts),"unapproved path")
                     members+=1
                     review("name",header(m))
+                    if not m.isfile() and stage!="application":
+                        rows.append(snapshot(stage,i,m,header(m),b"",[],None))
                     restricted="private" in Path(m.name).name.lower()
                     if restricted and (not m.isfile() or parts[0]=="app"):counts["restricted-name"]+=1
                     if parts and parts[0]=="app":
@@ -93,6 +102,8 @@ def audit(path,ref,base):
                         name=str(Path(m.name))
                         if name.endswith((".dist-info/RECORD",".dist-info/METADATA",".md5sums")) or name in ("var/lib/dpkg/status","var/lib/dpkg/status-old"):
                             installed[name]=data
+                        need(stage!="application","non-application outside install")
+                        compression=None
                         labels=set(inspect_bytes(data))
                         if restricted:labels.add("restricted-name")
                         if name=="var/log/apt/eipp.log.xz":
@@ -100,9 +111,14 @@ def audit(path,ref,base):
                             unpack=lzma.LZMADecompressor(format=lzma.FORMAT_XZ,memlimit=256<<20)
                             payload=unpack.decompress(data,max_length=64<<20)
                             need(unpack.eof and not unpack.unused_data,"incomplete xz")
+                            need(not compressed(payload) and not environment(payload),"nested xz or builder")
+                            compression="xz-complete"
                             labels.update(inspect_bytes(payload))
                             print("APT_INNER",sorted(labels),flush=True)
-                        elif compressed(data):labels.add("compressed")
+                        elif compressed(data):
+                            labels.add("compressed")
+                            compression="package"
+                        rows.append(snapshot(stage,i,m,header(m),data,labels,compression))
                         if labels:
                             if name in flagged and flagged[name]!=sha(data):counts["overwritten-match"]+=1
                             flagged[name]=sha(data)
@@ -160,7 +176,9 @@ print(json.dumps(data))"""
         if not n.endswith(".pyc"):
             print("REVIEW_GROUP",n if n in paths else ("RECORD" if n.endswith(".dist-info/RECORD") else "other"),findings[n],sha(n.encode())[:16])
     print("ORIGIN_COUNTS",len(known),len(proofs),dict(sorted(types.items())),flush=True)
-    record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs))
+    report=complete(rows,proofs,counts)
+    record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs,installation=report,
+        archive=filehash(path),imageId="sha256:"+Path(entry["Config"]).name,engineId=inspect(ref)["Id"]))
     need(set(exempt)==set(allow),"public exceptions")
     record(path.parent/"public-blobs.json",exempt)
     unresolved={n:dict(categories=findings[n],sha256=flagged[n]) for n in sorted(set(flagged)-set(proofs))}
