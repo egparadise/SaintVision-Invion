@@ -1,0 +1,31 @@
+name: PS51 synthetic file handover
+on:
+  push:
+    branches: ['ci/codex/pc5-ps51-chain']
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - name: Run isolated PowerShell 5.1 windows
+        shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          $PSVersionTable.PSVersion.ToString()
+          python -m pip install --only-binary=:all: cryptography
+          $rc=$LASTEXITCODE
+          if ($rc){throw 'deps'}
+          python -B -X utf8 tests/ps51synthetic/test261.py
+          $rc=$LASTEXITCODE
+          if ($rc){throw 'look and back'}
+          python -B -X utf8 tests/ps51synthetic/section.py
+          $rc=$LASTEXITCODE
+          if ($rc){throw 'handover'}
