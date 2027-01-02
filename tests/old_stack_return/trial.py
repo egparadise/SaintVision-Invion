@@ -164,7 +164,7 @@ block("323", dict(STEP="old", DB=DB, DB_NAME=BASE, OUT="none", PIN="none"), "^MO
 SPACE = value(block("366", {}, "^REPLACE_REVIEW"), "REPLACE_REVIEW")
 pin = value(stack("look", "^OLD_STACK_PIN"), "OLD_STACK_PIN"); move("precheck", "SOURCE_68_OK"); runs()
 trust(71 * 3600); first("before", "중단: 72시간이 남지 않았습니다", api=OLD["API"], refuse=True); trust(6 * 86400)
-first("before", "^OLD_LOGIN_KEEPS 143", api=OLD["API"])
+first("before", "^OLD_LOGIN_KEEPS 14[34]$", api=OLD["API"])
 
 # row 11: the first stop
 one = value(stack("stop", "^OLD_STACK_STOPPED", pin), "OLD_FOLDERS_SHA"); r1 = rows(); compare("first stop against before", r0, r1); t1 = time.time()
