@@ -1,0 +1,13 @@
+& {
+    $ErrorActionPreference='Stop'
+    $login=Read-Host '승인한 로그인 DNS 이름'
+    $expected=[Net.IPAddress]::Parse((Read-Host '승인된 IPv4'))
+    $answers=@([Net.Dns]::GetHostAddresses($login) | ForEach-Object { $_.IPAddressToString } | Sort-Object -Unique)
+    if ($expected.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork -or $answers.Count -ne 1 -or $answers[0] -ne $expected.IPAddressToString) { throw 'STOP LOGIN DNS' }
+    try { $null=[Net.Dns]::GetHostAddresses('portal.sv.lan'); throw 'STOP PORTAL DNS' }
+    catch {
+        $e=$_.Exception.GetBaseException()
+        if ($e -isnot [Net.Sockets.SocketException] -or $e.SocketErrorCode -ne [Net.Sockets.SocketError]::HostNotFound) { throw 'STOP DNS' }
+    }
+    'PC5_LOGIN_DNS_MATCH PORTAL_LOCAL_NONAME REVIEW_ONLY'
+}

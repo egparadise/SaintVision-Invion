@@ -1,0 +1,9 @@
+& {
+$ErrorActionPreference = 'Stop'
+$probe = 'import struct,sys,ssl,venv,ensurepip; assert sys.implementation.name==''cpython'' and sys.version_info[:3]==(3,14,7) and struct.calcsize(''P'')==8 and sys.prefix==sys.base_prefix; print(sys.executable)'
+$exe = @(& py -3.14 -I -B -S -c $probe)
+$rc = $LASTEXITCODE
+if ($rc -ne 0 -or $exe.Count -ne 1 -or ![IO.Path]::IsPathRooted($exe[0]) -or !(Test-Path -LiteralPath $exe[0] -PathType Leaf)) { throw '기존 CPython 3.14.7 x64 확인 실패' }
+Set-Variable -Name BasePython -Scope 1 -Value ($exe[0])
+'PY314_READY 3.14.7 x64'
+}
