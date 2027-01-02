@@ -16,7 +16,7 @@ case "$STEP" in swap|restore)
 esac
 unset "${!PG@}"; umask 077
 PGSERVICEFILE="$SERVICE_FILE" PGPASSFILE="$PASS_FILE" "$PYTHON_BIN" -I -B - "$STEP" "$STATE" "$TENANT" "$EPOCH" "$OWNER" "$BEFORE" "$SERVICE" <<'PY'
-import hashlib, os, secrets, stat, subprocess, sys
+import hashlib, os, secrets, stat, sys
 from pathlib import Path
 import psycopg
 from psycopg import errors, sql
@@ -29,11 +29,8 @@ def read(path):
     s = path.lstat()
     if not stat.S_ISREG(s.st_mode) or s.st_uid or s.st_nlink != 1 or s.st_mode & 0o077: stop("root만 읽는 파일이 아닙니다: " + str(path))
     return path.read_bytes()
-def write(path, raw):  # written in full, then placed at once: a cut file would refuse the next try
-    part = path.with_name(path.name + ".part-" + secrets.token_hex(6))
-    with os.fdopen(os.open(part, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "wb") as f: f.write(raw); f.flush(); os.fsync(f.fileno())
-    subprocess.run(["mv", "-T", "-n", "--", part, path], check=True)
-    if os.path.lexists(part) or read(path) != raw: stop("이미 있거나 놓은 내용이 다릅니다: " + str(path))
+def write(path, raw):
+    with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "wb") as f: f.write(raw); f.flush(); os.fsync(f.fileno())
 def folder():
     fd = os.open(state, os.O_RDONLY | os.O_DIRECTORY)
     try: os.fsync(fd)
@@ -105,9 +102,8 @@ try:
             now = read(live); print(f"FOUNDING_LOGIN_OK 계정={owner} DB={founding(now, db)} sha256={digest(now)}")
         else:
             back = read(old); role, db = look(back)
-            if not os.path.lexists(new): write(new, now)
-            elif read(new) != now: stop("남은 admin.dsn.new가 있습니다. 먼저 확인하세요")
-            part = state / ("admin.dsn.back-" + secrets.token_hex(6)); write(part, back)
+            if os.path.lexists(new): stop("남은 admin.dsn.new가 있습니다. 먼저 확인하세요")
+            write(new, now); part = state / "admin.dsn.part"; write(part, back)
             os.replace(part, live); folder()
             print(f"ADMIN_DSN_RESTORED 계정={role} DB={db} sha256={digest(read(live))}")
 except psycopg.Error as e: stop(f"DB 명령이 거절됐습니다 ({type(e).__name__} {e.sqlstate or ''})")
