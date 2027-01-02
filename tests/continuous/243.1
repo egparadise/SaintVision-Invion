@@ -1,0 +1,14 @@
+(
+set -euo pipefail; export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+trap 'r=$?; echo "종료 코드 $r"' EXIT
+py=$(/usr/bin/python3 -ISB -c 'import platform,sys; o=platform.freedesktop_os_release(); assert (o.get("ID"),o.get("VERSION_ID"),o.get("VERSION_CODENAME"),sys.version_info[:2]) in {("ubuntu","24.04","noble",(3,12)),("ubuntu","26.04","resolute",(3,14))}; print("python%d.%d"%sys.version_info[:2])') || { echo "중단: PC1 배포판과 Python이 맞지 않습니다" >&2; exit 2; }
+miss=
+for c in git ssh ssh-keygen jq openssl curl tar gzip ip find flock sha256sum docker "/usr/bin/$py" age age-keygen; do command -v $c >/dev/null || miss="$miss $c"; done
+[ -z "$miss" ] || { echo "중단: 아직 없는 프로그램:$miss" >&2; exit 2; }
+[ "$(readlink -f /usr/bin/python3)" = "/usr/bin/$py" ] && "/usr/bin/$py" -IB -c 'import venv,ensurepip'  || { echo '중단: 배포판 Python의 가상환경 모듈이 없습니다' >&2; exit 2; }
+age --version >/dev/null || { echo '중단: age가 실행되지 않습니다' >&2; exit 2; }
+docker version --format '{{.Server.Version}}' >/dev/null || { echo '중단: Docker가 답하지 않습니다' >&2; exit 2; }
+comp="$(docker compose version --short)" || { echo '중단: Docker Compose가 없습니다' >&2; exit 2; }
+[[ $comp =~ ^v?2\. ]] || { echo '중단: PC1의 Docker Compose가 2판이 아닙니다' >&2; exit 2; }
+echo PC1_TOOLS_READY
+)

@@ -1,0 +1,23 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$founding = '<SaintVisionIssuance 아래 founding.json의 절대 경로>'
+$sha = '<따로 적어 둔 창설 원문의 SHA-256 64자>'
+$image = '<승인된 노드 이미지의 sha256: ID>'
+$founded = '<창설일. 창설을 시작한 UTC 시각. 예: 2027-01-10T03:00:00Z>'
+$ends = @('<발급 CA가 끝나는 시각>', '<승인된 종료일과 교체일 가운데 가장 이른 시각>')
+if (($python + $repo + $founding) -match '[<>]' -or $sha -cnotmatch '^[0-9a-f]{64}$' -or $image -cnotmatch '^sha256:[0-9a-f]{64}$') { throw '중단: 빈칸을 확인하세요' }
+$form = "yyyy-MM-dd'T'HH:mm:ss'Z'"; $u = [Globalization.CultureInfo]::InvariantCulture; $z = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+$at = foreach ($text in @($founded) + $ends) { $one = [DateTime]::MinValue; if (-not [DateTime]::TryParseExact($text, $form, $u, $z, [ref]$one)) { throw "중단: 실제로 있는 UTC 시각이 아닙니다: $text. 시각 세 개를 모두 적어야 합니다. 정해지지 않은 것이 있으면 켜지 않습니다" }; $one }
+$now = [DateTime]::UtcNow
+if ($at[0] -gt $now -or $at[0] -lt $now.AddHours(-4)) { throw '중단: 창설을 시작한 시각이 지금보다 뒤이거나 4시간이 넘었습니다. 창설의 4시간 기한부터 봅니다' }
+$last = (@($at[0].AddYears(1)) + $at[1..2] | Sort-Object)[0]
+if ($last -le $now) { throw '중단: 이미 지난 시각입니다' }
+$expires = $last.ToString($form, $u)
+"NODE_GRANT_UNTIL $expires"
+Push-Location $repo
+try { & $python -B tools/node_layout_fleet.py --first --founding $founding --sha256 $sha --image $image --expires $expires } finally { Pop-Location }
+if ($LASTEXITCODE) { throw '중단: 다섯 대가 모두 켜졌는지 확인하지 못했습니다' }
+'FIVE_NODES_STARTED'
+}

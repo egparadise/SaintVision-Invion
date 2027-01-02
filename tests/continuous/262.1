@@ -1,0 +1,17 @@
+( start || exit; umask 077
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+T=/etc/saintvision/node-transition-approval; S="$T/issuance/spent"
+[ -d "$T/issuance" ] && [ "$(realpath -e -- "$T/issuance")" = "$T/issuance" ] || { echo '중단: issuance 폴더가 없거나 링크입니다. NB-147a의 product를 먼저 합니다' >&2; exit 2; }
+for d in /etc /etc/saintvision "$T" "$T/issuance"; do
+  own="$(stat -c '%u %a' -- "$d")"; [[ $own =~ ^0\ [0-7]?[0-7][0145][0145]$ ]] || { echo "중단: root만 바꿀 수 있는 폴더가 아닙니다: $d" >&2; exit 2; }
+done
+if [ ! -e "$S" ] && [ ! -L "$S" ]; then
+  for d in "$T/founding" "$T/issuance/bootstrap" "$T/issuance/regular" "$T/issuance/exchange"; do
+    [ ! -e "$d" ] && [ ! -L "$d" ] || { echo "중단: 발급을 시작한 흔적이 있는데 사용 기록 폴더가 없습니다. 만들지 말고 알립니다: $d" >&2; exit 3; }
+  done
+  mkdir -m 0700 -- "$S"; sync -- "$S" "$T/issuance"
+fi
+[ -d "$S" ] && [ ! -L "$S" ] && [ "$(stat -c %u:%g:%a -- "$S")" = 0:0:700 ] || { echo '중단: 사용 기록 폴더의 소유자나 권한이 다릅니다. 고치거나 지우지 말고 알립니다' >&2; exit 3; }
+count="$(find "$S" -mindepth 1 -maxdepth 1 -printf x | wc -c)"
+echo "SPENT_READY $count"
+)

@@ -1,0 +1,65 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$stopPin = '<NB-136c 지문>'
+$modePin = '<NB-146 ENABLE_KEY_READY 지문>'
+if (($python+$repo) -match '[<>]' -or $stopPin -cnotmatch '^[0-9a-f]{64}$' -or $modePin -cnotmatch '^[0-9a-f]{64}$' -or $stopPin -eq $modePin) { throw '중단: 경로와 두 지문을 확인하세요' }
+$code = @'
+import os, sys, subprocess, hashlib
+from pathlib import Path
+sys.path[:0] = [sys.argv[1], str(Path(sys.argv[1]).parent / 'deploy/lan')]
+from node_bootstrap_windows import TRUST, secure
+from node_issuance_authority import append
+from cryptography.hazmat.primitives import serialization as ser
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+def need(ok):
+    if not ok:
+        raise SystemExit('public key check failed')
+def read(p):
+    need(secure(p, owner_only=True).is_file() and 0 < p.stat().st_size <= 512)
+    return p.read_bytes()
+def sha(raw):
+    return hashlib.sha256(raw).hexdigest()
+home = secure(TRUST) / 'handover'
+items = []
+for group, root, pin in [('stop-key', TRUST, sys.argv[2]), ('mode-key', TRUST / 'approval-mode', sys.argv[3])]:
+    src = root / 'writer-operator'
+    raw = read(src / 'operator.pub')
+    key = ser.load_pem_public_key(raw)
+    fmt = ser.PublicFormat.SubjectPublicKeyInfo
+    need(isinstance(key, Ed25519PublicKey) and key.public_bytes(ser.Encoding.PEM, fmt) == raw)
+    need(sha(key.public_bytes(ser.Encoding.DER, fmt)) == pin and read(src / 'operator.spki-sha256') == (pin + '\n').encode())
+    items.append((home / group / 'operator.pub', raw, pin))
+home.mkdir(exist_ok=True)
+need(secure(home).is_dir())
+for path, raw, pin in items:
+    folder = path.parent
+    if not os.path.lexists(folder):
+        shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        create = r'''
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$acl.SetOwner($sid)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+[IO.Directory]::CreateDirectory($env:SV_PUBLIC_FOLDER, $acl) | Out-Null
+'''
+        subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-Command', create],
+                       env=dict(os.environ, SV_PUBLIC_FOLDER=str(folder)), check=True)
+    need(secure(folder, owner_only=True).is_dir())
+    if os.path.lexists(path):
+        need(read(path) == raw)
+for path, raw, pin in items:
+    if not os.path.lexists(path):
+        tmp = path.with_name('.public-' + os.urandom(16).hex())
+        append(tmp, raw)
+        os.rename(tmp, path)
+    need(read(path) == raw)
+    print('PUBLIC_FILE', path.parent.name, sha(raw), 'SPKI', pin)
+'@
+& $python -I -B -c $code (Join-Path $repo 'tools') $stopPin $modePin
+if ($LASTEXITCODE -ne 0) { throw '중단: 두 역할의 공개키, 지문과 폴더 권한을 확인하세요' }
+'PUBLIC_READY 362'
+}

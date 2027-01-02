@@ -1,0 +1,11 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+T=/root/identity315.py
+files "$T"
+[ "$(stat -c %u:%a:%h "$T")" = 0:600:1 ] && [ "$(sha256sum <"$T")" = "95334f1c74ca42d0b388f4470e24365c69df879e3488ef1f37c1d0d890285945  -" ] || exit 2
+G='<승인한 조직과 세대 영소문자 숫자 붙임표 3~64자>'
+TWO='<PC2 공개값>'
+STEP=create
+case $STEP in create|resume|clean|public) ;; *) exit 2;; esac
+sure "신원 작업 $STEP" PC4 "승인한 세대 $G" "$PYTHON_BIN" -IB "$T" "$STEP" "$G" "$TWO"
+)

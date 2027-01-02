@@ -1,0 +1,17 @@
+( start || exit; umask 077
+HOST='<PC4의 주소>' TOP='<NB-259b의 TOP>'
+filled "$HOST" "$TOP"; [[ $EUID != 0 && $HOST =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $TOP =~ ^/[A-Za-z0-9._/-]+$ ]]; A="sv-archive@$HOST" t="$(mktemp -d)"; trap 'rc=$?; rm -rf -- "$t"; echo "종료 코드 $rc"' EXIT
+bad() { echo "중단: $1. 기록 보관을 켜지 말고 알려 주세요" >&2; exit 3; }
+[ "$(ssh -n -o BatchMode=yes "$A" check)" = "ARCHIVE_ACCOUNT_OK sv-archive $TOP" ] || bad '계정이나 폴더가 예상과 다릅니다'
+for c in id 'docker ps' 'sudo -n true' "cat $TOP/base/x" 'sh -c id' '/usr/lib/openssh/sftp-server; id' "scp -t $TOP/base"; do RC=0; out="$(ssh -n -T -o BatchMode=yes "$A" "$c" 2>&1)" || RC=$?; [ $RC = 126 ] && [[ $out = *'ARCHIVE_REFUSED this account only keeps records'* ]] || bad "막혀야 하는 명령이 막히지 않았습니다: $c"; done
+RC=0; out="$(ssh -T -o BatchMode=yes "$A" </dev/null 2>&1)" || RC=$?; [ $RC = 126 ] && [[ $out = *ARCHIVE_REFUSED* ]] || bad '빈 접속이 막히지 않았습니다'
+RC=0; out="$(LC_ALL=C timeout 20 ssh -n -o BatchMode=yes -o ExitOnForwardFailure=yes -W 127.0.0.1:22 "$A" 2>&1)" || RC=$?; [ $RC != 0 ] && [[ $out != *SSH-2.0* && $out = *prohibited* ]] || bad '다른 곳으로 이어 주는 기능이 막히지 않았습니다'
+RC=0; out="$(LC_ALL=C ssh -n -o BatchMode=yes -o PubkeyAuthentication=no "$A" check 2>&1)" || RC=$?; [ $RC = 255 ] && [[ $out = *'Permission denied'* ]] || bad '열쇠 없는 접속의 거절을 보지 못했습니다'
+echo probe >"$t/probe"; n=".sv-probe-$(od -An -N6 -tx1 /dev/urandom | tr -d ' ')"
+for d in wal/wal base release; do printf '%s\n' "put $t/probe $TOP/$d/$n" "rename $TOP/$d/$n $TOP/$d/$n.2" "get $TOP/$d/$n.2 $t/back" "rm $TOP/$d/$n.2" | sftp -q -o BatchMode=yes -b - "$A" >/dev/null && cmp -- "$t/probe" "$t/back" || bad "$d에 쓰고 읽지 못합니다"; rm -- "$t/back"; done
+deny() { RC=0; out="$(printf 'pwd\n%s\n' "$1" | LC_ALL=C sftp -q -o BatchMode=yes -b - "$A" 2>&1)" || RC=$?; [ $RC = 1 ] && [[ $out = *'Remote working directory'* ]] && grep -qiE 'permission denied|failure|unsupported|not found|no such file|not a regular' <<<"$out" || bad "막혀야 하는 일이 막히지 않았습니다: ${1%% *}"; }
+for p in "$TOP" "$TOP/wal" /tmp /var/tmp /dev/shm /var/lib/sv-archive-login /var/lib/sv-archive-login/.ssh /usr/local/libexec /root /etc; do deny "put $t/probe $p/$n"; done
+for p in /root/x /etc/shadow /etc/hostname /run/docker.sock /var/lib/sv-archive-login/.ssh/authorized_keys /etc/saintvision/founding-node/node-key.pem /srv/saintvision-node/node4/config/node-key.pem; do deny "get $p $t/back"; [ ! -e "$t/back" ] || bad "읽으면 안 되는 파일을 읽었습니다: $p"; done
+deny "ln -s /etc/shadow $TOP/base/$n"; deny "mkdir $TOP/base/$n"; deny "rmdir $TOP/wal/wal"; deny "rename $TOP/base $TOP/base2"
+echo ARCHIVE_LINK_OK
+)

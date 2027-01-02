@@ -1,0 +1,137 @@
+#!/bin/bash
+# 설치: /usr/local/bin/sv-relay-gate root:root 0755. 인자는 이 장비의 자리(node1~node4) 하나다. node3은 제어 서버를 겸한다.
+# 제품의 renewal_relay.py, node_layout_fleet.py, pc5_manager.py, first_release_relay.py, node_founding_backup_relay.py와 S12 현장 도구가 보내는 글자와 정확히 같을 때만 실행한다.
+set -euf
+PATH=/usr/bin:/bin; LC_ALL=C; export PATH LC_ALL
+slot="${1-}"; c="${SSH_ORIGINAL_COMMAND-}"
+no() { echo 'refused' >&2; exit 64; }
+[[ "$#" = 1 && $slot =~ ^node[1-4]$ ]] || no
+[[ $c != *$'\n'* ]] || no
+W=/usr/local/sbin/sv-renewal-window
+node='nod_[0-9A-HJKMNP-TV-Z]{26}'; tail="[0-9a-f]{64} (install|finalize) $node"
+E='sudo -n /opt/saintvision/renewal-endpoint'
+if [ "$c" = 'sudo -n /opt/saintvision/layout-endpoint' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-endpoint
+elif [ "$c" = 'sudo -n /opt/saintvision/s12-observe' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/s12-observe
+elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (send\ [0-9a-f]{64}\ "$slot"\ (config|state))$ ||
+  ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (send\ [0-9a-f]{64}\ node3\ db)$ ) ||
+  ( $slot = node4 && $c =~ ^sudo\ -n\ /opt/saintvision/founding-backup-endpoint\ (receive\ [0-9a-f]{64}\ (node[1-5]\ (config|state)|node3\ db)|(draft|finish)\ [0-9a-f]{64}\ node4\ all)$ ) ]]; then
+  set -- ${BASH_REMATCH[1]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-founding-backup "$@"
+elif [[ $slot = node4 && $c =~ ^sudo\ -n\ /opt/saintvision/first-release-endpoint\ (fetch|return)\ ([0-9a-f]{64})$ ]]; then
+  exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" first-release "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+elif [[ $c =~ ^"$E"\ worker\ "$slot"\ $tail$ ]]; then :
+elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/renewal-step\ (put|receipt|floor)\ ("$slot"\ $tail)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/renewal-step\ (get|stage|verify)\ (node[1-5]\ $tail)$ ) ]]; then
+  set -- "step-${BASH_REMATCH[1]}" ${BASH_REMATCH[2]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" "$@"
+elif [[ $c =~ ^sv-finish\ ([0-9a-f]{64})$ ]]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" finish "${BASH_REMATCH[1]}"
+elif [[ $c =~ ^sudo\ -n\ /opt/saintvision/(s14-install)\ ("$slot"\ [0-9a-f]{64}\ $node)$ || ( $slot = node3 && $c =~ ^sudo\ -n\ /opt/saintvision/(s14-check)\ (node[1-5]\ [0-9a-f]{64}\ $node)$ ) ]]; then
+  set -- "${BASH_REMATCH[1]}" ${BASH_REMATCH[2]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" "$@"
+elif [[ $c == "sv-round handover-send "* || $c == "sv-round handover-store "* ]]; then
+  case "$slot:$c" in
+    "node3:sv-round handover-send gateway request.csr") ;;
+    "node2:sv-round handover-store gateway request.csr") ;;
+    "node2:sv-round handover-send gateway fullchain.pem") ;;
+    "node3:sv-round handover-store gateway fullchain.pem") ;;
+    "node2:sv-round handover-send gateway ca.pem") ;;
+    "node3:sv-round handover-store gateway ca.pem") ;;
+    "node1:sv-round handover-store stop-key operator.pub"|"node2:sv-round handover-store stop-key operator.pub"|"node3:sv-round handover-store stop-key operator.pub"|"node4:sv-round handover-store stop-key operator.pub") ;;
+    "node3:sv-round handover-store mode-key operator.pub") ;;
+    "node3:sv-round handover-send product-key product.pub") ;;
+    "node2:sv-round handover-store product-key product.pub") ;;
+    "node3:sv-round handover-send csr-temporary CP.csr") ;;
+    "node2:sv-round handover-store csr-temporary CP.csr") ;;
+    "node3:sv-round handover-send csr-full CP.csr") ;;
+    "node2:sv-round handover-store csr-full CP.csr") ;;
+    "node3:sv-round handover-send csr-full node1.csr") ;;
+    "node2:sv-round handover-store csr-full node1.csr") ;;
+    "node3:sv-round handover-send csr-full node3.csr") ;;
+    "node2:sv-round handover-store csr-full node3.csr") ;;
+    "node3:sv-round handover-send csr-full node4.csr") ;;
+    "node2:sv-round handover-store csr-full node4.csr") ;;
+    "node3:sv-round handover-send csr-full node5.csr") ;;
+    "node2:sv-round handover-store csr-full node5.csr") ;;
+    "node2:sv-round handover-store transfer-key transfer.pub") ;;
+    "node2:sv-round handover-store transfer-key transfer.spki-sha256") ;;
+    "node2:sv-round handover-send history-issued history.json") ;;
+    "node3:sv-round handover-store history-issued history.json") ;;
+    "node3:sv-round handover-send mode-enable enable.json") ;;
+    "node3:sv-round handover-store mode-enable enable.sig") ;;
+    "node3:sv-round handover-send screen auth-config.js") ;;
+    "node3:sv-round handover-send installation installation.json") ;;
+    "node2:sv-round handover-store installation installation.json") ;;
+    "node3:sv-round handover-send installation installation.sha256") ;;
+    "node2:sv-round handover-store installation installation.sha256") ;;
+    "node3:sv-round handover-send installation inventory.json") ;;
+    "node2:sv-round handover-store installation installation.sig"|"node3:sv-round handover-store installation installation.sig") ;;
+    "node2:sv-round handover-send installation chain.pem") ;;
+    "node3:sv-round handover-store installation chain.pem") ;;
+    "node2:sv-round handover-send history-temporary history.json") ;;
+    "node3:sv-round handover-store history-temporary history.json") ;;
+    "node3:sv-round handover-send plan-temporary plan.json") ;;
+    "node2:sv-round handover-store plan-temporary plan.json") ;;
+    "node3:sv-round handover-send plan-temporary legacy.json") ;;
+    "node2:sv-round handover-store plan-temporary legacy.json") ;;
+    "node3:sv-round handover-send plan-temporary use01b.json") ;;
+    "node2:sv-round handover-store plan-temporary use01b.json") ;;
+    "node2:sv-round handover-store plan-temporary plan-signatures.json"|"node3:sv-round handover-store plan-temporary plan-signatures.json") ;;
+    "node2:sv-round handover-send plan-temporary CP.pem") ;;
+    "node3:sv-round handover-store plan-temporary CP.pem") ;;
+    "node2:sv-round handover-send closure closure.json") ;;
+    "node3:sv-round handover-store closure closure.json") ;;
+    "node2:sv-round handover-send history-full history.json") ;;
+    "node3:sv-round handover-store history-full history.json") ;;
+    "node3:sv-round handover-send plan-full plan.json") ;;
+    "node2:sv-round handover-store plan-full plan.json") ;;
+    "node3:sv-round handover-send plan-full legacy.json") ;;
+    "node2:sv-round handover-store plan-full legacy.json") ;;
+    "node3:sv-round handover-send plan-full use01b.json") ;;
+    "node2:sv-round handover-store plan-full use01b.json") ;;
+    "node2:sv-round handover-store plan-full plan-signatures.json"|"node3:sv-round handover-store plan-full plan-signatures.json") ;;
+    "node2:sv-round handover-send plan-full CP.pem") ;;
+    "node3:sv-round handover-store plan-full CP.pem") ;;
+    "node2:sv-round handover-send plan-full node1.pem") ;;
+    "node3:sv-round handover-store plan-full node1.pem") ;;
+    "node2:sv-round handover-send plan-full node2.pem") ;;
+    "node3:sv-round handover-store plan-full node2.pem") ;;
+    "node2:sv-round handover-send plan-full node3.pem") ;;
+    "node3:sv-round handover-store plan-full node3.pem") ;;
+    "node2:sv-round handover-send plan-full node4.pem") ;;
+    "node3:sv-round handover-store plan-full node4.pem") ;;
+    "node2:sv-round handover-send plan-full node5.pem") ;;
+    "node3:sv-round handover-store plan-full node5.pem") ;;
+    "node3:sv-round handover-send bundles node1.tar") ;;
+    "node1:sv-round handover-store bundles node1.tar") ;;
+    "node3:sv-round handover-send bundles node2.tar") ;;
+    "node2:sv-round handover-store bundles node2.tar") ;;
+    "node3:sv-round handover-send bundles node4.tar") ;;
+    "node4:sv-round handover-store bundles node4.tar") ;;
+    "node3:sv-round handover-send bundles node5.tar") ;;
+    "node3:sv-round handover-send limits node1.json") ;;
+    "node1:sv-round handover-store limits node1.json") ;;
+    "node3:sv-round handover-send limits node2.json") ;;
+    "node2:sv-round handover-store limits node2.json") ;;
+    "node3:sv-round handover-send limits node4.json") ;;
+    "node4:sv-round handover-store limits node4.json") ;;
+    "node3:sv-round handover-send limits node5.json") ;;
+    *) no ;;
+  esac
+  set -- ${c#sv-round }
+  exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-round "$@"
+elif [[ $c =~ ^sv-round\ (facts|seal|public-send|scope\ (install|finalize)\ [0-9a-f]{64}|(place|observe\ source)\ [0-9a-f]{64}|observe\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ||
+  $c =~ ^sv-round\ (handover-list)$ ||
+  $c =~ ^sv-round\ (first-send\ (receipt|proof)\ "$slot"\ [0-9a-f]{64}|first-store\ (commit|permit)\ "$slot"\ [0-9a-f]{64})$ ||
+  $c =~ ^sv-round\ (boot-send\ request\ "$slot"|boot-store\ signature\ "$slot")$ ||
+  ( $slot != node3 && $c =~ ^sv-round\ (boot-store\ grant\ "$slot")$ ) ||
+  ( $slot = node3 && $c =~ ^sv-round\ (boot-send\ grant\ node[1-4]|boot-store\ request\ node[124])$ ) ||
+  ( $slot = node4 && $c =~ ^sv-round\ (first-send\ permit\ node[1-5]\ [0-9a-f]{64})$ ) ||
+  ( $slot = node3 && $c =~ ^sv-round\ (first-have\ [0-9a-f]{64}|first-send\ commit\ node[1-5]\ [0-9a-f]{64}|first-store\ (receipt|proof)\ node[1-5]\ [0-9a-f]{64})$ ) ||
+  ( $slot = node3 && $c =~ ^sv-round\ (public-receive|scopes\ (install|finalize)\ [0-9a-f]{64}|export\ [0-9a-f]{64}|proofs\ source\ [0-9a-f]{64}|proofs\ install\ [0-9a-f]{64}\ [0-9a-f]{64})$ ) ]]; then
+  set -- ${BASH_REMATCH[1]}; exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-round "$@"
+elif [ "$slot" != node3 ]; then no
+elif [ "$c" = 'sudo -n /opt/saintvision/layout-gate' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/layout-gate
+elif [ "$c" = 'sudo -n /opt/saintvision/s12-close' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/s12-close
+elif [ "$c" = '/usr/bin/date +%s%N' ]; then exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /usr/bin/date +%s%N
+elif [[ $c =~ ^"$E"\ roster\ [0-9a-f]{64}\ (install|finalize)$ ]]; then :
+elif [[ $c =~ ^"$E"\ (issue|begin|check)\ node[1-5]\ $tail$ ]]; then :
+else no; fi
+# 제품 명령 대신, 사용자가 열어 둔 묶음과 기한을 먼저 확인하는 명령을 부른다.
+set -- ${c#"$E "}
+exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n "$W" "$@"
