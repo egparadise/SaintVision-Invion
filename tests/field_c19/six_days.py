@@ -122,6 +122,13 @@ def split(linux, cycle, csrs, number, secret):
             was = time.time()
             time.clock_settime(time.CLOCK_REALTIME, was + AHEAD)
             say("CLOCK_FORWARD", AHEAD)
+            # The rehearsal has no login server: its keys were given five days when it began, and NB-154 wants 72 hours of them.
+            # On the site NB-154 asks the login server itself. Here the same keys are given five days again; fetching is tried in login_keys.py.
+            held = linux.svc.home / "jwks.json"
+            keys = json.loads(held.read_bytes())
+            assert keys["expiresAt"] - time.time() < 72 * 3600
+            r.put(held, renewal.canonical({**keys, "expiresAt": int(time.time()) + 5 * 86400}))
+            say("STAND_IN login keys given five days again")
             linux.svc.online(2)  # every node seen again, after the days that passed
         have = set(requests())
         out = ok("NB-272", ask("new"), "RENEWAL_REQUEST ")

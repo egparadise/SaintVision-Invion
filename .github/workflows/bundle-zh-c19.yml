@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        try: [1]  # the same trial three times side by side: the refusal came once in two runs
+        try: [1]  # to the end, with the login keys given their days again after the clock moved
     runs-on: ubuntu-24.04
     timeout-minutes: 55
     steps:
