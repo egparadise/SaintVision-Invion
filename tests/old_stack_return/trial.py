@@ -112,7 +112,7 @@ def old_api():
     global KEY, KITOLD
     KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048); root = Path("/srv/former"); KITOLD = root / "config"; KITOLD.mkdir(parents=True)
     folders = [root / n for n in ("working", "objects", "restore")]
-    for f in folders: f.mkdir(); os.chown(f, 65532, 65532)
+    for f in folders: f.mkdir(mode=0o700); os.chown(f, 65532, 65532)
     trust(6 * 86400)
     sh("openssl", "genpkey", "-algorithm", "ED25519", "-out", KITOLD / "signer.pem"); sh("openssl", "req", "-x509", "-newkey", "rsa:3072", "-nodes", "-days", "3", "-subj", "/CN=made-up", "-keyout", KITOLD / "tls-key.pem", "-out", KITOLD / "tls.pem")
     cfg = "/run/saintvision/"
