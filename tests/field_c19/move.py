@@ -348,6 +348,16 @@ def config(t, old, out, env, hidden):
     t.no("another release file than approved", "NB-232", values, "승인된 배포 파일이 아닙니다", 2)
     example.write_text(example.read_text()[:-1])
     assert not made.exists()
+    # Docker answers nothing and fails: silence is not absence.
+    shim = Path("/root/deaf-bin")
+    shim.mkdir(mode=0o700)
+    for label, word in (("the list of volumes cannot be read", "volume ls"), ("the list of containers cannot be read", "ps -aq")):
+        (shim / "docker").write_text(f'#!/bin/sh\ncase "$*" in "{word}"*) exit 1;; esac\nexec {shutil.which("docker")} "$@"\n')
+        (shim / "docker").chmod(0o700)
+        t.paste("PATH=/root/deaf-bin:$PATH; hash -r")
+        t.no(label, "NB-232", values, "Docker를 읽지 못했습니다", 2)
+        t.paste("PATH=${PATH#/root/deaf-bin:}; hash -r")
+        assert not made.exists()
     got = t.ok("NB-232", values, "S4_CONFIG_READY", limit=300)
     assert not any(h in got for h in hidden)
     api, worker = (json.loads((made / n).read_bytes()) for n in ("api.json", "worker.json"))

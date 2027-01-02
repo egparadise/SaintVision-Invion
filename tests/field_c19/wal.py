@@ -59,7 +59,7 @@ def main():
     import store_trial
     store_trial.main()
     BASE.mkdir(mode=0o700)
-    db, wal, away = disk("db", 1500), disk("archive", 200000), disk("away", 200000)
+    db, wal, away = disk("db", 1500), disk("archive", 200000), disk("away", 1000000)
     (db / "data").mkdir()
     for path in (wal / "wal", wal / "bases", away / "wal"):
         path.mkdir(mode=0o700)
@@ -151,6 +151,8 @@ def main():
         run("age", "-r", config["recipient"], "-o", str(wal / "bases/base-1.tar.age"), str(db / "data/PG_VERSION"))
         run(*tool, "verify", "--switch")
         t.ok("NB-214", at("confirm", since), "CAPACITY_CONFIRMED enough=true")
+        import project_limits
+        project_limits.trial(t, base=BASE, config=config, disk=disk, seen=seen, tool=tool, container=CONTAINER, image=IMAGE)
         source.write_text(original, encoding="utf-8")
         t.no("the real rule: less than a day after S1", "NB-214", at("confirm", since), "시간 더 기다려야 합니다", 3)
         source.write_text(shorter, encoding="utf-8")

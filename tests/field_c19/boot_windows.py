@@ -170,7 +170,10 @@ def main():
     (stand_in / "tools/pc5_manager.py").write_text(f"import sys\nassert sys.argv[1:] == ['start']\nopen({str(here / 'on')!r}, 'w').write({'d' * 64!r})\n", encoding="utf-8")
     step = lambda s, **other: {"stop, check, start 가운데 하나": s, "승인된 Python의 절대 경로": sys.executable, "후보 저장소 폴더의 절대 경로": stand_in, "따로 적어 둔 node5의 노드 ID": NODE5, **other}
     on = lambda *ids: (here / "on").write_text("".join(i + "\n" for i in ids))
-    about = lambda path="/inv-node", node=NODE5, policy="no": (here / "inspect").write_text(json.dumps([dict(Path=path, Args=["--node", node], HostConfig=dict(RestartPolicy=dict(Name=policy)))]))
+
+    def about(path="/inv-node", node=NODE5, policy="no", id="d" * 64, **state):
+        state = {**dict(Status="running", Running=True, Paused=False, Restarting=False), **state}
+        (here / "inspect").write_text(json.dumps([dict(Id=id, Path=path, Args=["--node", node], State=state, HostConfig=dict(RestartPolicy=dict(Name=policy)))]))
 
     target = dict(tenant=TENANT, epoch=EPOCH, node=NODE, container=CID, previous=None, layout="1" * 64, host="2" * 64, policy="3" * 64, certificate="4" * 64)
 
@@ -267,6 +270,12 @@ def main():
     about(node=NODE)
     code, out = paste("NB-235c", step("start"))
     assert code and "PC5_NODE_ON" not in out and "승인된 node5 하나인지" in out.replace("\r\n", ""), out[-600:]
+    for label, change in (("paused", dict(Status="paused", Paused=True)), ("starting again", dict(Status="restarting", Restarting=True)), ("not running", dict(Status="exited", Running=False)),
+                          ("another identity", dict(id="e" * 64)), ("no word about the pause", dict(Paused=None))):
+        about(**change)
+        code, out = paste("NB-235c", step("start"))
+        assert code and "PC5_NODE_ON" not in out and "상태 미확인" in out.replace("\r\n", ""), (label, out[-600:])
+        print("REFUSED NB-235c start:", label, flush=True)
     on()
     about()
     code, out = paste("NB-235c", step("start"))
