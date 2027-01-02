@@ -40,11 +40,12 @@ def send_frame(stream, frame):
     stream.flush()
 
 
-def isolated_peer(conn, scope, node, proposed, row, survivors):
+def isolated_peer(conn, scope, node, proposed, row, survivors, *, staged=True):
     tenant = scope["tenant"]
     device = node["nodeId"]
     require(node.get("credentialRevoked") is True and row[:4] == (
-        proposed["targetChannelVersion"]+1, proposed["nextNodeCertificateSHA256"], False, scope["epoch"]),
+        proposed["targetChannelVersion" if staged else "currentChannelVersion"]+1,
+        proposed["nextNodeCertificateSHA256" if staged else "currentNodeCertificateSHA256"], False, scope["epoch"]),
         "isolated channel differs from the committed device")
     require(conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE",
                          (tenant,)).fetchone() == (True,), "assignments must be closed")
@@ -83,6 +84,35 @@ def isolated_peer(conn, scope, node, proposed, row, survivors):
                 survivors=survivors)
 
 
+def founding_departure(pilot, conn, path, state, journal, batch, bundles, active, scope):
+    """Read the one applied, still-open departure under the same membership fence."""
+    from node_renewal_survivors import (INSTALL, SWITCHED, history, installation_progress,
+                                       isolation, uses_next, validate_inventory)
+    removed, = set(bundles) - set(active)
+    records = history(conn, state)
+    require(set(records) == {removed} and
+            validate_inventory(conn, pilot, path, state, records, pending=removed) == set(active),
+            "approved founding departure required")
+    doc, pin, closed = records[removed]
+    expected = [dict(nodeId=n, channelVersion=bundles[n][1]["targetChannelVersion"],
+                     certificate=bundles[n][1]["nextNodeCertificateSHA256"]) for n in active]
+    proposal = bundles[removed][1]
+    require(closed is None and doc["purpose"] in (INSTALL, SWITCHED)
+            and doc["batchSHA256"] == scope["batch"] and doc["batchId"] == batch["batchId"]
+            and doc["remaining"] == expected and doc["oldCertificate"] == proposal["currentNodeCertificateSHA256"]
+            and doc["nextCertificate"] == proposal["nextNodeCertificateSHA256"]
+            and doc["quarantine"]["mode"] == "operator"
+            and doc["quarantine"] == isolation(conn, scope["tenant"], scope["epoch"], removed, None),
+            "first departure evidence differs")
+    if doc["purpose"] == INSTALL:
+        installation_progress(pilot, doc, journal, bundles, replay=True)
+    else:
+        require(journal["stagedNodeIds"] == sorted(bundles)
+                and doc["journalSHA256"] == digest(pilot._canonical_json(journal)), "switch history differs")
+    require(uses_next(doc) == (removed in journal["stagedNodeIds"]), "revoked stage differs")
+    return doc, pin
+
+
 def measure(pilot, conn, args, scope):
     secure(args.batch)
     secure(args.commits)
@@ -102,12 +132,18 @@ def measure(pilot, conn, args, scope):
     journal = pilot._load_batch_journal(args.state)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.batch)
     members = sorted(bundles)
-    require(journal["phase"] == "switched" and sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
+    require(journal["phase"] == "switched", "incomplete CP commit")
     active = sorted(n["nodeId"] for n in pilot.active_configured_nodes(state))
     isolated = None
     if active != members:
         require(len(members)==5 and len(active)==4 and set(active)<set(members) and scope["node"] in active,
                 "incomplete CP survivor set")
+    departure = None
+    if active != members and state.get("origin") == "fleet-founding":
+        departure, pin = founding_departure(pilot, conn, args.state, state, journal, batch, bundles, active, scope)
+        history = [*history, pin]
+    else:
+        require(sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
     configured = {n["nodeId"]: n for n in pilot.configured_nodes(state)} if active != members else None
     channels = {}
     for node_id in members:
@@ -127,10 +163,16 @@ def measure(pilot, conn, args, scope):
             require(row[:4] == (proposal["targetChannelVersion"], proposal["nextNodeCertificateSHA256"],
                                 True, scope["epoch"]), "channel stage differs")
         else:
-            isolated = isolated_peer(conn,scope,node,proposal,row,active)
+            isolated = isolated_peer(conn,scope,node,proposal,row,active, staged=node_id in journal["stagedNodeIds"])
             release.validate_isolation(isolated,scope)
-        require(control == files["control-cert.pem"] and
-                secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
+        require(control == files["control-cert.pem"], "control certificate differs")
+        if departure and node_id not in active:
+            require(isolated["receiptId"] == departure["quarantine"]["receipt"]["receiptId"]
+                    and isolated["revocationVersion"] == departure["revokedVersion"]
+                    and isolated["revokedAt"] == departure["revokedAt"], "departure isolation changed")
+            channels[node_id] = [*row[:5], row[5].isoformat(), None]
+            continue
+        require(secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
                 secure(pilot.node_policy_path(args.state,state,node)).read_bytes() == files["peer-policy-final.json"],
                 "published certificates or policy differ")
         channels[node_id] = [*row[:5], row[5].isoformat(), digest(files["peer-policy-final.json"])]

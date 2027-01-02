@@ -28,7 +28,7 @@ def test_refuse_before_open(session, monkeypatch, case):
     if case == "other-command":
         args.command = "request-leaf-renewal"
     elif case == "wrong-stage":
-        journal["phase"] = "switched"
+        journal["phase"] = "unprepared"
     elif case == "wrong-origin":
         state["origin"] = "legacy"
     elif case == "missing-stop":
@@ -86,3 +86,31 @@ def test_any_stale_generation_row_blocks_closure(session, record):
         return SimpleNamespace(fetchone=lambda:record)
     with pytest.raises(ValueError):
         work._rows(SimpleNamespace(execute=execute),"tenant","node",["run"],False)
+
+@pytest.mark.parametrize("command,phases", [
+    ("authorize-renewal-departure", ("prepared","staging","staged","switched","finalized")),
+    ("fleet-preflight", ("prepared","staging")),
+    ("stage-leaf-rotation-batch", ("prepared","staging","staged")),
+    ("commit-leaf-rotation-batch", ("prepared","staging","staged","switched")),
+    ("retire-leaf-rotation-batch", ("switched","finalized")),
+])
+def test_live_departure_scope_before_login(session, monkeypatch, command, phases):
+    args,state,journal,members,pilot = inputs()
+    state["adminDSN"] = "witness"
+    args.command = command
+    args.departure, args.revocations = "archive", "pins"
+    def witness(dsn):
+        assert dsn == "witness"
+        raise RuntimeError("witness reached")
+    monkeypatch.setattr(session.psycopg,"connect",witness)
+    for phase in ("prepared","staging","staged","switched","finalized"):
+        journal["phase"] = phase
+        with pytest.raises(RuntimeError if phase in phases else ValueError):
+            with session.departure_connection(args,state,journal,members,pilot):
+                pytest.fail("unexpected admission")
+    if command != "authorize-renewal-departure":
+        journal["phase"] = phases[0]
+        args.revocations = None
+        with pytest.raises(ValueError, match="evidence required"):
+            with session.departure_connection(args,state,journal,members,pilot):
+                pytest.fail("unexpected admission")
