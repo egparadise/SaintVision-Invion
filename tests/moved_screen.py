@@ -112,6 +112,18 @@ def check(c, context, log):
                 tab=t('studio-stepper-step-3')
                 expect(tab).to_contain_text('3. 코드 편집 & 실행 설정')
                 tab.click()
+            dialogs=[]
+            def dialog(d):
+                dialogs.append(d.type)
+                log('DIALOG',i,d.type,'loss' if '사라' in d.message or '버리' in d.message else 'native_or_other')
+                d.accept()
+            page.on('dialog',dialog)
+            def labels(stage):
+                text=page.locator('body').inner_text()
+                for word in ('저장되지','저장되었','저장됨','저장 완료','저장 전','저장하지','편집 중','수정 중','변경 사항','사라집','별도 보관','임시 저장','서버로 보내집니다','서버에 저장','자동 저장'):
+                    if word in text:log('LABEL',i,stage,word)
+                buttons=page.get_by_role('button',name='저장')
+                log('SAVE_MATCHES',i,stage,buttons.count(),sum(x.is_enabled() for x in buttons.all()))
             for i,(wid,name,_,_) in enumerate(rows,1):
                 button('Workspaces (S03)').click()
                 card=t('workspace-card-'+wid)
@@ -127,6 +139,7 @@ def check(c, context, log):
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
                 log('STUDIO',i)
                 editor_tab(i)
+                labels('before')
                 path=f'scripts/reopen{i}.py'
                 t('studio-new-file-path').fill(path)
                 button('파일 만들기').click()
@@ -143,7 +156,14 @@ def check(c, context, log):
                 log('PREPARE_HELD',i,'실행 준비 보류' in ready.inner_text())
                 log('PREPARE_UNREAD',i,'조회 실패' in ready.inner_text())
                 log('SAVE_BUTTONS',i,page.get_by_role('button',name='저장',exact=True).count())
-                page.reload()
+                labels('edited')
+                before=len(dialogs)
+                if i==1:
+                    page.reload()
+                else:
+                    button('Workspaces (S03)').click()
+                    expect(t('workspace-card-'+wid)).to_be_visible(timeout=25000)
+                log('EXIT_DIALOG_COUNT',i,len(dialogs)-before)
                 sign=button('조직 계정으로 로그인')
                 out=button('로그아웃')
                 expect(out.or_(sign).first).to_be_visible(timeout=25000)
@@ -157,7 +177,7 @@ def check(c, context, log):
                     t('project-selector').select_option(rows[0][3])
                 expect(t('project-selector')).to_have_value(rows[0][3])
                 log('REOPEN_SAME_PROJECT',i)
-                button('Workspaces (S03)').click()
+                if i==1:button('Workspaces (S03)').click()
                 expect(t('workspace-card-'+wid)).to_be_visible(timeout=25000)
                 t('workspace-card-'+wid).get_by_role('button',name='Studio에서 열기').click()
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
