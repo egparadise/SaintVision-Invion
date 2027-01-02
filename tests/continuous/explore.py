@@ -161,6 +161,7 @@ def disk_read(text):
 def main(relay_only=False):
     job_channels.hosted()
     import sys
+    os.environ["PYTHONDONTWRITEBYTECODE"]="1"
     report=sys.stdout
     start=time.monotonic()
     deadline=start+10800
@@ -365,9 +366,13 @@ def main(relay_only=False):
                 new="NB-"+tag+"-"+pc+("-user" if ordinary else "")
                 if new!=step:phase(new)
             elif pc=="pc3" and step=="NB-238a-1-ubuntu24":phase("NB-238a-target")
+            if pc=="pc3" and step=="NB-295-pc3":
+                root=ctx["repo"]
+                dirty=sp.check_output(["git","-C",root,"status","--porcelain","--untracked-files=all","--ignored","--","tools"]).splitlines()
+                print("TOOLS_STATUS",root.stat().st_uid,(root/"tools/pc3_restore.py").stat().st_uid,len(dirty),sum(b"__pycache__" in x for x in dirty),file=report,flush=True)
             rc,txt=fn(pc,body,steps)
             if rc:
-                hints=("sudo:","not found","Permission denied","PermissionError","No such file","Traceback","unbound variable","invalid option","통계","용량","ARCHIVE_REFUSED","그룹","접속","권한","주소","KEY_","보관","공간","해시","형식","열쇠","로그인","계정","SSH 설정","FAR_NEED=","No space","invalid syntax","SyntaxError","does not exist","already exists","실패","PASS_FILE","읽지 못","다릅니다","인증서","접속 설정","RECORD_DB","cannot","not permitted","authorized_keys")
+                hints=("sudo:","not found","Permission denied","PermissionError","No such file","Traceback","unbound variable","invalid option","통계","용량","ARCHIVE_REFUSED","그룹","접속","권한","주소","KEY_","보관","공간","해시","형식","열쇠","로그인","계정","SSH 설정","FAR_NEED=","No space","invalid syntax","SyntaxError","does not exist","already exists","실패","PASS_FILE","읽지 못","다릅니다","인증서","접속 설정","RECORD_DB","cannot","not permitted","authorized_keys","복원 도구 폴더가 이 계정","STOP LISTEN","STOP ","LISTEN_PIN","history.json","not a git repository","clean","CARD_READY","오류","거절","digest","permit","plan","identity","candidate","CP_COUNT","files","KeyError","AssertionError","FileNotFoundError","TypeError","ValueError")
                 print("S04_DIAGNOSTIC",step,rc,*(i for i,x in enumerate(hints) if x in txt),file=report,flush=True)
             if tag=="191a-1":
                 print("EXPLORE_191",pc,*[txt.count(s) for s in ("/usr/bin/age-keygen","/usr/bin/age","/usr/lib/postgresql/16/bin/pg_dump","PG16_CLIENT_READY")],flush=True)
