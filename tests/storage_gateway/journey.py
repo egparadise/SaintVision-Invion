@@ -90,6 +90,8 @@ SHIM = r"""#!/bin/bash
 if [ -e /run/nb188-watch ]; then compgen -e | grep -E '^(MINIO_ROOT_|POSTGRES_|INV_)' | sed "s/^/$1 $2 /" >>/run/nb188-inherited; fi
 fault="$(cat /run/nb188-fault 2>/dev/null)"
 case "$fault:$*" in
+  late:"ps -aq "*) echo late2 >/run/nb188-fault;;
+  late2:"ps -aq "*) rm /run/nb188-fault; /usr/bin/docker run -d --label com.docker.compose.project=sv-upload-tls --network none --entrypoint sleep @NGINX@ 900 >/dev/null;;
   first:*" nginx -t") rm /run/nb188-fault; exit 1;;
   mismatch:*" nginx -s reload") /usr/bin/docker "$@"; sleep 2; echo deny >/run/nb188-fault; exit 1;;
   deny:*" nginx -"*) exit 1;;
@@ -298,7 +300,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         return dict(cert=at + "/fullchain.pem", ca=at + "/ca.pem", certsum=cert, casum=ca)
     shim = Path("/usr/local/bin/docker")
     assert Path("/usr/bin/docker").exists() and not shim.exists()
-    put(shim, SHIM.encode(), 0o755)
+    put(shim, SHIM.replace("@NGINX@", NGINX).encode(), 0o755)
     WATCH.touch()
     subprocess.run(["docker", "version", "-f", "x"], env=dict(os.environ, INV_CONTROL_DSN="synthetic"), capture_output=True, check=True)
     WATCH.unlink()
@@ -413,12 +415,29 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         other = foreign()
         t.no("a second gateway", "NB-188c", gate("undo", "/none"), "GAP 이 블록이 켠 관문이 아님", 3)
         run("docker", "rm", "-f", other)
+        FAULT.write_text("late")
+        t.no("the list changes after the look", "NB-188c", gate("undo", "/none"), "확인하는 사이에 관문 목록이 바뀌었습니다", 3)
+        assert not FAULT.exists()
+        mixed = run("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=sv-upload-tls").split()
+        assert len(mixed) == 2 and running in mixed
+        run("docker", "rm", "-f", *(i for i in mixed if i != running))
         assert files() == whole and run("docker", "ps", "-q", "--filter", "label=com.docker.compose.project=sv-upload-tls") == running
         t.ok("NB-188c", gate("undo", "/none"), "kept storage-ca.pem")
         assert sorted(p.name for p in SHARED.iterdir() if not p.name.startswith("undone-")) == ["object-store.json", "storage-account.json", "storage-ca.pem"]
         assert not run("docker", "ps", "-aq", "--filter", "label=com.docker.compose.project=sv-upload-tls")
         t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
-        with_gateway, ledger = files(), SHARED / "storage-gateway.json"
+        # Stopped before the identity was written, and then someone starts the same gateway with the same settings: never ours.
+        ledger = SHARED / "storage-gateway.json"
+        run("docker", "rm", "-f", running_now())
+        put(ledger, dict(json.loads(ledger.read_bytes()), gateway=None))
+        run("docker", "compose", "--env-file", SHARED / "tls.env", "-p", "sv-upload-tls", "-f", REPO / "deploy/intranet/storage/upload-tls.compose.yml", "up", "-d", "--pull", "never")
+        other, whole = running_now(), files()
+        t.no("the same settings without our mark: apply", "NB-188c", gate("apply", one, got), "GAP 이 블록이 켜지 않은 관문이", 3)
+        t.no("the same settings without our mark: undo", "NB-188c", gate("undo", "/none"), "GAP 이 블록이 켠 관문이 아님", 3)
+        assert running_now() == other and files() == whole
+        run("docker", "rm", "-f", other)
+        t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
+        with_gateway = files()
         put(ledger, dict(json.loads(ledger.read_bytes()), gateway=None))  # stopped between the start and the record
         t.ok("NB-188c", gate("apply", one, got), "GATEWAY_READY", limit=240)
         assert files() == with_gateway
@@ -517,6 +536,18 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         t.no("the block was killed", "NB-188c", gate("rotate", five, new))
         t.no("unknown result", "NB-188c", gate("check", "/none"), "GAP 끝을 확인하지 못한 교체가 있음", 3)
         time.sleep(5)
+        # The renewal is complete, but it only counts with the former pair still in its place.
+        old, book = five / "old", ledger.read_bytes()
+        former = (old / "key.pem").read_bytes()
+        old.rename(five / "aside")
+        t.no("the former pair is missing", "NB-188c", gate("rotate", five, new), "GATEWAY_OLD none", 4)
+        (five / "aside").rename(old)
+        put(old / "key.pem", (five / "key.pem").read_bytes())
+        t.no("the former pair is another", "NB-188c", gate("rotate", five, new), "GATEWAY_OLD different", 4)
+        (old / "key.pem").unlink()
+        t.no("half of the former pair", "NB-188c", gate("rotate", five, new), "GATEWAY_OLD different", 4)
+        put(old / "key.pem", former)
+        assert ledger.read_bytes() == book
         t.ok("NB-188c", gate("rotate", five, new), "GATEWAY_ROTATED")
         assert new["certsum"] == sha256((SHARED / "tls/fullchain.pem").read_bytes()).hexdigest()
         t.ok("NB-188c", gate("check", "/none"), "GATEWAY_USABLE running until")
