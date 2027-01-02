@@ -1,0 +1,40 @@
+name: Disposable WAL capacity through NB-214
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+jobs:
+  short:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          df -BM --output=avail /srv /home /var/lib/docker
+          sudo apt-get update -qq
+          sudo apt-get install -yqq age
+          docker run -d --name saintvision-postgres --restart unless-stopped -v wal-short:/var/lib/postgresql/data -e POSTGRES_PASSWORD="$(openssl rand -hex 32)" postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+          for i in {1..45}; do docker exec saintvision-postgres pg_isready -U postgres && break; sleep 1; done
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash tests/wal_short/sparse_wal.sh
+          sudo install -d /opt/continuous-trial/tools /etc/saintvision
+          sudo install -m644 tests/wal_short/wal_import_trace.py /opt/continuous-trial/
+          sudo install -m644 tests/wal_short/pitr_archive.py tools/pitr_archive_retention.py /opt/continuous-trial/tools/
+          sudo chown runner /srv/trial-wal-{local,far}
+          mkdir -m700 /srv/trial-wal-local/{archive,base} /srv/trial-wal-far/wal
+          recipient=$(age-keygen 2>/dev/null | age-keygen -y)
+          printf '{"container":"saintvision-postgres","archive":"/srv/trial-wal-local/archive","backups":"/srv/trial-wal-local/base","offsite":"/srv/trial-wal-far/wal","recipient":"%s","minFreeGiB":2,"keepDays":14}' "$recipient" | sudo tee /etc/saintvision/pitr.json >/dev/null
+          python3 -B tools/pitr_archive.py --config /etc/saintvision/pitr.json offsite-init
+          sleep 65
+          bash tests/wal_short/91.sh | tee "$RUNNER_TEMP/check"
+          grep -Fx CHECK_OK "$RUNNER_TEMP/check"
+          bash tests/wal_short/214.sh | tee "$RUNNER_TEMP/decision"
+          test "$(grep -c '^CAPACITY_PROVISIONAL_OK SINCE=' "$RUNNER_TEMP/decision")" = 1
+          grep -Fx '종료 코드 0' "$RUNNER_TEMP/decision"
+          echo WAL_SHORT_PASS
