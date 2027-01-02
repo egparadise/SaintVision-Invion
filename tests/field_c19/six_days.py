@@ -207,6 +207,8 @@ def longer(run):
 
 
 def pytest_configure(config):
+    from field_c19 import fleet_why
+    fleet_why.install()
     import first_founding_real
     import node_layout_fleet
     first_founding_real.split = split

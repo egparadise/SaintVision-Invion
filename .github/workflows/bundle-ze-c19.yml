@@ -1,8 +1,8 @@
-name: Field checks zd c19
+name: Field checks ze c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [.github/workflows/bundle-zd-c19.yml]
+    paths: [.github/workflows/bundle-ze-c19.yml]
 permissions:
   contents: read
 jobs:
@@ -178,4 +178,4 @@ jobs:
           done
           echo SIX_DAYS PASS
       - if: always()
-        run: sudo cat /var/tmp/field-steps || true
+        run: sudo cat /var/tmp/field-steps /var/tmp/fleet-why || true
