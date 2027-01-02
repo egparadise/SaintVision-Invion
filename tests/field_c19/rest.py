@@ -343,6 +343,10 @@ def address():
     return run("hostname", "-I").split()[0]
 
 
+def ref(name):
+    return run("python3", "tools/ci_images.py", "--ref", name, cwd=REPO).splitlines()[-1]
+
+
 def old_store():
     """The store made by the product's own script, then read, stopped and started again on PC4; who uses it is read on PC3."""
     name, home, said = "saintvision-intranet-minio", Path("/root/old-store"), Path("/var/lib/sv-old-store")
@@ -384,6 +388,18 @@ def old_store():
         stop = {step: "stop", pin: number, used: "no"}
         for label, values in (("no answer about its use", {**stop, used: "none"}), ("an unknown use", {**stop, used: "unknown"}), ("no number", {**stop, pin: "none"}), ("look with a number", {**look, pin: number}), ("another step", {**stop, step: "remove"})):
             t.no(label, nb, values, "빈칸", 2)
+        arrived = []
+        t.no("a visit while the question waits", nb, stop, "지켜본 뒤에", 3, answer=lambda code: (arrived.append(health()), f"{host} {code}")[1], limit=200)
+        assert arrived == [200] and state() == first and not (said / "record").exists()
+        t.no("started again while the question waits", nb, stop, "지켜본 뒤에", 3, answer=lambda code: (run("docker", "restart", name), f"{host} {code}")[1], limit=200)
+        assert state() == first and not (said / "record").exists()
+        for _ in range(60):
+            try:
+                health()
+                break
+            except OSError:
+                time.sleep(1)
+        time.sleep(65)
         t.no("another number", nb, {**stop, pin: "0" * 64}, "look 뒤에", 3)
         with broken(t, "nsenter", "*"):
             t.no("the connections cannot be read", nb, look, "연결을 읽지 못했습니다", 3)
@@ -430,8 +446,28 @@ def old_store():
         run("docker", "update", "--restart", "unless-stopped", name)
         run("docker", "start", name)
         t.no("look while a half finished stop is on", nb, look, "멈춘 상태가", 3)
+        line = None
+        for _ in range(60):
+            try:
+                line = http.client.HTTPConnection(lan, 9000, timeout=300)
+                line.request("GET", "/minio/health/live")
+                line.getresponse().read()
+                break
+            except OSError:
+                time.sleep(1)
+        t.no("a stop that broke off while someone is connected", nb, stop, "쓰는 곳이 있습니다", 3, limit=200)
+        line.close()
+        assert state() == first and (said / "record").read_bytes() == kept_
+        time.sleep(65)
+        began = time.monotonic()
+        t.ok(nb, stop, "OLD_STORE_STOPPED", limit=200)
+        assert time.monotonic() - began > 55 and state() == off
+        note("OK a stop that broke off watches for a minute again and is finished without another question")
+        run("docker", "update", "--restart", "unless-stopped", name)
+        began = time.monotonic()
         t.ok(nb, stop, "OLD_STORE_STOPPED")
-        note("OK a stop that broke off is finished without another question")
+        assert time.monotonic() - began < 50 and state() == off
+        note("OK only the restart setting was left to turn off")
         busy = subprocess.Popen(["python3", "-c", f"import socket,time; s=socket.create_server(('{lan}',9000)); time.sleep(300)"], stdin=subprocess.DEVNULL)
         time.sleep(1)
         t.no("its port is taken", nb, back, "", None, target=host)
@@ -447,6 +483,21 @@ def old_store():
         run("docker", "rm", "-f", name)
         run("docker", "run", "-d", "--name", name, "--network", "host", "--entrypoint", "sleep", "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629", "600")
         t.no("a store on the network of the PC itself", nb, look, "알 수 없습니다", 3)
+        image = "docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
+        run("docker", "rm", "-f", name)
+        run("docker", "create", "--name", name, image)
+        t.no("a store without any bound port", nb, look, "알 수 없습니다", 3)
+        run("docker", "rm", "-f", name)
+        run("docker", "network", "create", "-d", "macvlan", "old-lan")
+        run("docker", "create", "--name", name, "--network", "old-lan", "-p", "127.0.0.1:9000:9000", image)
+        t.no("a store with its own address on the LAN", nb, look, "알 수 없습니다", 3)
+        run("docker", "rm", "-f", name)
+        # Made without any restart setting: Docker shows an empty name for it.
+        run("docker", "run", "-d", "--name", name, "-p", f"{lan}:9000:9000", "--entrypoint", "python3", ref("python:3.12-slim"), "-m", "http.server", "9000")
+        time.sleep(3)
+        number = re.search(r"OLD_STORE_PIN ([0-9a-f]{64})", t.ok(nb, look, "OLD_STORE_OPEN", limit=200))[1]
+        t.ok(nb, {**stop, pin: number}, "OLD_STORE_STOPPED", target=host, limit=200)
+        t.ok(nb, back, "OLD_STORE_RESTORED", target=host)
         run("docker", "rm", "-f", name)
     note("old store PASS")
 
@@ -454,13 +505,15 @@ def old_store():
 def old_use():
     """PC3: whether anything that runs names the old store. Synthetic containers and a real PostgreSQL 16."""
     far, nb = "192.0.2." + "10", "NB-253b"
-    ref = lambda r: run("python3", "tools/ci_images.py", "--ref", r, cwd=REPO).splitlines()[-1]  # noqa: E731
     python, base = ref("python:3.12-slim"), ref("postgres:16-alpine")
     db = run("docker", "run", "-d", "--name", "old-db", "-e", "POSTGRES_PASSWORD=synthetic", base, "-c", "archive_mode=on")  # with archiving off PostgreSQL itself shows (disabled)
     for _ in range(60):
         if not subprocess.run(["docker", "exec", db, "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], capture_output=True).returncode:
             break
         time.sleep(1)
+    for net in ("old-net", "other-net"):
+        run("docker", "network", "create", net)
+    run("docker", "network", "connect", "--alias", "records", "old-net", db)
     files = Path("/root/old-api")
     conf = put(files / "app/settings.json", "{}")
     said = {"예전 저장소가 있는 PC의 사내망 주소": far, "NB-253a가 보여 준 사내망 포트": 9000, "옛 DB의 전체 번호 64자": db, "옛 DB 이름": "postgres", "옛 DB 관리자 이름": "postgres"}
@@ -479,7 +532,7 @@ def old_use():
             assert code == (3 if word == "unknown" else 0) and f"STORE_USE {word}" in out.splitlines() and who in out, (label, code, out[-900:])
             assert word != "no" or "예:" not in out
             note("OK", nb, label, word)
-        api("-e", "KEY=synthetic-key", "-e", "INV_OBJECT_STORE_ENDPOINT=http://127.0.0.1:9000", "-e", "OTHER=http://old-db:9000")
+        api("-e", "KEY=synthetic-key", "-e", "INV_OBJECT_STORE_ENDPOINT=http://127.0.0.1:9000", "-e", "OTHER=http://old-db:9000", "-e", "MORE=http://records:9000", "--network", "old-net")
         use("the store of this PC and another container", "no")
         api("-e", f"INV_OBJECT_STORE_ENDPOINT=http://{far}:9000", "-e", "KEY=synthetic-key")
         use("the address in a setting", "yes", "예: old-api")
@@ -491,16 +544,50 @@ def old_use():
         use("a name nobody knows", "unknown", "모름: old-api")
         api("--add-host", f"vault:{far}", "-e", "INV_OBJECT_STORE_ENDPOINT=https://vault")
         use("a name only the container knows", "yes", "예: old-api")
+        api("--add-host", "vault:host-gateway", "-e", "INV_OBJECT_STORE_ENDPOINT=https://vault")
+        use("a name that stands for this PC's gateway", "unknown", "모름: old-api")
+        run("docker", "run", "-d", "--name", "old-side", "--network", "other-net", "--network-alias", "depot", "--add-host", "vault:192.0.2.77", python, "sleep", "3600")
+        api("-e", "S3=http://depot:9000", "--network", "old-net")
+        use("a name only another network has", "unknown", "모름: old-api")
+        api("-e", "S3=http://vault:9000", "--network", "old-net")
+        use("a name only another container was given", "unknown", "모름: old-api")
+        api("-e", "S3=http://records:9000", "--network", "old-net", "--dns", "192.0.2.53")
+        use("a container with its own name server", "unknown", "모름: old-api")
+        api()
+        p = subprocess.Popen(["/usr/bin/sleep", "600"], stdin=subprocess.DEVNULL, env=dict(STORE="http://depot:9000"))
+        use("a container's name used outside the containers", "unknown", "모름: 컨테이너 밖의 프로그램 sleep")
+        p.kill()
+        p.wait()
+        run("docker", "rm", "-f", "old-side")
         hosts = Path("/etc/hosts").read_text()
         Path("/etc/hosts").write_text(hosts + f"{far} far.test\n")
         api("-e", "S3=http://far.test:9000")
         use("a name of that PC", "yes", "예: old-api")
+        Path("/etc/hosts").write_text(hosts + "192.0.2.77 far.test\n")
+        use("a name this PC and the container may see differently", "unknown", "모름: old-api")
         Path("/etc/hosts").write_text(hosts)
-        api()
+        api("-e", 'SETTINGS={"objectStore":{"endpoint":"","bucket":"b"}}')
         use("nothing at all", "no")
         put(conf, json.dumps(dict(configurationReadiness=dict(objectStore=dict(endpoint=f"https://{far}", bucket="b")))))
         use("a settings file that is mounted", "yes", "예: old-api")
+        real = put(files / "real/store.json", conf.read_bytes())
+        conf.unlink()
+        conf.symlink_to("../real/store.json")
+        use("a settings file behind a link", "yes", "예: old-api")
+        put(real, "{}")
+        use("a link that says nothing", "no")
+        real.unlink()
+        use("a link to nowhere", "unknown", "읽지 못한 링크")
+        conf.unlink()
         put(conf, "{}")
+        moved = files.rename("/root/old-api-moved")
+        use("a mounted folder that is gone", "unknown", "없어진")
+        moved.rename(files)
+        unit = put(Path("/root/old-copy.service"), f"[Service]\nExecStart=/usr/bin/mc mirror /x http://{far}:9000/b\n", 0o644)
+        link = Path("/etc/systemd/system/old-copy.service")
+        link.symlink_to(unit)
+        use("a service linked from elsewhere", "yes", "예: 예약 작업이나 서비스 /etc/systemd/system")
+        link.unlink()
         job = put(Path("/etc/cron.d/old-copy"), f"0 3 * * * root mc mirror /x http://{far}:9000/b\n", 0o644)
         use("a scheduled job", "yes", "예: 예약 작업이나 서비스 /etc/cron.d")
         job.unlink()
@@ -515,6 +602,21 @@ def old_use():
         plain = t.paste(block(nb, {**said, "예전 저장소가 있는 PC의 사내망 주소": "store"}))
         assert plain[0] == 2 and "형식" in plain[1]
         note("REFUSED", nb, "a name in place of an address", 2)
+        for label, more in (("an address that cannot be", {"예전 저장소가 있는 PC의 사내망 주소": "999.999.999.999"}), ("a port that cannot be", {"NB-253a가 보여 준 사내망 포트": 90000})):
+            plain = t.paste(block(nb, {**said, **more}))
+            assert plain[0] == 2 and "주소나 포트" in plain[1] and "STORE_USE" not in plain[1]
+            note("REFUSED", nb, label, 2)
+        sql("CREATE ROLE reader LOGIN")
+        plain = t.paste(block(nb, {**said, "옛 DB 관리자 이름": "reader"}))
+        assert plain[0] == 2 and "모두 읽지 못했습니다" in plain[1] and "STORE_USE" not in plain[1]
+        note("REFUSED", nb, "an account that cannot see every setting", 2)
+        shim = put(Path("/root/few-bin/docker"), f'#!/bin/bash\n[ "$1" != inspect ] || set -- "${{@:1:$#-1}}"\nexec {shutil.which("docker")} "$@"\n', 0o700)
+        t.paste("PATH=/root/few-bin:$PATH; hash -r")
+        plain = t.paste(block(nb, said))
+        t.paste("PATH=${PATH#/root/few-bin:}; hash -r")
+        shim.unlink()
+        assert plain[0] == 2 and "모두 읽지 못했습니다" in plain[1]
+        note("REFUSED", nb, "Docker described fewer containers than it listed", 2)
         run("docker", "stop", "-t", "1", db)
         plain = t.paste(block(nb, said))
         assert plain[0] == 2 and "모두 읽지 못했습니다" in plain[1]

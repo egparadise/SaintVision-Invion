@@ -125,8 +125,13 @@ def main():
         run("mount", "-o", "loop", str(BASE / "away.img"), str(away))
         # NB-96 with RESTART=no needs no restart while the setting only waits.
         started = sql("SELECT pg_postmaster_start_time()")
-        said = json.loads(run(*tool, "disable"))
-        assert said["state"] == "off" and not said["restarted"] and sql("SELECT pg_postmaster_start_time()") == started
+        off = {NAME: CONTAINER, "지금 DB를 재시작해 완전히 끄면 yes, 아니면 no": "no"}
+        setting = CONFIG.read_bytes()
+        t.no("a wrong answer", "NB-96", off, "", None, answer=lambda code: "yes")
+        t.no("neither yes nor no", "NB-96", {**off, list(off)[1]: "maybe"}, "no 또는 yes", 2)
+        assert json.loads(run(*tool, "status"))["state"] == "on-after-restart" and CONFIG.read_bytes() == setting
+        out = t.ok("NB-96", off, "DISABLE_DONE RESTART=no", target=CONTAINER)
+        assert '"off"' in out and json.loads(run(*tool, "status"))["state"] == "off" and sql("SELECT pg_postmaster_start_time()") == started
         note("OK turned off before the restart: the database was not restarted")
         run(*tool, "enable")
         # 01b makes the container again on the same volume. Compose gives ten seconds.
@@ -169,6 +174,25 @@ def main():
         note("FACT a killed server starts its WAL statistics again")
         source.write_text(original, encoding="utf-8")
         t.no("statistics started again", "NB-214", at("confirm", since), "시간 더 기다려야 합니다", 3)
+        # NB-96 once archiving really runs: first only the setting, then with the restart and the timers. The units are stand-ins.
+        units = Path("/etc/systemd/system")
+        (units / "sv-pitr-collect.timer").write_text("[Timer]\nOnCalendar=daily\n[Install]\nWantedBy=timers.target\n")
+        (units / "sv-pitr-collect.service").write_text("[Service]\nType=oneshot\nExecStart=/bin/true\n")
+        (units / "sv-pitr-offsite.service").write_text("[Service]\nExecStart=/bin/sleep infinity\n[Install]\nWantedBy=multi-user.target\n")
+        run("systemctl", "daemon-reload")
+        run("systemctl", "enable", "--now", "sv-pitr-collect.timer", "sv-pitr-offsite.service")
+        kept = sorted(p.name for p in (wal / "wal").iterdir())
+        started = sql("SELECT pg_postmaster_start_time()")
+        t.ok("NB-96", off, "DISABLE_DONE RESTART=no", target=CONTAINER)
+        assert json.loads(run(*tool, "status"))["state"] == "off-after-restart" and sql("SELECT pg_postmaster_start_time()") == started
+        assert run("systemctl", "is-active", "sv-pitr-collect.timer") == "active"
+        t.ok("NB-96", {**off, list(off)[1]: "yes"}, "DISABLE_DONE RESTART=yes", target=CONTAINER)
+        answers()
+        assert sql("SHOW archive_mode") == "off" and sql("SELECT pg_postmaster_start_time()") != started
+        for unit in ("sv-pitr-collect.timer", "sv-pitr-offsite.service"):
+            assert subprocess.run(["systemctl", "is-active", "-q", unit]).returncode and subprocess.run(["systemctl", "is-enabled", "-q", unit]).returncode
+        assert set(kept) <= {p.name for p in (wal / "wal").iterdir()}
+        note("OK archiving is off after one restart, the timers are off, what was kept is still there")
     note("wal PASS")
 
 
