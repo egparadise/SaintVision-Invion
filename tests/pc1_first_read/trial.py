@@ -1,0 +1,103 @@
+"""The runner itself is PC1: real systemd, Docker, SSH server, sudo and firewall. PC5's part runs in Linux PowerShell 7.
+Runs as root to change conditions; every block is pasted by an ordinary account. Only marks are printed."""
+import os, pwd, re, secrets, shutil, subprocess as sp, sys, time, traceback
+from pathlib import Path
+assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.geteuid() == 0
+import terminal
+USER, PW = "pc1user", secrets.token_hex(12)
+PORTS = "34501,34502"
+W = Path("/run/first-read")
+say = lambda *a: print(*a, flush=True)
+def root(*a, **k): return sp.run(list(map(str, a)), check=True, capture_output=True, text=True, timeout=300, **k).stdout.strip()
+def as_user(env, path, argv, keep):
+    me = pwd.getpwnam(USER)
+    os.initgroups(USER, me.pw_gid); os.setgid(me.pw_gid); os.setuid(me.pw_uid)
+    env(path, argv, dict(keep, HOME=me.pw_dir, USER=USER, LOGNAME=USER))
+real = os.execve
+os.execve = lambda p, a, k: as_user(real, p, a, k)   # used only by the terminal's own child
+terminal.SECRET = f"[sudo] password for {USER}: "
+def paste(name, good, mark, values=(), export=None, **kw):
+    with terminal.Terminal(cwd=f"/home/{USER}") as t:
+        if export: t.paste(export)
+        code, out, _ = t.paste(terminal.block(name, values), dsn=PW, limit=100, **kw)
+    if code != good or mark not in out:
+        say("WRONG", name, "code", code, re.findall(r"(?m)^(?:중단: [^\n/]{0,80}|PC1_\w+|종료 코드 \d+|.{0,30}command not found)", out)[-5:])
+        raise AssertionError(name)
+    return out
+def main():
+    root("useradd", "-m", "-s", "/bin/bash", "-G", "sudo,docker", USER)
+    root("chpasswd", input=f"{USER}:{PW}\n")
+    root("chmod", "750", f"/home/{USER}")
+    W.mkdir(mode=0o755); d = W / "pc5"; d.mkdir(mode=0o700)
+    for n in ("mine", "other"): root("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "synthetic", "-f", d / n)
+    fp = lambda p: root("ssh-keygen", "-lf", p).split()[1]
+    host = fp("/etc/ssh/ssh_host_ed25519_key.pub")
+    known = d / "known"; known.write_text("127.0.0.1 " + Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
+    pub = W / "mine.pub"; pub.write_text((d / "mine.pub").read_text()); pub.chmod(0o644)
+    paste("NB-225a", 0, "PC1_KEY_READY", {"add 또는 remove": "add", "PC5 공개키 파일의 절대 경로": pub, "PC5 화면에서 적어 온 공개키 지문. SHA256:으로 시작": fp(pub),
+          "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC5의 내부망 IPv4 주소": "127.0.0.1"}, paper=lambda w: w)
+    say("OK NB-225a")
+    win = d / "windows"; (win / "System32/OpenSSH").mkdir(parents=True)
+    for n in ("ssh", "ssh-keygen"): (win / "System32/OpenSSH" / (n + ".exe")).symlink_to(shutil.which(n))
+    words = {"맞음": "OK", "다름": "DIFF", "읽지 못함": "UNREAD", "값만 적음": "VALUE", "설치한 뒤 NB-243으로 다시 확인": "INSTALL"}
+    normal = {n: "OK" for n in range(11, 21)} | {15: "INSTALL", 18: "VALUE", 21: "VALUE"}
+    def read(label, **other):
+        want = normal | {int(k[1:]): v for k, v in other.items()}
+        f = d / "b.ps1"
+        f.write_text(terminal.block("NB-225b", {"PC1의 내부망 IPv4 주소": "127.0.0.1", "NB-225a 화면의 계정": USER, "PC5 접속 열쇠(개인키) 파일의 절대 경로": d / "mine",
+            "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known, "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": PORTS}), "utf-8")
+        r = sp.run(["pwsh", "-NoProfile", "-File", str(f)], capture_output=True, text=True, timeout=100, stdin=sp.DEVNULL,
+                   env=dict(os.environ, HOME=str(d), SystemRoot=str(win), LOCALAPPDATA=str(d / "local")))
+        got = {int(a): words[b] for a, b in re.findall(r"(?m)^(\d\d)번 (.+)$", r.stdout) if b in words}
+        bad = sorted(k for k, v in want.items() if v in ("DIFF", "UNREAD"))
+        line = "22번 다름 또는 읽지 못함: " + ", ".join(map(str, bad)) + "번." if bad else "첫 읽기에서 막는 것 없음"
+        wrong = {k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}
+        if r.returncode or wrong or line not in r.stdout or "PC1_FIRST_READ_DONE" not in r.stdout:
+            say("WRONG NB-225b", label, "code", r.returncode, "got/want", wrong, "END" if "PC1_FIRST_READ_DONE" in r.stdout else "STOPPED")
+            FAILED.append(label); return
+        say("OK NB-225b", label, other or "normal")
+    read("normal PC before its packages")
+    with sp.Popen([sys.executable, "-c", "import socket,time;s=socket.socket();s.bind(('0.0.0.0',34502));s.listen();print(1,flush=True);time.sleep(200)"], stdout=sp.PIPE) as p:
+        p.stdout.readline(); read("port in use", n16="DIFF"); p.kill()
+    with sp.Popen([sys.executable, "-c", "import socket,time;s=socket.socket(type=socket.SOCK_DGRAM);s.bind(('0.0.0.0',34501));print(1,flush=True);time.sleep(200)"], stdout=sp.PIPE) as p:
+        p.stdout.readline(); read("udp port in use", n16="DIFF"); p.kill()
+    ss = Path(shutil.which("ss")).resolve(); mode = ss.stat().st_mode & 0o777
+    ss.chmod(0); read("ss cannot run", n16="UNREAD"); ss.chmod(mode)
+    os.chmod("/srv", 0o750); read("closed parent folder", n19="UNREAD"); os.chmod("/srv", 0o755)
+    os.chmod("/srv", 0o777); read("open parent folder", n19="DIFF"); os.chmod("/srv", 0o755)
+    sock = Path("/var/run/docker.sock"); m = sock.stat().st_mode & 0o777
+    sock.chmod(0o600); read("docker refuses", n12="UNREAD", n13="UNREAD", n18="UNREAD"); sock.chmod(m)
+    conf = Path("/etc/apt/apt.conf.d/99trial")
+    for v, s in (("yes", "DIFF"), ("true", "DIFF"), ("false", "OK")):
+        conf.write_text(f'Unattended-Upgrade::Automatic-Reboot "{v}";\n'); read("auto reboot " + v, n20=s)
+    conf.unlink()
+    root("systemctl", "unmask", "sleep.target"); read("sleep allowed", n20="DIFF"); root("systemctl", "mask", "sleep.target")
+    # The firewall block
+    wall = lambda pin, **k: {"PC3의 내부망 IPv4 주소": "192.0.2.3", "NB-225b에 적은 포트. 쉼표로 나눔": PORTS, "read 또는 관리자가 승인한 64자": pin} | k
+    out = paste("NB-242", 3, "RULES_SHA256 ", wall("read")); assert "PC1_FIREWALL_OK" not in out
+    pin, = re.findall(r"(?m)^RULES_SHA256 ([0-9a-f]{64})$", out)
+    say("OK NB-242 read", [x for x in re.findall(r"(?m)^== (\S+)", out)])
+    paste("NB-242", 0, "PC1_FIREWALL_OK " + pin, wall(pin)); say("OK NB-242 approved")
+    paste("NB-242", 2, "승인한 값과 다릅니다", wall("0" * 64)); say("REFUSED NB-242 another hash")
+    paste("NB-242", 2, "승인한 값과 다릅니다", wall(pin, **{"NB-225b에 적은 포트. 쉼표로 나눔": "34501"})); say("REFUSED NB-242 other ports")
+    paste("NB-242", 2, "SSH 창입니다", wall("read"), export="export SSH_CONNECTION=synthetic"); say("REFUSED NB-242 SSH window")
+    rule = ["INPUT", "-p", "tcp", "--dport", "34501", "-j", "DROP"]
+    root("iptables", "-I", *rule); paste("NB-242", 2, "승인한 값과 다릅니다", wall(pin)); say("REFUSED NB-242 changed rule")
+    assert "34501" in paste("NB-242", 3, "RULES_SHA256 ", wall("read")).split("PORTS " + PORTS, 1)[1]; say("OK NB-242 shows the blocking rule")
+    root("iptables", "-D", *rule); paste("NB-242", 0, "PC1_FIREWALL_OK " + pin, wall(pin)); say("OK NB-242 same rules again")
+    before = root("iptables-save", "-t", "filter").splitlines()[2:-2]
+    # The packages
+    paste("NB-243", 2, "아직 없는 프로그램: age age-keygen"); say("REFUSED NB-243 before install")
+    root("apt-get", "update", "-qq"); root("apt-get", "install", "-qq", "-y", "age", "python3.12-venv", env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
+    paste("NB-243", 0, "PC1_TOOLS_READY"); say("OK NB-243 after install")
+    read("after install", n15="OK")
+    assert before, "filter rules"
+FAILED = []
+if __name__ == "__main__":
+    try: main()
+    except BaseException as e:
+        say("STOP", type(e).__name__, *(f"{Path(f.filename).name}:{f.lineno}" for f in traceback.extract_tb(e.__traceback__)))
+        if isinstance(e, sp.CalledProcessError): say("COMMAND", Path(e.cmd[0]).name, e.returncode)
+        sys.exit(1)
+    if FAILED: say("FAILED", FAILED); sys.exit(1)
+    say("PC1_BLOCKS_PASS")

@@ -1,0 +1,26 @@
+name: PC1 first read on a disposable machine
+on:
+  push:
+    branches: [ci/claude/pc1-first-read]
+permissions:
+  contents: read
+jobs:
+  pc1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: An ordinary PC1, before anything of ours
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          command -v setfacl >/dev/null || sudo apt-get install -qq -y acl >/dev/null
+          sudo setfacl -b -k /opt
+          sudo chmod 755 /opt /srv /etc
+          sudo systemctl mask sleep.target
+          sudo apt-get remove -qq -y age python3.12-venv >/dev/null 2>&1 || true
+          sudo systemctl start ssh
+      - name: Paste the three blocks
+        run: sudo --preserve-env=RUNNER_ENVIRONMENT python3 -B tests/pc1_first_read/trial.py
