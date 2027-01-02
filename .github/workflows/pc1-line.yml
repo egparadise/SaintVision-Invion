@@ -1,0 +1,30 @@
+name: PC1 line preservation
+on:
+  push:
+    branches: [ci/codex/pc1-line]
+permissions:
+  contents: read
+jobs:
+  line:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise one line offline
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          docker build -t line-test tests/pc1_line
+          docker run --network none --rm -e TRIAL=container line-test
+  firewall:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Temporary rule on disposable machine
+        shell: powershell
+        run: tests/pc1_line/real.ps1
