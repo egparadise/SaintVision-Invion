@@ -127,6 +127,7 @@ def load(admin, archive, manifest, args, service, keep, lock):
     # A cut from here on leaves this copy. Its number is how discard knows it again.
     exclusive(stage_path(args), (json.dumps(dict(stage=keep["oid"], source=manifest["sourceOid"],
               manifest=args.manifest_sha256, system=manifest["operational"]["systemIdentifier"]), sort_keys=True) + "\n").encode())
+    keep["recorded"] = True
     with connect(STAGE) as conn:
         rebind.prepare_archive_roles(conn, manifest["sourceOid"])
     archive.seek(0)
@@ -328,12 +329,8 @@ def discard(admin, manifest, args):
     row = admin.execute("SELECT oid FROM pg_database WHERE datname=%s", (STAGE,)).fetchone()
     require(row or records, "nothing was left")
     require(len(numbers | ({row[0]} if row else set())) <= 1, "stage database is not the recorded one")
-    if row and not numbers:
-        # Cut between making the copy and writing its number: then nothing was restored into it yet.
-        with connect(STAGE) as conn:
-            require(one(conn, """SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-                WHERE n.nspname NOT LIKE 'pg\\_%%' AND n.nspname<>'information_schema'""") == (0,),
-                    "an unrecorded database with data; not dropped")
+    require(not row or numbers, "unrecorded stage database; preserve it and stop")
+    require(manifest["sourceOid"] not in numbers, "source is not a disposable stage")
     if row:
         idle(admin, STAGE)
         drop_stage(admin, dict(oid=row[0]))
@@ -410,6 +407,8 @@ def work(args, lock):
             idle(admin, args.database)
             require(one(admin, "SELECT count(*) FROM pg_database WHERE datname=%s", (STAGE,)) == (0,),
                     "an earlier stage database remains")
+            require(not os.path.lexists(stage_path(args)) and not os.path.lexists(proof_path(args)),
+                    "prior records remain; inspect both database identities")
             try:
                 load(admin, archive, manifest, args, service, keep, lock)
                 result = dict(action=args.action, revision=REVISION, foundingBefore=phases or ["none"],
@@ -430,7 +429,7 @@ def work(args, lock):
                 if not keep["preserve"] and keep["created"]:
                     signal.signal(signal.SIGTERM, signal.SIG_IGN)
                     drop_stage(admin, keep)
-                    if os.path.lexists(stage_path(args)):
+                    if keep.get("recorded"):
                         forget(args)
 
 

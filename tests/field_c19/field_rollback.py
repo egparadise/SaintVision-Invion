@@ -16,6 +16,23 @@ from founding_linux import Linux, docker, digest
 from pg_founding_restricted import Recovery
 
 TOOL = Path(__file__).with_name("begin_rollback_field.py").resolve()
+from terminal import BLOCKS
+import hashlib
+
+# Apply the reviewed executable guard to the public templates. Check the
+# template's pinned tool before substituting the trial executable.
+for key in ("NB-137a", "NB-137b", "NB-137c", "NB-244"):
+    template = BLOCKS[key]["text"]
+    old_pin, = [line.split('"')[1].split()[0] for line in template.splitlines() if '  $ROLLBACK"' in line]
+    assert len(old_pin) == 64 and template.count(old_pin) == 1
+    old_guard = 'filled "$OWNER" "$EPOCH" "$OPERATION" "$BACKUP" "$PIN"; files'
+    assert template.count(old_guard) == 1
+    updated = template.replace(old_pin, hashlib.sha256(TOOL.read_bytes()).hexdigest())
+    updated = updated.replace(old_guard, '''filled "$OWNER" "$EPOCH" "$OPERATION" "$BACKUP" "$PIN" "$TOOL_PYTHON" || exit 3
+[[ "$TOOL_PYTHON" == /* && -f "$TOOL_PYTHON" && -x "$TOOL_PYTHON" ]] || { echo '중단: 복원 도구 python의 실행 가능한 절대 경로를 확인하세요' >&2; exit 3; }
+files''')
+    BLOCKS[key] = dict(text=updated, sha256=hashlib.sha256(updated.encode()).hexdigest())
+
 ROOT, PLACE, CHECKOUT = Path("/root/begin-backup"), Path("/root/sv-backup-db"), Path("/root/restore-checkout")
 plain = Linux.documents, Linux.backup, Recovery.mark
 STEP = "look 또는 discard"
@@ -76,10 +93,10 @@ def killed(t, self, name, **kw):
     assert set(names()) == {"saintvision", "pc3_verify"} and Path("/run/sv-begin-restore/pass").exists()
 
 
-def recover(t, self):
+def recover(t, self, *, committed=False):
     out = t.ok("NB-244", given(self, **{STEP: "look"}), "ROLLBACK_STATE_READ", bare=bare(), limit=180)
     assert "DB pc3_verify" in out and not Path("/run/sv-begin-restore").exists()
-    t.no("an earlier copy remains", "NB-137a", given(self), "earlier stage database remains", bare=bare())
+    t.no("an earlier copy remains", "NB-137a", given(self), "begin already committed" if committed else "earlier stage database remains", bare=bare())
     t.no("another database name", "NB-244", given(self, **{STEP: "discard"}), "대상이나 번호가 다릅니다", bare=bare(), target="saintvision")
     assert "pc3_verify" in names()
     t.ok("NB-244", given(self, **{STEP: "discard"}), "STAGE_DISCARDED", bare=bare(), target="pc3_verify")
@@ -95,7 +112,7 @@ def leftovers(t, self):
     with psycopg.connect(os.environ["INV_TEST_ADMIN_DSN"], dbname="pc3_verify", autocommit=True) as db:
         db.execute("CREATE TABLE somebody(x int)")
         kept = names()
-    t.no("somebody's data", "NB-244", discard, "an unrecorded database with data", bare=bare(), target="pc3_verify")
+    t.no("somebody's data", "NB-244", discard, "unrecorded stage database", bare=bare(), target="pc3_verify")
     assert names() == kept
     record = ROOT / f"begin-stage-{self.rolled['pin']}.json"
     with admin() as db:
@@ -106,6 +123,8 @@ def leftovers(t, self):
     record.unlink()
     with psycopg.connect(os.environ["INV_TEST_ADMIN_DSN"], dbname="pc3_verify", autocommit=True) as db:
         db.execute("DROP TABLE somebody")
+    t.no("unrecorded empty stage", "NB-244", discard, "unrecorded stage database", bare=bare(), target="pc3_verify")
+    assert names() == kept
     proof = ROOT / f"begin-swap-{self.rolled['pin']}.json"  # cut after the record of the exchange, before the exchange
     self.r.put(proof, (json.dumps(dict(same, stage=names()["pc3_verify"], preserved="saintvision_preserved_20200101_000000", replaced="saintvision_replaced_20200101_000000")) + "\n").encode())
     t.ok("NB-244", discard, "STAGE_DISCARDED", bare=bare(), target="pc3_verify")
@@ -173,7 +192,7 @@ def there_and_back(self):
             t.no("begin is already there", "NB-137a", given(self), "begin already committed", bare=bare())
             t.no("the wrong word", "NB-137b", given(self), "대상이나 번호가 다릅니다", bare=bare(), target="pc3_verify")
             killed(t, self, "NB-137b", target="saintvision")
-            recover(t, self)
+            recover(t, self, committed=True)
             begun = time.monotonic()
             t.ok("NB-137b", given(self), "BEGIN_ROLLBACK_OK", bare=bare(), target="saintvision", limit=180)
             note("FACT NB-137b seconds", round(time.monotonic() - begun, 1))
