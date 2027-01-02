@@ -1,15 +1,15 @@
 name: Field boot c19
 on:
   push:
-    branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/boot_field.py, tests/field_c19/boot_sign.py, tests/field_c19/node_return.py, tests/first_founding_real.py, tests/pg_founding_enroll.py, .github/workflows/boot-field-c19.yml]
+    branches: [ci/claude/node-return]
+    paths: [tests/field_c19/boot_field.py, tests/field_c19/blocks.json, tests/field_c19/boot_sign.py, tests/field_c19/node_return.py, tests/first_founding_real.py, tests/pg_founding_enroll.py, .github/workflows/boot-field-c19.yml]
 permissions:
   contents: read
 jobs:
   five-node-founding:
-    name: five-node-founding (${{ matrix.case }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    name: five-node-founding (${{ matrix.case }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -19,6 +19,13 @@ jobs:
             real_wait: '0'
             target: tests/pg_founding_restricted.py
             done: FIVE_FOUNDING_TWO_RENEWALS_OK
+            os: ubuntu-24.04
+          - case: initial-two-renewals
+            window: '1'
+            real_wait: '0'
+            target: tests/pg_founding_restricted.py
+            done: FIVE_FOUNDING_TWO_RENEWALS_OK
+            os: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -46,6 +53,12 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update -qq
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
           python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+          if ! test -x /usr/lib/postgresql/16/bin/pg_restore; then
+            sudo apt-get install -y --no-install-recommends postgresql-common
+            sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+            sudo apt-get install -y --no-install-recommends postgresql-client-16
+          fi
+          cat /etc/os-release | head -2; bash --version | head -1; systemctl --version | head -1; docker --version
       - uses: actions/checkout@v4
         if: startsWith(matrix.case, 'four-')
         with:
@@ -119,7 +132,7 @@ jobs:
             env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
             --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" '${{ matrix.target }}' | tee "$RUNNER_TEMP/founding.log"
           test "$(grep -cE '^BOOT_FIELD [012] DONE' "$RUNNER_TEMP/founding.log")" = 3
-          for line in BLOCKS_DONE FIVE_AND_THE_DATABASE_RETURNED PC5_REFUSED_WHEN_THE_CLOCKS_DIFFER RELAYED_REGISTRATION_OK '0 FIVE_RETURNED_BY_BLOCKS'; do
+          for line in STAYS_OFF_REGISTRATION_TAKEN_AWAY STAYS_OFF_REFUSALS_LEFT_THE_REGISTRATION STAYS_OFF_RETURNED_AND_REGISTERED_AGAIN BLOCKS_DONE FIVE_AND_THE_DATABASE_RETURNED PC5_REFUSED_WHEN_THE_CLOCKS_DIFFER RELAYED_REGISTRATION_OK '0 FIVE_RETURNED_BY_BLOCKS'; do
             grep -qx "BOOT_FIELD $line" "$RUNNER_TEMP/founding.log"
           done
           test "$(grep -cE '^BOOT_FIELD [12] FIVE_RETURNED AFTER_' "$RUNNER_TEMP/founding.log")" = 4
@@ -155,6 +168,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: boot-field-five-node-founding-${{ matrix.case }}
+          name: boot-field-five-node-founding-${{ matrix.case }}-${{ matrix.os }}
           path: dist
           if-no-files-found: error

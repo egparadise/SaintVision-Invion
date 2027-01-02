@@ -597,6 +597,121 @@ def relayed(linux, on_node, pc3, seen, signature, about, lan, step, first):
     say("RELAYED_REGISTRATION_OK")
 
 
+def stays_off(linux, on_node, pc3, seen, signature, root, tools, asked_of, step, first):
+    """A registered node goes down and its service cannot bring it back: this machine's clock says it is not synchronized.
+    One machine has one service, so only one of the four is registered here. The other three are off and not registered."""
+    import base64
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    r, cid, pin = linux.r, linux.live[SLOT][0], root / "boot-pin.json"
+    word = lambda out, name: next(line.split(" ", 1)[1].strip() for line in out.splitlines() if line.startswith(name + " "))
+    status = lambda: docker("inspect", "--format", "{{.State.Status}}", cid)
+    kept = lambda: sorted(Path("/root/field-private").glob("node-stopped-*"))
+
+    def register():
+        on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
+        out = on_node.ok("NB-10a", {**first, CARRIED: "none"}, "BOOT_REQUEST_SHA")
+        seen()
+        out = pc3.ok("NB-10b", {ASKED: word(out, "BOOT_REQUEST"), "노드 화면의 BOOT_REQUEST_SHA 64자": word(out, "BOOT_REQUEST_SHA"), **asked_of}, "BOOT_GRANT_SHA", bare={"<PC3 영구 LAN 폴더>": tools})
+        grant, sha = word(out, "BOOT_GRANT"), word(out, "BOOT_GRANT_SHA")
+        on_node.ok("NB-10c", {GRANTED: grant, "PC3 화면의 BOOT_GRANT_SHA 64자": sha, SIGNED: signature(base64.b64decode(grant), sha)}, "BOOT_REGISTERED")
+
+    clock = Path("/root/no-clock")
+    clock.write_text("#!/bin/sh\necho no\n")
+    clock.chmod(0o755)
+    wrong = lambda on: subprocess.run(["mount", "--bind", str(clock), "/usr/bin/timedatectl"] if on else ["umount", "/usr/bin/timedatectl"], check=True)
+    place = lambda s: {"가장 최근에 마감한 묶음에서 이 노드의 폴더. 절대 경로": LAST[0].bundle / "nodes" / linux.ids[s], "그 묶음에서 이 노드의 전환 확인서. 절대 경로": LAST[0].output / "commits" / (linux.ids[s] + ".json")}
+
+    register()
+    # A running node: alone does what it always did, and writes no reason down.
+    on_node.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
+    assert not kept() and status() == "running" and not pin.exists()
+    register()
+    wrong(True)
+    try:
+        all_off(linux)
+        time.sleep(25)
+        assert status() == "exited" and pin.exists()
+        out = on_node.ok("NB-235b", step("look"), "노드=exited no 자동=enabled")
+        assert "등록=있음 멈춤표시=없음" in out, out
+        say("REGISTERED_AND_STAYS_OFF")
+        registered = pin.read_bytes()
+        line = allowed(linux, pc3)
+        on_node.no("still registered", "NB-239d", {"PC3 화면의 RETURN_ALLOWED 줄 전체": line[SLOT], **place(SLOT)}, "등록이 살아 있는 노드", 3)
+        same = lambda: status() == "exited" and pin.read_bytes() == registered and not (root / "boot-paused").exists() and subprocess.run(["systemctl", "is-enabled", "--quiet", UNIT]).returncode == 0
+
+        box = root / "boot-container"
+        box.write_bytes(linux.live["node1"][0].encode())
+        on_node.no("another container than the registered one", "NB-235b", step("alone"), "등록한 컨테이너가 아닙니다", 3)
+        box.write_bytes(cid.encode())
+        assert same()
+        leaf_file = Path(json.loads((root / "fixed-host.json").read_bytes())["configSource"]) / "node-cert.pem"
+        raw, key, now = leaf_file.read_bytes(), ec.generate_private_key(ec.SECP256R1()), datetime.now(timezone.utc)
+        name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "ended")])
+        ended = x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key()).serial_number(1).not_valid_before(now - timedelta(days=2)).not_valid_after(now - timedelta(minutes=1)).sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+        for content in (ended, raw):
+            with leaf_file.open("r+b") as stream:
+                stream.write(content)
+                stream.truncate()
+            if content is ended:
+                on_node.no("the certificate has ended", "NB-235b", step("alone"), "인증서의 기한 밖", 3)
+        assert leaf_file.read_bytes() == raw and same()
+        pin.write_bytes(b"{}")
+        on_node.no("the registration cannot be read", "NB-235b", step("alone"), "등록을 그대로 두었습니다", 3)
+        pin.write_bytes(registered)
+        for state in ("restarting", "created", "dead", "paused"):
+            on_node.paste('docker() { case "$*" in *State.Status*) echo "' + state + ' no";; *) command docker "$@";; esac; }')
+            on_node.no("the node is " + state, "NB-235b", step("alone"), "꺼져 있습니다", 3)
+            on_node.paste("unset -f docker")
+        on_node.paste("docker() { return 1; }")
+        on_node.no("docker does not answer", "NB-235b", step("alone"), "컨테이너를 읽지 못했습니다", 3)
+        on_node.paste("unset -f docker")
+        assert same()
+        say("STAYS_OFF_REFUSALS_LEFT_THE_REGISTRATION")
+        count = len(kept())
+        out = on_node.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
+        for part in ("꺼진 까닭. 본시각", "종료값=137", "시각 맞춤 no", "NRestarts=", "감독의 마지막 기록", "노드의 마지막 기록", "인증서 기한(UTC)", "저장: ", "다음: 53-node-return.md"):
+            assert part in out, (part, out[-1500:])
+        assert len(kept()) == count + 1 and all(p.stat().st_mode & 0o777 == 0o600 for p in kept())
+        assert status() == "exited" and not pin.exists() and (root / "boot-paused").read_bytes() == b"maintenance" and subprocess.run(["systemctl", "is-enabled", "--quiet", UNIT]).returncode
+        say("STAYS_OFF_REGISTRATION_TAKEN_AWAY")
+    finally:
+        wrong(False)
+    pc5_start(linux)
+    for slot in [SLOT, *(s for s in FOUR if s != SLOT)]:
+        with Site() as one:
+            helper(linux, one, slot)
+            one.ok("NB-239d", {"PC3 화면의 RETURN_ALLOWED 줄 전체": line[slot], **place(slot)}, "NODE_RESUMED_FROM_BUNDLE")
+    time.sleep(3)
+    assert seen() == 5
+    with observing(linux):
+        out = pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK")
+    assert out.count("NODE_BACK nod_") == 5
+    register()
+    docker("kill", cid)
+    for _ in range(60):
+        if status() == "running":
+            break
+        time.sleep(1)
+    time.sleep(3)
+    assert status() == "running" and seen() == 5
+    # The service starts the node between the look and the change: the registration goes, the node stays on.
+    wrong(True)
+    try:
+        docker("kill", cid)
+        time.sleep(12)
+        assert status() == "exited"
+        on_node.paste('journalctl() { command docker start ' + cid + ' >/dev/null; command journalctl "$@"; }')
+        out = on_node.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
+        on_node.paste("unset -f journalctl")
+        assert "그사이 노드가 켜졌습니다" in out and status() == "running" and not pin.exists(), out[-1200:]
+    finally:
+        wrong(False)
+    assert seen() == 5
+    say("STAYS_OFF_RETURNED_AND_REGISTERED_AGAIN")
+
+
 def unread(linux, on_node, root, step):
     """NB-235b: what cannot be read, is starting again or is no plain file is never taken for off or absent."""
     shim = lambda text: on_node.paste(text)
@@ -718,6 +833,7 @@ def blocks(linux, root, tools, cid, seen):
             returned(linux, pc3)
             say("FIVE_AND_THE_DATABASE_RETURNED")
             relayed(linux, on_node, pc3, seen, signature, {**asked_plain(node, dsn)}, lan, step, first)
+            stays_off(linux, on_node, pc3, seen, signature, root, tools, asked_plain(node, dsn), step, first)
     finally:
         print(STEPS.read_text(encoding="utf-8") if STEPS.exists() else "no steps", flush=True)
     say("BLOCKS_DONE")
