@@ -32,17 +32,24 @@ jobs:
           persist-credentials: false
           ref: 407b71f22507df8da5637df2356edcd8863da033
           path: custody-trial
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-          ref: 0795e57c77823b03ccf8b3db28d0c6ee3d708185
-          path: round-trial
       - name: Prepare isolated relay
         run: |
-          echo 'e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe  tests/site_renewal_step.py' | sha256sum -c
-          echo '5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68  tests/site_departure_note.py' | sha256sum -c
-          echo 'e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf  access-trial/step/s14.py' | sha256sum -c
-          echo '5bba43a9a470565542c63af140ce61062d32a98c6a223bdd986de0c0516fccae  round-trial/pc5/sv_round.py' | sha256sum -c
+          echo "81c1ac89112c1382b75a69547ae802b15eb1563ea74a29204798c59e5b007d07  access-trial/pc5/sv_round.py" | sha256sum -c
+          sha256sum access-trial/pc5/sv_round.py
+          echo "6a24639d3f9d64f96fdde6b1620b667607eaedfbd8dee4ba7284cc92f4a5f17e  access-trial/access/sv-round" | sha256sum -c
+          sha256sum access-trial/access/sv-round
+          echo "00073a4c4eb17d6021fe37ec12fadf20a7261ecfa2d9fc689dd1559c9b2828aa  access-trial/access/sv-relay-gate" | sha256sum -c
+          sha256sum access-trial/access/sv-relay-gate
+          echo "fea5920681c38d652f8c5047206974dd36403dbb29fcfcd5627f89ecf9b50550  access-trial/access/sv-renewal-window" | sha256sum -c
+          sha256sum access-trial/access/sv-renewal-window
+          echo "7b1d816001d6d1d25be5a9ad847ae4559797a749acc59394dc215163e3109fe6  access-trial/access/sv-renewal-approval" | sha256sum -c
+          sha256sum access-trial/access/sv-renewal-approval
+          echo "e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf  access-trial/step/s14.py" | sha256sum -c
+          sha256sum access-trial/step/s14.py
+          echo "e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe  tests/site_renewal_step.py" | sha256sum -c
+          sha256sum tests/site_renewal_step.py
+          echo "5e80e6030a34af48939268305ef03ca13e8edec227f9d5935386dad686dd6f68  tests/site_departure_note.py" | sha256sum -c
+          sha256sum tests/site_departure_note.py
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
       - name: Build deployment recipes and prepare isolated services
         run: |
