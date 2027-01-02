@@ -22,7 +22,7 @@ def filehash(path):
 def regular(path):
     s=path.lstat()
     need(path.resolve(strict=True)==path and stat.S_ISREG(s.st_mode) and s.st_nlink==1,"file type")
-    if os.name!="nt":need(s.st_uid==0 and not s.st_mode&0o022,"file owner")
+    if os.name!="nt":need(s.st_uid==os.geteuid() and not s.st_mode&0o022,"file owner")
 def docker(*args):
     return subprocess.run(["docker",*args],capture_output=True,timeout=1800,check=True).stdout.decode().strip()
 def inspect(ref):

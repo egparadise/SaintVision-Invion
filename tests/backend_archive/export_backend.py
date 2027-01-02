@@ -59,6 +59,7 @@ def build(out,revision):
         raw=text.replace("FROM python:3.12-slim","FROM "+base).encode())
     identity(revision)
     docker("image","save","-o",str(tar),tag)
+    tar.chmod(0o600)
     print("SAVED",flush=True)
     result=archive(tar,tag,revision)
     result.update(tree=tree,base=base,run=os.environ["GITHUB_RUN_ID"],attempt=1,
