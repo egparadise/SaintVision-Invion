@@ -32,7 +32,7 @@ def access(c,m,seen):
         pc,slot="pc%d"%i,"node%d"%i; issue=i in (2,3)
         host=re.search("(?m)^(ssh-ed25519 \\S+)$",call(pc,SERVER))[1]
         call("pc5","umask 077; cat >"+str(FIVE/(slot+".known")),slot+" "+host+"\n")
-        user="sv-issue" if issue else c["users"][pc]
+        user="sv-issue" if issue else c["relay_users"][pc]
         sites[slot]=dict(host=c["address"][pc],user=user,port=22,alias=slot,knownHosts=str(FIVE/(slot+".known")),identity="/root/SvSsh/"+("issue" if issue else "owner"))
         v=o.variables(KEY=key["issue" if issue else "owner"],FROM=seen[pc],U=user,SLOT=slot)
         if issue:
@@ -65,7 +65,7 @@ def main():
         time.sleep(1)
     else:raise TimeoutError("pc2 engine")
     print("MACHINES",round(time.monotonic()-start),flush=True)
-    user=dict(pc1="trialuser",pc4="trialrestore")
+    user=dict(pc1="trialuser",pc4="trialsetup")
     for p,u in user.items():m.sh(p,"useradd -m -s /bin/bash "+u)
     m.sh("pc4","apt-get --version >/dev/null")
     fx.docker("cp",str(REPO),m.ids["pc5"]+":/root/product"); m.sh("pc5","chown -R root:root /root/product; chmod -R go-w /root/product")
@@ -95,7 +95,7 @@ def main():
     key=lambda path:"mkdir -p "+str(path.parent)+"; openssl genpkey -algorithm ed25519 | openssl pkcs8 -topk8 -v2 aes-256-cbc -passout pass:"+secrets.token_hex(16)+" -out "+str(path)+"; "
     m.sh("pc2","umask 077; "+"".join(key(Path("/var/lib/saintvision-issuance")/n/"encrypted.key") for n in ("root","issuer")))
     m.sh("pc5","umask 077; "+"".join(key(FIVE/n) for n in ("bootstrap/encrypted.key","transfer/encrypted.key","writer-operator/operator.pk8","approval-mode/writer-operator/operator.pk8")))
-    c=dict(users=user,tenant=TENANT,epoch=EPOCH,trust=TRUST,middle=dict(repos=dict(pc2="/opt/saintvision/repo",pc3="/opt/saintvision/repo",pc5="/root/product"),dirs=dict(pc2="/root/private"),access="/root/key-code"),middle_blocks={},
+    c=dict(relay_users=user,users=dict(pc4="nobody"),tenant=TENANT,epoch=EPOCH,trust=TRUST,middle=dict(repos=dict(pc2="/opt/saintvision/repo",pc3="/opt/saintvision/repo",pc5="/root/product"),dirs=dict(pc2="/root/private"),access="/root/key-code"),middle_blocks={},
            later=dict(home5=FIVE),later_blocks={(n,1):t for n,t in json.loads((HERE/"blocks.json").read_bytes()).items()},owner_sources=o.collect(HERE/"kit",HERE/"sv-access"),
            address={**{p:m.address(p) for p in ("pc1","pc2","pc4")},"pc3":fx.docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private")})
     job_channels.attach(c,m.ids)
@@ -136,16 +136,16 @@ def main():
         m.sh("pc2","cp -a /root/was /opt/saintvision/issuance-transfer-node2; test -z \"$(ls -A /opt/saintvision | grep '^.entry')\"")
         assert shown()==kit; print("RESULT entry: again the same, other slot and other content refused",flush=True)
         try:o.run(c)
-        except RuntimeError as e:assert "preparation pc5" in str(e),str(e)
+        except RuntimeError as e:assert str(e)=="pc5 command",str(e)
         else:raise AssertionError("went on without the tables")
         access(c,m,{p:m.address("pc5") for p in ("pc1","pc2","pc3","pc4")})
         check=shown(); assert check!=kit        # and after A1 on PC2
         print("RESULT the code list changes with A1 on PC2",flush=True)
         folder=c["owner_sources"]["folder"]
         rc,_=c["channels"]["pc1"](folder,""); assert rc==2
-        rc,_=c["channels"]["pc4"]("runuser -l trialrestore -c 'mkdir -m 755 sv-recovery'",""); assert rc==0
-        rc,text=c["channels"]["pc4"](cmd("runuser","-l","trialrestore","-c",folder),""); assert rc==1 and "READY" not in text
-        m.sh("pc4","rmdir /home/trialrestore/sv-recovery"); print("RESULT folder: root and open folder refused",flush=True)
+        rc,_=c["channels"]["pc4"]("runuser -l trialsetup -c 'mkdir -m 755 sv-recovery'",""); assert rc==0
+        rc,text=c["channels"]["pc4"](cmd("runuser","-l","trialsetup","-c",folder),""); assert rc==1 and "READY" not in text
+        m.sh("pc4","rmdir /home/trialsetup/sv-recovery"); print("RESULT folder: root and open folder refused",flush=True)
         c["middle"]["code_check"]=dict(T="/root/key-code/pc2_code_check.py",CHECK="0"*64,OPERATOR="trialuser")
         before_units=timers(); assert before_units
         stopped("NB-227"); print("RESULT other-code: nothing sealed, lock taken back, timers",len(before_units),flush=True)
@@ -169,16 +169,16 @@ def main():
     assert len(set(made.values()))==3
     print("RESULT prepared",round(time.monotonic()-start),flush=True)
     # A second preparation and a second origin are refused, and nothing already kept changes.
-    before=m.sh("pc4","sha256sum /home/trialrestore/sv-recovery/*")
+    before=m.sh("pc4","sha256sum /home/trialsetup/sv-recovery/*")
     try:o.run(c)
     except RuntimeError as e:assert "already prepared" in str(e)
     else:raise AssertionError("prepared twice")
     done=sp.run(["/usr/bin/python3","/opt/saintvision/owner_custody.py","origin",TENANT,EPOCH,made["pc2"],made["pc5"]],capture_output=True,text=True)
     assert done.returncode==1 and done.stderr.startswith("STOP: owner recovery not confirmed"),done
-    assert m.sh("pc4","sha256sum /home/trialrestore/sv-recovery/*")==before
+    assert m.sh("pc4","sha256sum /home/trialsetup/sv-recovery/*")==before
     print("RESULT second-refused",flush=True)
     # Both copies open with nothing but the tool's own format, and hold no readable key.
-    for pc,u,role in (("pc4","trialrestore","pc2"),("pc1","trialuser","pc5")):
+    for pc,u,role in (("pc4","trialsetup","pc2"),("pc1","trialuser","pc5")):
         text=m.sh(pc,"stat -c '%a %U' /home/"+u+"/sv-recovery /home/"+u+"/sv-recovery/*; ! grep -l 'PRIVATE KEY' /home/"+u+"/sv-recovery/*")
         assert text.splitlines()==["700 "+u,"600 "+u],text
         box=json.loads(m.sh(pc,"cat /home/"+u+"/sv-recovery/*")); assert (box["role"],box["tenant"])==(role,TENANT)

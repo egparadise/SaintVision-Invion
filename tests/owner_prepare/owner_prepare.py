@@ -77,13 +77,13 @@ echo TREES_READY
 # What A0 leaves on PC5. Only names, places and accounts are read; no key is opened.
 TABLES="""import json,sys
 from pathlib import Path
-five,keys=Path(sys.argv[1]),Path.home()/'SvSsh'
+five,keys,users=Path(sys.argv[1]),Path.home()/'SvSsh',dict(node1=sys.argv[2],node4=sys.argv[3])
 for name,slots,key in (('issuance-transfer.json',('node2','node3'),'issue'),('recovery-owners.json',('node1','node4'),'owner')):
     table=json.loads((five/name).read_bytes())
     assert tuple(sorted(table))==slots
     for slot,site in table.items():
         assert site['alias']==slot and site['knownHosts']==str(five/(slot+'.known')) and site['identity']==str(keys/key)
-        assert (site['user']=='sv-issue')==(key=='issue') and Path(site['knownHosts']).is_file() and Path(site['identity']).is_file()
+        assert site['user']==users.get(slot,'sv-issue') and Path(site['knownHosts']).is_file() and Path(site['identity']).is_file()
 print('TABLES_READY')
 """
 
@@ -186,9 +186,10 @@ class Owner(KeyUse,Later):
         c=self.c
         need("owner_custody" not in c,"recovery already prepared")
         need(c.get("owner_kit")==self.five,"the kit was not placed in the preparation")
-        self.call("pc5",cmd(PY,"-I","-c",TABLES,self.five),"TABLES_READY")
+        keepers=c["relay_users"]        # the owner accounts set up in A1, not the restore account of PC4
+        self.call("pc5",cmd(PY,"-I","-c",TABLES,self.five,keepers["pc1"],keepers["pc4"]),"TABLES_READY")
         for pc in ("pc1","pc4"):
-            self.call(pc,cmd("runuser","-l",c["users"][pc],"-c",self.folder),"RECOVERY_FOLDER_READY")
+            self.call(pc,cmd("runuser","-l",keepers[pc],"-c",self.folder),"RECOVERY_FOLDER_READY")
         tenant,epoch=c["tenant"],c["epoch"]
         issuance=c["trust"]/"issuance"
         for pc,names in (("pc2",[issuance/"exchange",issuance/"sealed"]),("pc3",[issuance/"exchange",issuance/"recovery"/tenant]),
@@ -205,7 +206,7 @@ class Owner(KeyUse,Later):
         for pc,keeper in (("pc2","pc4"),("pc5","pc1")):
             text=self.talk("pc5",self.own5("store",pc,box[pc]),[("Compare with the owner screen and enter STORE: ","STORE")],"Stored "+pc+" "+box[pc])
             need(one("^"+pc+" (\\S+ "+HEX+")$",text)==tenant+" "+box[pc],"stored name")
-            user=self.c["users"][keeper]
+            user=keepers[keeper]
             kept=self.call(keeper,"sha256sum -- \"$(getent passwd "+shlex.quote(user)+" | cut -d: -f6)/sv-recovery/"+pc+"-"+box[pc]+".box\"")
             need(kept.split()[0]==box[pc],"kept copy")
         self.reach()
