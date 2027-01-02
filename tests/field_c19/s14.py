@@ -66,15 +66,16 @@ def publish(path, raw):
     require(read(path) == raw, "publication differs")
 
 
-def permit(raw, proposal=None, *, expired=False):
+def permit(raw, proposal=None, *, expired=False, count=(5, 4)):
+    # Only the controller sees whether one member left during this renewal. It signs the number of the others.
     obj = relay.decode(raw)
     body = obj["body"]
     age = time.time() - body["issued"]
     require(set(obj) == {"body", "signature"} and re.fullmatch("[0-9a-f]{128}", obj["signature"])
             and set(body) == {"kind", "issued", "count", "remaining", "closure", "proposal"}
             and body["kind"] == "install" and body["closure"] is False
-            and type(body["count"]) is int and body["count"] == 5
-            and type(body["remaining"]) is int and 1 <= body["remaining"] <= 5
+            and type(body["count"]) is int and body["count"] in count
+            and type(body["remaining"]) is int and 1 <= body["remaining"] <= body["count"]
             and type(body["issued"]) in (int, float) and (age > 60 if expired else -2 <= age <= 60)
             and HEX.fullmatch(body["proposal"]) and (proposal is None or proposal == body["proposal"]),
             "wrong installation grant")
@@ -130,10 +131,16 @@ def linux(role, slot, batch, node):
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if role == "check":
             require(not sys.stdin.buffer.read(1), "no input allowed")
-            raw = run([sys.executable, secure(NORMAL/"tools/node_fleet_preflight.py"),
-                       "--state", secure(Path(plan["state"])), "--bundle", bundle,
-                       "--checked", secure(Path(plan["checked"])), "--node", node])
-            sys.stdout.buffer.write(permit(raw, proposal))
+            from departure_note import ask, departed
+            left = departed(batch)
+            if left:
+                require(node != left["node"], "node left during this renewal")
+                raw = ask("permit", batch, slot, wait=13)
+            else:
+                raw = run([sys.executable, secure(NORMAL/"tools/node_fleet_preflight.py"),
+                           "--state", secure(Path(plan["state"])), "--bundle", bundle,
+                           "--checked", secure(Path(plan["checked"])), "--node", node])
+            sys.stdout.buffer.write(permit(raw, proposal, count=(4,) if left else (5,)))
             return
         require(slot != "node5", "use PC5 manager")
         root = secure(Path(plan["worker-root"]))
@@ -224,6 +231,10 @@ if __name__ == "__main__":
     try:
         main()
     except (Exception, KeyboardInterrupt) as error:
+        # One fixed sentence of our own may come from the controller. Nothing else of its output is shown.
+        text = (error.stderr or b"").decode("utf-8", "replace") if isinstance(error, subprocess.CalledProcessError) else str(error)
+        for line in re.findall(r"^DEPARTURE: [ -~]{1,160}$", text, re.M)[-1:]:
+            print(line, file=sys.stderr)
         print("STOP", type(error).__name__, "Check PC4 issue or the worker receipt and PC3 stage before retry.",
               file=sys.stderr)
         print("For a spent nonce without a complete reply or a leftover signing scratch file, start a fresh PC4 issue.", file=sys.stderr)

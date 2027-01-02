@@ -2,7 +2,7 @@ name: Field windows c19
 on:
   push:
     branches: [ci/claude/field-blocks-c19]
-    paths: [tests/field_c19/screen.py, tests/field_c19/boot_windows.py, tests/field_c19/keys_windows.py, tests/field_c19/plans_windows.py, .github/workflows/windows-c19.yml]
+    paths: [tests/field_c19/screen.py, tests/field_c19/boot_windows.py, tests/field_c19/keys_windows.py, tests/field_c19/plans_windows.py, tests/field_c19/s14.py, .github/workflows/windows-c19.yml]
 permissions:
   contents: read
 jobs:
