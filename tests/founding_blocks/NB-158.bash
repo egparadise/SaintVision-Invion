@@ -110,16 +110,22 @@ if step == "save":
     if not sound():
         data = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows if r["table"] != "names").encode(); path = put("archive", ".jsonl", data)
         put("archive", ".json", line(identity=identity, sha256=hashlib.sha256(data).hexdigest(), rows=data.count(b"\n")))
-        for t, n in sorted(collections.Counter(r["table"] for r in rows if r["table"] != "names").items()): print(f"  {t} {n}")
     good = sound() or stop("저장한 파일을 다시 읽지 못했습니다. 서버를 켜지 말고 알립니다")
-    print("OLD_RUNS_SAVED", good[1]["rows"], good[1]["sha256"], good[0]); raise SystemExit
-good = sound() or stop("이 네 건의 보관본이 없거나 내용이 바뀌었습니다. 다음 일로 가지 말고 알립니다", 3)
+else: good = sound() or stop("이 네 건의 보관본이 없거나 내용이 바뀌었습니다. 다음 일로 가지 말고 알립니다", 3)
+with open(good[0], "rb") as h: raw = h.read()
+if hashlib.sha256(raw).hexdigest() != good[1]["sha256"]: stop("보관본이 읽는 사이에 바뀌었습니다. 다음 일로 가지 말고 알립니다", 3)
+saved = [json.loads(x) for x in raw.decode().split("\n") if x]; count = collections.Counter(r["table"] for r in saved)
+if step == "save": # 다시 붙여도 보관본에서 같은 표와 건수를 낸다
+    for t, n in sorted(count.items()): print(f"  {t} {n}")
+held = sorted({"inv.resource_leases", "public.workspace_edit_locks"} & set(count))
+if held: stop("네 건에 자원 예약이나 편집 잠금의 기록이 있습니다: " + " ".join(held) + ". 보관본은 그대로 두고 현장을 시작하지 말고 알립니다", 3)
+if step == "save": print("OLD_RUNS_SAVED", good[1]["rows"], good[1]["sha256"], good[0]); raise SystemExit
 running = {"saintvision-worker", "saintvision-observer"} & set(docker("ps", "--format", "{{.Names}}").split())
 print("배정 차단:", "켜짐" if closed else "꺼짐")
 if when in ("worker", "after") and not closed: stop("비상 정지가 DB에서 켜져 있지 않습니다. worker를 켜지 않습니다", 3)
 if running and when in ("stop", "worker"): stop("worker나 observer가 이미 돌고 있습니다: " + " ".join(sorted(running)) + ". 네 건이 취소되었을 수 있으니 그대로 두고 알립니다", 3)
 if when == "after" and "saintvision-observer" in running: stop("observer가 먼저 켜져 있습니다. 그대로 두고 알립니다", 3)
-with open(good[0], encoding="utf-8") as h: old = [r for r in map(json.loads, h) if r["table"] in ("inv.runs", "inv.approval_requests")]
+old = [r for r in saved if r["table"] in ("inv.runs", "inv.approval_requests")]
 key = lambda r: (r["table"], r["row"]["tenant_id"], r["row"]["run_id"], r["row"].get("approval_id"))
 lit = lambda v: "'" + v.replace("'", "''") + "'"
 FOUR = "(" + ",".join(f"({lit(r['row']['tenant_id'])},{lit(r['row']['run_id'])})" for r in old if r["table"] == "inv.runs") + ")"
