@@ -1,0 +1,26 @@
+name: Stage runner synthetic examples
+on:
+  push:
+    branches: [ci/codex/stage-demo-825de23c]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore exact fixture bytes from Git blobs
+        shell: bash
+        run: |
+          set -eu
+          cd tests/stage-demo
+          for f in card.txt *.ps1 *.sh; do git show "HEAD:tests/stage-demo/$f" > "$f"; done
+          sha256sum card.txt *.sh *.ps1
+          python -I test_demo.py

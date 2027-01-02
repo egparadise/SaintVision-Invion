@@ -1,0 +1,2 @@
+$stageSeen = $slot
+"READY $stageSeen"
