@@ -22,6 +22,9 @@ if ($step -cne 'before') {
   if ($state -cnotin 'Passed', 'Failed', 'Incomplete') { throw "중단: 관측이 끝나지 않았습니다: $state" }
   "관측 결과 $state"
 }
+function Write-Whole($path, $text) { # 디스크까지 적은 뒤에 닫는다. 있는 파일은 열지 않는다
+  $bytes = (New-Object Text.UTF8Encoding $false).GetBytes($text); $out = [IO.File]::Open($path, 'CreateNew'); try { $out.Write($bytes, 0, $bytes.Length); $out.Flush($true) } finally { $out.Dispose() }
+}
 function Get-Row($slot) { # 그 PC의 제품 도구가 낸 한 줄
   if ($slot -ceq 'node5') {
     Push-Location $repo; try { $out = @(& $python -B tools/pc5_manager.py capture) } finally { Pop-Location }
@@ -41,7 +44,7 @@ if ($step -cne 'report') {
   if (Test-Path -LiteralPath $place) { "이미 있습니다. 바꾸지 않았습니다: $place"; return }
   $rows = [ordered]@{}; foreach ($slot in $slots) { $rows[$slot] = Get-Row $slot; "  $slot  $($nodes.$slot)  확인" }
   $null = New-Item -ItemType Directory -Path $keep -Force; $part = "$place.new-" + [guid]::NewGuid().ToString('N'); $null = New-Item -ItemType Directory -Path $part
-  foreach ($slot in $slots) { [IO.File]::WriteAllText((Join-Path $part "$slot.json"), $rows[$slot] + "`n") }
+  foreach ($slot in $slots) { Write-Whole (Join-Path $part "$slot.json") ($rows[$slot] + "`n") }
   [IO.Directory]::Move($part, $place)
   "BOUNDARY SAVED 5 $step $place"; return
 }
@@ -57,8 +60,10 @@ $list = { param($at) $slots | ForEach-Object { Join-Path $at "$_.json" } }
 $out = @(& $python -B (Join-Path $repo 'tools\founding_observation_report.py') report --samples $samples[0].FullName --progress $progress --reader (Join-Path $env:ProgramData 'SaintVisionObserver\reader.json') --before @(& $list $before.FullName) --after @(& $list $after))
 if ($LASTEXITCODE -or $out.Count -ne 1) { throw '중단: 제품이 보고서를 내지 않았습니다. 파일을 고치거나 다른 창의 것을 섞지 말고 알려 주세요' }
 $file = Join-Path $keep "$window-report.json"; $text = $out[0] + "`n"
-if ((Test-Path -LiteralPath $file) -and [IO.File]::ReadAllText($file) -cne $text) { throw "중단: 다른 내용의 보고서가 이미 있습니다. 바꾸지 않았습니다: $file" }
-[IO.File]::WriteAllText($file, $text)
+if (Test-Path -LiteralPath $file) {
+  if ([IO.File]::ReadAllText($file) -cne $text) { throw "중단: 다른 내용의 보고서가 이미 있습니다. 바꾸지 않았습니다: $file" }
+  '같은 보고서가 이미 있습니다. 바꾸지 않았습니다'
+} else { $part = "$file.new-" + [guid]::NewGuid().ToString('N'); Write-Whole $part $text; [IO.File]::Move($part, $file) }
 $doc = $text | ConvertFrom-Json
 foreach ($one in $doc.devices.PSObject.Properties) { $d = $one.Value; "  $($one.Name)  비정상 표본 $($d.abnormalCount)  재부팅 $($d.hostReboot)  컨테이너 바뀜 $($d.containerChanged)  다시 켜짐 $($d.startedAgain)  인증서 바뀜 $($d.certificateChanged)" }
 "관측기의 종료 코드 $($doc.observerExit)  독립 외부 관측 $($doc.independent)"

@@ -13,7 +13,10 @@ case "$STEP" in
   open) [[ $KEY =~ ^ssh-ed25519\ [A-Za-z0-9+/]{68}$ ]] || { echo '중단: KEY에 NB-336이 낸 공개 열쇠 한 줄을 붙입니다' >&2; exit 2; }
     D="$(mktemp -d)"; trap 'rc=$?; rm -rf -- "$D"; echo "종료 코드 $rc"' EXIT; printf '%s\n' "$KEY" > "$D/watch.pub"; "$T" watch "$D/watch.pub"; enough;;
   check) enough;;
-  close) sure '관측용 통로 닫기' sv-screen '관측이 끝났거나 시작하지 않습니다. 관측 중에 닫으면 그 관측은 통과하지 못합니다' "$T" off;;
+  close) SEEN="$(shown)" || { echo '중단: 통로의 상태를 읽지 못했습니다. 바꾸지 않았습니다. 화면과 관측이 모두 끝났는지 본 뒤 sudo sv-screen off를 합니다' >&2; exit 2; }
+    printf '%s\n' "$SEEN"; [[ $SEEN != 'SCREEN CLOSED'* ]] || exit 0
+    [[ $SEEN = 'WATCH OPEN. '* ]] || { echo '중단: 관측용이 아니라 화면용으로 열려 있습니다. 닫지 않았습니다' >&2; exit 2; }
+    sure '관측용 통로 닫기' sv-screen '관측이 끝났거나 시작하지 않습니다. 관측 중에 닫으면 그 관측은 통과하지 못합니다' "$T" off;;
   *) echo '중단: STEP을 고칩니다' >&2; exit 2;;
 esac
 )

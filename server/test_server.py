@@ -20,6 +20,8 @@ def no(label, want, **change): bad("307 " + label, 307, want, **{**V, **change})
 no("wrong project", "PROJECT나 IMAGE를", PROJECT="prj_1"); no("wrong image", "PROJECT나 IMAGE를", IMAGE="sha256:1"); no("one name for both", "볼륨 이름이 다릅니다", WORKER_VOLUME=V["API_VOLUME"])
 no("used volume", "이미 있는 볼륨입니다", API_VOLUME="sv-api-founded-1", WORKER_VOLUME="sv-worker-founded-1")
 D.chmod(0o755); no("open folder", "DIR의 권한이나"); D.chmod(0o700); (D / "api.json").chmod(0o644); no("readable configuration", "만든 모양이 아닙니다"); (D / "api.json").chmod(0o600)
+(D / ".api.json.new").write_text("someone else's"); no("a strange file", "지우거나 바꾸지 않았습니다: .api.json.new"); (D / ".api.json.new").unlink()
+OLD = dict(DIR=str(HOME / "founded-1/config")); no("the folder before", "볼륨 이름이 그 폴더의 것이", **OLD); no("another place", "NB-300이 만든 폴더가 아닙니다", DIR=str(S4)); no("other volume names", "볼륨 이름이 그 폴더의 것이", API_VOLUME="sv-api-founded-9", WORKER_VOLUME="sv-worker-founded-9")
 no("unknown project", "그 프로젝트가 없습니다", PROJECT=PROJECT[:-1] + "2")
 sql("UPDATE inv.tenant_controls SET kill_switch=false"); no("open gate", "배정이 닫혀 있지 않습니다"); sql("UPDATE inv.tenant_controls SET kill_switch=true")
 for name, make, table in (("lease", f"'{TENANT}','r1',NULL", "resource_leases"), ("delivery", f"'{TENANT}','n1','uncertain'", "execution_deliveries"), ("session", f"'{TENANT}','n1','running'", "execution_sessions"), ("run", f"'{TENANT}','running'", "runs")):
@@ -28,12 +30,14 @@ put(D / "api.json", json.dumps(dict(json.loads(had), business=False))); no("anot
 sh("docker", "stop", "-t", "0", "saintvision-control-plane"); no("server off", "읽지 못했습니다: 지금 서버의 설정"); sh("docker", "start", "saintvision-control-plane")
 KEYLINE = lambda key: "\n".join(re.findall(".{64}", base64.b64encode(key.public_key().public_numbers().n.to_bytes(384, "big")).decode())); pc5 = R.generate_private_key(65537, 3072)
 put("/root/sv-observer-client/secret", (word := secrets.token_hex(16))); Path("/root/sv-observer-client").chmod(0o700); SECRETS.append(word)
-bad("306 before the server takes the account", 306, "받지 않습니다", KEY=KEYLINE(pc5))
+CODE = lambda key: hashlib.sha256(base64.b64decode(key.replace("\n", ""))).hexdigest()[:12]
+bad("306 before the server takes the account", 306, "받지 않습니다", KEY=KEYLINE(pc5), CODE=CODE(KEYLINE(pc5)))
 # the product tool fails after the file was changed: a new copy, and the same again
 wrapper = Path("/usr/local/bin/docker"); was = wrapper.read_text(); put(wrapper, was.replace('case "$M:$1" in', 'case "$M:$1" in\n  novolume:volume) [ "$2" != create ] || { rm /root/docker-fails; exit 1; };;'), 0o755)
 before = tree(); fails("novolume"); code, out = paste(307, **V); assert code and "OBSERVER_CONFIG_READY" not in out and not Path("/root/docker-fails").exists(), out[-1500:]; passed.append("307 volume failed"); print("REFUSED 307 volume failed", flush=True)
 assert {k for k, v in tree().items() if v[2] != before[k][2]} == {str(D / "api.json")}
-V = values(good("300 after the failure", 300, "CONFIG_COPY_READY founded-3", **AGAIN)); D = Path(V["DIR"]); before = tree(); assert "node_observer" not in (D / "api.json").read_text()
+BEFORE = V; V = values(good("300 after the failure", 300, "CONFIG_COPY_READY founded-3", **AGAIN)); D = Path(V["DIR"]); before = tree(); assert "node_observer" not in (D / "api.json").read_text()
+bad("307 an earlier copy of NB-300", 307, "마지막은 founded-3", **BEFORE)
 out = good("307", 307, "OBSERVER_ACCEPTED[\\s\\S]*OBSERVER_CONFIG_READY", **V); WANT = dict(client_id="inv-node-observer", project_id=PROJECT)
 one, two = json.loads(had), json.loads((D / "api.json").read_bytes()); assert two["identity"].pop("node_observer") == WANT and one == two and {k for k, v in tree().items() if v[2] != before[k][2]} == {str(D / "api.json")} and (D / "api.json").stat().st_mode & 0o7777 == 0o600 and state() == [True] * 3
 passed.append("307 only one key added"); no("pasted again", "이미 있는 볼륨입니다")
@@ -44,9 +48,11 @@ V = values(good("300 once more", 300, "CONFIG_COPY_READY founded-4", **AGAIN)); 
 
 # the secret, sealed for one window of PC5
 S = Path("/root/sv-observer-client/secret"); K = KEYLINE(pc5)
-for name, key in (("seven lines", K[:-65]), ("even number", K[:-4] + "AAAA"), ("a small key", "\n".join(["A" * 64] * 8))): bad("306 " + name, 306, "중단: ", KEY=key)
-S.chmod(0o644); bad("306 readable secret", 306, "만든 모양이 아닙니다", KEY=K); S.chmod(0o600); S.rename("/root/kept"); bad("306 no secret", 306, "비밀값 파일이 없습니다", KEY=K); Path("/root/kept").rename(S)
-out = good("306", 306, "SEALED 8", KEY=K); rows = re.findall(r"(?m)^[A-Za-z0-9+/=]{64}$", out); assert len(rows) == 8 and hashlib.sha256(base64.b64decode(K.replace("\n", ""))).hexdigest()[:12] in out
+for name, key in (("seven lines", K[:-65]), ("even number", K[:-4] + "AAAA"), ("a small key", "\n".join(["A" * 64] * 8))): bad("306 " + name, 306, "중단: ", KEY=key, CODE=CODE(K))
+for name, key, word12 in (("another key than the one on the screen of PC5", KEYLINE(R.generate_private_key(65537, 3072)), CODE(K)), ("a wrong word", K, "0" * 12), ("no word", K, "none")):
+    code, seen = paste(306, KEY=key, CODE=word12); answer = seen[seen.rindex("SEALED 8"):]; assert code and "중단: " in answer and not re.search(r"(?m)^[A-Za-z0-9+/=]{64}$", answer) and (name == "no word" or "아무것도 잠그지" in answer) and CODE(key) not in answer.replace(word12, ""), answer[-1500:]; passed.append("306 " + name); print("REFUSED 306", name, flush=True)
+S.chmod(0o644); bad("306 readable secret", 306, "만든 모양이 아닙니다", KEY=K, CODE=CODE(K)); S.chmod(0o600); S.rename("/root/kept"); bad("306 no secret", 306, "비밀값 파일이 없습니다", KEY=K, CODE=CODE(K)); Path("/root/kept").rename(S)
+out = good("306", 306, "SEALED 8", KEY=K, CODE=CODE(K)); rows = re.findall(r"(?m)^[A-Za-z0-9+/=]{64}$", out[out.rindex("아래 여덟 줄을"):]); assert len(rows) == 8
 plain = json.loads(pc5.decrypt(base64.b64decode("".join(rows)), padding.OAEP(mgf=padding.MGF1(H.SHA256()), algorithm=H.SHA256(), label=None))); assert plain == dict(c="inv-node-observer", i="https://login.trial.test/realms/saintvision", p=PROJECT, s=word), sorted(plain); passed.append("306 opens only in that window")
 assert all(re.fullmatch("[A-Za-z0-9+/]{64}", r) for r in rows), "PC5 reads lines of this form only"
 
@@ -58,7 +64,7 @@ run(f"chmod 755 /home; mkdir -p /run/sshd /etc/saintvision/sv-approval; echo nod
 pub = lambda n: " ".join(Path(f"/root/{n}.pub").read_text().split()[:2]); now = lambda: run(T + " check", False)
 bad("335 wrong word", 335, "STEP을 고칩니다", STEP="start", KEY="none"); bad("335 no key", 335, "공개 열쇠 한 줄", STEP="open", KEY="none"); bad("335 check while closed", 335, "열려 있지 않습니다", STEP="check", KEY="none")
 bad("335 the key of the screen", 335, "관측 전용 열쇠가 아닙니다", STEP="open", KEY=pub("screen")); assert "SCREEN CLOSED" in now()
-run(T + " on"); bad("335 screen open", 335, "먼저 off", STEP="open", KEY=pub("watch")); assert "SCREEN OPEN" in now(); run(T + " off")
+run(T + " on"); bad("335 screen open", 335, "먼저 off", STEP="open", KEY=pub("watch")); assert "SCREEN OPEN" in now(); held = Path("/run/sv-screen/window").read_text(); bad("335 close while the screen is open", 335, "화면용으로 열려 있습니다", STEP="close", KEY="none"); assert "SCREEN OPEN" in now() and Path("/run/sv-screen/window").read_text() == held; run(T + " off"); good("335 close when closed", 335, "SCREEN CLOSED", STEP="close", KEY="none")
 good("335 open", 335, "WATCH_READY 남은 시간 15[56][0-9]분", STEP="open", KEY=pub("watch")); held = Path("/run/sv-screen/window").read_text()
 good("335 open again keeps the time", 335, "WATCH_READY", STEP="open", KEY=pub("watch")); bad("335 another key", 335, "먼저 off", STEP="open", KEY=pub("other")); assert Path("/run/sv-screen/window").read_text() == held
 good("335 check", 335, "WATCH_READY", STEP="check", KEY="none"); assert not list(Path("/tmp").glob("tmp.*/watch.pub")), "left-over file"
