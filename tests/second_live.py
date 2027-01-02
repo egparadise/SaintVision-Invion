@@ -87,15 +87,19 @@ class Servers:
     def mark(self,label):
         print("RESTART_TIME",label,round(time.monotonic()-self.t,3),flush=True)
 
-    def block(self,number,*,bad=None,confirm=False,**kw):
+    def block(self,number,*,bad=None,confirm=False,namespace=None,**kw):
         data={**self.args,**kw}
         raw="".join((BLOCKS/f"NB-{n}.bash").read_text() for n in ("T0","T1",number))
         raw=re.sub(r"([A-Z0-9_]+)='(?:<[^'>]+>|/opt/saintvision/venv/bin/python|)'",
                    lambda m:m[1]+"="+shlex.quote(str(data[m[1]])) if m[1] in data else m[0],raw)
         path=self.base/f"step-{number}"
         self.r.put(path,raw.encode())
-        env=dict(clean(),**{k:str(data[k]) for k in ("NORMAL","STATE","BUNDLE") if k in data})
-        child=pexpect.spawn("/bin/bash",[str(path)],env=env,encoding="utf8",timeout=195,echo=False)
+        env=dict(clean(),**{k:str(data[k]) for k in ("NORMAL","STATE","BUNDLE","PY","ROOT","THIS_NODE") if k in data})
+        cmd=["/bin/bash",str(path)]
+        if namespace is not None:
+            assert namespace.poll() is None
+            cmd=["/usr/bin/nsenter","-t",str(namespace.pid),"-m","--",*cmd]
+        child=pexpect.spawn(cmd[0],cmd[1:],env=env,encoding="utf8",timeout=195,echo=False)
         out=""
         try:
             if number==159:
@@ -105,9 +109,6 @@ class Servers:
                 if child.expect([r"번호 (\d{4}): ",pexpect.EOF])==0:
                     out=child.before
                     code=child.match[1]
-                    if kw["GATE"]=="drained":
-                        self.locked()
-                        self.watch()
                     child.sendline(self.rev+" "+code)
                     child.expect(pexpect.EOF)
             else:

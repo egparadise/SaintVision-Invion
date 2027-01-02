@@ -286,6 +286,13 @@ def split(linux, cycle, csrs, number, secret):
         ]
 
     cycle.cp("request-leaf-renewal", *inputs())
+    h=r.handover
+    def overlap(bundle):
+        out=linux.svc.block(179,REQUEST=request,BUNDLE=bundle,SERVICE="trial",
+                            SERVICE_FILE=h.service,PASS_FILE=h.password)
+        assert "OVERLAP_OK 첫 갱신 14400초" in out and "LOGIN_KEYS_ENOUGH" in out
+        print("NB179_14400",flush=True)
+    overlap("none")
     raw = request.read_bytes()
     if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
         # Synthetic CP fixture only. Shorten before any confirmation or issuance;
@@ -323,6 +330,7 @@ def split(linux, cycle, csrs, number, secret):
         slot = TRUST/"issuance/exchange"/json.loads(raw)["request"]["operation"]
         r.put(slot/"approval.json",proof)
         r.put(slot/"response.json",answer)
+    overlap("none")
     assert json.loads(raw)["request"]["overlapSeconds"] == args.overlap_seconds
     if number == 2:
         journal = cycle.state / "leaf-rotation-batch.json"
@@ -355,6 +363,7 @@ def split(linux, cycle, csrs, number, secret):
             first = (cycle.bundle / "batch.json").read_bytes()
         assert first == (cycle.bundle / "batch.json").read_bytes()
     from node_overlap_authorization import utc
+    overlap(cycle.bundle)
     manifest = json.loads(first)
     assert (utc(manifest["overlapExpiresAt"]) - utc(manifest["createdAt"])).total_seconds() == args.overlap_seconds
     print("OVERLAP_SECONDS_OK", number, args.overlap_seconds, flush=True)

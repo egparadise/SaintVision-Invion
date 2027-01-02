@@ -31,6 +31,10 @@ def complete(linux,cycle,doc,authorize):
             receipt=central/"receipts"/(slot+".json")
             wait_for(receipt,relay,100)
             assert json.loads(receipt.read_bytes())["nodeId"]==linux.ids[slot]
+            if slot=="node5":
+                assert sha(receipt)==sha(SITE/"renewal-node5"/batch/"results/install.json")
+            else:
+                assert ("Receipt SHA256 "+sha(receipt)).encode() in result.stdout
             out=linux.svc.block(140,**args,BATCH=batch,SLOT=slot)
             assert sha(receipt) in out and re.search(r'"staged":\s*true',out)
             print("FIRST_STAGED",slot,flush=True)
@@ -64,10 +68,13 @@ def complete(linux,cycle,doc,authorize):
             else:
                 bundle=cycle.bundle if slot=="node3" else root/"renewal-bundle"/batch
                 assert sha(bundle/"batch.json")==batch
-                checked_json(cycle.worker,"finalize","--worker-root",linux.workers[slot],
-                    "--bundle",bundle/"nodes"/node,"--commit-receipt",commit,
-                    "--first-operation",doc["operation"],"--first-batch-manifest",bundle/"batch.json",
-                    "--first-release",proof,"--first-release-signature",sig)
+                if slot=="node3":
+                    assert not (SITE/"renewal-bundle"/batch).exists()
+                out=linux.svc.block("142c",namespace=linux.ssh[SLOTS.index(slot)],
+                    NORMAL=args["NORMAL"],PY=sys.executable,ROOT=linux.workers[slot],THIS_NODE=node,
+                    BATCH=batch,OPERATION=doc["operation"])
+                assert "저장: " in out
+                print("NB142C_OK",slot,"original" if slot=="node3" else "carried",flush=True)
             assert (linux.workers[slot]/"first-fixed-finalized.json").is_file()
             print("FIRST_FINALIZED",slot,flush=True)
         output,_=relay.communicate(timeout=120)

@@ -117,7 +117,7 @@ class Linux:
         )
         for name, data in (
             ("api.json", canonical(config)),
-            ("jwks.json", canonical(dict(json.loads(r.jwt.path.read_bytes()),expiresAt=int(time.time())+5*86400))),
+            ("jwks.json", canonical(dict(json.loads(r.jwt.path.read_bytes()),expiresAt=int(time.time())+156*3600))),
             ("product.pem", private_pem(r.product)),
         ):
             r.put(folder / name, data)
