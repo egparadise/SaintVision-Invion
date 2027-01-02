@@ -42,12 +42,19 @@ def founding(trust,py):
 with tempfile.TemporaryDirectory(dir=Path('C:/'),prefix='sv51-') as name:
     home=c.home=Path(name)
     env=c.env=dict(os.environ,USERPROFILE=name,LOCALAPPDATA=name,PYTHONUTF8='1',PYTHONDONTWRITEBYTECODE='1')
-    (home/'SaintVisionIssuance/issuance').mkdir(parents=True)
     session('scope',"""$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $own=New-Object Security.AccessControl.DirectorySecurity
 $own.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)",'Access')
+$own.SetOwner([Security.Principal.WindowsIdentity]::GetCurrent().User)
 [IO.Directory]::SetAccessControl($PSScriptRoot,$own)
 'ISOLATED'""",'ISOLATED')
+    (home/'SaintVisionIssuance/issuance').mkdir(parents=True)
+    sys.path.insert(0,str(repo/'tools'))
+    import node_bootstrap_windows as win
+    for path in [home,home/'SaintVisionIssuance',home/'SaintVisionIssuance/issuance']:
+        check=sp.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',win.CHECK],env=dict(env,SV_CHECK_PATH=str(path)),capture_output=True)
+        if check.returncode:print('scope check',path.name,check.stderr.decode('utf8','replace').splitlines()[0][:90])
+        verify(not check.returncode,'local ACL')
     c.early()
     session('271b',render('271b',{'<승인된 Python의 절대 경로>':sys.executable,'<후보 저장소 폴더의 절대 경로>':repo}),'ISSUANCE_FOLDERS_READY node5 3')
     founding(home/'SaintVisionIssuance',sys.executable)
