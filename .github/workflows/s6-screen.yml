@@ -24,7 +24,7 @@ jobs:
               if($rc -notin 0,1){ throw 'K1 inspection failed' }
               Write-Host "K1_TIME $tag $rc $($watch.ElapsedMilliseconds)"
               foreach($line in $result){
-                  if($line -match '^멈추세요 +(.+)$'){Write-Host ('K1_STOP '+$Matches[1])}
+                  Write-Host ('K1_LINE '+($line -replace '[^ -~]', '.'))
               }
               if($rc -eq 0 -and !($result -match '^AGENTS STOPPED')){throw 'missing verdict'}
               return $rc
