@@ -7,17 +7,38 @@ permissions:
 jobs:
   native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Official client package
+      - name: Signed package, isolated PostgreSQL and native product paths
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/pg"
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/pg:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/pg:/in:ro" ubuntu:26.04 bash /src/tests/ubuntu_native.sh pg
-      - name: Offline venv without ensurepip
-        if: always()
-        run: docker run --rm -v "$PWD:/src:ro" ubuntu:24.04 bash /src/tests/ubuntu_native.sh venv
+          d=$(mktemp -d)
+          mkdir "$d/in" "$d/out"
+          docker run --rm -v "$PWD:/src:ro" -v "$d/in:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
+          umask 077
+          openssl rand -hex 32 > "$d/in/secret"
+          image="postgres@$(cat tests/public_pg_pin)"
+          docker pull "$image" >/dev/null 2>&1
+          for port in 35472 35473; do
+            docker run --rm -d --name "srv$port" -p "127.0.0.1:$port:5432" --mount "type=bind,src=$d/in/secret,dst=/run/secret,readonly" -e POSTGRES_DB=saintvision -e POSTGRES_PASSWORD_FILE=/run/secret "$image" >/dev/null
+          done
+          docker run --rm --network host -v "$PWD:/src:ro" -v "$d/in:/in:ro" -v "$d/out:/out" ubuntu:26.04 bash /src/tests/db_native.sh
+          sudo apt-get update -qq
+          sudo apt-get install -qq -y postgresql-client-16 >/dev/null
+          sudo chown -R "$(id -u):$(id -g)" "$d/out"
+          export PGPASSFILE="$d/pass"
+          printf '127.0.0.1:*:*:postgres:%s\n' "$(cat "$d/in/secret")" > "$PGPASSFILE"
+          export PATH=/usr/lib/postgresql/16/bin:$PATH
+          for db in beforedb afterdb; do
+            pg_restore -w -h 127.0.0.1 -p 35472 -U postgres -d "$db" --exit-on-error < "$d/out/$db"
+            test "$(psql -XAtw -h 127.0.0.1 -p 35472 -U postgres -d "$db" -c 'select count(*) from marker')" = 5000
+            echo "restored $db"
+          done
+          python3 -m venv /tmp/control
+          /tmp/control/bin/pip install -q -r requirements-backend.txt
+          export PYTHONPATH="$PWD/tools:$PWD/src:$PWD/deploy/lan:$PWD/services/control-plane/src"
+          /tmp/control/bin/python tools/pc3_restore.py restore --directory "$d/out/transfer" --image "$(docker image inspect --format '{{.Id}}' "$image")" --manifest-sha256 "$(cat "$d/out/pin")" > "$d/report"
+          echo 'isolated manifest restore passed'
