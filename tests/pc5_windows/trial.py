@@ -81,6 +81,10 @@ def setacl(path, aces):
     assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p("D:P" + aces.replace("ME", SID())), 1, ctypes.byref(sd), None) and api.SetFileSecurityW(ctypes.c_wchar_p(str(path)), 4, sd)
 def unmarked(path): setacl(path, "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;ME)"); assert "D:P(" in seen(path)
 def administrator(): return ps("(New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)") == "True"
+def own_source():
+    """The owner of PC5 fetched the source with this account. A copy that an administrator made cannot be refreshed from here, and git then waits for an answer."""
+    global CLEAN
+    assert not administrator(); mine = TEMP / "own source"; sp.run(["git", "clone", "-q", "--no-hardlinks", str(CLEAN), str(mine)], check=True, capture_output=True); CLEAN = mine; say("ORDINARY WINDOW, no administrator rights, its own copy of the source")
 def ordinary():
     """Run the folder blocks as PC5's owner does: the same account with its administrator rights taken out, as an ordinary window has it."""
     assert administrator(); kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit)
@@ -236,7 +240,7 @@ def blanks():
         say("BLANK" if ok else "WRONG", name, B[name]["sha256"][:8], "code", code, hide(line)[:110]); FAILED.extend([] if ok else [name])
 def main():
     own_files(); os.environ.pop("PSModulePath", None)   # the job shell is PowerShell 7; its module path hides 5.1's own
-    if sys.argv[1] == "ordinary": assert not administrator(); say("ORDINARY WINDOW, no administrator rights")
+    if sys.argv[1] == "ordinary": own_source()
     say("WINDOWS", ps("$PSVersionTable.PSVersion.ToString()"), sp.run(["py", "-0"], capture_output=True, text=True).stdout.replace("\n", " ")[:300])
     for f in dict(folders=(ordinary,), ordinary=(tools, screen, keys, unused), others=(tools, names, before_install, memory, renewal, blanks))[sys.argv[1]]: t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
     assert not FAILED, FAILED
