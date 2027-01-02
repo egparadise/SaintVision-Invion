@@ -1,0 +1,3 @@
+package/** -text
+*.in -text
+*.py -text
