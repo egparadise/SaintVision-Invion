@@ -38,6 +38,7 @@ def ref():
  with m.connect() as c:
   m.settings(c);return m.ref(c)
 def action(act,*args,bad=False):
+ if act not in ('backup','empty'):args=(*args,'--target',target)
  cmd=[sys.executable,str(tool),act,str(p/'backup'),str(p/'ref.json'),m.pin(r),*args]
  if act!='backup':cmd+=['--manifest',manifest]
  res=sp.run(cmd,capture_output=True)
@@ -48,13 +49,14 @@ def action(act,*args,bad=False):
   log('STOP',act,res.stderr.decode()[-115:]);raise RuntimeError(act)
  return res.stdout.decode().split()[-1]
 def restore():
- pin=action('empty')
+ global target
+ target=pin=action('empty')
  action('restore','--confirm',pin)
  return action('check')
 def compose(*args):
  run('docker','compose','--project-name',os.environ['INV_RELEASE_COMPOSE_PROJECT'],'-f','docker-compose.prod.yml',*args)
 def trial():
- global r,manifest
+ global r,manifest,target
  start('clean',25432,'sample')
  up(repo,'0067')
  base=ref()
@@ -62,7 +64,8 @@ def trial():
  m.durable(d,m.command('pg_dump','-w','-Fc'))
  start('basecopy',25436,'sample')
  with m.connect() as c:m.restore_roles.prepare(c,base['shape']['groups'])
- m.command('pg_restore','-w','-e','-1','-d','service=solo',str(d))
+ with m.connect() as c:guard=m.target_guard(c,m.identity(c))
+ m.guarded_restore(d,guard)
  r={'67':ref()}
  up(repo,'0072');r['72']=ref()
  start('cleanold',25433,'sample')
@@ -71,7 +74,8 @@ def trial():
  m.durable(d,m.command('pg_dump','-w','-Fc'))
  start('oldcopy',25437,'sample')
  with m.connect() as c:m.restore_roles.prepare(c,r['native']['shape']['groups'])
- m.command('pg_restore','-w','-e','-1','-d','service=solo',str(d))
+ with m.connect() as c:guard=m.target_guard(c,m.identity(c))
+ m.guarded_restore(d,guard)
  r['68']=ref()
  m.durable(p/'ref.json',m.encode(r))
  log('REFERENCE_OK')
@@ -97,6 +101,7 @@ def trial():
  log('CONSISTENT_BACKUP_OK')
  start('independent',25435,'saintvision')
  restore()
+ independent=target
  log('INDEPENDENT_RESTORE_OK')
  with m.connect() as c:c.execute('revoke select(version) on public.workloads from inv_kernel')
  action('check',bad=True)
@@ -105,6 +110,13 @@ def trial():
  compose('up','-d','postgres','minio')
  select('dst',5432,'saintvision')
  confirm=restore()
+ intended=target
+ assert intended!=independent
+ target=independent
+ action('check',bad=True)
+ action('apply','--confirm',confirm,bad=True)
+ target=intended
+ log('WRONG_TARGET_REFUSED')
  action('apply','--confirm','0'*64,bad=True)
  assert action('check')==confirm
  log('CONFIRM_REFUSED_UNCHANGED')
@@ -119,8 +131,15 @@ def trial():
  assert action('check')==confirm
  action('apply','--confirm',confirm)
  action('verify','--expect',m.NEXT)
+ target=independent
+ action('verify','--expect',m.NEXT,bad=True)
+ target=intended
  log('FORWARD_OK')
- up(repo,'0074')
+ os.environ['INV_MIGRATION_DSN']='postgresql+psycopg:///?service=solo'
+ target=independent
+ action('base','--confirm','APPROVE_72_TO_74',bad=True)
+ target=intended
+ action('base','--confirm','APPROVE_72_TO_74')
  action('verify','--expect',m.BASE)
  log('BASE_OK')
  if os.environ['CASE']=='rollback':

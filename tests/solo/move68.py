@@ -174,6 +174,15 @@ def private(path,folder=False):
   need(s.st_uid in (0,os.geteuid()) and not s.st_mode&0o022 and not stat.S_ISLNK(s.st_mode),'unsafe path')
  s=path.lstat()
  need((stat.S_ISDIR(s.st_mode) if folder else stat.S_ISREG(s.st_mode) and s.st_nlink==1) and s.st_uid==os.geteuid() and not s.st_mode&0o077,'unsafe input')
+def target_guard(c,approved):
+ need(approved==identity(c),'target pin')
+ cluster,db,oid=c.execute("select system_identifier::text,current_database(),oid from pg_control_system(),pg_database where datname=current_database()").fetchone()
+ return sql.SQL("""do $begin if not exists(select from pg_control_system(),pg_database where system_identifier::text={} and datname=current_database() and datname={} and oid={} and current_user='postgres' and not pg_is_in_recovery()) then raise exception 'target changed'; end if; end$;
+""").format(sql.Literal(cluster),sql.Literal(db),sql.Literal(oid)).as_bytes(c)
+def guarded_restore(arc,guard):
+ script=command('pg_restore','--exit-on-error','--file=-',str(arc))
+ subprocess.run(['psql','-X','-w','-q','-v','ON_ERROR_STOP=1','--single-transaction','-f','-'],
+                input=guard+script+b'\n'+guard,capture_output=True,check=True)
 def run(a):
  os.umask(0o077)
  for k in list(os.environ):
@@ -202,23 +211,46 @@ def run(a):
   return
  private(path,True);private(meta);private(arc)
  m=json.loads(meta.read_bytes());need(pin(m)==a.manifest and m['ref']==a.refpin,'manifest pin')
+ if a.action=='base':
+  from sqlalchemy import event,Engine
+  from alembic import command as alembic
+  from alembic.config import Config
+  need(a.confirm=='APPROVE_72_TO_74','confirmation')
+  seen=[]
+  def guard(conn,rev):
+   c=conn.connection.driver_connection
+   target_guard(c,a.target)
+   need(revision(c)==rev,'destination')
+   seen.append(rev)
+  @event.listens_for(Engine,'begin')
+  def beginning(conn):guard(conn,NEXT)
+  @event.listens_for(Engine,'commit')
+  def committing(conn):guard(conn,BASE)
+  alembic.upgrade(Config('alembic.ini'),BASE)
+  need(seen==[NEXT,BASE],'migration connection')
+  return
  if a.action=='restore':
   need(sha(arc.read_bytes())==m['archive'],'archive pin')
   with connect() as c:
    settings(c);target=identity(c)
    need(system(c)!=m['origin'] and one(c,"select current_database()='saintvision'") and not extras(c) and pc.inventory(c)==dict(tables=[],sequences=[]),'nonempty or original')
-   need(target==a.confirm,'target confirmation')
+   need(target==a.confirm==a.target,'target confirmation')
+   guard=target_guard(c,a.target)
    restore_roles.prepare(c,r['68']['shape']['groups'])
-  command('pg_restore','-w','--exit-on-error','--single-transaction','-d','service='+os.environ['PGSERVICE'],str(arc))
+  guarded_restore(arc,guard)
  if a.action=='apply':
   engine=create_engine('postgresql+psycopg://',creator=connect)
   with engine.begin() as conn:
    c=conn.connection.driver_connection
-   settings(c);forward(c,conn,r,m,a.confirm)
+   settings(c);target_guard(c,a.target);forward(c,conn,r,m,a.confirm)
+   target_guard(c,a.target)
+  with connect() as c:
+   settings(c);target_guard(c,a.target);need(revision(c)==NEXT,'destination')
   print('FORWARD_72_OK')
   return
  with connect() as c:
   c.execute('set transaction isolation level repeatable read read only');settings(c)
+  if a.action!='empty':target_guard(c,a.target)
   if a.action=='empty':
    need(system(c)!=m['origin'] and one(c,"select current_database()='saintvision'") and not extras(c) and pc.inventory(c)==dict(tables=[],sequences=[]),'not fresh')
    print('EMPTY_TARGET',identity(c))
@@ -230,11 +262,11 @@ def run(a):
   else:print('RESTORED_68' if a.action=='restore' else 'CHECK_68',inspect(c,r,m))
 if __name__=='__main__':
  p=argparse.ArgumentParser()
- p.add_argument('action',choices=['precheck','backup','restore','empty','check','apply','verify'])
+ p.add_argument('action',choices=['base','precheck','backup','restore','empty','check','apply','verify'])
  p.add_argument('directory',type=Path)
  p.add_argument('reference',type=Path)
  p.add_argument('refpin')
- p.add_argument('--expect');p.add_argument('--manifest');p.add_argument('--confirm')
+ p.add_argument('--target');p.add_argument('--expect');p.add_argument('--manifest');p.add_argument('--confirm')
  try:run(p.parse_args())
  except Exception as e:
-  print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and str(e) in ('source structure','effective privileges','changed rows','confirmation','row or sequence mismatch','base structure','destination structure') else '',file=sys.stderr);sys.exit(1)
+  print('MOVE_STOP',type(e).__name__,str(e) if type(e)==ValueError and str(e) in ('target pin','source structure','effective privileges','changed rows','confirmation','row or sequence mismatch','base structure','destination structure') else '',file=sys.stderr);sys.exit(1)
