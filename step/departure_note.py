@@ -560,12 +560,12 @@ class Window:
         kind, value, receipt = q["kind"], q["value"], q["receipt"]
         kept = self.answers.get((kind, value, receipt))
         staged = self.still(kind, value if value in SLOTS else None)
-        if kept and boot() < kept[1]:
-            return kept[0], False           # the same work again: the same answer, no second command
         if value in SLOTS and self.ids[value] in staged:
             require(kind == "stage", "already recorded")
             self.words(kind, value, receipt)
             return b"{}", False
+        if kept and boot() < kept[1]:
+            return kept[0], False           # the same work again: the same answer, no second command
         before = self.log.last.get((kind, value))
         require(kind not in LIVE or before is None or not 0 <= time.time() - before <= LIVE[kind],
                 "an earlier answer may still be valid. Wait for it to expire")
