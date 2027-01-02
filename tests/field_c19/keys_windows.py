@@ -102,6 +102,10 @@ def main():
     assert code == 0 and "PUBLIC_KEY_INSTALLED product" in out, out[-1500:]
     code, out = paste("NB-147b", values)
     assert code, out[-800:]
+    (TRUST / "issuance/product.spki-sha256").unlink()  # the power went between the two files
+    (TRUST / "issuance/product.spki-sha256.new-0123").write_bytes(b"")
+    code, out = paste("NB-147b", values)
+    assert code == 0 and "PUBLIC_KEY_INSTALLED product" in out, out[-1500:]
     assert (TRUST / "issuance/product.spki-sha256").read_text().strip() == fingerprint(product)
     relay(at)
     resources()
@@ -141,6 +145,9 @@ def relay(at):
     code, out = paste("NB-151b", values)
     assert code and not (TRUST / "relay.json").exists() and "RELAY_READY" not in out, out[-800:]
     values["따로 적어 둔 창설 원문의 SHA-256 64자"] = hashlib.sha256(founding.read_bytes()).hexdigest()
+    (TRUST / "founding-approved.new-0123/node5").mkdir(parents=True)  # the power went while either was written
+    (TRUST / "founding-approved.new-0123/node5/founding.json").write_bytes(b"{")
+    (TRUST / "relay.json.new-0123").write_bytes(b"")
     code, out = paste("NB-151b", values)
     assert code == 0 and "RELAY_READY node1=" + ids["node1"] in out.replace("\r\n", "") and "FOUNDING_COPY" in out, out[-1500:]
     assert [p.name for p in (approved / "node5").iterdir()] == ["founding.json"] and (approved / "node5/founding.json").read_bytes() == founding.read_bytes()

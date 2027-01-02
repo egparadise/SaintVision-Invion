@@ -49,7 +49,15 @@ def keys():
         t.no("wrong fingerprint", "NB-147a", {ROLE: "product", SRC: home / "product.pub", PIN: owner_pin}, "지문이 적은 값과", 2)
         t.no("unknown role", "NB-147a", {ROLE: "transfer", SRC: home / "product.pub", PIN: pin}, "product, owner, operator", 2)
         assert not (TRUST / "issuance").exists()
-        t.ok("NB-147a", {ROLE: "product", SRC: home / "product.pub", PIN: pin}, "PUBLIC_KEY_INSTALLED product")
+        product = {ROLE: "product", SRC: home / "product.pub", PIN: pin}
+        t.cut("NB-147a", product)
+        assert not any(p.is_file() for p in (TRUST / "issuance").iterdir())
+        t.cut("NB-147a", product, at=2)
+        assert [p.name for p in (TRUST / "issuance").iterdir() if p.is_file()] == ["product.pub"]
+        (TRUST / "issuance/product.pub").write_bytes(owner.read_bytes())
+        t.no("another public key was left", "NB-147a", product, "이미 설치", 2)
+        (TRUST / "issuance/product.pub").write_bytes((home / "product.pub").read_bytes())
+        t.ok("NB-147a", product, "PUBLIC_KEY_INSTALLED product")
         t.no("installed twice", "NB-147a", {ROLE: "product", SRC: home / "product.pub", PIN: pin}, "이미 설치", 2)
         t.no("one key for two duties", "NB-147a", {ROLE: "owner", SRC: home / "product.pub", PIN: pin}, "같은 지문", 2)
         t.ok("NB-147a", {ROLE: "owner", SRC: owner, PIN: owner_pin}, "PUBLIC_KEY_INSTALLED owner")

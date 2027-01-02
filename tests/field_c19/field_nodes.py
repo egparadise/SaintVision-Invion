@@ -53,8 +53,14 @@ def prepare(self, doc):
         prep.observed_layout((work / "argv/argv.json").read_bytes())
         assert digest((work / "argv/inv-node").read_bytes()) == doc["members"]["node1"]["executable"]
     with Site(pc3=True) as t:
-        out = t.ok("NB-149", {"창설 원문 파일의 절대 경로": self.founding, "admin.dsn이 있는 보호된 상태 폴더의 절대 경로": self.state,
-                              "새로 만들 보호 폴더의 절대 경로": work / "bundles"}, "NODE_BUNDLES_READY")
+        bundles = {"창설 원문 파일의 절대 경로": self.founding, "admin.dsn이 있는 보호된 상태 폴더의 절대 경로": self.state,
+                   "새로 만들 보호 폴더의 절대 경로": work / "bundles"}
+        kept = TRUST / "founding" / doc["operation"] / "founding.json"
+        t.cut("NB-149", bundles)
+        assert not kept.exists() and not (work / "bundles").exists()
+        t.cut("NB-149", bundles, at=2)
+        assert kept.read_bytes() == self.founding.read_bytes() and not (work / "bundles").exists()
+        out = t.ok("NB-149", bundles, "NODE_BUNDLES_READY")
         sums = {m[2]: m[1] for m in re.finditer(r"([0-9a-f]{64})  (node\d)\.tar", out)}
         assert len(sums) == 5
     self.limits = work / "limits"
@@ -90,6 +96,9 @@ def prepare(self, doc):
                 self.r.put(altered, (self.public / "node1.argv.json").read_bytes().replace(b"/state/peer", b"/config/peer"))
                 t.no("other path arguments", "NB-150", {**values, "이 PC의 public 폴더에 있는 자리.argv.json의 절대 경로": altered}, "경로 인자가 다릅니다")
                 assert not home.exists() and not docker("ps", "-aq", "--filter", "name=saintvision-nod_")
+            if slot == "node1":
+                t.cut("NB-150", values)
+                assert not home.exists() and not docker("ps", "-aq", "--filter", "name=saintvision-nod_")
             out = t.ok("NB-150", values, "NODE_CREATED")
             self.field["cid"][slot] = cid = re.search(r"NODE_CREATED node\d \S+ ([0-9a-f]{64})", out)[1]
             assert docker("inspect", "--format", "{{.State.Status}}", cid) == "created"
@@ -121,6 +130,15 @@ def commands():
         (loose / "node_layout_endpoint.py").write_bytes(b"")
         t.no("tools anyone can replace", "NB-151a", role("endpoint", tools=loose), "root만 바꿀 수", 2)
         assert not Path("/opt/saintvision/layout-endpoint").exists()
+        entry, rule = Path("/opt/saintvision/layout-endpoint"), Path("/etc/sudoers.d/saintvision-layout-endpoint")
+        t.cut("NB-151a", role("endpoint"))
+        assert not entry.exists() and not rule.exists()
+        t.cut("NB-151a", role("endpoint"), at=2)
+        assert entry.exists() and not rule.exists()
+        whole = entry.read_bytes()
+        entry.write_bytes(b"#!/bin/sh\n")
+        t.no("another command in the place", "NB-151a", role("endpoint"), "다른 내용이 이미 있습니다", 2)
+        entry.write_bytes(whole)
         t.ok("NB-151a", role("endpoint"), "LAYOUT_COMMAND_READY endpoint")
         t.no("second time", "NB-151a", role("endpoint"), "이미 있습니다", 2)
         t.no("no closing tool", "NB-151a", role("observe"), "", 2)
@@ -141,6 +159,8 @@ def commands():
 
 def gate_ready(self):
     with Site() as t:
+        t.cut("NB-151a", role("gate", self.state))
+        assert not (TRUST / "layout-state").exists()
         for name in ("gate", "close"):
             t.ok("NB-151a", role(name, self.state), "LAYOUT_COMMAND_READY " + name)
 

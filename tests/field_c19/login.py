@@ -351,6 +351,9 @@ def main():
         t.no("not confirmed", "NB-180", values("swap"), answer=lambda n: "no " + n)
         assert not new.exists()
         unchanged()
+        t.cut("NB-180", values("swap"), target=OWNER)
+        assert not new.exists()
+        unchanged()
         t.no("business rights missing", "NB-180", values("swap"), "DB 명령이 거절", target=OWNER)
         unchanged()
         assert stat.S_IMODE(new.stat().st_mode) == 0o600
@@ -378,6 +381,8 @@ def main():
         got = subprocess.run([PY, "-B", "tools/check_transition_definer_profile.py", "--expect", "transition", "--operator-role", OWNER], cwd=REPO, capture_output=True, text=True,
                              env=dict(env, PGSERVICE="fixture", PGSERVICEFILE=str(service), PGPASSFILE=str(passwords), INV_AUDIT_DSN=dsn))
         note("FACT definer profile", got.returncode, re.sub(r"[0-9a-f]{32,}", "<hex>", got.stdout + got.stderr).replace(secret, "<>")[-400:])
+        t.cut("NB-180", values("swap"), target=OWNER)
+        unchanged()
         out = t.ok("NB-180", values("swap"), "FOUNDING_LOGIN_OK 계정=" + OWNER, target=OWNER)
         made = conninfo_to_dict(live.read_text().strip())
         assert made["user"] == OWNER and made["dbname"] == "saintvision" and len(made["password"]) >= 32 and made["password"] not in out
@@ -389,6 +394,10 @@ def main():
         t.no("no return after the start", "NB-180", values("restore"), "창설이 이미 시작됐습니다", target=OWNER)
         t.ok("NB-180", values("check"), "FOUNDING_LOGIN_OK")
         (state / "private-state.json").unlink()
+        t.cut("NB-180", values("restore"), target=OWNER)
+        assert not new.exists() and digest(live) == second
+        t.cut("NB-180", values("restore"), at=2, target=OWNER)
+        assert digest(new) == digest(live) == second
         out = t.ok("NB-180", values("restore"), "ADMIN_DSN_RESTORED 계정=" + READER, target=OWNER)
         assert digest(live) == first and digest(new) == second
         t.no("the old login", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")

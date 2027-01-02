@@ -41,6 +41,20 @@ class Site(Terminal):
         note("OK", name)
         return out
 
+    def cut(self, name, values=(), at=1, **kw):
+        """The power goes at the nth placing: everything the block started is killed just before that rename."""
+        shim = Path("/root/cut-bin")
+        shim.mkdir(mode=0o700, exist_ok=True)
+        (shim / "mv").write_text('#!/bin/sh\nn=$(( $(cat /root/cut-bin/left) - 1 )); echo $n >/root/cut-bin/left\n[ $n -gt 0 ] || kill -9 0\nexec /usr/bin/mv "$@"\n')
+        (shim / "mv").chmod(0o700)
+        (shim / "left").write_text(str(at))
+        super().paste("PATH=/root/cut-bin:$PATH; hash -r")
+        got, out, _ = self.paste(block(name, values), **kw)
+        super().paste("PATH=${PATH#/root/cut-bin:}; hash -r")
+        assert got == 137 and (shim / "left").read_text().strip() == "0", (name, at, got, out[-800:])
+        note("CUT", name, "at placing", at)
+        return out
+
     def no(self, label, name, values=(), wanted="", code=None, **kw):
         got, out, _ = self.paste(block(name, values), **kw)
         if not got or wanted not in out or (code is not None and got != code):

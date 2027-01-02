@@ -163,6 +163,8 @@ def cut_backup(self, doc):
         said, second, aside = turned(t, first)
         # The same paste once more, and after a stop between the new setting and the old folder's name.
         os.rename(aside, first)
+        for name in ("part", "new"):  # PC4 lost power while it wrote either copy
+            (TRUST / f"founding-backup.json.{name}-20260101T000000Z").touch(mode=0o600)
         assert last(t.ok("NB-211", pc4("PC5_BACKUP_NOT_COMPLETE " + op), "보관: " + str(aside)), "PC4_BACKUP_FOLDER_READY") == said
         assert json.loads(HERE.read_bytes())["folder"] == str(second) and aside.exists() and not first.exists()
         note("OK NB-211 again changes nothing and finishes the name")
@@ -198,11 +200,18 @@ def cut_backup(self, doc):
         note("OK NB-212")
         assert {p.name: (digest(p.read_bytes()), p.stat().st_ino) for p in third.iterdir()} == whole and len(whole) == 13 and pinned.read_text() == digest(made)
     assert CALLS.read_text().split() == ["collect", "collect", "collect", "collect", "resume", "resume"]
-    from node_fixed_backup import CONFIRM, check_cutover
-    from node_finalization_release import age_authenticator
-    from node_founding_backup import scope
-    assert check_cutover(confirmation=CONFIRM, raw=made, signature=(third / "backup.sig").read_bytes(), directory=third, trust=TRUST,
-                         authenticate=age_authenticator(HOME / "age/identity"), **scope(doc)) == digest(made)
+    check = """import json, sys
+from pathlib import Path
+sys.path[:0] = sys.argv[1:3]
+from node_fixed_backup import CONFIRM, check_cutover
+from node_finalization_release import age_authenticator
+from node_founding_backup import scope
+from node_transition_approval import TRUST
+home, folder = Path(sys.argv[3]), Path(sys.argv[4])
+print(check_cutover(confirmation=CONFIRM, raw=(folder / "backup.json").read_bytes(), signature=(folder / "backup.sig").read_bytes(), directory=folder,
+                    trust=TRUST, authenticate=age_authenticator(home / "age/identity"), **scope(json.loads((home / "in/founding.json").read_bytes()))))"""
+    got = subprocess.run([PY, "-I", "-B", "-c", check, str(REPO / "tools"), str(REPO / "deploy/lan"), str(HOME), str(third)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    assert got.returncode == 0 and got.stdout.strip() == digest(made), got.stderr[-800:]
     note("OK the backup cut in four places is complete, signed, pinned and accepted by the first renewal's check")
 
 
@@ -260,7 +269,21 @@ def setup(self, doc):
     with Site() as t:
         for slot in ("node1", "node2", "node3", "node4"):  # NB-192 itself; the first three settings then move aside, one machine having one place
             more = ("none", identity, HOME / "custody/first", end) if slot == "node4" else ("cut-backup" if slot == "node3" else "none", "none", "none", "none")
-            t.ok("NB-192", dict(zip(names, (slot, approval, sha, public, *more))), "BACKUP_CONFIG_READY " + slot)
+            given = dict(zip(names, (slot, approval, sha, public, *more)))
+            if slot in ("node1", "node4"):  # the power goes while the setting is written
+                old = set(TRUST.glob("founding-backup.json.part-*"))
+                t.cut("NB-192", given)
+                left, = set(TRUST.glob("founding-backup.json.part-*")) - old
+                assert not HERE.exists() and json.loads(left.read_bytes())["slot"] == slot
+                left.write_bytes(left.read_bytes()[:20])
+            t.ok("NB-192", given, "BACKUP_CONFIG_READY " + slot)
+            if slot in ("node1", "node4"):
+                before = HERE.read_bytes(), HERE.stat().st_ino, HERE.stat().st_nlink
+                t.no("the same setting is there", "NB-192", given, "지금 적은 값과 같습니다", 1)
+                HERE.write_bytes(before[0][:30])
+                t.no("another setting is there", "NB-192", given, "지금 적은 값과 다릅니다", 1)
+                HERE.write_bytes(before[0])
+                assert (HERE.read_bytes(), HERE.stat().st_ino, HERE.stat().st_nlink) == before and before[2] == 1
             if slot != "node4":
                 os.rename(HERE, HOME / (slot + ".json"))
                 own = HOME / (slot + "-own")

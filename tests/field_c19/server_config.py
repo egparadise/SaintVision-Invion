@@ -417,6 +417,8 @@ def limits(box, image):
         t.no("made without an approval", "NB-190c", values("make", folder=out), "승인된 표의 해시", 2)
         t.no("a PC changed after the approval", "NB-190c", values("make", sha, out, node4="16:34359738368"), "승인된 표와 다릅니다")
         assert not out.exists()
+        t.cut("NB-190c", values("make", sha, out))
+        assert not out.exists()
         said = t.ok("NB-190c", values("make", sha, out), "NODE_LIMITS_OK make")
         t.no("the same folder again", "NB-190c", values("make", sha, out), "아직 없는 OUT", 2)
     shown = dict(re.findall(r"LIMITS (node\d) ([0-9a-f]{64})", said))
