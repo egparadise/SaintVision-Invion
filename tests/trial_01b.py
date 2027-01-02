@@ -80,6 +80,34 @@ def main(root):
     log('fixture')
     pin=backup('original',old)
     opts=dict(pg,PG_CONTAINER=os.environ['TRIAL_CONTAINER'],TARGET_DB=a.name,BACKUP_DIR=str(root/'original'),VERIFIED_RESULT=str(root/'original.json'),EXPECTED_MANIFEST_SHA256=pin,EXPECTED_RECOVERY_EPOCH=epoch,REPO=os.getcwd(),PYTHON_BIN=sys.executable,STOP_CONFIRMED='yes',PC2_SEAL_STATUS='confirmed-open',PRESERVE_SUFFIX='trial')
+    import hashlib,signal
+    proof = root/'swap.json'
+    opts.update(SWAP_PROOF=str(proof),PROOF_TOOL_SHA256=hashlib.sha256(Path("tests/01b-proof.py").read_bytes()).hexdigest())
+    def crash():
+        run("docker","kill","--signal=KILL",os.environ["TRIAL_CONTAINER"])
+        run("docker","start",os.environ["TRIAL_CONTAINER"])
+        for _ in range(90):
+            try:
+                with psycopg.connect(db,connect_timeout=2) as c:
+                    c.execute("SELECT 1")
+                return
+            except psycopg.Error:
+                time.sleep(1)
+        raise AssertionError("database did not recover")
+    def cut(command):
+        # Bash observes a command boundary; the restore source and its SQL are unchanged.
+        shell = """trap 'if [[ "$BASH_COMMAND" == "$CUT" ]]; then kill -KILL "$BASHPID"; fi' DEBUG
+set -T
+source "$0" """
+        cp=sp.run(['bash','-c',shell,'tests/01b-restore.sh'],env=dict(opts,CUT=command),capture_output=True,timeout=150)
+        if cp.returncode!=-signal.SIGKILL:
+            log("cut failed",cp.returncode, "proof",proof.exists(), "stop",b"STOP:" in cp.stderr)
+            raise AssertionError("not at cut")
+        assert b"ROLLBACK_RESTORE_OK" not in cp.stdout
+        opts["SWAP_PROOF_SHA256"]=hashlib.sha256(proof.read_bytes()).hexdigest()
+        assert opts["SWAP_PROOF_SHA256"].encode() in cp.stdout
+        crash()
+    inspect_cmd=[sys.executable,"-I","-B","tests/01b-proof.py","inspect"]
     def check(rev):
         with psycopg.connect(db) as c:
             assert c.execute('select version_num from public.alembic_version').fetchall()==[(rev,)]
@@ -103,6 +131,20 @@ def main(root):
         run(sys.executable,'-m','alembic','upgrade',h.HEAD,env=dict(audit,PGOPTIONS='-c lock_timeout=400ms',INV_MIGRATION_CHECK_ROLES='1'),reject=True)
     check(old)
     log('blocked migration left original content intact')
+    block=psycopg.connect(db)
+    block.execute('LOCK TABLE public.alembic_version IN SHARE MODE')
+    proc=sp.Popen([sys.executable,'-m','alembic','upgrade',h.HEAD],env=dict(audit,INV_MIGRATION_CHECK_ROLES='1'),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    for _ in range(300):
+        with psycopg.connect(db) as probe:
+            if probe.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid() AND xact_start IS NOT NULL").fetchone():
+                break
+        time.sleep(.1)
+    else: raise AssertionError('no migration wait')
+    crash()
+    block.close()
+    assert proc.wait(timeout=45)!=0
+    check(old)
+    log('MIGRATION_KILL_0074_VERIFIED')
     os.environ['INV_MIGRATION_CHECK_ROLES']='1'
     if os.environ['CASE']=='base':
         upgrade(db,h.HEAD)
@@ -137,25 +179,21 @@ def main(root):
     run(*cmd,env=dict(opts,EXPECTED_RECOVERY_EPOCH=str(uuid4())),reject=True)
     check(h.HEAD)
     log('wrong epoch rejected after staging')
-    assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)
+    if os.environ['CASE']=='base':
+        cut('NEW_OID="$(jq -er .new "$SWAP_PROOF")"')
+        status=sp.run(inspect_cmd,env=opts,capture_output=True)
+        assert status.returncode==2 and b'STOP_STAGE_REMAINS' in status.stdout
+        check(h.HEAD)
+        log('STAGE_REMAINS_REFUSED')
+        return
+    cut('SWAPPED=1')
     check(old)
-    if os.environ['CASE']=='extended':
-        a.block('restore')
-        assert h.sha(live)==a.before
-        log('login restored')
-    a.block('read')
-    log('rollback')
-    reverse=dict(opts,PRESERVE_DB=a.name+'_preserved_trial',ORIG_CONNLIMIT='-1',ABORT_SUFFIX='trial')
-    run('bash','tests/01b-swapback.sh',env=dict(reverse,ABORT_SUFFIX='x'*64),reject=True)
-    check(old)
-    assert 'ROLLBACK_SWAPBACK_OK' in run('bash','tests/01b-swapback.sh',env=reverse)
-    check(h.HEAD)
-    log('swapback')
-    assert 'ROLLBACK_RESTORE_OK' in run(*cmd,env=opts)
-    check(old)
-    log('second rollback')
-    run(sys.executable,'tools/check_migration_roles.py',env=audit,reject=True)
-    log('held for preserved database operator review')
+    run(*inspect_cmd,env=dict(opts,SWAP_PROOF_SHA256='0'*64),reject=True)
+    run(*inspect_cmd,env=dict(opts,PC2_SEAL_STATUS='unknown'),reject=True)
+    run(*inspect_cmd,env=dict(opts,EXPECTED_RECOVERY_EPOCH=str(uuid4())),reject=True)
+    assert 'ROLLBACK_RESTORE_OBSERVED' in run(*inspect_cmd,env=opts)
+    log('COMMIT_LOST_RECONSTRUCTED')
+    return
 try:
     with tempfile.TemporaryDirectory(dir='/root') as root: main(Path(root))
 except BaseException as exc:

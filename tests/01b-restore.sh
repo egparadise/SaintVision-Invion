@@ -168,15 +168,21 @@ with psycopg.connect(dbname=sys.argv[2],connect_timeout=5) as db:
 PY
 LIMIT="$(jq -er '.operational.connectionLimit' "$BACKUP_DIR/manifest.json")"
 [[ "$LIMIT" =~ ^(-1|[1-9][0-9]*)$ ]]
+export ORIG_CONNLIMIT
+PROOF_TOOL="$(dirname "$0")/01b-proof.py"
+printf '%s  %s\n' "${PROOF_TOOL_SHA256:?}" "$PROOF_TOOL" | sha256sum -c -
+"$PYTHON_BIN" -I -B "$PROOF_TOOL" prepare
+NEW_OID="$(jq -er .new "$SWAP_PROOF")"
 printf '%s\n' \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (:'target_db', :'stage_db') AND pid <> pg_backend_pid();" \
   'BEGIN;' \
+  "SELECT 1 / ((SELECT count(*) FROM pg_database WHERE (datname=:'target_db' AND oid=:'old_oid'::oid AND datconnlimit=:'old_limit'::int) OR (datname=:'stage_db' AND oid=:'new_oid'::oid AND datconnlimit=0))=2 AND (SELECT system_identifier::text FROM pg_control_system())=:'sysid')::int;" \
   'ALTER DATABASE :"target_db" RENAME TO :"preserve_db";' \
   'ALTER DATABASE :"preserve_db" CONNECTION LIMIT 0;' \
   'ALTER DATABASE :"stage_db" RENAME TO :"target_db";' \
   'ALTER DATABASE :"target_db" CONNECTION LIMIT :new_limit;' \
   'COMMIT;' \
   | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 \
-    -v target_db="$TARGET_DB" -v preserve_db="$PRESERVE_DB" -v stage_db="$STAGE_DB" -v new_limit="$LIMIT"
+    -v target_db="$TARGET_DB" -v preserve_db="$PRESERVE_DB" -v stage_db="$STAGE_DB" -v new_limit="$LIMIT" -v old_oid="$EXPECTED_OID" -v new_oid="$NEW_OID" -v old_limit="$ORIG_CONNLIMIT" -v sysid="$EXPECTED_SYSID"
 SWAPPED=1
 echo "ROLLBACK_RESTORE_OK target=${TARGET_DB} preserved=${PRESERVE_DB} preservedOriginalConnectionLimit=${ORIG_CONNLIMIT}"
