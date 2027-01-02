@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
 from common import PY, REPO, SHA, Site, note, run
@@ -46,6 +47,7 @@ def source():
                             env={k: v for k, v in env.items() if not k.startswith("PG")} | dict(PGSERVICE="fixture", PGSERVICEFILE=str(service), PGPASSFILE=str(secret)))
     pins = dict(s1=json.loads(backup.stdout)["transferSha256"])
     with Site(pc3=True, hide=[password]) as t:
+        pins.update(image_record(t, upgrade, dsn))
         values = {"NB-54a의 서비스 이름": "fixture", "root만 읽는 서비스 파일의 절대 경로": service, "root만 읽는 암호 파일의 절대 경로": secret,
                   "조직 UUID": tenant, "복구 세대 UUID": epoch, "/root 또는 /srv 아래 0700 폴더 안의 아직 없는 절대 경로": ORIGINAL}
         t.no("no private folder yet", "NB-162a", values, "미리 만든", 2)
@@ -66,6 +68,68 @@ def source():
     note("source PASS")
 
 
+def image_record(t, upgrade, dsn):
+    """NB-222 on both images: the one PC3 runs, and the other kind, each with what it must refuse."""
+    import psycopg
+
+    def db(name, text, base="postgres"):
+        return run("docker", "exec", name, "psql", "-XqAt", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", base, "-c", text)
+
+    def values(out, approved=None, name="pc3-source", base="saintvision", sha=None):
+        return {"지금 도는 운영 DB의 컨테이너 이름": name, "운영 DB 이름": base, "아직 없는 새 JSON 파일의 절대 경로": out,
+                "승인된 NB-222 파일의 절대 경로. 처음 읽을 때는 none": approved or "none",
+                "승인 기록에 적힌 그 파일의 SHA-256. 처음 읽을 때는 none": sha or (digest(approved) if approved else "none")}
+
+    def started(name):
+        return run("docker", "inspect", "-f", "{{.Id}} {{.State.StartedAt}}", name)
+    password = os.environ["POSTGRES_PASSWORD"]
+    run("docker", "run", "--name", "debian-source", "-d", "-p", "127.0.0.1:55433:5432", "-e", "POSTGRES_PASSWORD=" + password, "postgres:16")
+    for _ in range(120):
+        if not subprocess.run(["docker", "exec", "debian-source", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], capture_output=True).returncode:
+            break
+        time.sleep(0.5)
+    other = dsn.replace("port=55432", "port=55433")
+    assert other != dsn
+    with psycopg.connect(other + "postgres", autocommit=True) as c:
+        c.execute("CREATE DATABASE saintvision")
+    upgrade(other + "saintvision", "0074_device_withdrawal")
+    records, no = {}, HOME3 / "no.json"
+    for name, owner in (("pc3-source", "70:70"), ("debian-source", "999:999")):
+        before, first = started(name), HOME3 / (name + ".json")
+        out = t.ok("NB-222", values(first, name=name), "DB_BASE_READ")
+        assert "DB_BASE_APPROVED" not in out and first.stat().st_mode & 0o777 == 0o600
+        records[name] = record = json.loads(first.read_text())
+        assert record["digest"] in out and record["owner"] == owner and record["composeProject"] == "" and record["revision"] == "0074_device_withdrawal"
+        t.ok("NB-222", values(HOME3 / (name + "-again.json"), first, name), "DB_BASE_APPROVED")
+        t.no("another database name", "NB-222", values(no, first, name, "other"), "DB 이름이 다릅니다")
+        t.no("a file nobody approved", "NB-222", values(no, first, name, sha="0" * 64), "승인된 파일이 아닙니다", 2)
+        db(name, "ALTER TABLE inv.nodes ADD COLUMN by_hand text", "saintvision")
+        t.no("a table changed by hand", "NB-222", values(no, first, name), "승인된 값과 다릅니다: schemaSha256")
+        db(name, "ALTER TABLE inv.nodes DROP COLUMN by_hand", "saintvision")
+        seen = record["databases"]["saintvision"][5]
+        db(name, "UPDATE pg_database SET datcollversion='1.0' WHERE datname='saintvision'")
+        t.no("another collation version", "NB-222", values(no, first, name), "정렬 판이 지금 이미지의 것과 다릅니다")
+        db(name, f"UPDATE pg_database SET datcollversion={repr(seen) if seen else 'NULL'} WHERE datname='saintvision'")
+        db(name, "UPDATE public.alembic_version SET version_num='0068_first_workspace_intent'", "saintvision")
+        t.no("a revision this release does not know", "NB-222", values(no, first, name), "올릴 수 없는 DB 판입니다")
+        unknown = HOME3 / (name + "-0068.json")
+        out = t.no("the same on the first reading", "NB-222", values(unknown, name=name), "올릴 수 없는 DB 판입니다")
+        assert "DB_BASE_READ" not in out and json.loads(unknown.read_text())["revision"].startswith("0068_")
+        db(name, "UPDATE public.alembic_version SET version_num='0074_device_withdrawal'", "saintvision")
+        t.ok("NB-222", values(HOME3 / (name + "-last.json"), first, name), "DB_BASE_APPROVED")
+        assert started(name) == before and not no.exists()
+    mine, theirs = records["pc3-source"], records["debian-source"]
+    assert mine["schemaSha256"] == theirs["schemaSha256"] and mine["digest"] != theirs["digest"]
+    assert mine["databases"]["saintvision"][5] is None and theirs["databases"]["saintvision"][5]
+    for name, approved in (("pc3-source", "debian-source"), ("debian-source", "pc3-source")):
+        out = t.no("the other kind of image was approved", "NB-222", values(no, HOME3 / (approved + ".json"), name), "승인된 값과 다릅니다")
+        assert all(word in out for word in ("digest", "owner", "package", "container"))
+    run("docker", "stop", "debian-source")
+    t.no("the database does not run", "NB-222", values(no, name="debian-source"), "돌고 있지 않습니다")
+    run("docker", "rm", "-fv", "debian-source")
+    return dict(digest=mine["digest"], package=mine["package"], debian=theirs["digest"], debianPackage=theirs["package"])
+
+
 def pc4():
     assert os.getuid()
     share, export = Path.home() / "saintvision-share", Path.home() / "export"
@@ -76,8 +140,17 @@ def pc4():
         t.no("another commit", "NB-163a", {**build, "최종 승인 SHA 40자": "0" * 40})
         out = t.ok("NB-163a", {**build, "최종 승인 SHA 40자": SHA}, "TOOLS sha256:", limit=900)
         tools = [x.split()[1] for x in out.splitlines() if x.startswith("TOOLS sha256:")][-1]
-        common = {"승인 기록의 도구 이미지 sha256: ID": tools,
-                  "승인 기록의 postgres:16-alpine 이미지 sha256: ID": run("docker", "image", "inspect", "-f", "{{.Id}}", "postgres:16-alpine"),
+        def ready(digest, package, pull="no"):
+            return {"NB-222의 DIGEST": digest, "NB-222의 PACKAGE": package, "no 또는 yes": pull}
+
+        def prepared(digest, package):
+            out = t.ok("NB-223", ready(digest, package), "DB_IMAGE_READY")
+            return [x.split()[1] for x in out.splitlines() if x.startswith("POSTGRES sha256:")][-1]
+        t.no("not on this machine", "NB-223", ready("sha256:" + "0" * 64, pins["package"]), "이 이미지가 없습니다", 3)
+        t.no("another version", "NB-223", ready(pins["digest"], "16.0"), "PACKAGE가 PC3과 다릅니다", 2)
+        image, debian = prepared(pins["digest"], pins["package"]), prepared(pins["debian"], pins["debianPackage"])
+        assert image == run("docker", "image", "inspect", "-f", "{{.Id}}", "postgres:16-alpine") != debian
+        common = {"승인 기록의 도구 이미지 sha256: ID": tools, "NB-223의 POSTGRES": image, "NB-222의 DIGEST": pins["digest"],
                   "승인 기록의 verify.tar 해시": digest(export / "verify.tar"), "승인 기록의 pc4_restore.py 해시": digest(export / "pc4_restore.py")}
         values = {**common, "0074 또는 extended": "0074", "백업 때 적은 역할. S1에서 비웠으면 비움": "", "PC3 백업이 낸 transferSha256": pins["s1"]}
 
@@ -99,14 +172,17 @@ def pc4():
             assert not run("docker", "ps", "-aq", "--filter", "name=pc3-restore-") and not run("docker", "ps", "-aq", "--filter", "name=pc4-verify-")
             assert not run("docker", "volume", "ls", "-q", "--filter", "name=restore-")
 
-        # One block for the whole of it.
+        # One block for the whole of it. The last of these has both values of the wrong image, so only the restore itself can tell.
         t.no("an unknown profile", "NB-178", {**values, "0074 또는 extended": "0091"}, "0074 또는 extended만", 2)
-        t.no("another database image", "NB-178", {**values, "승인 기록의 postgres:16-alpine 이미지 sha256: ID": "sha256:" + "0" * 64}, "승인 기록과 다릅니다", 2)
+        t.no("no such image", "NB-178", {**values, "NB-223의 POSTGRES": "sha256:" + "0" * 64}, "PC3의 DB와 같은 이미지가 아닙니다", 2)
+        t.no("another image than PC3 runs", "NB-178", {**values, "NB-223의 POSTGRES": debian}, "PC3의 DB와 같은 이미지가 아닙니다", 2)
         assert not list(share.iterdir())
         t.no("nothing copied yet", "NB-178", values, answer=lambda n: "no " + n, wanted="실행하지 않았습니다", code=2)
         t.no("said copied but it was not", "NB-178", values, answer=lambda n: "COPIED " + n)
         t.no("another backup arrived", "NB-178", {**values, "PC3 백업이 낸 transferSha256": "0" * 64}, answer=copied)
+        t.no("both values of the wrong image", "NB-178", {**values, "NB-223의 POSTGRES": debian, "NB-222의 DIGEST": pins["debian"]}, "복원이 실패했습니다", answer=copied, limit=600)
         assert (newest() / "copy/snapshot.dump").exists() and not (newest() / "pc4-restore.json").exists()
+        clean()
         out = t.no("the result did not arrive on PC3", "NB-178", values, "사본을 지우지 않았습니다", 3, answer=copied, moved=lambda: "0" * 64, limit=600)
         work = newest()
         assert "PC4_RESTORE_OK" in out and (work / "copy/snapshot.dump").exists()
@@ -124,6 +200,8 @@ def pc4():
             return Path([x.split()[1] for x in out.splitlines() if x.startswith("WORK ")][-1])
         work = workspace()
         deliver(work)
+        t.no("another image than PC3 runs", "NB-164a", {**values, "NB-163b의 WORK": work, "NB-223의 POSTGRES": debian}, "PC3의 DB와 같은 이미지가 아닙니다", 2)
+        (work / "start.utc").unlink(missing_ok=True)
         out = t.ok("NB-164a", {**values, "NB-163b의 WORK": work}, "PC4_RESTORE_OK", limit=600)
         names = [x for x in out.splitlines() if x.startswith("temporary objects ")][-1].split()[2:]
         t.ok("NB-165", {**done, "정리할 WORK": work, "화면의 pc4-verify- 이름": names[0], "화면의 pc3-restore- 또는 sv-independent-restore- 이름": names[1]}, "PC4_COPY_REMOVED")

@@ -1,0 +1,145 @@
+name: Field boot c19
+on:
+  push:
+    branches: [ci/claude/field-blocks-c19]
+    paths: [tests/field_c19/boot_field.py, tests/first_founding_real.py, .github/workflows/boot-field-c19.yml]
+permissions:
+  contents: read
+jobs:
+  five-node-founding:
+    name: five-node-founding (${{ matrix.case }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: initial-two-renewals
+            window: '1'
+            real_wait: '0'
+            target: tests/pg_founding_restricted.py
+            done: FIVE_FOUNDING_TWO_RENEWALS_OK
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Use the product's own founding tests
+        run: |
+          git fetch -q --depth=1 origin 736110dbd8f936062c1dde79c3ea8722eb84a9c5
+          git checkout -q FETCH_HEAD -- tests/founding_linux.py tests/pg_founding_crash.py tests/pg_founding_restricted.py
+      - name: Install disposable test dependencies
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends age
+          python -m pip install . ./services/control-plane pytest httpx uvicorn pexpect
+      - uses: actions/checkout@v4
+        if: startsWith(matrix.case, 'four-')
+        with:
+          persist-credentials: false
+          ref: 22139b46713d727ca45a62a147dad43ce9ce8168
+          path: access-trial
+      - name: Check isolated local SSH service
+        if: startsWith(matrix.case, 'four-')
+        run: |
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh init
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/four_live_setup.sh smoke
+      - name: Build deployment recipes and prepare isolated services
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16 python:3.12-slim
+          minio=$(python tools/ci_images.py --ref coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629)
+          go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
+          sed "1s|^FROM golang@[^ ]* |FROM $go_image |" deploy/lan/Dockerfile.node.transition-remote > "$RUNNER_TEMP/Node"
+          docker build --pull=false -f "$RUNNER_TEMP/Node" -t founding-node:trial .
+          if test '${{ matrix.window }}' = 1; then
+            mkdir "$RUNNER_TEMP/probe"
+            docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/probe:/out" -w /src/services/node-agent -e CGO_ENABLED=0 "$go_image" \
+              sh -ec 'go build -buildvcs=false -trimpath -o /out/probe ./tests/probe && go build -buildvcs=false -trimpath -o /out/inv-supervisor ./cmd/inv-supervisor'
+            docker build --pull=false --network=none -f deploy/lan/Dockerfile.probe -t founding-probe:trial "$RUNNER_TEMP/probe"
+          fi
+          docker build --pull=false -f deploy/Dockerfile.backend -t founding-api:trial .
+          cid=$(docker create founding-node:trial)
+          sudo install -d -m 700 /root/founding-bin
+          sudo docker cp "$cid:/inv-node" /root/founding-bin/inv-node
+          docker rm "$cid"
+          docker network create founding
+          docker run --name saintvision-minio --network founding -d "$minio" server /data
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name saintvision-postgres --network founding -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do
+            if docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          docker exec saintvision-postgres pg_isready -h 127.0.0.1 -U postgres
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+      - name: Found five nodes and run the case
+        env:
+          INV_PENDING: ${{ matrix.pending }}
+          INV_FOUR_RELAY: ${{ startsWith(matrix.case, 'four-') && '1' || '0' }}
+          INV_FOUNDING_CONTAINERS: '1'
+          INV_FOUNDING_REAL_WAIT: ${{ matrix.real_wait }}
+          INV_INITIAL_WINDOW: ${{ matrix.window }}
+          INV_BOOT_FIELD: '1'
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$PWD:$PWD/tests/field_c19:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          pg_restore --version | grep -F ' 16.'
+          sudo git config --global --add safe.directory "$PWD/baseline"
+          sudo git config --global --add safe.directory "$PWD"
+          if test "$INV_INITIAL_WINDOW" = 1; then
+            python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+            mkdir "$RUNNER_TEMP/n"
+            tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
+            docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
+          fi
+          mkdir -p dist
+          trap 'sudo chown -R "$(id -u):$(id -g)" dist' EXIT
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,INV_TEST_ADMIN_DSN,INV_INITIAL_WINDOW,INV_BOOT_FIELD,INV_FOUR_RELAY,INV_PENDING,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH \
+            env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals \
+            --junitxml="$PWD/dist/five-node-founding-${{ matrix.case }}.xml" '${{ matrix.target }}' | tee "$RUNNER_TEMP/founding.log"
+          test "$(grep -cE '^BOOT_FIELD [12] DONE' "$RUNNER_TEMP/founding.log")" = 2
+          grep -F '${{ matrix.done }}' "$RUNNER_TEMP/founding.log"
+          if test "$INV_FOUR_RELAY" = 1; then
+            for line in FOUR_WRONG_DATABASE_TENANT_EPOCH_REFUSED FOUR_DEPARTURE_CLOSED FOUR_ACCESS_OPEN FOUR_ARCHIVE_MISSING_REFUSED_THEN_RESTORED FOUR_REMOVED_WRITE_REFUSED FOUR_ACTIVE_UNREACHABLE_STOPPED FOUR_CLOCK FOUR_LATE_INSTALL_REFUSED FOUR_FINALIZE_DISCONNECTED FOUR_RELAY_RETIRED; do
+              grep -F "$line" "$RUNNER_TEMP/founding.log"
+            done
+            test "$(grep -cF FOUR_VERIFIED "$RUNNER_TEMP/founding.log")" = 8
+            test "$(grep -cF FOUR_FINISHED_REOPEN_AND_WRITE_REFUSED "$RUNNER_TEMP/founding.log")" = 4
+            if test "$INV_PENDING" = 1; then
+              grep -F FOUR_MIXED_GENERATION_REFUSED "$RUNNER_TEMP/founding.log"
+              grep -F FOUR_PENDING_CLOSED_OTHER_TENANT_INTACT_ROLLBACK_OK "$RUNNER_TEMP/founding.log"
+            fi
+          fi
+          if test '${{ matrix.case }}' = login-handover; then
+            if grep -F SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log"; then exit 1; fi
+            for line in NB180_UNSWAPPED_REJECTED S13_RUNTIME_OBSERVED_FIVE RENEWAL_LOGIN_LIFECYCLE_OK; do
+              grep -F "$line" "$RUNNER_TEMP/founding.log"
+            done
+            test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
+          else
+            test "$(grep -cF SHORTENED_10_MINUTE_APPROVAL_WAIT "$RUNNER_TEMP/founding.log")" = 2
+          fi
+          if test "$INV_INITIAL_WINDOW" = 1 && test '${{ matrix.case }}' != login-handover; then
+            test "$(grep -cF FIRST_RELAY_SEALED "$RUNNER_TEMP/founding.log")" = 5
+            test "$(grep -cF RENEWAL_LOGIN_LIFECYCLE_OK "$RUNNER_TEMP/founding.log")" = 1
+            for line in CONTAINER_JOB_OK 'BACKUP_11_OK MARKERS_15_OK' 'PC5 stopped SIGKILL rollback refused publication resumed' \
+              OVERLAP_14400_REJECTED_NO_CHANGE 'OVERLAP_SECONDS_OK 1 14400' 'OVERLAP_SECONDS_OK 2 21600'; do
+              grep -F "$line" "$RUNNER_TEMP/founding.log"
+            done
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: boot-field-five-node-founding-${{ matrix.case }}
+          path: dist
+          if-no-files-found: error

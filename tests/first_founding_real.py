@@ -483,6 +483,9 @@ def run(linux, doc):
                 == [(i, 5) for i in range(1, number + 2)]
             )
         r.mark(label + " five finalized and retired")
+        if os.getenv("INV_BOOT_FIELD") == "1":
+            from boot_field import check
+            check(linux, number)
         if os.getenv("INV_FOUR_RELAY") == "1":
             from four_live import depart
             depart(linux, cycle)
