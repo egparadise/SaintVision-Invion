@@ -8,7 +8,14 @@ say = lambda *a: print(*a, flush=True)
 SRC = Path("/etc/apt/sources.list.d/ubuntu.sources"); KEYS = Path("/usr/share/keyrings/ubuntu-archive-keyring.gpg")
 TOOL = "/root/field/pc1_additions.py"
 ALL = "age age-keygen python3.12-venv"
-state = lambda: (sh("dpkg-query -W"), sh("ls -A /var/tmp; ls -lR --time-style=full-iso /var/lib/apt/lists | sha256sum; ls -A /var/cache/apt/archives; find /etc -type f -newer /root/mark | sort"), sh("systemctl show -p MainPID docker ssh"))
+state = lambda: (sh("dpkg-query -W"), sh("ls -A /var/tmp; ls -lR --time-style=full-iso /var/lib/apt/lists; ls -A /var/cache/apt/archives; find /etc -type f -newer /root/mark | sort"), sh("systemctl show -p MainPID docker ssh"))
+def same(was, label):
+    """The same comparison as ==, and it says what differs and what the machine itself did in that time."""
+    now = state()
+    if now == was: return True
+    for a, b in zip(was, now):
+        a, b = a.splitlines(), b.splitlines(); say("CHANGED", label, "| before:", [x for x in a if x not in b][:12], "| after:", [x for x in b if x not in a][:12])
+    say("JOURNAL", sh("journalctl --no-pager -o short-precise -n 40 | cut -c1-170", False)); return False
 def paste(need, check, tool=TOOL, env=None):
     with terminal.Terminal(cwd="/root", env=env) as t:
         t.paste(terminal.BLOCKS["NB-T0"]["text"])
@@ -16,7 +23,7 @@ def paste(need, check, tool=TOOL, env=None):
     return code, out
 def refused(label, said, *a, **k):
     was = state(); code, out = paste(*a, **k)
-    assert code and said in out and state() == was, (label, code, out[-900:])
+    assert code and said in out and same(was, label), (label, code, out[-900:])
     say("REFUSED", label, "|", next(l for l in out.splitlines() if said in l)[:150])
 def first_read(want):
     """The script that NB-225b sends over SSH, unchanged, as its ordinary account runs it."""
@@ -41,7 +48,7 @@ def normal():
         assert text != real; SRC.write_bytes(text); refused(label, said, ALL, "preview"); SRC.write_bytes(real)
     key = KEYS.read_bytes(); KEYS.write_bytes(b""); refused("a list without Ubuntu's signature", "apt-get failed", ALL, "preview"); KEYS.write_bytes(key)
     was = state(); code, out = paste(ALL, "preview")
-    assert code == 0 and state() == was, (code, out[-900:])
+    assert code == 0 and same(was, "preview"), (code, out[-900:])
     pin = re.findall(r"(?m)^CHECK_ADDITIONS pc1 ([0-9a-f]{64})$", out); assert len(pin) == 1; pin = pin[0]
     add = dict(re.findall(r"(?m)^ADD (\S+) (\S+) [0-9a-f]{64}$", out)); say("OK preview changes nothing", add, re.findall(r"(?m)^KEEP (\S+)$", out))
     assert add["python3.12-venv"] == sh("dpkg-query -W -f='${Version}' python3.12")
@@ -53,7 +60,7 @@ def normal():
     assert old < new and {l.split("\t")[0] for l in new - old} == set(add) and now[2] == was[2] and not sh("ls -A /var/tmp/sv-apt-* 2>/dev/null", False), new - old
     assert not os.path.exists("/run/reboot-required"); say("OK installed exactly the list,", len(old), "packages as before, same Docker and SSH process")
     assert first_read("OK") == ""; tools(True); say("OK NB-225b 15 and NB-243 after it")
-    was = state(); code, out = paste("-", pin); assert code == 0 and "NO_ADDITIONS pc1" in out and state() == was; say("OK again changes nothing")
+    was = state(); code, out = paste("-", pin); assert code == 0 and "NO_ADDITIONS pc1" in out and same(was, "again"); say("OK again changes nothing")
     sh("dpkg --remove age >/dev/null"); need = first_read("INSTALL"); assert need == "age age-keygen"
     code, out = paste(need, "preview"); pin = re.search(r"(?m)^CHECK_ADDITIONS pc1 (\w+)$", out)[1]; assert re.findall(r"(?m)^ADD (\S+)", out) == ["age"] and "KEEP python3.12-venv" in out
     code, out = paste(need, pin); assert code == 0 and "ADDITIONS_INSTALLED" in out; say("OK only the one that is missing")
@@ -61,7 +68,7 @@ def older():
     """An Ubuntu whose own Python is older than the list: installing would have to change it."""
     say("python3.12", sh("dpkg-query -W -f='${Version}' python3.12")); need = first_read("INSTALL")
     was = state(); code, out = paste(need, "preview"); line = [l for l in out.splitlines() if "STOP" in l]
-    assert code and line and state() == was and re.search("would change an installed package|apt-get failed", line[0]), (code, out[-900:])
+    assert code and line and same(was, "older") and re.search("would change an installed package|apt-get failed", line[0]), (code, out[-900:])
     say("REFUSED would change the installed Python |", line[0][:170])
 if __name__ == "__main__":
     for _ in range(60):
