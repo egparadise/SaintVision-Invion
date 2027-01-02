@@ -1,0 +1,35 @@
+name: Disposable publication check
+on:
+  push:
+    branches: [ci/codex/publication-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          set -euo pipefail
+          python -m pip install . ./services/control-plane pytest httpx
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          python tools/ci_images.py postgres:16
+          docker run --name ephemeral -d -e POSTGRES_PASSWORD -p 127.0.0.1:5432:5432 postgres:16
+          for i in {1..40}; do
+            if docker exec ephemeral pg_isready -h 127.0.0.1 -U postgres; then break; fi
+            sleep 1
+          done
+          export INV_TEST_ADMIN_DSN="host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD"
+          export PYTHONPATH="$PWD:$PWD/tools:$PWD/services/control-plane/src:$PWD/tests:$PWD/deploy/lan:$PWD/src:$PWD/contracts/proposed/fleet5-node-ca-r3"
+          sudo --preserve-env=PYTHONPATH,INV_TEST_ADMIN_DSN env PATH="$PATH" "$(command -v python)" -m pytest --import-mode=importlib -q -s --tb=short --no-showlocals tests/pg_publication_check.py > "$RUNNER_TEMP/check.log" 2>&1 || {
+            grep -E '^(.*PATH_CHECK|.*PIPE_|E +[[:alnum:]_.]+:|[[:alnum:]_/]+\.py:[0-9]+:)' "$RUNNER_TEMP/check.log" | cut -d: -f1-2 | tail -20
+            exit 1
+          }
+          grep -E '^(.*PATH_CHECK|.*PIPE_|.*passed in)' "$RUNNER_TEMP/check.log"
