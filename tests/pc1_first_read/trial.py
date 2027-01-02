@@ -62,18 +62,23 @@ def main():
     register("add", 0, "PC1_KEY_READY"); assert listed.read_text() == added and enter("mine"); say("OK NB-225a")
     win = d / "windows"; (win / "System32/OpenSSH").mkdir(parents=True)
     for n in ("ssh", "ssh-keygen"): (win / "System32/OpenSSH" / (n + ".exe")).symlink_to(shutil.which(n))
-    words = {"맞음": "OK", "다름": "DIFF", "읽지 못함": "UNREAD", "값만 적음": "VALUE", "설치한 뒤 NB-243으로 다시 확인": "INSTALL"}
+    words = {"맞음": "OK", "다름": "DIFF", "읽지 못함": "UNREAD", "값만 적음": "VALUE", "설치한 뒤 NB-243으로 다시 확인": "INSTALL", "PC1 앞에서 NB-254로 대조": "PLACED"}
     normal = {n: "OK" for n in range(11, 21)} | {15: "INSTALL", 18: "VALUE", 21: "VALUE"}
-    def read(label, **other):
+    def read(label, check="first", ssh=None, **other):
         want = normal | {int(k[1:]): v for k, v in other.items()}
         f = d / "b.ps1"
         f.write_text(terminal.block("NB-225b", {"PC1의 내부망 IPv4 주소": "127.0.0.1", "NB-225a 화면의 계정": USER, "PC5 접속 열쇠(개인키) 파일의 절대 경로": d / "mine",
-            "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known, "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": PORTS, CHECK: "first"}), "utf-8")
+            "PC1의 호스트 키를 보관한 known_hosts의 절대 경로": known, "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": PORTS, CHECK: check}), "utf-8")
+        exe = win / "System32/OpenSSH/ssh.exe"
+        if ssh: exe.unlink(); exe.write_text(f"#!/bin/bash\n{shutil.which('ssh')} \"$@\" | {ssh}\nexit ${{PIPESTATUS[0]}}\n"); exe.chmod(0o755)
         r = sp.run(["pwsh", "-NoProfile", "-File", str(f)], capture_output=True, text=True, timeout=100, stdin=sp.DEVNULL,
                    env=dict(os.environ, HOME=str(d), SystemRoot=str(win), LOCALAPPDATA=str(d / "local")))
+        if ssh:
+            exe.unlink(); exe.symlink_to(shutil.which("ssh")); good = r.returncode and "빠지거나 겹칩니다" in r.stdout + r.stderr and "PC1_FIRST_READ_DONE" not in r.stdout
+            say("REFUSED NB-225b" if good else "WRONG NB-225b", label); FAILED.extend([] if good else [label]); return
         got = {int(a): words[b] for a, b in re.findall(r"(?m)^(\d\d)번 (.+)$", r.stdout) if b in words}
-        bad = sorted(k for k, v in want.items() if v in ("DIFF", "UNREAD"))
-        line = "22번 다름 또는 읽지 못함: " + ", ".join(map(str, bad)) + "번." if bad else "첫 읽기에서 막는 것 없음"
+        bad = sorted(k for k, v in want.items() if v in ("DIFF", "UNREAD") or check == "again" and (k, v) in ((15, "INSTALL"), (19, "OK")))
+        line = "22번 다름 또는 읽지 못함: " + ", ".join(map(str, bad)) + "번." if bad else "재점검에서 막는 것 없음" if check == "again" else "첫 읽기에서 막는 것 없음"
         wrong = {k: (got.get(k), v) for k, v in want.items() if got.get(k) != v}
         if r.returncode or wrong or line not in r.stdout or "PC1_FIRST_READ_DONE" not in r.stdout:
             say("WRONG NB-225b", label, "code", r.returncode, "got/want", wrong, "END" if "PC1_FIRST_READ_DONE" in r.stdout else "STOPPED")
@@ -97,6 +102,8 @@ def main():
         conf.write_text(f'Unattended-Upgrade::Automatic-Reboot "{v}";\n'); read("auto reboot " + v, n20=s)
     conf.unlink()
     root("systemctl", "unmask", "sleep.target"); read("sleep allowed", n20="DIFF"); root("systemctl", "mask", "sleep.target")
+    read("a row is lost", ssh="sed '/^R|19|/d'"); read("a row twice and another lost", ssh="sed '/^R|16|/d; /^R|15|/p'"); read("a row twice", ssh="sed '/^R|19|/p'")
+    ours = Path("/opt/saintvision"); ours.mkdir(); ours.chmod(0o755); read("again, but programs are missing", "again", n19="PLACED"); ours.rmdir()
     # The firewall block
     wall = lambda pin, **k: {"PC3의 내부망 IPv4 주소": "192.0.2.3", "NB-225b에 적은 포트. 쉼표로 나눔": PORTS, "read 또는 관리자가 승인한 64자": pin} | k
     # Adding and removing a rule can leave an empty chain behind. Show exactly what differs, then start from the settled state.
@@ -121,7 +128,10 @@ def main():
     paste("NB-243", 2, "아직 없는 프로그램: age age-keygen"); say("REFUSED NB-243 before install")
     root("apt-get", "update", "-qq"); root("apt-get", "install", "-qq", "-y", "age", "python3.12-venv", env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
     paste("NB-243", 0, "PC1_TOOLS_READY"); say("OK NB-243 after install")
-    read("after install", n15="OK")
+    read("after install", n15="OK"); read("again, but nothing was placed", "again", n15="OK", n19="DIFF")
+    ours.mkdir(); ours.chmod(0o755); read("again, our folder is there", "again", n15="OK", n19="PLACED"); read("again, a row is lost", "again", ssh="sed '/^R|19|/d'")
+    ours.chmod(0o775); read("again, others may write our folder", "again", n15="OK", n19="DIFF"); ours.chmod(0o755); shutil.chown(ours, USER); read("again, somebody else's folder", "again", n15="OK", n19="DIFF"); ours.rmdir()
+    ours.symlink_to("/srv"); read("again, a link in its place", "again", n15="OK", n19="DIFF"); ours.unlink()
     assert before, "filter rules"
 FAILED = []
 if __name__ == "__main__":

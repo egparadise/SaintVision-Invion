@@ -20,6 +20,7 @@ ready)
   systemctl restart ssh docker chrony
   for i in $(seq 40); do [ "$(timedatectl show -p NTPSynchronized --value)" = yes ] && docker info >/dev/null 2>&1 && break; sleep 1; done
   echo "PC1_STATE init=$(ps -p 1 -o comm=) ntp=$(timedatectl show -p NTPSynchronized --value) fs=$(findmnt -n -o FSTYPE -T /srv)" ;;
+programs) apt-get install -yqq age python3.12-venv >/dev/null 2>&1 ;;
 gone) : >/home/pc1user/.ssh/authorized_keys ;;
 stopped) systemctl stop ssh.socket ssh.service ;;
 address) ip -4 -o addr show eth0 | awk '{split($4,a,"/"); print a[1]}' ;;

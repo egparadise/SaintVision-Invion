@@ -30,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [make, again]
+        part: [make-1, make-2, again-1, again-2]
     env:
       PRODUCT: 80fd561f9e2d33ee4403a7ddead01c40c2893c9c
     steps:
