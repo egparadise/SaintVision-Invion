@@ -14,7 +14,7 @@ Restart-Service sshd -Force   # 2025 runs it from the start with its own setting
 $stand = "$PSScriptRoot\win_stand.py"; & $python -m pip install -q cryptography; $login, $token, $word, $issuer, $project, $nodes = (& $python -I $stand values) -split ' '
 $null = New-Item -ItemType Directory C:\login, "$issue\founding-approved\node5" -Force; & $python -I $stand certs C:\login
 $api = Start-Process $python "-I $stand api" -PassThru -WindowStyle Hidden; $idp = Start-Process $python "-I $stand login C:\login $me" -PassThru -WindowStyle Hidden
-Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n$me $login"; $own5 = '10.99.0.5'; $null = New-NetIPAddress -InterfaceAlias 'Loopback Pseudo-Interface 1' -IPAddress $own5 -PrefixLength 32
+Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n$me $login"; $own5 = '10.99.0.5'; & "$PSScriptRoot\win_address.ps1" $own5
 # 화면 설정과 관측 준비의 대역
 $host1 = ([IO.File]::ReadAllText("$env:ProgramData\ssh\ssh_host_ed25519_key.pub") -split ' ')[0..1] -join ' '
 [IO.File]::WriteAllText("$screen\known_hosts", "sv-screen-pc3 $host1`n")
