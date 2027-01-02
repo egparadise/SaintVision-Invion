@@ -107,7 +107,7 @@ def main():
     target = dict(nodeId="nod_" + "0" * 26, resources=dict(cpu="res_" + "0" * 26, memory="res_" + "0" * 25 + "1"), policyVersion="policy-v1",
                   profile=dict(version="training:1", images=["sha256:" + "a" * 64], executables=["/usr/local/bin/python3"], max_cpu_millis=500, max_memory_bytes=67108864),
                   signingKeyFile=API + "/signer.pem", workingRoot=BASE + "working")
-    bare = dict(identity=dict(tenant_id=TENANT, issuer=ISSUER, audience="synthetic", client_ids=["synthetic-web"], jwks_file=API + "/jwks.json"), allowedOrigins=["https://web.invalid"])
+    bare = dict(identity=dict(tenant_id=TENANT, issuer=ISSUER, audience="sv-api", client_ids=["sv-portal"], jwks_file=API + "/jwks.json"), allowedOrigins=["https://web.invalid"])
     full = dict(bare, business=True, workspace=dict(target, tls=tls(API, "api"), snapshotObjectRoot=BASE + "objects", restoreRoot=BASE + "restore"))
     worker = dict(tenantId=TENANT, tls=tls(WORK, "worker"), outputRoot=BASE + "objects")
     put(old / "jwks.json", jwks(2))
@@ -133,6 +133,9 @@ def main():
     assert prepare("bare", bare, worker) and prepare("now", full, worker)
     assert not prepare("never", full, dict(worker, renewal=renewal)), "the 0074 tool must refuse a renewal"
     assert prepare("odd", full, dict(worker, renewal=renewal), REPO, image) and prepare("early", dict(full, userUploads=False), worker, REPO, image)
+    other = lambda **change: dict(full, identity=dict(full["identity"], **change))
+    assert prepare("two", other(client_ids=["sv-portal", "synthetic-web"]), worker) and prepare("one", other(client_ids=["synthetic-web"]), worker) and prepare("heard", other(audience="synthetic"), worker)
+    assert prepare("shut", dict(full, business=False), worker)
     assert prepare("moved", full, dict(worker, outputRoot=BASE + "elsewhere"))
     # The data services only lend their volume names and the image that is running.
     server, root = os.environ["MINIO_IMAGE"], ("synthetic-root", "synthetic-root-secret")
@@ -155,7 +158,7 @@ def main():
     assert later == {"INV_POSTGRES_VOLUME", "INV_MINIO_VOLUME", "INV_MINIO_IMAGE"}, later
     plain = "".join(f"{name}=synthetic-other-secret\n" for name in sorted(wanted - {"INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME"}))
     plain += "INV_RELEASE_COMPOSE_PROJECT=synthetic\n"
-    envs = {tag: put(box / (tag + "-old.env"), f"INV_LOCAL_MODELS=0\nINV_CONFIG_VOLUME={tag}-api\nINV_WORKER_CONFIG_VOLUME='{tag}-worker'\n{plain}".encode()) for tag in ("bare", "now", "odd", "early", "moved")}
+    envs = {tag: put(box / (tag + "-old.env"), f"INV_LOCAL_MODELS=0\nINV_CONFIG_VOLUME={tag}-api\nINV_WORKER_CONFIG_VOLUME='{tag}-worker'\n{plain}".encode()) for tag in ("bare", "now", "odd", "early", "moved", "two", "one", "heard", "shut")}
     env = envs["now"]
     twice = put(box / "twice.env", env.read_bytes() + b"INV_CONFIG_VOLUME=now-api\n")
     short = put(box / "short.env", env.read_bytes().replace(b"POSTGRES_PASSWORD=synthetic-other-secret\n", b""))
@@ -188,6 +191,10 @@ def main():
             t.no("a key 0074 never took", "NB-184", values("check", env=envs[tag]), "옛 설정에 있습니다: " + words)
         containers("moved")
         t.no("another output folder", "NB-184", values("check", env=envs["moved"]), "GAP 결과 저장 경로(outputRoot)")
+        for tag, label, words in (("two", "a second login client", "GAP 보통 로그인 목록(client_ids)"), ("one", "another login client", "GAP 보통 로그인 목록(client_ids)"),
+                                  ("heard", "another audience", "GAP 보통 로그인 목록(client_ids)"), ("shut", "business written as off", "GAP 업무 기능(business)")):
+            containers(tag)
+            t.no(label, "NB-184", values("check", env=envs[tag]), words)
         t.no("another volume in use", "NB-184", values("check"), "실제로 쓰는 볼륨과 다릅니다")
         containers("now", worker_image=IMAGE)
         t.no("a server that is not 0074", "NB-184", values("check"), "0074와 다릅니다: saintvision-worker")

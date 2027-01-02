@@ -114,10 +114,13 @@ def emergency(t, owner_engine, app_engine, kernel_dsn, tenant, project, epoch, e
         with psycopg.connect(admin, dbname="saintvision", autocommit=True) as c:
             gate = lambda: c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone()[0]
             state = lambda run_id: c.execute("SELECT state FROM inv.runs WHERE run_id=%s", (run_id,)).fetchone()[0]
-            t.no("two people approve in this mode", "NB-203", ask("close"), "STEP=stop으로", 3, **yes("close"))
+            t.no("two people approve in this mode", "NB-203", ask("close"), "막았는지 미확인입니다(방금 읽은 상태: 열림)", 3, **yes("close"))
             assert not gate() and state(first) == "draft"
             single.enable_single(c, tenant, "emergency-owner", str(__import__("uuid").uuid4()))
-            t.no("another organisation", "NB-203", ask("close", str(__import__("uuid").uuid4())), "배정을 막지 못했습니다", 3, **yes("close"))
+            t.no("another organisation", "NB-203", ask("close", str(__import__("uuid").uuid4())), "막았는지 미확인입니다(방금 읽은 상태: 읽지 못함)", 3, **yes("close"))
+            with c.transaction():  # the answer is late: the gate's row is held by another session
+                c.execute("SELECT FROM inv.tenant_controls WHERE tenant_id=%s FOR UPDATE", (tenant,))
+                t.no("no answer in time", "NB-203", ask("close"), "막았는지 미확인입니다(방금 읽은 상태: 열림)", 3, **yes("close"))
             t.no("a wrong number", "NB-203", ask("close"), "실행하지 않았습니다", 2, answer=lambda number: "close 1")
             assert not gate() and state(first) == "draft"
             assert call("GET", f"/v1/projects/{project}/runs", actor)[0] == 401

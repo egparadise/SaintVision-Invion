@@ -185,6 +185,7 @@ def five(self, doc):
         assert "node4" in stopped and not FLAG.exists() and ENDINGS.read_text().count("HELD EMPTY") == 1
         assert {(s, n) for s, n in kept if n == "founding-start.done"} == {(s, "founding-start.done") for s in slots[:4]}
         note("OK NB-152")
+        look(self, t, "node5")
         note("OK pasted again after an empty first record:", *stopped, "; no table, restart or receipt changed")
         left_empty(self, t, values, rows)
     for cid in self.field["cid"].values():
