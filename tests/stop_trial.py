@@ -6,10 +6,14 @@ from pathlib import Path
 assert os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and os.geteuid() == 0
 here = Path(__file__).resolve().parent
 text = json.loads((here / "stop_blocks.json").read_text("utf-8"))
-run = lambda *a: sp.run(a, check=True, capture_output=True, text=True).stdout.strip()
+def run(*a):
+    done = sp.run(a, capture_output=True, text=True)
+    if done.returncode: raise SystemExit(f"FAIL {a[:2]} {done.returncode} {done.stderr[-600:]}")
+    return done.stdout.strip()
 NODE, OTHER, UNIT = "nod_" + "5" * 26, "nod_" + "4" * 26, "saintvision-node.service"
 SV, ROOT = Path("/opt/sv-trial"), Path("/srv/saintvision-node/worker")
 os.umask(0o077)
+run("setfacl", "-b", "/opt"); run("chmod", "755", "/opt")   # the hosted machine leaves it open to everybody, and the product refuses that
 for d in (ROOT, Path("/srv/saintvision-node/config"), SV / "normal", SV / "private"):
     d.mkdir(parents=True)
 run("chmod", "755", str(SV))
@@ -37,7 +41,7 @@ def paste(answers=(), node=NODE, code=CODE):
     t4 = text["T4"]
     for k, v in dict(THIS_NODE=node, PY=PY, LAN=str(SV / "lan"), ROOT=str(ROOT), NORMAL=str(SV / "normal"), PRIVATE=str(SV / "private")).items():
         t4, n = re.subn(rf"(?m)^(export {k}=)'<[^']*>'$", lambda m: m[1] + "'" + v + "'", t4); assert n == 1, k
-    block, n = re.subn(r"(?m)^(CODE=)'<[^']*>'$", lambda m: m[1] + "'" + code + "'", text["391"]); assert n == 1
+    block, n = re.subn(r"(?m)^(CODE=)'<[^']*>'$", lambda m: m[1] + "'" + code + "'", text["398"]); assert n == 1
     job = dict(argv=["bash", "--noprofile", "--norc"], user="root", slot="", pastes=[dict(text=text["T0"]), dict(text=t4), dict(text=block, answers=answers)])
     done = sp.run([sys.executable, "-B", str(here / "stop_tty.py")], input=json.dumps(job).encode(), capture_output=True, cwd="/")
     last = json.loads(done.stdout)[-1]
@@ -46,8 +50,8 @@ def paste(answers=(), node=NODE, code=CODE):
 
 def refuse(why, left, *a, **k):
     rc, out = paste(*a, **k)
-    assert rc != 0 and why in out and "ONSITE_STOPPED" not in out and state() == left, (why, rc, state(), out[-1500:])
-    print("REFUSED_OK NB-391", why, flush=True)
+    assert rc != 0 and why in out and "\nONSITE_STOPPED nod_" not in out and state() == left, (why, rc, state(), out[-1500:])
+    print("REFUSED_OK NB-398", why, flush=True)
 
 
 live, gone = ("enabled", "active", "true"), ("disabled", "inactive", "false")
@@ -62,7 +66,7 @@ want = f"ONSITE_STOPPED {NODE} " + hashlib.sha256(f"onsite-stopped {NODE} {CODE}
 for turn in ("first", "again"):
     rc, out = paste([[number, NODE + " {0}"]])
     assert rc == 0 and want in out and state() == gone and (ROOT / "boot-isolated").is_file(), (turn, rc, state(), out[-1500:])
-    print("BLOCK_OK NB-391", turn, flush=True)
+    print("BLOCK_OK NB-398", turn, flush=True)
 # A restart of Docker, which the unit is tied to, brings neither the supervision nor the container back.
 run("systemctl", "restart", "docker")
 assert state() == gone, state()

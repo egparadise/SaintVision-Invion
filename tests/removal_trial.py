@@ -114,17 +114,17 @@ def removal(linux, cycle, removed, victim):
 
     author = str(uuid4())
     line = r"번호 (\d{8})\r?\n[^\n]*한 줄을 적으세요: $"
-    refuse("390", "요청자와 다른 사람이어야 합니다", NODE=removed, REQUESTER=r.person, AUTHOR=r.person)
-    refuse("390", "이 대상과 번호의 것이 아닙니다", [(line, lambda n: "꺼짐 PC4 " + n)], NODE=removed, REQUESTER=r.person, AUTHOR=author)
+    refuse("397", "요청자와 다른 사람이어야 합니다", NODE=removed, REQUESTER=r.person, AUTHOR=r.person)
+    refuse("397", "이 대상과 번호의 것이 아닙니다", [(line, lambda n: "꺼짐 PC4 " + n)], NODE=removed, REQUESTER=r.person, AUTHOR=author)
     shown = []
     def alive_pc(n):
         shown.append(n)
         return f"ONSITE_STOPPED {removed} " + digest(f"onsite-stopped {removed} {n}".encode())[:16]
-    block("390", f"ONSITE_SAVED PC5 {removed} inactive-disabled", [(line, alive_pc), (number, lambda n: "PC5 " + n)],
+    block("397", f"ONSITE_SAVED PC5 {removed} inactive-disabled", [(line, alive_pc), (number, lambda n: "PC5 " + n)],
           NODE=removed, REQUESTER=r.person, AUTHOR=author)
-    block("390", f"ONSITE_SAVED PC5 {removed} powered-off-physically-isolated", [(line, lambda n: "꺼짐 PC5 " + n), (number, lambda n: "PC5 " + n)],
+    block("397", f"ONSITE_SAVED PC5 {removed} powered-off-physically-isolated", [(line, lambda n: "꺼짐 PC5 " + n), (number, lambda n: "PC5 " + n)],
           NODE=removed, REQUESTER=r.person, AUTHOR=author)
-    refuse("392", "중단", NODE=removed, REQUESTER=r.person)
+    refuse("399", "중단", NODE=removed, REQUESTER=r.person)
     assert ledger(r) == 0
     wait = (first + timedelta(hours=1, seconds=5) - datetime.now(timezone.utc)).total_seconds()
     assert 0 < wait < 3605
@@ -136,7 +136,7 @@ def removal(linux, cycle, removed, victim):
     with approval_api(svc), gateway(linux) as api:
         stopped(r, True, 4)
         block("389", "PROBE_SAVED second PC5 " + removed, WHICH="second", NODE=removed)
-        out = block("392", "REMOVAL_INPUTS_READY PC5 " + removed, NODE=removed, REQUESTER=r.person)
+        out = block("399", "REMOVAL_INPUTS_READY PC5 " + removed, NODE=removed, REQUESTER=r.person)
         given = dict(re.findall(r"^  (\S+|노드 ID)  (\S+)$", out, re.M))
         assert given.pop("노드 ID") == removed and len(given) == 8, given
         document = Path(given["--output"])

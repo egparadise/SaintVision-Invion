@@ -13,7 +13,7 @@ out = []
 
 
 def paste(n, text, answers, limit=180):
-    mark, asked = f"TALK{n}", not answers and "start || exit" not in text and "종료 코드" not in text
+    mark, asked = f"TALK{n}", not answers and not re.search(r"^\( ?start \|\| exit", text, re.M)
     data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r").encode()
     if asked:
         data += f"printf '\\n{mark}=%s=\\n' \"$?\"\r".encode()

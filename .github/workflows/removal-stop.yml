@@ -1,7 +1,7 @@
 name: Onsite stop of a lost PC
 on:
   push:
-    branches: [ci/claude/permanent-removal]
+    branches: [ci/claude/removal-stop]
 permissions:
   contents: read
 jobs:

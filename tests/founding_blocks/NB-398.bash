@@ -1,6 +1,6 @@
 ( start || exit
 [ "$(id -u)" = 0 ] || { echo '중단: 이 PC의 root 창에서 붙입니다' >&2; exit 2; }
-CODE='<NB-390이 보여 준 8자리 번호>'
+CODE='<NB-397이 보여 준 8자리 번호>'
 [[ $CODE =~ ^[1-9][0-9]{7}$ ]] || { echo '중단: 번호는 여덟 자리입니다' >&2; exit 2; }
 [[ ${THIS_NODE:?NB-T4를 먼저 하세요} =~ ^nod_[0-9A-HJKMNP-TV-Z]{26}$ ]]
 files "${ROOT:?}/boot-container"

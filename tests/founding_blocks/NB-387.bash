@@ -9,7 +9,8 @@ def need(ok, why):
     if not ok: raise Stop(why)
 NORMAL, STATE, action, *given = [Path(a) if n < 2 else a for n, a in enumerate(sys.argv[1:])]
 sys.path[:0] = [str(NORMAL / "tools"), str(NORMAL / "deploy/lan")]
-import psycopg
+import psycopg, traceback
+from psycopg.rows import tuple_row
 import node_withdrawal_command as command
 import node_renewal_survivors as survivors
 from node_departure_receipt import read_withdrawals, stamp
@@ -49,7 +50,8 @@ def facts(conn, state, node, commits=None):
     need(slot is not None, "자리표에 없는 노드입니다")
     version, pin, _, enabled, endpoint = pilot._channel_row(conn, state, pilot.node_by_id(state, node))
     need(not enabled and (version, pin) == (left[node]["revokedVersion"], left[node]["certificate"]), "회수한 뒤 이 노드의 등록이 바뀌었습니다")
-    quarantine = survivors.isolation(conn, state["tenantId"], state["epoch"], node, "-")
+    with pilot.runtime(state).transaction(state["tenantId"]) as api:   # 격리 승인 기록은 서버의 계정으로만 읽힌다
+        api.row_factory = tuple_row; quarantine = survivors.isolation(api, state["tenantId"], state["epoch"], node, "-")
     need(quarantine["mode"] == "operator", "화면에서 승인받은 격리 영수증이 없어 격리 시각을 증명할 수 없습니다. 시각을 지어 적지 말고 알립니다")
     seen = next(r for r in pilot.node_status_rows(state) if r["nodeId"] == node)["node"]
     need(seen and seen["status"] == "quarantined", "지금 격리된 상태가 아닙니다")
@@ -148,7 +150,7 @@ def onsite():
     need(all(str(UUID(v)) == v for v in (requester, author)), "UUID의 형식이 다릅니다"); need(author != requester, "현장을 본 사람은 요청자와 다른 사람이어야 합니다")
     connected(lambda conn, state: same(conn, state, folder, t))
     code = f"{secrets.randbelow(90000000) + 10000000}"
-    print(f"현장 확인. 대상 {t['pc']} ({t['slot']})\n  본 사람이 {t['pc']} 앞으로 갑니다. 먼저 랜선을 뽑습니다. 무선도 끕니다.\n  켜지지 않는 PC: 전원을 뽑고 장비를 치운 뒤 돌아와 적습니다.\n      꺼짐 {t['pc']} {code}\n  아직 켜지는 PC: 그 PC에서 NB-391을 붙이고 이 번호를 넣습니다. 나온 줄을 옮겨 적습니다.\n      번호 {code}", flush=True)
+    print(f"현장 확인. 대상 {t['pc']} ({t['slot']})\n  본 사람이 {t['pc']} 앞으로 갑니다. 먼저 랜선을 뽑습니다. 무선도 끕니다.\n  켜지지 않는 PC: 전원을 뽑고 장비를 치운 뒤 돌아와 적습니다.\n      꺼짐 {t['pc']} {code}\n  아직 켜지는 PC: 그 PC에서 NB-398을 붙이고 이 번호를 넣습니다. 나온 줄을 옮겨 적습니다.\n      번호 {code}", flush=True)
     said = ask("60분 안에 돌아와 한 줄을 적으세요: ", 3600)
     answer = digest(f"onsite-stopped {t['node']} {code}".encode())[:16]
     kinds = {f"꺼짐 {t['pc']} {code}": "powered-off-physically-isolated", f"ONSITE_STOPPED {t['node']} {answer}": "inactive-disabled"}
@@ -181,7 +183,7 @@ if __name__ == "__main__":
     try: dict(target=target, probe=probe, onsite=onsite, ready=ready)[action]()
     except Stop as e: raise SystemExit("중단: " + str(e)) from None
     except DomainError as e: raise SystemExit("중단: 제품이 거절했습니다 " + e.code) from None
-    except psycopg.Error as e: raise SystemExit("중단: DB를 읽지 못했습니다 (" + type(e).__name__ + ")") from None
+    except psycopg.Error as e: raise SystemExit("중단: DB를 읽지 못했습니다 (" + type(e).__name__ + ", " + [f.name for f in traceback.extract_tb(e.__traceback__) if "psycopg" not in f.filename][-1] + ")") from None
     except Exception as e: raise SystemExit("중단: 제품의 확인을 통과하지 못했습니다" + command.reason(e)) from None
 PY
 }
