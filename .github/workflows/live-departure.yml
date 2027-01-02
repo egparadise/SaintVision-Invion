@@ -1,7 +1,7 @@
 name: Member stops during a renewal
 on:
   push:
-    branches: [ci/claude/live-departure]
+    branches: [ci/claude/live-departure-before]
 permissions:
   contents: read
 jobs:

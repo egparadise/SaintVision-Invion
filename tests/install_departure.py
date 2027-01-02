@@ -13,7 +13,6 @@ import secrets
 import subprocess as sp
 import sys
 import time
-from types import SimpleNamespace
 from uuid import uuid4
 
 import psycopg
@@ -44,6 +43,7 @@ KILL = {"recorded": "write-before", "placed": "write-after", "stopped": "stopped
 CASES = {**{name: (1, "install", name) for name in (*KILL, "staged")},
          "prepared": (1, "install", "prepared"),
          "switched": (1, "finalize", "stopped"),
+         "held": (1, "finalize", "stopped"),  # a survivor already holds an unused permit
          "regular-install": (2, "install", "stopped"),
          "regular-switched": (2, "finalize", "stopped")}
 STUCK = os.environ.get("INV_STUCK_SLOT", "node5")
@@ -68,8 +68,60 @@ def refused(label, program, *args):
     say("REFUSED", label, "reason", digest(kind[1] or kind[2])[:8] if kind else "none")
 
 
+PIPED = {"placed", "staged", "held", "regular-install", "regular-switched"}  # the others keep the login file
+
+
 def flags(cycle):
     return [*getattr(cycle, "departure_options", ()), *getattr(cycle, "departure_login", ())]
+
+
+def product(cycle, program, *args):
+    """After a departure the login goes in by an anonymous pipe in half of the cases, by a file in the rest."""
+    args = list(map(str, args))
+    if not hasattr(cycle, "departure_login") or os.environ["INV_STUCK"] not in PIPED:
+        return checked_json(program, *args)
+    at = args.index("--installation-login") + 1
+    login, args[at] = Path(args[at]).read_bytes(), "-"
+    if program == cycle.pilot:  # a login from a file given as standard input is not one typed by the owner
+        with open(cycle.departure_login[1], "rb") as source:
+            wrong = sp.run([sys.executable, str(program), *args], stdin=source, capture_output=True, timeout=180)
+        assert wrong.returncode and not wrong.stdout, "login from a redirected file was accepted"
+    done = sp.run([sys.executable, str(program), *args], input=login, capture_output=True, timeout=180)
+    assert done.returncode == 0, "refused " + args[2] + " " + digest(done.stderr)[:8]
+    assert login.splitlines()[1] not in done.stdout + done.stderr
+    say("PIPED", args[2] if program == cycle.pilot else "fleet-check")
+    return json.loads(done.stdout)
+
+
+def roster(cycle, action, gone=None):
+    """What the relay gate asks before every stop permit: the product's own list from the ledger."""
+    from node_transition_approval import TRUST
+    import node_offline_renewal as regular
+    job = TRUST / "issuance/exchange" / str(uuid4())
+    papers = {name: (cycle.output / (name + ".json")).read_bytes() for name in ("request", "approval", "response")}
+    batch = (cycle.bundle / "batch.json").read_bytes()
+    job.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not any((p / "response.json").exists() and (p / "response.json").read_bytes() == papers["response"]
+               for p in job.parent.iterdir()):
+        job.mkdir(mode=0o700)
+        for name, raw in papers.items():
+            (job / (name + ".json")).write_bytes(raw)
+            (job / (name + ".json")).chmod(0o600)
+    assert digest(regular.canonical([regular.PURPOSE, digest(papers["request"]), digest(papers["response"])]))[:32] \
+        == json.loads(batch)["batchId"]
+    for name, value in (("renewal-package", cycle.pilot.parents[1]), ("layout-state", cycle.state)):
+        path = TRUST / name
+        if not path.exists():
+            path.write_text(str(value))
+            path.chmod(0o600)
+    done = sp.run([sys.executable, str(Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py"), "roster",
+                   digest(batch), action], stdin=sp.DEVNULL, capture_output=True, timeout=90)
+    if done.returncode:
+        return None
+    doc = json.loads(done.stdout)
+    assert doc["active"] == sorted(cycle.workers) and set(doc["closed"]) >= ({gone} if gone else set())
+    say("ROSTER", action, "active", len(doc["active"]), "closed", len(doc["closed"]))
+    return doc
 
 
 def check_fleet(cycle):
@@ -80,14 +132,14 @@ def check_fleet(cycle):
         publish_json(folder / (node + ".json"), checked_json(
             cycle.worker, "inspect-install", "--worker-root", root, "--bundle", cycle.bundle / "nodes" / node,
             "--nonce", nonce))
-    doc = checked_json(cycle.pilot.with_name("node_fleet_preflight.py"), "--state", cycle.state, "--bundle", cycle.bundle,
+    doc = product(cycle, cycle.pilot.with_name("node_fleet_preflight.py"), "--state", cycle.state, "--bundle", cycle.bundle,
                        "--proofs", folder, "--nonce", nonce, *flags(cycle))
     (cycle.output / "fleet-checked.json").unlink(missing_ok=True)
     publish_json(cycle.output / "fleet-checked.json", doc)
 
 
 def permit(cycle, node):
-    doc = checked_json(cycle.pilot.with_name("node_fleet_preflight.py"), "--state", cycle.state, "--bundle", cycle.bundle,
+    doc = product(cycle, cycle.pilot.with_name("node_fleet_preflight.py"), "--state", cycle.state, "--bundle", cycle.bundle,
                        "--checked", cycle.output / "fleet-checked.json", "--node", node, *flags(cycle))
     path = cycle.output / "checks" / (node + "-" + secrets.token_hex(4) + ".json")
     publish_json(path, doc)
@@ -95,9 +147,8 @@ def permit(cycle, node):
 
 
 def quarantine(r, node):
-    """The product's own single-operator path: proposal, two-factor approval, then the quarantine."""
+    """The product's own single-operator path: proposal, protective decision, then the quarantine."""
     db = Database(r.runtime, recovery_epoch=r.epoch)
-    db.approval_origin = "https://web.invalid"
     actor = Principal(r.tenant, r.jwt.subject("requester"))
     ops, approvals = Containment(db), ControlApprovals(db)
     with psycopg.connect(r.owner) as conn:
@@ -108,12 +159,9 @@ def quarantine(r, node):
         mode="quarantine-before-revoke", stoppedInterval="after-container-stop-without-floor",
         certificate=pin, channelVersion=version))
     ref = approvals.propose(actor, dict(body, operation="quarantine", nodeId=node), str(uuid4()))
-    nonce = approvals.challenge(actor, ref["approvalId"])["nonce"]
-    time.sleep(1.1)
-    login = SimpleNamespace(principal=actor, client_id="sv-approval", approval_nonce=nonce,
-                            auth_time=int(time.time()), amr=("pwd", "otp"))
+    # Isolating a node is protective: one decision of the operator in the ordinary login, without a wait or a code.
     decided = approvals.decide(actor, ref["approvalId"], dict(
-        decision="approve", contentDigest=ref["contentDigest"], nonce=nonce), str(uuid4()), login=login)
+        decision="protective", contentDigest=ref["contentDigest"]), str(uuid4()))
     assert decided["status"] == "approved"
     result = ops.change(actor, "quarantine", dict(body, approvalId=ref["approvalId"]), str(uuid4()), node)
     assert result["control"]["nodeStatus"] == "quarantined"
@@ -166,8 +214,7 @@ def depart(linux, cycle, node, phase, attempt=None):
             refused("commit without departure", cycle.pilot, "--state", cycle.state, "commit-leaf-rotation-batch",
                     "--bundle", cycle.bundle, "--output", cycle.output / "other")
         elif phase == "switched":
-            refused("four switched without departure", cycle.pilot, "--state", cycle.state,
-                    "retire-leaf-rotation-batch", "--bundle", cycle.bundle)
+            pass  # closing without a departure is refused later, with the receipts of the four
         else:
             refused("new fleet check without departure", cycle.pilot.with_name("node_fleet_preflight.py"),
                     "--state", cycle.state, "--bundle", cycle.bundle, "--checked", cycle.output / "fleet-checked.json",
@@ -178,6 +225,8 @@ def depart(linux, cycle, node, phase, attempt=None):
         login.unlink()
         say("NOT_AVAILABLE", phase)
         return None
+    action = "finalize" if phase == "switched" else "install"
+    assert roster(cycle, action) is None, "an unapproved departure passed the roster"
     command_args = ["authorize-renewal-departure", "--bundle", cycle.bundle, *options, *extra]
     doc = cycle.cp(*command_args, *inspect_args)
     raw = canonical(doc)
@@ -205,6 +254,8 @@ def depart(linux, cycle, node, phase, attempt=None):
         assert cycle.cp(*command_args, "--apply", "--confirm", plan["confirm"])["applied"]
         assert counts(r) == (1, 0) and journal(cycle).read_bytes() == before
     cycle.departure_options, cycle.departure_login = options, extra
+    if cycle.bundle.name != "round-1":  # the gate asks for it from the second renewal on
+        assert roster(cycle, action, node), "the roster refused the applied departure"
     say("APPLIED", phase, "staged" if staged else "unstaged", "seconds", int(time.monotonic() - began))
     return receipt
 
@@ -264,7 +315,7 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
     def stage(node, value):
         path = cycle.output / "installed" / (node + ".json")
         publish_json(path, value)
-        cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", path, *flags(cycle))
+        product(cycle, cycle.pilot, "--state", cycle.state, "stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", path, *flags(cycle))
 
     for node in order:
         hit = node == stuck and action == "install"
@@ -288,7 +339,7 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
                     "--bundle", cycle.bundle, "--node-receipt", cycle.output / "installed" / (ids["node1"] + ".json"))
     commits = cycle.output / "commits"
     retain_control_certificate(cycle.state, r.tmp / "retired-control")
-    cycle.cp("commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits, *flags(cycle))
+    product(cycle, cycle.pilot, "--state", cycle.state, "commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits, *flags(cycle))
     assert read(journal(cycle))["phase"] == "switched"
     say("SWITCHED", number, "minutes", round((time.time() - start) / 60, 1))
     issuing = cli.issue
@@ -308,6 +359,10 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
         root, bundle = cycle.workers[node], cycle.bundle / "nodes" / node
         more = ["--commit-receipt", commits / (node + ".json"), *(first_permit(node) if number == 1 else [])]
         if node == stuck and action == "finalize":
+            if os.environ["INV_STUCK"] == "held":
+                first_permit(order[-1])
+                (r.tmp / ("permit-" + order[-1])).rename(r.tmp / ("held-" + order[-1]))
+                say("PERMIT_HELD")
             attempt = crash(cycle, req, node, "finalize", point, *more)
             say("KILLED finalize", point)
             receipt = depart(linux, cycle, node, "switched", attempt)
@@ -323,7 +378,7 @@ def renew(linux, doc, req, csrs, secret, normal, number, stop=None):
         refused("retire without the departure", cycle.pilot, "--state", cycle.state, "retire-leaf-rotation-batch",
                 "--bundle", cycle.bundle, *settled)
     for _ in range(2):
-        cycle.cp("retire-leaf-rotation-batch", "--bundle", cycle.bundle, *settled, *flags(cycle))
+        product(cycle, cycle.pilot, "--state", cycle.state, "retire-leaf-rotation-batch", "--bundle", cycle.bundle, *settled, *flags(cycle))
     assert read(journal(cycle))["phase"] == "finalized" and time.time() < end
     with psycopg.connect(r.owner) as db:
         seen, = db.execute("SELECT count(DISTINCT node_id) FROM sv_transition.closed_node_steps WHERE operation=%s AND channel_version=%s",
