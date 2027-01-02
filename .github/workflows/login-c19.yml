@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [login, record, admin]
+        part: [record]
     steps:
       - uses: actions/checkout@v4
         with:

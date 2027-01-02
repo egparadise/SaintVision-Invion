@@ -49,6 +49,11 @@ def far_side(own):
     (keys / "known_hosts").write_text(run("ssh-keyscan", "-t", "ed25519", "127.0.0.1") + "\n")
     run("chown", "-R", WHO + ":", str(keys))
     run("chown", "-R", "sv-archive:", str(far))
+    for folder in (keys, far):  # the runner's image gives new files wider rights than ssh accepts
+        run("setfacl", "-R", "-b", "-k", str(folder))
+        run("chmod", "-R", "go-rwx", str(folder))
+    run("setfacl", "-b", "-k", "/home/sv-archive")
+    run("chmod", "755", "/home/sv-archive")
     seen = Path("/mnt/base-seen")
     seen.mkdir(mode=0o700)
     run("chown", WHO + ":", str(seen))
