@@ -52,7 +52,7 @@ $hold = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 18443); $hold.
 $curl = { param($port) $ErrorActionPreference = 'Continue'; & curl.exe -s -m 8 -o NUL -w '%{http_code} %{errormsg}' -H 'Authorization: Bearer GOODTOKEN' "http://127.0.0.1:$port/v1/projects/$project/nodes" }
 $o = & $curl 8080; Check 'PC3 API의 대역이 답함' ($o -match '^200') "$o $($api.HasExited)"
 $o = Run Start; Check 'Start' (-not $code -and $o -match 'LINK READY') $o; $o
-if ($code) { Start-ScheduledTask SaintVisionObserverLink; Start-Sleep 6; "through the way: $(& $curl 18082)"; Get-WinEvent -LogName 'OpenSSH/Operational' -MaxEvents 25 -ErrorAction SilentlyContinue | ForEach-Object { $_.Message }; Get-Content "$env:ProgramData\ssh\logs\sshd.log" -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
+if ($code) { $null = New-Item -ItemType Directory C:\diag; & ssh-keygen.exe -q -t ed25519 -N '""' -f C:\diag\id; Add-Content C:\keys\sv-screen ([IO.File]::ReadAllText('C:\diag\id.pub')); & $python -B "$PSScriptRoot\win_diag.py" $me; exit 1 }
 Get-ChildItem "$root\state" | ForEach-Object { Get-Content $_.FullName }
 $o = Run Start; Check '두 번째 Start 거절' ($code -and $o -match '이미 켜져') $o
 Check '루프백에만 열림' (-not (Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 18082, 18444 -and $_.LocalAddress -ne '127.0.0.1' }))
