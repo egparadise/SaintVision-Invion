@@ -45,4 +45,17 @@ function Test-Pair([int]$port){
 }
 foreach($port in 0,22,3389,5900){Test-Pair $port}
 foreach($kind in 'query','denied','partial'){Measure-Check $kind 2 $kind}
+$original=[IO.File]::ReadAllLines($k)[56]
+foreach($row in @(@(22,1,1),@(3389,1,1),@(1,22,1),@(1,3389,1),@(1,5900,1),@(5900,1,0))){
+    $rp,$lp,$want=$row
+    function Get-NetTCPConnection {
+        [CmdletBinding()]param()
+        [pscustomobject]@{State='Listen';LocalPort=22;RemotePort=0;OwningProcess=8}
+        [pscustomobject]@{State='Established';LocalPort=40000;RemotePort=40001;OwningProcess=7}
+        [pscustomobject]@{State='Established';LocalPort=$lp;RemotePort=$rp;OwningProcess=9}
+    }
+    . ([scriptblock]::Create($original))
+    if($ssh.Count -ne $want -or ($want -and $ssh[0] -ne '번호 9')){throw 'mixed filter'}
+    Write-Host "MIXED PASS remote=$rp local=$lp count=$want"
+}
 Write-Host 'K1 NETWORK PASS'

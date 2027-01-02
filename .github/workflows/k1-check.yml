@@ -24,3 +24,14 @@ jobs:
           docker run --rm --network none --isolation=process -v "$($dir):C:\checks:ro" mcr.microsoft.com/windows/servercore:ltsc2022 powershell.exe -NoProfile -File C:\checks\check.ps1
           $rc=$LASTEXITCODE
           if($rc){throw 'K1 network'}
+  scheduler:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          & ./k1-check/task-test.ps1
+          if (!$?) {throw 'task test'}
