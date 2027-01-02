@@ -39,7 +39,7 @@ def founding(trust,py):
     verify((trust/'issuance/regular'/fixture.TENANT/'ca.pem').read_bytes()==fixture.CHAIN,'CA handover')
 
 
-with tempfile.TemporaryDirectory(dir=Path(os.environ['RUNNER_TEMP']),prefix='sv51-') as name:
+with tempfile.TemporaryDirectory(dir=Path('C:/'),prefix='sv51-') as name:
     home=c.home=Path(name)
     env=c.env=dict(os.environ,USERPROFILE=name,LOCALAPPDATA=name,PYTHONUTF8='1',PYTHONDONTWRITEBYTECODE='1')
     (home/'SaintVisionIssuance/issuance').mkdir(parents=True)
