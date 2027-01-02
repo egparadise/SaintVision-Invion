@@ -26,6 +26,20 @@ other = Path("/root/other.dsn"); put(other, (dsn := Path(V["DSN_FILE"]).read_byt
 vols = lambda: sh("docker", "volume", "ls", "-q"); had_vols = vols(); no("another DSN file", "DSN_FILE이 NB-300이 낸 값과 다릅니다", DSN_FILE=other)
 put(D.parent / "record.json", json.dumps(dict(note, dsn=None))); no("no DSN in the record, another file", "지금 observer가 쓰는 접속 파일과 다릅니다", DSN_FILE=other); other.chmod(0o644); no("no DSN in the record, a readable file", "root만 읽는 보통 파일이 아닙니다", DSN_FILE=other)
 assert vols() == had_vols and (D / "api.json").read_bytes() == had; put(D.parent / "record.json", json.dumps(note)); SECRETS.append(dsn.decode().strip())
+# the API stays as it is and one other server now uses other volumes. The volumes before are still there, and the DSN file is the one in them
+live_env = HOME / "founded-1/server.env"; moved = Path("/root/moved.env"); text = live_env.read_text(); assert text.count("sv-worker-founded-1") == 1; put(moved, text.replace("sv-worker-founded-1", "elsewhere"))
+for v, old in (("elsewhere", "sv-worker-founded-1"), ("elsewhere-observer", "sv-worker-founded-1-observer")): sh("docker", "volume", "create", v); sh("docker", "run", "--rm", "--user", "0", "-v", old + ":/a:ro", "-v", v + ":/b", "--entrypoint", "sh", "second-worker", "-c", "cp -a /a/. /b/")
+vol("elsewhere-observer", "echo other > /c/runtime.dsn"); had_vols = vols()
+for box in ("observer", "worker"):
+    up(moved, box); at = [m["Name"] for m in info(box)["Mounts"] if m["Type"] == "volume"]; assert any(n.startswith("elsewhere") for n in at), at
+    for noted in (None, V["DSN_FILE"]):
+        put(D.parent / "record.json", json.dumps(dict(note, dsn=noted))); no(f"only the {box} moved, record {'without' if noted is None else 'with'} the DSN file", "서버가 바뀌었습니다")
+        assert vols() == had_vols and (D / "api.json").read_bytes() == had
+    up(live_env, box)
+wrapper = Path("/usr/local/bin/docker"); was = wrapper.read_text(); before = tree()
+put(wrapper, was.replace('case "$M:$1" in', 'case "$M:$1" in\n  noobserver:inspect) [ "${@: -1}" != saintvision-observer ] || { rm /root/docker-fails; exit 1; };;'), 0o755); fails("noobserver")
+code, out = paste(307, **V); assert code and "읽지 못했습니다: observer의 볼륨" in out and "OBSERVER_" not in out and not Path("/root/docker-fails").exists(), out[-1500:]; put(wrapper, was, 0o755)
+assert tree() == before and vols() == had_vols and (D / "api.json").read_bytes() == had; passed.append("307 observer not readable"); print("REFUSED 307 observer not readable", flush=True)
 no("unknown project", "그 프로젝트가 없습니다", PROJECT=PROJECT[:-1] + "2")
 sql("UPDATE inv.tenant_controls SET kill_switch=false"); no("open gate", "배정이 닫혀 있지 않습니다"); sql("UPDATE inv.tenant_controls SET kill_switch=true")
 for name, make, table in (("lease", f"'{TENANT}','r1',NULL", "resource_leases"), ("delivery", f"'{TENANT}','n1','uncertain'", "execution_deliveries"), ("session", f"'{TENANT}','n1','running'", "execution_sessions"), ("run", f"'{TENANT}','running'", "runs")):
