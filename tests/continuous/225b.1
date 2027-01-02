@@ -1,0 +1,77 @@
+& {
+$ErrorActionPreference='Stop'
+$Address='<PC1의 내부망 IPv4 주소>'
+$Account='<NB-225a 화면의 계정>'
+$KeyFile='<PC5 접속 열쇠(개인키) 파일의 절대 경로>'
+$Pinned='<PC1의 호스트 키를 보관한 known_hosts의 절대 경로>'
+$HostFp='<보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작>'
+$Ports='<PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔>'
+$Check='<first 또는 again. 준비일은 first, 준비일 도구를 놓은 뒤의 재점검은 again>'
+$Ssh=Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'; $KeyGen=Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
+if ($Address -notmatch '^(\d{1,3}\.){3}\d{1,3}$' -or $Account -cnotmatch '^[a-z_][a-z0-9_-]{0,31}$' -or $HostFp -cnotmatch '^SHA256:[A-Za-z0-9+/]{43}$' -or $Ports -notmatch '^\d{1,5}(,\d{1,5})*$' -or $Check -cnotmatch '^(first|again)$') { throw '중단: 빈칸을 확인하세요' }
+foreach ($f in $Ssh,$KeyGen,$KeyFile,$Pinned) { if (!(Test-Path -LiteralPath $f -PathType Leaf)) { throw "중단: 파일이 없습니다 $f" } }
+$found=@(& $KeyGen -l -F $Address -f $Pinned | Where-Object { $_ -match 'ED25519' })
+if ($found.Count -ne 1 -or $found[0] -cnotlike "*$HostFp*") { throw '중단: 보관된 PC1 호스트 키가 적은 지문과 다릅니다. 접속하지 않았습니다' }
+$script=@'
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+say() { printf 'R|%s|%s|%s\n' "$1" "$2" "$(printf '%s' "$3" | tr '\n|' '; ')"; }
+py="$(/usr/bin/python3 -c 'import sys;print("%d.%d.%d"%sys.version_info[:3], "%d.%d"%sys.version_info[:2], int(sys.version_info>=(3,12)))' 2>/dev/null)"
+p312=no; command -v python3.12 >/dev/null && p312=yes; init="$(ps -p 1 -o comm= 2>/dev/null)"
+ven=no; [ $p312 = yes ] && python3.12 -c 'import venv, ensurepip' 2>/dev/null && ven=yes
+if [ -z "$init" ]; then v=UNREAD; elif [ "$(uname -m)" = x86_64 ] && [ "$init" = systemd ] && [ "${py##* }" = 1 ] && [ $p312 = yes ]; then v=OK; else v=DIFF; fi
+say 11 $v "$(uname -m) init=$init python3=${py:-none} python3.12=$p312"
+if ver="$(docker version -f '{{.Server.Version}} {{.Server.Os}}' 2>/dev/null)" && [ -n "$ver" ]; then
+  comp="$(docker compose version --short 2>/dev/null)"; case "${comp#v}" in 2.*) v=OK;; *) v=DIFF;; esac
+  drv="$(docker info -f '{{.Driver}} cgroup={{.CgroupVersion}}' 2>/dev/null)" && [ -n "$drv" ] || v=UNREAD
+  say 12 $v "engine=$ver driver=$drv compose=${comp:-none}"
+  cpu="$(docker info -f '{{.NCPU}} {{.MemTotal}}' 2>/dev/null)" || cpu=; own="$(nproc --all) $(( $(awk '/^MemTotal:/{print $2}' /proc/meminfo) * 1024 ))" || own=
+  if [ -z "$cpu" ] || [ -z "$own" ]; then v=UNREAD; elif [ "$cpu" = "$own" ]; then v=OK; else v=DIFF; fi; say 13 $v "docker=$cpu host=$own"
+  if ids="$(docker ps -aq 2>/dev/null)" && { [ -z "$ids" ] || ids="$(docker inspect -f '{{.Name}} {{.State.Status}} {{.HostConfig.RestartPolicy.Name}}' $ids 2>/dev/null)"; }; then say 18 VALUE "${ids:-no containers}"; else say 18 UNREAD 'containers: no answer'; fi
+else
+  for n in 12 13 18; do say $n UNREAD 'docker: no answer or no permission'; done
+fi
+v=OK; t=; for d in /srv /var/lib/docker /etc; do
+  [ ! -L $d ] || v=DIFF; k="$(findmnt -n -o FSTYPE -T $d 2>/dev/null)"; t="$t $d=${k:-none}"
+  case "$k" in ext4|xfs|btrfs) ;; '') [ $v = DIFF ] || v=UNREAD;; *) v=DIFF;; esac; done; say 14 $v "$t"
+base=; for c in ssh ssh-keygen tar gzip ip find flock sha256sum docker; do command -v $c >/dev/null || base="$base $c"; done
+add=; for c in git jq openssl curl age age-keygen; do command -v $c >/dev/null || add="$add $c"; done; [ $ven = yes ] || add="$add python3.12-venv"
+opt=; for c in sshfs rsync tmux psql pg_dump pg_restore; do command -v $c >/dev/null || opt="$opt $c"; done
+if [ -n "$base" ]; then v=DIFF; elif [ -n "$add" ]; then v=INSTALL; else v=OK; fi; say 15 $v "missing now:$base to install:$add not needed on PC1:$opt"
+busy=; seen=yes; for q in $(echo "$PORTS" | tr , ' '); do e="$(ss -Hltun "sport = :$q" 2>&1 >/dev/null)" && [ -z "$e" ] && o="$(ss -Hltun "sport = :$q" 2>/dev/null)" || { seen=no; break; }; [ -z "$o" ] || busy="$busy $q"; done
+if [ $seen = no ]; then say 16 UNREAD 'ss: missing or failed'; elif [ -n "$busy" ]; then say 16 DIFF "busy:$busy"; else say 16 OK 'ports free'; fi
+ntp="$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" || ntp=
+case "$ntp" in yes) v=OK;; no) v=DIFF;; *) v=UNREAD;; esac; say 17 $v "epoch=$(date +%s) zone=$(timedatectl show -p Timezone --value 2>/dev/null)"
+v=OK; t=; for d in /opt /srv /etc; do [ -x $d ] || { v=UNREAD; t="$t $d=cannot enter"; }; done
+ours=OK; gone="/opt/saintvision /srv/saintvision-node /etc/saintvision"
+if [ "$CHECK" = again ]; then ours=PLACED; gone="/srv/saintvision-node /etc/saintvision"; o=/opt/saintvision; m="$(stat -c '%U %G %a' $o 2>/dev/null)"; [ ! -L $o ] && [ -d $o ] && [ "$m" = 'root root 755' ] || { v=DIFF; t="$t $o=${m:-none}"; }; fi
+for d in $gone; do if [ -e $d ] || [ -L $d ]; then v=DIFF; t="$t $(stat -c '%n %U %a %F' $d)"; fi; done
+for d in /opt /srv /etc; do m="$(stat -c '%U %a' $d 2>/dev/null)"; case "$m" in 'root 755'|'root 711'|'root 750') ;; '') [ $v = DIFF ] || v=UNREAD; t="$t $d=unread";; *) v=DIFF; t="$t $d=$m";; esac; done; [ $v != OK ] || v=$ours; say 19 $v "$CHECK:${t:- nothing unexpected, parents root only}"
+up="$(systemctl is-enabled unattended-upgrades 2>/dev/null)"; sl="$(systemctl is-enabled sleep.target 2>/dev/null)"
+if [ -z "$sl" ] || ! rb="$(apt-config dump --format '%v%n' Unattended-Upgrade::Automatic-Reboot 2>/dev/null)"; then v=UNREAD; else
+  v=OK; [ "$sl" = masked ] || v=DIFF; case "$rb" in ''|false|no|off|without|disable|0) ;; *) v=DIFF;; esac; fi
+say 20 $v "sleep=$sl upgrades=${up:-none} auto reboot=${rb:-not set} up=$(cut -d. -f1 /proc/uptime)s"
+v=VALUE; t=; for d in /srv /var/lib/docker /var /; do o="$(df -PB1 $d 2>/dev/null | awk 'NR==2{print $6, $4}')"; [ -n "$o" ] || v=UNREAD; t="$t $d:${o:-unread}"; done; say 21 $v "$t"
+echo END
+'@
+$code=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("PORTS=$Ports`nCHECK=$Check`n"+$script.Replace("`r",'')))
+$opt=@('-F','none','-i',$KeyFile,'-l',$Account,'-T')
+foreach ($o in 'IdentitiesOnly=yes','IdentityAgent=none','BatchMode=yes','PreferredAuthentications=publickey','PasswordAuthentication=no','KbdInteractiveAuthentication=no','StrictHostKeyChecking=yes','HostKeyAlgorithms=ssh-ed25519','UpdateHostKeys=no','ConnectTimeout=10','ClearAllForwardings=yes','GlobalKnownHostsFile=none',"UserKnownHostsFile=`"`"`"$Pinned`"`"`"") { $opt+='-o'; $opt+=$o }
+$from=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+$got=@(& $Ssh @opt $Address "echo $code | base64 -d | bash")
+$rc=$LASTEXITCODE; $to=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+if ($rc -ne 0 -or $got[-1] -cne 'END') { throw "중단: PC1을 읽지 못했습니다(종료 $rc). PC1은 바뀌지 않았습니다" }
+$rows=@($got | Where-Object { $_ -like 'R|*' } | ForEach-Object { ,($_ -split '\|',4) })
+if ((@($rows | ForEach-Object { $_[1] } | Sort-Object) -join ',') -cne ((11..21) -join ',')) { throw '중단: 결과 줄이 빠지거나 겹칩니다. 이 결과를 쓰지 않습니다' }
+$dir=Join-Path $env:LOCALAPPDATA 'SaintVisionFirstRead'; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+$file=Join-Path $dir ('pc1-'+[DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')+'.txt'); $got | Set-Content -LiteralPath $file -Encoding UTF8
+$word=@{OK='맞음';DIFF='다름';UNREAD='읽지 못함';VALUE='값만 적음';INSTALL='설치한 뒤 NB-243으로 다시 확인';PLACED='PC1 앞에서 NB-254로 대조'}
+foreach ($r in ($rows | Sort-Object { [int]$_[1] })) { '{0}번 {1}' -f $r[1],$word[$r[2]] }
+$clock=[long]([regex]::Match(($rows | Where-Object { $_[1] -eq '17' })[3],'epoch=(\d+)').Groups[1].Value)
+$apart=if ($clock -lt $from) { $from-$clock } elseif ($clock -gt $to) { $clock-$to } else { 0 }
+"PC1과 PC5의 시각 차이 $apart 초(접속에 걸린 시간은 뺌)"
+"자세한 값 $file"
+$only=if ($Check -ceq 'again') { @{'15'=@('OK');'19'=@('PLACED')} } else { @{'15'=@('OK','INSTALL');'19'=@('OK')} }
+$bad=@($rows | Where-Object { $_[2] -cnotin $(if ($only.ContainsKey($_[1])) { $only[$_[1]] } else { 'OK','VALUE' }) } | ForEach-Object { $_[1] })
+if ($bad.Count) { '22번 다름 또는 읽지 못함: '+(($bad | Sort-Object { [int]$_ }) -join ', ')+'번. S0의 다음 일로 가지 말고 알려 주세요' } elseif ($Check -ceq 'again') { '재점검에서 막는 것 없음. NB-242와 NB-254까지 통과해야 setup으로 갑니다' } else { '첫 읽기에서 막는 것 없음. 방화벽은 NB-242, 프로그램은 NB-243까지 통과해야 22번 맞음' }
+'PC1_FIRST_READ_DONE'
+}

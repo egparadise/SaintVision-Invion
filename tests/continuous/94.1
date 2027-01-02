@@ -1,0 +1,16 @@
+( start || exit
+FAR_HOST='sv-archive@<PC4의 주소>' TOP='<NB-259b의 TOP>'
+filled "$FAR_HOST" "$TOP"; [[ $FAR_HOST =~ ^sv-archive@([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo '중단: FAR_HOST는 sv-archive@와 PC4의 주소입니다' >&2; exit 2; }
+ready REPO PYTHON_BIN; : "${REPO:?}" "${PYTHON_BIN:?}"
+RC=0; "$PYTHON_BIN" -B "$REPO/tools/pitr_archive.py" --config /etc/saintvision/pitr.json status || RC=$?
+[ "$(ssh -n -o BatchMode=yes -o ConnectTimeout=15 "$FAR_HOST" check)" = "ARCHIVE_ACCOUNT_OK sv-archive $TOP" ] || { echo 'BASE_COPY_UNREAD: 복원 PC의 보관 계정이나 폴더를 확인하지 못했습니다' >&2; exit 2; }
+LIST="$(ssh -n -o BatchMode=yes -o ConnectTimeout=15 "$FAR_HOST" list)" && [[ $LIST = *ARCHIVE_LIST_END ]] || { echo 'BASE_COPY_UNREAD: 복원 PC의 목록을 읽지 못했습니다' >&2; exit 2; }
+"$PYTHON_BIN" -I -c 'import json, os, sys
+there = {tuple(r.split(" ", 2)[1:]) for r in sys.argv[1].splitlines() if r.startswith("base ")}
+here = [f for f in os.scandir(json.load(open("/etc/saintvision/pitr.json"))["backups"]) if f.name.endswith(".tar.age") and f.is_file(follow_symlinks=False)]
+lost = sorted(f.name for f in here if (str(f.stat().st_size), f.name) not in there)
+for name in lost: print("BASE_COPY_MISSING", name)
+print("BASE_COPIES", len(here) - len(lost), "/", len(here)); sys.exit(bool(lost))' "$LIST" || [ $RC != 0 ] || RC=1
+[ $RC = 0 ] || exit $RC
+echo NO_ALARM
+)

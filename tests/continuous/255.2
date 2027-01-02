@@ -1,0 +1,34 @@
+& {
+  $ErrorActionPreference = 'Stop'
+  $D = '<접근을 제한한 인수 폴더의 절대 경로>'
+  $SHA = '<제품 승인 커밋 40자>'
+  $Tree = '<제품 승인 트리 40자>'
+  $Pin = '<별도 승인한 PC5 approval.json의 SHA-256>'
+  if ($D -notmatch '^[A-Za-z]:\\' -or $D -match '[<>]' -or [IO.Path]::GetFullPath($D) -cne $D) { throw '경로 확인' }
+  if ($SHA -cnotmatch '^[a-f0-9]{40}$' -or $Tree -cnotmatch '^[a-f0-9]{40}$' -or $Pin -cnotmatch '^[a-f0-9]{64}$') { throw '지문은 소문자로 입력합니다' }
+  $Dir = [IO.DirectoryInfo]::new($D)
+  while ($null -ne $Dir) {
+    if (-not $Dir.Exists -or ($Dir.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '상위 폴더 확인' }
+    $Dir = $Dir.Parent
+  }
+  $Me = [Security.Principal.WindowsIdentity]::GetCurrent().User
+  foreach ($Name in @('.', 'receive_images.py', 'approval.json', 'node-image.tar', 'pc5-manager.tar')) {
+    $Item = Get-Item -Force -LiteralPath (Join-Path $D $Name)
+    if (($Item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $Item.PSIsContainer -ne ($Name -eq '.')) { throw '파일 형식 확인' }
+    $Acl = Get-Acl -LiteralPath $Item.FullName
+    if ($Acl.GetOwner([Security.Principal.SecurityIdentifier]) -ne $Me) { throw '소유자 확인' }
+    foreach ($Rule in $Acl.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])) {
+      if ($Rule.AccessControlType -eq 'Allow' -and $Rule.IdentityReference -ne $Me) { throw '소유자 외 접근 권한이 있습니다' }
+    }
+  }
+  $Tool = Join-Path $D 'receive_images.py'
+  if ((Get-FileHash -LiteralPath $Tool -Algorithm SHA256).Hash -ne '4b9b29e5643958d4d3cda943c1a847405a9a4fe8de17a6ec7f70c72229106310') { throw '도구가 다릅니다' }
+  $env:SV_DESKTOP_FREE = '<가상 디스크, 저장 드라이브와 인수 드라이브의 여유 바이트 중 최솟값>'
+  try {
+    py -3.14 -IB $Tool PC5 $D $Pin $SHA $Tree
+    $Code = $LASTEXITCODE
+  } finally {
+    Remove-Item Env:SV_DESKTOP_FREE -ErrorAction SilentlyContinue
+  }
+  if ($Code -ne 0) { throw "중단 $Code" }
+}

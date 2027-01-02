@@ -1,0 +1,30 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+ENV='<NB-232에 쓴 server.env의 절대 경로>'
+CP_PIN='<NB-232에 적은 CP_PIN과 같은 64자>'
+files "$ENV"; [[ $CP_PIN =~ ^[0-9a-f]{64}$ ]] || { echo '중단: CP_PIN은 64자입니다' >&2; exit 2; }
+readenv "$ENV" ENV CP_PIN
+lost() { echo "중단: $1 새 API를 켜지 않습니다. 아직 옛 서버로 돌아갈 수 있습니다. 총괄에게 알립니다" >&2; exit 2; }
+IMAGE="$(docker inspect --type container --format '{{.Image}}' saintvision-postgres)" && [[ $IMAGE =~ ^sha256:[0-9a-f]{64}$ ]] || lost '인증서를 읽을 이미지를 찾지 못했습니다.'
+for at in "${INV_WORKER_CONFIG_VOLUME:?}/server-cert.pem" "$INV_WORKER_CONFIG_VOLUME-observer/client.pem"; do  # S4의 API 설정에는 서버 인증서가 없고, 이 두 볼륨에 같은 것이 있음
+  v="${at%/*}"
+  docker volume inspect "$v" >/dev/null 2>&1 || lost "설정 볼륨을 읽지 못했습니다: $v."
+  CERT="$(docker run --rm --log-driver=none --pull=never --network none --read-only --user 65532:65532 --entrypoint /bin/base64 --mount "type=volume,source=$v,target=/c,readonly,volume-nocopy" "$IMAGE" "/c/${at##*/}")" && [ -n "$CERT" ] || lost "서버 인증서를 읽지 못했습니다: $v."
+  "$PYTHON_BIN" -I -B - "$CERT" "$CP_PIN" <<'PY' || exit
+import base64, datetime, hashlib, sys
+def stop(why, code): print("중단: " + why + " 새 API를 켜지 않습니다. 아직 옛 서버로 돌아갈 수 있습니다. 총괄에게 알립니다", file=sys.stderr); raise SystemExit(code)
+try:
+    from cryptography import x509
+    raw = base64.b64decode("".join(sys.argv[1].split()), validate=True)
+    chain = x509.load_pem_x509_certificates(raw); now = datetime.datetime.now(datetime.timezone.utc)
+    until = min(c.not_valid_after_utc for c in chain); since = max(c.not_valid_before_utc for c in chain)
+except Exception as error: stop("서버 인증서를 읽지 못했습니다(" + type(error).__name__ + ").", 2)
+if hashlib.sha256(raw).hexdigest() != sys.argv[2]: stop("설정 볼륨의 서버 인증서가 승인해 둔 그 파일이 아닙니다.", 3)
+if since > now: stop("서버 인증서가 아직 시작하지 않았습니다. PC3의 시계를 봅니다.", 3)
+left = (until - now).total_seconds(); hours = int(left // 360) / 10  # 남은 시간은 내려서 적음
+if left < 48 * 3600: stop(f"서버 인증서가 {until:%Y-%m-%dT%H:%M:%SZ}에 끝나 {max(0.0, hours)}시간 남았습니다. 48시간보다 적습니다.", 3)
+print(f"서버 인증서 끝 {until:%Y-%m-%dT%H:%M:%SZ} 남은 시간 {hours}")
+PY
+done
+echo 'SERVER_CERT_48H_OK'
+)

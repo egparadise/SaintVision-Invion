@@ -1,0 +1,26 @@
+sv_h2_next() {
+  local step="$1" pin id ack result
+  case "$step" in
+    plan) unset H2_PLAN H2_LOGIN_VERIFIED H2_R8_SHA
+      read -rs -p 'H2_READY 해시 ' pin </dev/tty || return 2
+      result="$(sv_h2_input plan "$pin")" || return 2
+      [[ $result =~ ^[a-f0-9]{64}$ ]] || return 2
+      export H2_PLAN="$result";;
+    trial|live) unset H2_LOGIN_VERIFIED H2_R8_SHA
+      read -rs -p "$step 번호 " id </dev/tty || return 2
+      read -r -p '로그인 및 종료 확인 때만 LOGIN_OK ' ack </dev/tty || return 2
+      result="$(sv_h2_input "$step" "$id" "$ack")" || return 2
+      [[ $result =~ ^[a-f0-9]{64}$ ]] || return 2
+      export H2_LOGIN_VERIFIED="$result";;
+    package) unset H2_R8_SHA
+      read -rs -p '새 번호 ' id </dev/tty || return 2
+      read -rs -p '승인한 8판 해시 ' pin </dev/tty || return 2
+      result="$(sv_h2_input package "$id" "$pin")" || return 2
+      [[ $result =~ ^[a-f0-9]{64}$ ]] || return 2
+      export H2_R8_SHA="$result";;
+    *) return 2;;
+  esac
+  echo "H2_INPUT_OK $step"
+}
+STEP='<plan 또는 trial 또는 live 또는 package>'
+sv_h2_next "$STEP" || { echo 'STOP H2_INPUT' >&2; (exit 2); }

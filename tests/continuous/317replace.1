@@ -1,0 +1,14 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+T=/root/identity315.py
+files "$T"
+[ "$(stat -c %u:%a:%h "$T")" = 0:600:1 ] && [ "$(sha256sum <"$T")" = "95334f1c74ca42d0b388f4470e24365c69df879e3488ef1f37c1d0d890285945  -" ] || exit 2
+G='<승인한 조직과 세대 영소문자 숫자 붙임표 3~64자>'
+STEP=temp
+case $STEP in
+ temp) extra=();;
+ receive) FOUR='<원 PC4 공개값>' DEST='<교체 PC4 임시 공개값>' FROM='<반입한 암호문 절대 경로>' PIN='<PC2에서 읽은 새 해시>'; files "$FROM"; extra=("$FOUR" "$DEST" "$FROM" "$PIN");;
+ *) exit 2;;
+esac
+sure "교체 복원 $STEP" PC4 "승인한 세대 $G" "$PYTHON_BIN" -IB "$T" "$STEP" "$G" "${extra[@]}"
+)

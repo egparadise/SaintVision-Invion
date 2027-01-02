@@ -1,0 +1,48 @@
+( start || exit; umask 077
+FROM='<NB-259d의 RELEASE_SENT 뒤의 경로>' STORE='<이번 PC4 보관 폴더>' IDENTITY='<PC4 복구 신원 경로>' PIN='<COPY_TO_CUSTODIAN의 암호문 해시>'
+test "$(id -u)" = 0; files "$IDENTITY" /root/sv-archive/made; [[ $PIN =~ ^[0-9a-f]{64}$ && $FROM =~ ^/[A-Za-z0-9._/-]+/release/release-${PIN:0:16}\.tar\.age$ && $STORE = /* && ! -L $STORE && $STORE/ != "${FROM%/release/*}"/* ]]
+[ "$(head -n 1 /root/sv-archive/made)" = "${FROM%/release/*}" ] && [ "$(stat -c %u:%U:%a -- "${FROM%/release/*}" "${FROM%/*}")" = "0:root:755"$'\n'"$(id -u sv-archive):sv-archive:2750" ] || { echo '중단: FROM이 NB-259b가 만든 보관 폴더가 아닙니다' >&2; exit 2; }
+CODE="$(cat <<'PY'
+import ctypes, hashlib, os, stat, sys
+step, source, store, pin = sys.argv[1:]; folder, name = os.path.split(source); CHUNK, KEPT, PART = 1 << 20, "release.tar.age", "release.tar.age.part-"
+def need(ok, why):
+    if not ok: sys.exit("중단: " + why)
+def sha(fd):
+    done = hashlib.sha256(); os.lseek(fd, 0, 0)
+    while part := os.read(fd, CHUNK): done.update(part)
+    return done.hexdigest()
+d = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW); s = os.open(store, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def sent():
+    f = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=d); info = os.fstat(f)
+    need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "보낸 사본이 보통 파일이 아닙니다. 지우지 않았습니다"); return f, info
+if step == "keep":
+    for n in sorted(os.listdir(s)):
+        need(n == KEPT or n.startswith(PART), "보관 폴더에 다른 파일이 있습니다"); n == KEPT or print("주의: 앞서 끊긴 임시 파일로 보입니다. 지우지 않았습니다:", n)
+    if KEPT not in os.listdir(s):
+        f, info = sent(); room = os.fstatvfs(s); need(room.f_bavail * room.f_frsize > info.st_size + (1 << 30), "보관 디스크가 모자랍니다")
+        part = PART + os.urandom(6).hex(); out = os.open(part, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=s)
+        try:
+            while data := os.read(f, CHUNK):
+                view = memoryview(data)
+                while view: view = view[os.write(out, view):]
+            os.fsync(out); need(sha(out) == pin, "가져온 파일의 해시가 다릅니다. 보낸 사본은 그대로 두었습니다")
+            need(ctypes.CDLL(None, use_errno=True).renameat2(s, part.encode(), s, KEPT.encode(), 1) == 0, "보관할 이름을 주지 못했습니다. 보낸 사본은 그대로 두었습니다")  # one step, never over a file that is there
+        except BaseException: os.unlink(part, dir_fd=s); raise
+    k = os.open(KEPT, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=s); info = os.fstat(k)
+    need(stat.S_ISREG(info.st_mode) and (info.st_uid, stat.S_IMODE(info.st_mode), info.st_nlink) == (0, 0o600, 1), "보관한 파일의 권한이 다릅니다. 보낸 사본은 그대로 두었습니다")
+    need(sha(k) == pin, "보관한 파일의 해시가 다릅니다. 쓰지 마세요. 보낸 사본은 그대로 두었습니다")
+    os.fsync(s)  # every time: an earlier try may have been cut right after the rename
+else:
+    try: f, _ = sent()
+    except FileNotFoundError: print("보낸 사본은 이미 없습니다"); sys.exit()
+    need(sha(f) == pin, "보관은 끝났지만 보낸 사본이 이번 것과 다릅니다. 지우지 않았습니다"); os.unlink(name, dir_fd=d); os.fsync(d)
+PY
+)"
+test "$(stat -c %u:%a "$STORE")" = 0:700
+/usr/bin/python3 -I -B -c "$CODE" keep "$FROM" "$STORE" "$PIN"
+test "$(stat -c %u:%a "$STORE/release.tar.age")" = 0:600
+printf '%s  %s\n' "$PIN" "$STORE/release.tar.age" | sha256sum -c -
+/usr/bin/age -d -i "$IDENTITY" "$STORE/release.tar.age" >/dev/null
+/usr/bin/python3 -I -B -c "$CODE" drop "$FROM" "$STORE" "$PIN"  # 권한, 해시, 복호화를 모두 본 뒤에만 보낸 사본을 지운다
+sha256sum "$STORE/release.tar.age"
+)

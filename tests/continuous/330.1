@@ -1,0 +1,10 @@
+$ErrorActionPreference='Stop'
+$ToolDir='<승인한 도구 폴더 절대 경로>'
+$Job='<새 작업명 영소문자 숫자 밑줄 붙임표 3~61자>'
+$Tool=Join-Path $ToolDir 'pc5-d.ps1'
+$Dst="D:\SV-Cipher-$Job"
+function Invoke-SvOfflineCheck([string]$Step,[string]$Hash) {
+ if((Get-FileHash -LiteralPath $Tool).Hash -ne '2d66776dec634bbc18bb2d4f1a2a3c89c429efbf41939d3fc29f946fb18814b0'){throw 'Tool hash'}
+ & $Tool -Mode $Step -Job $Job -ApprovalHash $Hash
+}
+Invoke-SvOfflineCheck prepare ''

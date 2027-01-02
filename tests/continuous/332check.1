@@ -1,0 +1,12 @@
+( start || exit
+T=/root/counts.py
+files "$T"
+[ "$(id -u)" = 0 ] && [ "$(stat -c %u:%a:%h "$T")" = 0:600:1 ] || exit 2
+[ "$(sha256sum <"$T")" = '0c94f05e64cb85577cd645be238bb000500b30ce6c0a5e1ade890013a16ed991  -' ] || exit 2
+read -rs -p 'NB-200t의 영역 이름 ' SITE </dev/tty; echo
+read -rs -p 'NB-200t의 영역 번호 ' RID </dev/tty; echo
+read -r -p 'master Users,Clients,Flows 숫자 세 개를 쉼표로 구분 ' MASTER </dev/tty
+read -r -p 'site Users,Clients,Flows 숫자 세 개를 쉼표로 구분 ' EXPECT </dev/tty
+export S0_LOGIN_ID IDP_ID S0_LOGIN_HOST S0_LOGIN_PORT
+python3 -IB "$T" "$SITE" "$RID" "$MASTER" "$EXPECT"
+)
