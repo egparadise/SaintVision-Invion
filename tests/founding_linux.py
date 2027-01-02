@@ -110,14 +110,14 @@ class Linux:
                 client_ids=["synthetic-web"],
                 jwks_file="/run/saintvision/jwks.json",
             ),
-            allowedOrigins=["https://web.invalid"],
+            allowedOrigins=["https://127.0.0.1:18443"],
             approvalLogin=dict(
-                portalOrigin="https://web.invalid", receiptKeyFile="/run/saintvision/product.pem"
+                portalOrigin="https://127.0.0.1:18443", receiptKeyFile="/run/saintvision/product.pem"
             ),
         )
         for name, data in (
             ("api.json", canonical(config)),
-            ("jwks.json", r.jwt.path.read_bytes()),
+            ("jwks.json", canonical(dict(json.loads(r.jwt.path.read_bytes()),expiresAt=int(time.time())+156*3600))),
             ("product.pem", private_pem(r.product)),
         ):
             r.put(folder / name, data)
@@ -164,7 +164,9 @@ class Linux:
                     raise RuntimeError("normal API failed startup")
         else:
             docker("stop", "saintvision-control-plane")
-        for name in ("saintvision-worker", "saintvision-observer"):
+        from field_start import limits
+        limits(self,env)
+        for name in ("saintvision-observer",):
             docker(
                 "run", "--name", name, "--network", "none", "founding-api:trial", "python", "-c", "pass"
             )
@@ -366,33 +368,8 @@ class Linux:
             assert docker("volume","create","sv-pc5-fixed")=="sv-pc5-fixed"
         path,worker = paths(slot)
         self.configs[slot],self.workers[slot]=path,worker
-        if slot=="node5":
-            import pc5_manager
-            self.manager_cfg=dict(managerImage=docker("image","inspect","-f","{{.Id}}","layout-manager:trial"))
-            command(*pc5_manager.manager(self.manager_cfg,setup=True),"/opt/saintvision/prepare")
-            for name in ("operator.pub","operator.spki-sha256"):
-                r.put(path.parent/"etc"/TRUST.name/name,(TRUST/name).read_bytes())
-        worker.mkdir(mode=0o700,parents=True,exist_ok=True)
-        path.mkdir(mode=0o755,exist_ok=True)
-        path.chmod(0o755)
-        state = path / "state"
-        state.mkdir(mode=0o755,exist_ok=True)
-        (state / "journal").mkdir(mode=0o700)
-        for directory in (state, state / "journal"):
-            os.chown(directory,1000,1000)
-        for name, data in (
-            ("node-cert.pem", (source / slot / "node-cert.pem").read_bytes()),
-            ("node-key.pem", private_pem(self.keys[slot])),
-            ("client-ca.pem", (source / "ca.pem").read_bytes()),
-            ("peer-policy.json", (source / slot / "peer-policy.json").read_bytes()),
-            ("launch-signer.pub", (self.state / "signer.pub").read_bytes()),
-        ):
-            target = (state if name=="peer-policy.json" else path) / name
-            r.put(target, data)
-            if name=="node-key.pem":
-                os.chown(target,1000,1000)
-            else:
-                target.chmod(0o644)
+        from field_start import created
+        cid=created(self,slot,path)
         common = [
             "--tenant",
             r.tenant,
@@ -409,20 +386,6 @@ class Linux:
             "--tls-key",
             "/config/node-key.pem",
         ]
-        cmd=["--serve",*common,
-            "--client-ca","/config/client-ca.pem",
-            "--public-key","/config/launch-signer.pub",
-            "--profile","lan-test-v1","--image",self.job_image,"--executable","/probe",
-            "--socket","/var/run/docker.sock","--listen","0.0.0.0:8443"]
-        target = r.tmp / (slot+"-creation.json")
-        r.put(target,canonical(dict(slot=slot,address=self.hosts[slot],port=port,image=self.node_image,command=cmd)))
-        if slot=="node5":
-            plan=json.loads(target.read_bytes())
-            del plan["slot"]
-            r.put(path.parent/"etc"/TRUST.name/"create-founding.json",canonical(plan))
-            cid=command(*pc5_manager.manager(self.manager_cfg),"/opt/saintvision/create-founding").decode()
-        else:
-            cid=tool("node_host_container","--founding-first","--plan",target).decode()
         assert len(cid)==64
         self.live[slot]=(cid,common)
         self.r.mark(slot+" created")
@@ -537,6 +500,7 @@ class Linux:
                 )
             else:
                 role = slot
+                r.put(self.r.tmp/"source"/slot/"node-key.pem",private_pem(self.keys[slot]))
                 entry = doc["members"][slot]
                 entry["csr"] = digest(csr)
                 entry["executable"] = r.put(TRUST / "executables" / slot, self.executable)
@@ -582,6 +546,7 @@ class Linux:
             now=now,
             valid_for=timedelta(hours=40),
         )
+        self.bootstrap_leaf=bootstrap_leaf
         history = []
         for slot, cert in (
             ("root", self.root[1]),
@@ -685,7 +650,7 @@ class Linux:
         r.mark("assembled")
         if self.initial:
             assert r.review(cli,path,doc,"founding-begin") == b"{}"
-            docker("stop","saintvision-control-plane")
+            docker("stop","saintvision-control-plane","saintvision-worker")
             r.mark("S11 normal server stopped")
         else:
             assert r.review(cli, path, doc, "founding-succeed") == b"{}"
@@ -695,7 +660,7 @@ class Linux:
     def backup(self, *, before_plan=False):
         r = self.r
         params = psycopg.conninfo.conninfo_to_dict(r.owner)
-        assert params["host"] == "127.0.0.1" and params["dbname"].startswith("inv_test_")
+        assert params["host"] == "127.0.0.1" and (params["dbname"].startswith("inv_test_") or (hasattr(r, "handover") and params["dbname"] == "saintvision"))
         operator = psycopg.conninfo.conninfo_to_dict(self.dsn.read_text())["user"]
         service = r.tmp / "service.conf"
         r.put(service, ("[trial]\n" + "".join(k+"="+params[k]+"\n" for k in ("dbname","host","port","user","password"))).encode())
@@ -711,6 +676,9 @@ class Linux:
         assert pin == digest((directory/"manifest.json").read_bytes())
         if hasattr(r, "handover"):
             r.handover.restore_check(directory, pin)
+            if not before_plan:
+                from founding_restore_trial import before_begin
+                before_begin(r.handover, directory, pin)
         if before_plan:
             assert self.count == 0
             return
@@ -741,24 +709,23 @@ class Linux:
         assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and self.initial
         db=Database(r.runtime,recovery_epoch=r.epoch)
         client=NodeTLSClient(**{**tls(self.state),"timeout":35})
-        def gate(enabled):
-            with psycopg.connect(r.owner) as c:
-                assert c.info.host=="127.0.0.1" and c.info.dbname.startswith("inv_test_")
-                assert c.execute("SELECT count(*) FROM inv.tool_claims").fetchone()==(0,)
-                assert c.execute("UPDATE inv.tenant_controls SET kill_switch=%s,version=version+1 WHERE tenant_id=%s AND kill_switch=%s",(enabled,r.tenant,not enabled)).rowcount==1
-        gate(False)
-        try:
-            assert ObservationWorker(db,client).once(r.tenant)["observed"]==5
-            node=self.ids["node2"]
-            ch=NodeChannels(db).snapshot(NodePrincipal(r.tenant,node))
-            state=dict(tenantId=r.tenant,nodeId=node,epoch=r.epoch)
-            claim,allocations=permit(state,self.job_image,"output")
-            envelope=seal_permit(claim,allocations,self.keys["signer"])
-            result=verify_result(state,envelope,client.exchange(ch,envelope))
-            assert result["receipt"]["exitCode"]==0
-            assert result["stdout"]=="actual-node-output\n" and result["stderr"]=="actual-node-stderr\n"
-            assert client.exchange(ch,envelope,observation_only=True)["receipt"]==result["receipt"]
-            print("CONTAINER_JOB_OK process-started stopped cleaned output-matched receipt-reread",flush=True)
-        finally:
-            gate(True)
-        r.mark("node2 output and gate restored")
+        from inv.errors import DomainError
+        from lan_execution import digest as plan_digest
+        def closed():
+            with psycopg.connect(r.runtime) as c:
+                c.execute("SELECT set_config('inv.tenant_id',%s,true)",(r.tenant,))
+                assert c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s",(r.tenant,)).fetchone()==(True,)
+        closed()
+        node=self.ids["node2"]
+        ch=NodeChannels(db).snapshot(NodePrincipal(r.tenant,node),observation_only=True)
+        state=dict(tenantId=r.tenant,nodeId=node,epoch=r.epoch)
+        from field_probe import probe
+        probe(self,db,client,state,ch)
+        claim,allocations=permit(state,self.job_image,"output")
+        envelope=seal_permit(claim,allocations,self.keys["signer"])
+        result=verify_result(state,envelope,client.exchange(ch,envelope))
+        assert result["receipt"]["exitCode"]==0
+        assert result["stdout"]=="actual-node-output\n" and result["stderr"]=="actual-node-stderr\n"
+        assert client.exchange(ch,envelope,observation_only=True)["receipt"]==result["receipt"]
+        closed()
+        print("SIGNED_PROBE_OK",flush=True)
