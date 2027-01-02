@@ -77,7 +77,7 @@ def installer_files(dsn, secret, state):
         put(DATA / "data-services.json", json.dumps(doc))
         nothing()
         for at in (1, 2):
-            t.cut(nb, placed("open"), at=at)
+            t.cut(nb, placed("open"), at=at, path="/usr/bin:/bin")
             assert not (home / "service.conf").exists()
         out = t.ok(nb, placed("open"), "INSTALL_DB_OPEN PGSERVICE=sv_install")
         opened = re.search(r"PGSERVICE=(\S+) SERVICE_FILE=(\S+) PASS_FILE=(\S+)", out).groups()
@@ -95,7 +95,7 @@ def installer_files(dsn, secret, state):
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
         assert not home.exists()
-        t.cut(nb, placed("state", state))
+        t.cut(nb, placed("state", state), path="/usr/bin:/bin")
         assert not live.exists()
         out = t.ok(nb, placed("state", state), "ADMIN_DSN_PLACED")
         assert digest(live) in out and state.stat().st_mode & 0o777 == 0o700 and live.stat().st_mode & 0o777 == 0o600 and [p.name for p in state.iterdir()] == ["admin.dsn"]

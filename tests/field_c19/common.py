@@ -41,15 +41,20 @@ class Site(Terminal):
         note("OK", name)
         return out
 
-    def cut(self, name, values=(), at=1, **kw):
-        """The power goes at the nth placing: everything the block started is killed just before that rename."""
+    def cut(self, name, values=(), at=1, path=None, **kw):
+        """The power goes at the nth placing: everything the block started is killed just before that rename.
+        path: the search path a block sets for itself. Only there the copy differs from the block, by the stand-in's folder."""
+        text = block(name, values)
+        if path:
+            assert text.count("PATH=" + path) == 1, name
+            text = text.replace("PATH=" + path, "PATH=/root/cut-bin:" + path)
         shim = Path("/root/cut-bin")
         shim.mkdir(mode=0o700, exist_ok=True)
         (shim / "mv").write_text('#!/bin/sh\nn=$(( $(cat /root/cut-bin/left) - 1 )); echo $n >/root/cut-bin/left\n[ $n -gt 0 ] || kill -9 0\nexec /usr/bin/mv "$@"\n')
         (shim / "mv").chmod(0o700)
         (shim / "left").write_text(str(at))
         super().paste("PATH=/root/cut-bin:$PATH; hash -r")
-        got, out, _ = self.paste(block(name, values), **kw)
+        got, out, _ = self.paste(text, **kw)
         super().paste("PATH=${PATH#/root/cut-bin:}; hash -r")
         assert got == 137 and (shim / "left").read_text().strip() == "0", (name, at, got, out[-800:])
         note("CUT", name, "at placing", at)
