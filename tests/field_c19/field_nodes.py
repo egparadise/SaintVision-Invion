@@ -1,29 +1,22 @@
 """pytest plugin: the measured founding, with nodes 1-4 created, started and observed by pasted blocks."""
-import json
-import os
 from pathlib import Path
 import re
 import subprocess
-import sys
 import time
-from uuid import uuid4
 
-import psycopg
-from psycopg.conninfo import conninfo_to_dict, make_conninfo
-
-import founding_linux
 from founding_linux import Linux, docker, TRUST, digest, canonical
 from base64 import b64encode
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from common import PRIVATE, PY, REPO, Site, note, run
+from common import PY, REPO, Site, note, run
+from field_lines import LOGIN, USER
 
 measured = Linux.node, Linux.documents, Linux.small_job
 MODE = "이 PC의 자리"
 SLOTS = "node1, node2, node3, node4 중 " + MODE
 CID = "NB-150이 낸 컨테이너 번호 64자"
 PYTHON = "승인된 Python의 절대 경로"
-PROFILE, USER = "training:renewable:2", "svlink"
+PROFILE = "training:renewable:2"
 TOOLS = "root 소유의 후보 tools 폴더"
 
 
@@ -111,7 +104,6 @@ def prepare(self, doc):
 
 
 ROLE, STATE = "endpoint, observe, backup, gate, close, s14-check, s14-install, release 중 하나", "gate와 close면 창설 상태 폴더의 절대 경로. 나머지는 none"
-LOGIN = ["/usr/bin/sudo", "-u", USER, "/usr/bin/sudo", "-n"]
 
 
 def role(name, state="none", tools=None):
@@ -187,45 +179,7 @@ def fifth(self, pin):
 
 
 def start(self, doc):
-    """NB-152 runs this product command on Windows. Here the key and the answer come from the test."""
-    import builtins
-    from contextlib import redirect_stdout
-    from datetime import datetime, timedelta, timezone
-    import io
-    from unittest.mock import patch
-    import node_layout_fleet as fleet
-    login = LOGIN
-    routes = {slot: [*login, fleet.ENTRY] for slot in self.ids}
-    import pc5_manager
-    routes["node5"] = [*pc5_manager.manager(self.manager), fleet.ENTRY]
-    expires = (datetime.now(timezone.utc) + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    shown = io.StringIO()
-    plain = fleet.call
-
-    def call(command, frame):
-        """The product hides the reason on purpose. Here, name only the place of a refusal."""
-        try:
-            return plain(command, frame)
-        except subprocess.CalledProcessError:
-            script = """import json, sys, traceback
-sys.path.insert(0, sys.argv[1])
-import node_layout_endpoint as e
-try: e.measure(json.load(sys.stdin)["query"])
-except BaseException as error:
-    print(type(error).__name__, str(error)[:200], *(f.filename.rsplit("/", 1)[-1] + ":" + str(f.lineno) for f in traceback.extract_tb(error.__traceback__)))
-else: print("measured by hand")
-"""
-            got = subprocess.run([PY, "-I", "-B", "-c", script, str(REPO / "tools")], input=canonical(frame), capture_output=True)
-            note("FACT refused", frame["query"]["slot"], sorted(frame), got.stdout.decode()[-700:], got.stderr.decode()[-300:])
-            raise
-    first = fleet.launch
-    told = Path("/root/launch-stderr")
-
-    class Shown:
-        """The same subprocess module, with the children's errors kept for this test."""
-        def __getattr__(self, name):
-            return getattr(subprocess, name)
-
+    """NB-152 itself, in PowerShell. Only what Windows provides is answered by the test."""
     # Keep the hidden reason of a refusal: the product ends with SystemExit, which is recorded without touching its files.
     import site
     packages = Path(site.getsitepackages()[0])  # the system has its own sitecustomize, which comes first: use a .pth line
@@ -296,47 +250,8 @@ def again(error, out):
 if sys.flags.isolated == 0 and __import__("os").geteuid() == 0:
     builtins.SystemExit = Ended
 ''')
-
-    def launch(command, gate, frame, key):
-        slot = frame["query"]["slot"]
-        with told.open("wb") as errors:
-            shim = Shown()
-            shim.DEVNULL = errors
-            try:
-                with patch.object(fleet, "subprocess", shim):
-                    return first(command, gate, frame, key)
-            except Exception as error:
-                cid = self.field["cid"][slot]
-                logs = subprocess.run(["docker", "logs", "--tail", "15", cid], capture_output=True, stdin=subprocess.DEVNULL)
-                note("FACT launch", slot, type(error).__name__, str(error), docker("inspect", "--format", "{{json .State}}", cid),
-                     "\nerrors", told.read_bytes().decode()[-2500:], "\nnode", (logs.stdout + logs.stderr).decode()[-1200:])
-                script = """import json, secrets, sys, traceback
-sys.path[:0] = sys.argv[1:]
-import node_layout_endpoint as e, node_fixed_host as h, node_fixed_runtime as r, node_first_launch as f
-frame = json.load(sys.stdin); q = frame["query"]; root = e.paths(q["slot"])[1]; binding = frame["documents"]["host"]
-wanted = r.expected_floor(f.read(binding, "peer-policy.json"))
-for name, step in (("floor", lambda: r.wait_for_published_floor(binding, None, wanted)), ("observe", lambda: h.observe(root, secrets.token_hex(32))),
-                   ("measure", lambda: e.measure(q) == frame["documents"])):
-    try: print(name, "value", step() if name == "measure" else "read")
-    except BaseException as error:
-        print(name, type(error).__name__, str(error)[:200], *(x.filename.rsplit("/", 1)[-1] + ":" + str(x.lineno) for x in traceback.extract_tb(error.__traceback__)))
-print("files", sorted(x.name for x in root.iterdir()))
-"""
-                got = subprocess.run([PY, "-B", "-c", script, str(REPO / "tools"), str(REPO / "deploy/lan")], input=canonical(frame), capture_output=True,
-                                     env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
-                endings = Path("/root/endings")
-                note("FACT ending", endings.read_text()[:14000] if endings.exists() else "none")
-                try:
-                    note("FACT second attempt", first(command, gate, frame, key) or "running")
-                except Exception as again:
-                    note("FACT second attempt", type(again).__name__, str(again), endings.read_text()[-3000:] if endings.exists() else "none")
-                note("FACT by hand", got.stdout.decode()[-1800:], got.stderr.decode()[-600:])
-                raise
-    with patch.object(fleet, "launch", launch), patch.object(fleet, "call", call), patch.object(fleet, "unlock", return_value=self.r.operator), patch.object(builtins, "input", return_value="START FIVE"), redirect_stdout(shown):
-        fleet.run(doc, self.ids, routes, self.node_image, expires, gate=[*login, "/opt/saintvision/layout-gate"], founding=digest(canonical(doc)))
-    assert shown.getvalue().count(" running ") == 5 and shown.getvalue().count(" verified ") == 5
-    for cid in self.field["cid"].values():
-        assert docker("inspect", "--format", "{{.State.Status}} {{.RestartCount}}", cid) == "running 0"
+    from first_start import five
+    five(self, doc)
     note("OK five nodes signed and started by the product command")
 
 
