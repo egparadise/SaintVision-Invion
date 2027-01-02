@@ -186,8 +186,8 @@ def stop_login(dsn, secret, epoch, tenant):
     with Site(pc3=True, hide=[secret]) as t:
         t.no("not created", "NB-181", values("check"), "root만 여는 폴더가 아닙니다", 2)
         reading(t, dsn, secret)
-        t.no("still missing", "NB-181", values("check"), "로그인이 아직 없습니다", 3)
         t.no("not confirmed", "NB-181", values("create"), "실행하지 않았습니다", answer=lambda n: "no " + n)
+        t.no("still missing", "NB-181", values("check"), "로그인이 아직 없습니다", 3)
         assert not made.exists()
         named = {}
 

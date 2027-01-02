@@ -1,4 +1,4 @@
-"""The business login for the backup records: NB-256 record, the common reading, and a real NB-82a by an ordinary account."""
+"""The business login for the backup records: NB-256 record, the common reading, and a real NB-82a and NB-82b by an ordinary account."""
 import json
 import os
 from pathlib import Path
@@ -18,6 +18,42 @@ from terminal import where
 
 WHO, HOME, NB = "fieldop", Path("/run/sv-record-db"), "NB-256"
 ROAD = "host=127.0.0.1 port=5432 dbname=saintvision user=sv_business passfile=/run/sv-record-db/pass"
+
+
+FAR = Path("/srv/archive")
+ARCHIVE = """#!/bin/sh
+case "$SSH_ORIGINAL_COMMAND" in
+  check) echo "ARCHIVE_ACCOUNT_OK sv-archive /srv/archive";;
+  *sftp*) exec /usr/lib/openssh/sftp-server;;
+  *) exit 126;;
+esac
+"""
+
+
+def far_side(own):
+    """A stand-in for the archive account on PC4: the same machine over real ssh and sshfs, with a short forced command."""
+    run("apt-get", "install", "-qq", "-y", "sshfs", "openssh-server", env={**os.environ, "DEBIAN_FRONTEND": "noninteractive"})
+    run("systemctl", "restart", "ssh")
+    run("useradd", "-m", "-s", "/bin/sh", "-p", "*", "sv-archive")
+    FAR.mkdir(mode=0o755)
+    (FAR / "base").mkdir(mode=0o700)
+    run("chown", "sv-archive", str(FAR / "base"))
+    tool = Path("/usr/local/bin/archive-stand-in")
+    tool.write_text(ARCHIVE)
+    tool.chmod(0o755)
+    keys, far = own / ".ssh", Path("/home/sv-archive/.ssh")
+    for home, who in ((keys, WHO), (far, "sv-archive")):
+        home.mkdir(mode=0o700)
+    run("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(keys / "id_ed25519"))
+    (far / "authorized_keys").write_text('restrict,command="/usr/local/bin/archive-stand-in" ' + (keys / "id_ed25519.pub").read_text())
+    (keys / "known_hosts").write_text(run("ssh-keyscan", "-t", "ed25519", "127.0.0.1") + "\n")
+    run("chown", "-R", WHO + ":", str(keys))
+    run("chown", "-R", "sv-archive:", str(far))
+    seen = Path("/mnt/base-seen")
+    seen.mkdir(mode=0o700)
+    run("chown", WHO + ":", str(seen))
+    note("STAND-IN the archive account answers on this machine; its own blocks are tested elsewhere")
+    return seen
 
 
 def main():
@@ -119,9 +155,34 @@ def main():
         assert rows() == (0, 0) and not list((own / "work").glob("plain-*"))
         first = o.ok("NB-82a", take, "BASE_BACKUP_OK", limit=240)
         assert "DB 접속 확인 sv_business saintvision" in first and rows() == (1, 1)
-        again = o.ok("NB-82a", take, "BASE_BACKUP_OK replayed", limit=240)
-        assert first.splitlines()[-2] == again.splitlines()[-2] and rows() == (1, 1), (first[-400:], again[-400:])
-        note("OK NB-82a recorded with the business login, twice the same")
+        o.no("the same name once more", "NB-82a", take, '"status": "unavailable"', 2, limit=240)
+        assert rows() == (1, 1)
+        other = o.ok("NB-82a", {**take, "새 백업 이름. 예: base-20270115.tar.age": "base-2.tar.age"}, "BASE_BACKUP_OK", limit=240)
+        assert rows() == (2, 2)
+        note("OK NB-82a recorded with the business login; the same name changes nothing, a new name makes another")
+        made = dict(re.findall(r"([A-Z_0-9]+)='([^']*)'", other.splitlines()[-2]))
+        seen = far_side(own)
+        domains = own / "private/map.json"
+        domains.write_text(json.dumps({"schemaVersion": "inv-off-site-failure-domains:2", "domains": [
+            {"id": "control-server", "mounts": [{"locationPrefix": "control-server/base/", "readRoot": str(own / "keep")}]},
+            {"id": "restore-host", "mounts": [{"locationPrefix": "restore-host/base/", "readRoot": str(seen)}]}]}))
+        domains.chmod(0o600)
+        os.chown(domains, pwd.getpwnam(WHO).pw_uid, pwd.getpwnam(WHO).pw_gid)
+        move = {**{"NB-82a의 " + k: made[k] for k in ("NAME", "BACKUP", "SHA256")}, "조직 UUID": tenant, "담당자 사용자 번호 usr_": actor,
+                "PC3 보관 폴더": own / "keep", "승인된 위치 지도 파일": domains, "PC3의 빈 연결 폴더": seen}
+        bare = {"<PC4의 주소>": "127.0.0.1", "<NB-259b의 TOP>": FAR}
+        t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
+        o.no("before the file", "NB-82b", move, "먼저 NB-256을 붙입니다. STEP=record", 2, bare=bare, limit=240)
+        assert not os.path.ismount(seen) and (FAR / "base" / made["NAME"]).exists()
+        t.ok(NB, placed("record", who=WHO), "RECORD_DB_OPEN " + WHO)
+        copies = []
+        for _ in range(2):
+            copies.append(re.search(r"OFFSITE_OK 원본 (\S+) 장비 밖 사본 (\S+)", o.ok("NB-82b", move, "OFFSITE_OK", bare=bare, limit=240)).groups())
+            assert not os.path.ismount(seen)
+        assert copies[0] == copies[1] and copies[0][0] == made["BACKUP"]
+        with psycopg.connect(dsn) as c:
+            assert c.execute("SELECT count(*) FROM public.backup_records WHERE tenant_id=%s AND backup_id=%s AND off_site AND verified", (tenant, copies[0][1])).fetchone() == (1,)
+        note("OK NB-82b recorded with the business login, twice the same")
         t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
         t.ok(NB, placed("record-close", who=WHO), "RECORD_DB_CLOSED")
         assert not HOME.exists() and not Path("/run/sv-install-db").exists()
