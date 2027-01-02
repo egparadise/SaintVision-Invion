@@ -1,13 +1,20 @@
-"""The stop record goes to PC5 and its signature comes back as pasted lines: NB-258a, NB-258c, NB-136d. Synthetic record only."""
+"""The stop of the founding window, its record on the way to PC5 and back, and the way out: NB-136a, b, d, NB-258a, c, NB-263a, b.
+
+Synthetic containers, database and names on a disposable runner. Docker, PostgreSQL 16 and the product's commands are real.
+"""
+import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import secrets
+import subprocess
 import sys
+import time
 
-from common import REPO, SHA, Site, note
+from common import REPO, SHA, Site, note, run
 from terminal import where
 
 sys.path.insert(0, str(REPO / "tools"))
@@ -16,60 +23,241 @@ import node_writer_evidence as product  # noqa: E402
 OUT, MOVE = Path("/root/stop-out"), Path(os.environ["MOVE"])
 TRUST = Path("/etc/saintvision/node-transition-approval")
 TENANT, EPOCH = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+STATE, CONTROL = Path("/root/stop-state"), Path("/root/stop-control")
+SERVERS = ("control-plane", "worker", "observer")
+WHEN = dict(zip(("step", "out", "file"), ("capture 또는 begin", "begin이면 NB-136b의 OUT, capture면 none", "S10에서 조립하고 승인받은 founding.json의 절대 경로")))
 
 
 def put(path, raw):
     path.write_bytes(raw)
     path.chmod(0o600)
+    return path
+
+
+def timed(t, name, *args, **kw):
+    begin = time.monotonic()
+    out = t.ok(name, *args, **kw)
+    note("SECONDS", name, "%.2f" % (time.monotonic() - begin))
+    return out
+
+
+def sql(text):
+    return run("docker", "exec", "saintvision-postgres", "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "saintvision", "-X", "-v", "ON_ERROR_STOP=1", "-Atc", text)
+
+
+SCHEMA = f"""
+CREATE SCHEMA inv; CREATE SCHEMA sv_transition;
+CREATE TABLE public.alembic_version(version_num text); INSERT INTO public.alembic_version VALUES ('0091_single_operator_approval');
+CREATE TABLE inv.control_epoch(singleton bool, epoch uuid); INSERT INTO inv.control_epoch VALUES (true, '{EPOCH}');
+CREATE TABLE inv.tenant_controls(tenant_id text, kill_switch bool); INSERT INTO inv.tenant_controls VALUES ('{TENANT}', true);
+CREATE TABLE inv.nodes(tenant_id text, node_id text); INSERT INTO inv.nodes VALUES ('{TENANT}', 'old-one');
+CREATE TABLE inv.resources(tenant_id text, resource_id text, node_id text);
+CREATE TABLE inv.resource_leases(tenant_id text, resource_id text, released_at timestamptz);
+CREATE TABLE inv.execution_sessions(tenant_id text, node_id text, node_state text);
+CREATE TABLE inv.execution_deliveries(tenant_id text, node_id text, phase text);
+CREATE TABLE inv.tool_claims(tenant_id text, node_id text, command_id text, claim_id text, project_id text, run_id text);
+CREATE TABLE inv.node_stop_receipts(tenant_id text, command_id text, claim_id text);
+CREATE TABLE inv.runs(tenant_id text, project_id text, run_id text, state text);
+CREATE TABLE sv_transition.operations(operation text, scope text);
+CREATE FUNCTION sv_transition.approved_kill(uuid, uuid) RETURNS TABLE(gate_version int, approval_id uuid) LANGUAGE sql AS 'SELECT 1, $1';
+CREATE ROLE inv_kernel; CREATE ROLE inv_app; CREATE ROLE inv_renewal_worker;
+CREATE ROLE synthetic_api LOGIN IN ROLE inv_app; CREATE ROLE synthetic_kernel LOGIN IN ROLE inv_kernel;
+"""
+
+
+def stand_ins():
+    """Real containers with the names, labels and restart rule of the product's compose file; no product program inside."""
+    image, secret = os.environ["STAND_IN"], secrets.token_hex(20)
+    CONTROL.mkdir(mode=0o755)
+    run("docker", "run", "-d", "--name", "saintvision-postgres", "-p", "127.0.0.1:5432:5432", "-e", "POSTGRES_PASSWORD=" + secret, "-e", "POSTGRES_DB=saintvision", image)
+    wait = 'trap "exit 0" TERM; while :; do sleep 0.2; done'
+    run("docker", "run", "-d", "--name", "saintvision-minio", "--entrypoint", "sh", image, "-c", wait)
+    for name in SERVERS:
+        labels = [x for k, v in dict(project="synthetic", service=name, oneoff="False", **{"container-number": "1", "config-hash": "0" * 64}).items() for x in ("--label", f"com.docker.compose.{k}={v}")]
+        health = [] if name == "worker" else ["--health-cmd", f"test ! -e /control/{name}-sick", "--health-interval", "1s", "--health-retries", "2"]
+        run("docker", "run", "-d", "--name", "saintvision-" + name, "--restart", "unless-stopped", "-v", f"{CONTROL}:/control:ro", *labels, *health, "--entrypoint", "sh", image, "-c", wait)
+    for _ in range(60):
+        try:
+            sql("SELECT 1")
+            break
+        except subprocess.CalledProcessError:
+            time.sleep(1)
+    sql(SCHEMA)
+    STATE.mkdir(mode=0o700)
+    put(STATE / "admin.dsn", f"host=127.0.0.1 port=5432 dbname=saintvision user=postgres password={secret}".encode())
+    needed = sorted(set(re.findall(r"\$\{([A-Z0-9_]+):\?", (REPO / "docker-compose.prod.yml").read_text("utf-8"))))
+    return put(STATE / "server.env", ("INV_RELEASE_COMPOSE_PROJECT=synthetic\n" + "".join(f"{n}=synthetic-{n.lower().replace('_', '-')}\n" for n in needed)).encode()), secret
+
+
+def running():
+    return {n.removeprefix("saintvision-") for n in run("docker", "ps", "--format", "{{.Names}}").split()} & set(SERVERS)
+
+
+def ends(path, minutes, **change):
+    at = datetime.now(timezone.utc) + timedelta(minutes=minutes, seconds=20)
+    return put(path, json.dumps({**dict(tenant=TENANT, epoch=EPOCH, expires=at.isoformat()), **change}).encode())
+
+
+def look(step, founding, out="none"):
+    return {WHEN["step"]: step, "조직 UUID": TENANT, "복구 세대 UUID": EPOCH, WHEN["file"]: founding, WHEN["out"]: out}
+
+
+def begun(on):
+    sql(f"INSERT INTO sv_transition.operations VALUES ('synthetic', '{TENANT}/{EPOCH}')" if on else "DELETE FROM sv_transition.operations")
+
+
+def envelope(text):
+    lines = re.search(r"아래 줄부터\n(.*?)\n----- 위 줄까지", text, re.S)[1]
+    head, *rows = lines.split("\n")
+    body = "".join(rows)
+    assert head == f"SVSTOP1 {len(body)} {hashlib.sha256(body.encode()).hexdigest()}" and all(len(x) == 64 for x in rows[:-1]) and max(map(len, lines.split("\n"))) <= 79
+    return lines
+
+
+def show(t, raw, name):
+    """The largest record the product's tool takes, and the real one, go the same way."""
+    folder = Path("/root") / name
+    folder.mkdir(mode=0o700)
+    put(folder / "stopped.json", raw)
+    return envelope(t.ok("NB-258a", {"NB-136b의 OUT": folder, "NB-136b가 낸 해시": hashlib.sha256(raw).hexdigest()}, "위 줄까지"))
 
 
 def make():
-    now = datetime.now(timezone.utc)
-    row = lambda c: [c * 64, "exited", 0, False, False, "2027-01-01T00:00:00.1Z", "2027-01-01T01:00:00.2Z", 0, "no"]  # noqa: E731
-    doc = dict(purpose=product.window.PURPOSE, tenant=TENANT, epoch=EPOCH, expires=(now + timedelta(minutes=58)).isoformat(),
-               writers={product.API: row("a"), product.WORKER: row("b"), product.OBSERVER: row("c")},
-               logins=["synthetic_login_%02d" % n for n in range(12)])
-    raw = product.canonical(doc)
-    product.checked(raw)
+    env, secret = stand_ins()
+    (TRUST / "x").mkdir(mode=0o700, parents=True)
+    (TRUST / "x").rmdir()
+    TRUST.chmod(0o700)
     OUT.mkdir(mode=0o700)
-    put(OUT / "stopped.json", raw)
-    pin = hashlib.sha256(raw).hexdigest()
-    pc3, values = Site(), {"NB-136b의 OUT": OUT, "NB-136b가 낸 해시": pin}
-    pc3.no("another record", "NB-258a", {**values, "NB-136b가 낸 해시": "0" * 64}, "원문 해시가 다릅니다")
-    pc3.no("no record", "NB-258a", {**values, "NB-136b의 OUT": "/root/none"}, "파일이 아닙니다")
-    shown = pc3.ok("NB-258a", values, "위 줄까지")
-    lines = re.search(r"아래 줄부터\n(.*?)\n----- 위 줄까지", shown, re.S)[1]
-    assert all(re.fullmatch(r"[A-Za-z0-9+/=]{1,76}", x) for x in lines.split("\n")), lines[:200]
-    (MOVE / "lines").write_text(lines)
-    (MOVE / "pin").write_text(pin)
-    (MOVE / "stopped.json").write_bytes(raw)  # the next runner stands in for the same PC3
-    note("FACT record", len(raw), "bytes in", lines.count("\n") + 1, "lines")
+    box = Path("/root/stop-times")
+    box.mkdir(mode=0o700)
+    long, short = ends(box / "long", 200), ends(box / "short", 74)
+    with Site(pc3=True, hide=[secret]) as t:
+        t.no("the server still runs", "NB-263a", look("capture", long), "서버가 켜져 있습니다", 2)
+        stop = {"지금 서버를 켤 때 쓴 환경 파일의 절대 경로": env, "위 네 가지를 모두 확인했으면 YES": "YES"}
+        timed(t, "NB-136a", stop, "FOUNDING_STOP_DONE")
+        assert running() == set()
+        timed(t, "NB-263a", look("capture", long), "GO 마지막 시각")
+        t.no("74 minutes before the record", "NB-263a", look("capture", short), "GIVE_UP", 5)
+        t.no("another organisation's document", "NB-263a", look("capture", ends(box / "other", 200, tenant=EPOCH)), "다른 조직", 1)
+        t.no("no time in it", "NB-263a", look("capture", ends(box / "bare", 200, expires="2027-01-01T00:00:00")), "다른 조직", 1)
+        t.no("a folder when there is no record yet", "NB-263a", look("capture", long, OUT), "WHEN은", 2)
+        t.no("no record before the founding", "NB-263a", look("begin", long, OUT), "파일이 아닙니다", 2)
+        begun(True)
+        t.no("the founding has begun", "NB-263a", look("capture", long), "begin이 이미 기록", 4)
+        begun(False)
+        capture = {"조직 UUID": TENANT, "admin.dsn이 있는 보호된 상태 폴더의 절대 경로": STATE, "새로 만든 빈 보호 폴더의 절대 경로": OUT}
+        pin = re.search(r"capture OK ([0-9a-f]{64})", timed(t, "NB-136b", capture, "capture OK"))[1]
+        raw = (OUT / "stopped.json").read_bytes()
+        timed(t, "NB-263a", look("begin", long, OUT), "GO 마지막 시각")
+        for label, plan, record, wanted, code in (("the record is short, the document is not", 76, 44, "REDO_EVIDENCE", 3), ("both are short", 74, 44, "GIVE_UP", 5),
+                                                  ("the document is short", 59, 50, "GIVE_UP", 5), ("the record is over", 200, -1, "REDO_EVIDENCE", 3)):
+            (box / "ev").mkdir(mode=0o700, exist_ok=True)
+            ends(box / "ev/stopped.json", record)
+            t.no(label, "NB-263a", look("begin", ends(box / "plan", plan), box / "ev"), wanted, code)
+        ends(box / "ev/stopped.json", 46)
+        t.ok("NB-263a", look("begin", ends(box / "plan", 61), box / "ev"), "GO 마지막 시각")
+        values = {"NB-136b의 OUT": OUT, "NB-136b가 낸 해시": pin}
+        t.no("another record", "NB-258a", {**values, "NB-136b가 낸 해시": "0" * 64}, "원문 해시가 다릅니다")
+        t.no("no record", "NB-258a", {**values, "NB-136b의 OUT": "/root/none"}, "파일이 아닙니다")
+        lines = envelope(timed(t, "NB-258a", values, "위 줄까지"))
+        doc = json.loads(raw)
+        while len(product.canonical(doc)) < 32600:
+            doc["logins"].append(secrets.token_hex(31))
+        big = product.canonical(doc)
+        product.checked(big)
+        for name, text in dict(lines=lines, pin=pin, big=show(t, big, "stop-big")).items():
+            (MOVE / name).write_text(text)
+        (MOVE / "big-pin").write_text(hashlib.sha256(big).hexdigest())
+        (MOVE / "stopped.json").write_bytes(raw)  # the next runner stands in for the same PC3
+        note("FACT record", len(raw), "bytes in", lines.count("\n") + 1, "lines; the largest", len(big), "bytes in", (MOVE / "big").read_text().count("\n") + 1, "lines")
+        back_on(t, raw, stop)
+
+
+def back_on(t, raw, stop):
+    """The way out from the stopped state, and the end of the old record."""
+    import psycopg
+    nb, who, yes = "NB-263b", {"조직 UUID": TENANT}, dict(target="GIVE-UP")
+    dsn = (STATE / "admin.dsn").read_text()
+    spec = {k: json.loads(raw)[k] for k in ("writers", "logins")}
+    with psycopg.connect(dsn) as conn:
+        product.window.check_window(conn, spec)
+    note("FACT the record holds while the servers stay off")
+
+    def refused(label, wanted, code, before, after):
+        sql(before)
+        t.no(label, nb, who, wanted, code)
+        sql(after)
+        assert running() == set(), label
+    begun(True)
+    t.no("the founding has begun", nb, who, "begin이 이미 기록", 4)
+    begun(False)
+    refused("assignment is open", "켜도 되는 상태가 아닙니다", 3, "UPDATE inv.tenant_controls SET kill_switch=false", "UPDATE inv.tenant_controls SET kill_switch=true")
+    refused("an unfinished run", "켜도 되는 상태가 아닙니다", 3, "INSERT INTO inv.runs(state) VALUES ('draft')", "DELETE FROM inv.runs")
+    refused("another schema", "켜도 되는 상태가 아닙니다", 3, "UPDATE public.alembic_version SET version_num='0074_device_withdrawal'", "UPDATE public.alembic_version SET version_num='0091_single_operator_approval'")
+    t.no("another organisation", nb, {"조직 UUID": EPOCH}, "켜도 되는 상태가 아닙니다", 3)
+    with psycopg.connect(dsn) as conn:
+        conn.execute("SELECT 1")
+        t.no("a founding may be at work", nb, who, "다른 DB 접속이 1개", 3)
+    run("docker", "stop", "saintvision-minio")
+    t.no("the store is off", nb, who, "saintvision-minio가 꺼져", 2)
+    run("docker", "start", "saintvision-minio")
+    t.no("the person does not agree", nb, who, "대상이나 번호가 다릅니다", 2, target="PC3")
+    assert running() == set()
+    (CONTROL / "control-plane-sick").touch()
+    t.no("the API does not become healthy", nb, who, "90초 안에 정상이 되지", 1, limit=200, **yes)
+    assert running() == {"control-plane"}
+    (CONTROL / "control-plane-sick").unlink()
+    t.ok(nb, who, "SERVER_BACK_ON", **yes)
+    assert running() == set(SERVERS)
+    t.ok(nb, who, "SERVER_BACK_ON", **yes)
+    t.ok("NB-136a", stop, "FOUNDING_STOP_DONE")
+    timed(t, nb, who, "SERVER_BACK_ON", **yes)
+    t.ok("NB-136a", stop, "FOUNDING_STOP_DONE")
+    with psycopg.connect(dsn) as conn:
+        try:
+            product.window.check_window(conn, spec)
+        except ValueError as error:
+            assert "restarted" in str(error), error
+            note("REFUSED the product's own check, the old record after a restart")
+        else:
+            raise AssertionError("the old record still counts")
+
+
+def sealed(raw):
+    text = base64.b64encode(raw).decode()
+    return f"SVSIG1 {len(text)} {hashlib.sha256(text.encode()).hexdigest()}\n{text[:64]}\n{text[64:]}"
 
 
 def place():
-    raw, pin, sig = (MOVE / "stopped.json").read_bytes(), (MOVE / "pin").read_text(), (MOVE / "sig").read_text().strip()
+    raw, pin, sig = (MOVE / "stopped.json").read_bytes(), (MOVE / "pin").read_text(), (MOVE / "sig").read_text()
+    head, first, last = sig.split("\n")
+    signature = base64.b64decode(first + last)
+    assert sealed(signature) == sig
     OUT.mkdir(mode=0o700)
     put(OUT / "stopped.json", raw)
     TRUST.mkdir(mode=0o700, parents=True)
     for name in ("operator.pub", "operator.spki-sha256"):
         put(TRUST / name, (MOVE / name).read_bytes())
     pc3 = Site(pc3=True)
-    values = {"NB-136b의 OUT": OUT, "NB-136b가 낸 해시": pin, "STOP_SIGNATURE 뒤의 88자": sig}
+    slot = "NB-258b가 낸 세 줄"
+    values = {"NB-136b의 OUT": OUT, "NB-136b가 낸 해시": pin, slot: sig}
     install = {"조직 UUID": TENANT, "복구 세대 UUID": EPOCH, "NB-136b의 OUT": OUT, "NB-136b가 낸 해시": pin}
-    only = lambda: {p.name for p in OUT.iterdir()} == {"stopped.json"}  # noqa: E731
     pc3.no("another record", "NB-258c", {**values, "NB-136b가 낸 해시": "0" * 64}, "원문 해시가 다릅니다")
-    pc3.no("one letter short", "NB-258c", {**values, "STOP_SIGNATURE 뒤의 88자": sig[1:]}, "88자")
-    assert only()
+    wrong = bytes([signature[0] ^ 1]) + signature[1:]
+    for label, bad in (("one letter short", sig[:-1]), ("a line in two", f"{head}\n{first[:30]}\n{first[30:]}\n{last}"), ("the two lines as one", f"{head}\n{first}{last}"),
+                       ("a space at the end", sig + " "), ("a space inside", f"{head}\n{first[:10]} {first[11:]}\n{last}"), ("an empty line at the end", sig + "\n"),
+                       ("no first line", f"{first}\n{last}"), ("letters of another signature", head + "\n" + sealed(wrong).split("\n", 1)[1]),
+                       ("another length", sig.replace("SVSIG1 88", "SVSIG1 87"))):
+        pc3.no(label, "NB-258c", {**values, slot: bad}, "나뉘었거나 잘렸거나", 2)
+        assert {p.name for p in OUT.iterdir()} == {"stopped.json"}, label
     pc3.no("no signature yet", "NB-136d", install, "파일이 아닙니다")
     pc3.cut("NB-258c", values)
     assert not (OUT / "stopped.sig").exists()
-    wrong = ("B" if sig[0] == "A" else "A") + sig[1:]
-    pc3.ok("NB-258c", {**values, "STOP_SIGNATURE 뒤의 88자": wrong}, "STOP_SIGNATURE_PLACED")
+    pc3.ok("NB-258c", {**values, slot: sealed(wrong)}, "STOP_SIGNATURE_PLACED")
     pc3.no("a signature that does not verify", "NB-136d", install)
     pc3.no("another signature is there", "NB-258c", values, "다른 서명이 이미 있습니다")
     (OUT / "stopped.sig").unlink()
-    same = Path("/root/same.sig")
-    put(same, __import__("base64").b64decode(sig))
+    same = put(Path("/root/same.sig"), signature)
     (OUT / "stopped.sig").symlink_to(same)
     pc3.no("a link to the same signature", "NB-258c", values, "보통 파일이 아닙니다", 2)
     (OUT / "stopped.sig").unlink()
@@ -79,10 +267,10 @@ def place():
     (OUT / "stopped.sig").chmod(0o644)
     pc3.no("others can read it", "NB-258c", values, "보통 파일이 아닙니다", 2)
     (OUT / "stopped.sig").unlink()
-    pc3.ok("NB-258c", values, "STOP_SIGNATURE_PLACED")
+    timed(pc3, "NB-258c", values, "STOP_SIGNATURE_PLACED")
     pc3.ok("NB-258c", values, "STOP_SIGNATURE_PLACED")
     assert (OUT / "stopped.sig").stat().st_mode & 0o777 == 0o600
-    pc3.ok("NB-136d", install, "STOP_EVIDENCE_READY writers=3")
+    timed(pc3, "NB-136d", install, "STOP_EVIDENCE_READY writers=3")
 
 
 with where():

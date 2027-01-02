@@ -5,6 +5,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 
 from keys_windows import BLOCKS, REPO, TRUST, own_files
 from screen import typed
@@ -20,7 +21,9 @@ def sign(pin, lines, answers=(), repo=REPO):
                      "'<NB-136b가 낸 해시>'": f"'{pin}'", "\n<NB-258a가 낸 줄>\n": f"\n{lines}\n"}.items():
         assert text.count(old) == 1, old
         text = text.replace(old, new)
+    begin = time.monotonic()
     code, out = typed(text, answers)
+    print("SECONDS NB-258b with the typing and this test's own pauses %.1f" % (time.monotonic() - begin), flush=True)
     assert PHRASE not in out
     print("PASTED NB-258b", code, flush=True)
     return code, out
@@ -28,7 +31,7 @@ def sign(pin, lines, answers=(), repo=REPO):
 
 def refused(label, wanted, *args, **more):
     code, out = sign(*args, **more)
-    assert code and wanted in out and "STOP_SIGNATURE " not in out, (label, code, out[-1500:])
+    assert code and wanted in out and "SVSIG1 " not in out, (label, code, out[-1500:])
     print("REFUSED NB-258b", label, flush=True)
 
 
@@ -54,12 +57,23 @@ def main():
     assert code == 0 and re.search(r"keygen OK [0-9a-f]{64}", out), out[-1500:]
     print("OK NB-136c", flush=True)
     rows = lines.split("\n")
-    refused("a line is missing", "중단: 붙인 줄", pin, "\n".join(rows[:1] + rows[2:]))
-    refused("another hash", "해시가 다릅니다", "0" * 64, lines)
+    head = rows[0].split(" ")
+    other_sum = " ".join([head[0], head[1], "0" * 64])
+    other_size = " ".join([head[0], str(int(head[1]) + 1), head[2]])
+    for label, bad in (("a line is missing", rows[:1] + rows[2:]), ("a line in two", [rows[0], rows[1][:30], rows[1][30:]] + rows[2:]),
+                       ("the last letter is cut", rows[:-1] + [rows[-1][:-1]]), ("a space at the end of a line", [rows[0], rows[1] + " "] + rows[2:]),
+                       ("a space in the first line", [" " + rows[0]] + rows[1:]), ("an empty line at the end", rows + [""]),
+                       ("no first line", rows[1:]), ("another letter", [rows[0], ("B" if rows[1][0] == "A" else "A") + rows[1][1:]] + rows[2:]),
+                       ("another sum", [other_sum] + rows[1:]), ("another length", [other_size] + rows[1:])):
+        refused(label, "나뉘었거나 잘렸거나", pin, "\n".join(bad))
+    refused("another hash", "NB-136b가 낸 해시와 다릅니다", "0" * 64, lines)
     assert not made.exists()
     refused("the person does not agree", "서명 파일이 만들어지지 않았습니다", pin, lines, [(ASK, "no")])
     refused("wrong password", "서명 파일이 만들어지지 않았습니다", pin, lines, [(ASK, "SIGN"), (KEY, "not the phrase at all")])
     assert {p.name for p in made.iterdir()} == {"stopped.json"}
+    big, size = (MOVE / "big").read_text(), (MOVE / "big-pin").read_text()
+    refused("the largest record reads to the question, and the person does not agree", "서명 파일이 만들어지지 않았습니다", size, big, [(ASK, "no")])
+    print("FACT the largest record was pasted in", big.count("\n") + 1, "lines", flush=True)
     other = Path(os.environ["RUNNER_TEMP"]) / "other"  # a signing command that stops after the file was written
     shutil.copytree(REPO / "tools", other / "tools")
     (other / "tools/node_writer_evidence.py").write_text("import sys, pathlib\n(pathlib.Path(sys.argv[3]) / 'stopped.sig').write_bytes(bytes(64))\nsys.exit(1)\n")
@@ -69,10 +83,11 @@ def main():
     refused("others can read the folder", CHECKED, pin, lines)
     everyone("/remove:g", made)
     code, out = sign(pin, lines, [(ASK, "SIGN"), (KEY, PHRASE)])
-    found = re.search(r"STOP_SIGNATURE ([A-Za-z0-9+/]{86}==)", out)
+    shape = r"(SVSIG1 88 [0-9a-f]{64})\r?\n([A-Za-z0-9+/]{64})\r?\n([A-Za-z0-9+/]{22}==)\r?\n"
+    found = re.search(shape, out)
     assert code == 0 and "sign OK " + pin in out and found, out[-1500:]
     code, again = sign(pin, lines)
-    assert code == 0 and "SIGNED_BEFORE" in again and "SIGNED_BEFORE" not in out and "STOP_SIGNATURE " + found[1] in again and ASK not in again, again[-1500:]
+    assert code == 0 and "SIGNED_BEFORE" in again and "SIGNED_BEFORE" not in out and re.search(shape, again).groups() == found.groups() and ASK not in again, again[-1500:]
     print("OK NB-258b and once more without signing again", flush=True)
     for name in ("stopped.sig", "stopped.json"):
         everyone("/grant", made / name, ":R")
@@ -84,7 +99,7 @@ def main():
     real = (made / "stopped.json").read_bytes()
     (made / "stopped.json").write_bytes(real[:-1])
     refused("the placed record differs", "놓인 증거가 다릅니다", pin, lines)
-    (MOVE / "sig").write_text(found[1])
+    (MOVE / "sig").write_text("\n".join(found.groups()), newline="\n")
     for name in ("operator.pub", "operator.spki-sha256"):
         (MOVE / name).write_bytes((TRUST / "writer-operator" / name).read_bytes())
     print("stop windows PASS")

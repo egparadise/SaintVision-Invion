@@ -29,9 +29,10 @@ jobs:
       - name: Paste the blocks
         run: |
           set -euo pipefail
+          python3 tools/ci_images.py postgres:16
           mkdir -p "$RUNNER_TEMP/move"
           cd /opt/saintvision/repo
-          sudo --preserve-env=GITHUB_ACTIONS env MOVE="$RUNNER_TEMP/move" PYTHONPATH="$PWD/tests/field_c19" \
+          sudo --preserve-env=GITHUB_ACTIONS env STAND_IN=postgres:16 MOVE="$RUNNER_TEMP/move" PYTHONPATH="$PWD/tests/field_c19" \
             /opt/saintvision/venv/bin/python -B tests/field_c19/stop_sign.py make > "$RUNNER_TEMP/log" 2>&1 || { sudo cat /var/tmp/field-steps || tail -5 "$RUNNER_TEMP/log"; exit 1; }
           sudo cat /var/tmp/field-steps
           test "$(sudo grep -c ' PASS$' /var/tmp/field-steps)" = 1
@@ -44,7 +45,7 @@ jobs:
   sign:
     needs: make
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
         with:
