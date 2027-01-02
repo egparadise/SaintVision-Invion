@@ -110,6 +110,7 @@ def audit(path,ref,base):
                         need(stage!="application","non-application outside install")
                         compression=None
                         labels=set(inspect_bytes(data))
+                        if environment(data):labels.add("environment")
                         if restricted:labels.add("restricted-name")
                         if name=="var/log/apt/eipp.log.xz":
                             import lzma
@@ -258,8 +259,10 @@ def verify(out,revision):
     from installation import binding
     binding(json.loads((out/"distributions.json").read_bytes()),meta,filehash(tar))
     need(bool(audit["findings"])==(out/"DO-NOT-PUBLISH").exists(),"unclear publication hold")
-    record(out/"verified.json",dict(publishable=False,audit=filehash(out/"audit.json"),archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
+    record(out/"verified.json",dict(publishable=False,workflow=os.environ["GITHUB_SHA"],audit=filehash(out/"audit.json"),archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
         packages=filehash(inventory),evidence=filehash(out/"evidence.json"),run=meta["run"],attempt=1,kind=meta["kind"]))
+    from publish_plain import check as review_bundle
+    review_bundle(out,meta["run"],meta["kind"])
     print("BACKEND_RELOADED",meta["kind"],revision,meta["archive"],ident)
 if __name__=="__main__":
     try:

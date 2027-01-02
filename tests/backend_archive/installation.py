@@ -24,19 +24,32 @@ def category(name):
 def environment(data):
     values=[os.environ.get(k,"") for k in ("GITHUB_WORKSPACE","RUNNER_TEMP","RUNNER_TOOL_CACHE","RUNNER_WORKSPACE")]
     values.append(socket.gethostname())
-    return any(len(v)>=8 and v.encode() in data for v in values) or bool(re.search(rb"/home[/]runner(?:/|\b)|/github/workspace/|/Users/[^/\s]+/",data))
+    if any(len(v)>=8 and v.encode() in data for v in values):return "host"
+    if re.search(rb"/home[/]runner(?:/|\b)|/github/workspace/",data):return "runner"
+    if re.search(rb"/Users/[^/\s]+/",data):return "user-path"
+    return False
 def member(stage,i,m,head,data,labels,compression):
     return dict(layer=i,stage=stage,path=m.name,category=category(m.name) if m.isfile() else
         "directory" if m.isdir() else "link" if m.issym() or m.islnk() else "special",
         header=sha(head),file=sha(data) if m.isfile() else None,bytes=len(data),
+        headerEnvironment=environment(head),contentEnvironment=environment(data),
         buildEnvironment=environment(head) or environment(data),matches=sorted(labels),compression=compression)
 def complete(rows,proofs,counts):
     totals=Counter()
     for row in rows:
         totals[row["stage"]+"/"+row["category"]]+=1
+        proof=proofs.get(row["path"],{})
+        matching=bool(row["file"] and proof.get("file")==row["file"])
+        source=proofs.get(proof.get("source"),{})
+        original=matching and bool({"wheel","base","deb"} & proof.keys())
+        compiled=matching and "source" in proof and source.get("file")==proof["sourceSha256"] and bool({"wheel","base"} & source.keys())
+        if not row["headerEnvironment"] and row["contentEnvironment"]=="user-path" and (original or compiled):
+            row["buildEnvironment"]=False
+            row["verifiedExample"]="public-source-cache" if compiled else "public-distribution"
+            print("PUBLIC_EXAMPLE",row["category"],row["verifiedExample"],sha(row["path"].encode()),row["file"],flush=True)
         if row["buildEnvironment"]:
             counts["builder-value"]+=1
-            print("ENVIRONMENT_HOLD",row["stage"],row["category"],sha(row["path"].encode()),row["file"],
+            print("ENVIRONMENT_HOLD",row["stage"],row["category"],row["headerEnvironment"],row["contentEnvironment"],matching,sha(row["path"].encode()),row["file"],
                   sorted(set(proofs.get(row["path"],{}))&{"base","wheel","deb","source"}),flush=True)
         if row["matches"]:
             proof=proofs.get(row["path"],{})
