@@ -9,6 +9,7 @@ NAMES=("backend.tar","evidence.json","verified.json","packages.json","audit.json
 def check(root,run,kind):
     need(kind in ("rehearsal","official"),"kind")
     need({i.name for i in root.iterdir()}==set(NAMES),"unexpected bundle")
+    from installation import environment
     files={}
     for name in NAMES:
         p=root/name
@@ -16,6 +17,7 @@ def check(root,run,kind):
         files[name]=filehash(p)
         if name!="backend.tar":
             scan(p.read_bytes())
+            need(not environment(p.read_bytes()),"metadata environment")
             need(not set(inspect_bytes(p.read_bytes())),"private metadata")
     e,v,p,a,d,blobs=[parse((root/n).read_bytes()) for n in NAMES[1:]]
     for item in (e,v):

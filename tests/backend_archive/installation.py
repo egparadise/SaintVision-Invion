@@ -23,8 +23,9 @@ def category(name):
     return "other"
 def environment(data):
     values=[os.environ.get(k,"") for k in ("GITHUB_WORKSPACE","RUNNER_TEMP","RUNNER_TOOL_CACHE","RUNNER_WORKSPACE")]
-    values.append(socket.gethostname())
-    if any(len(v)>=8 and v.encode() in data for v in values):return "host"
+    host=socket.gethostname()
+    need(host,"missing host")
+    if host.encode() in data or any(v and v.encode() in data for v in values):return "host"
     if re.search(rb"/home[/]runner(?:/|\b)|/github/workspace/",data):return "runner"
     if re.search(rb"/Users/[^/\s]+/",data):return "user-path"
     return False
