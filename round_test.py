@@ -106,6 +106,8 @@ ssh = lambda slot, text: run(*[w for w in client.relay.ssh(hosts[slot])[:-3]], t
 B = case["first"]["batch"]
 
 # S3
+from public_trial import before_gather
+early_request = before_gather(at,pc5,check)
 code, out = pc5("gather")
 check("공개 파일을 모음", code == 0 and "GATHERED 26" in out, out)
 check("제어 서버에 그대로 놓임", at("node3", "cat /etc/saintvision/founding-public/{root.pub,node1.csr,transfer.pub}") == "public node2 root.pub\npublic node1 node1.csr\npublic transfer.pub")
@@ -173,7 +175,7 @@ from public_trial import hosts_trial
 def stage5(path, data):
     (pc / path).parent.mkdir(exist_ok=True)
     (pc / path).write_bytes(data)
-hosts_trial(at, pc5, stage5, lambda path: client.digest((pc / path).read_bytes()), check)
+hosts_trial(at, pc5, stage5, lambda path: client.digest((pc / path).read_bytes()), check, early_request)
 if os.getenv("CARRY_ONLY"):
     check.done("PUBLIC SSH COMPLETE")
 

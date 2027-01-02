@@ -160,7 +160,17 @@ def contract():
 if __name__=="__main__":
     contract()
 
-def hosts_trial(at,pc5,stage5,read5,check):
+def before_gather(at,pc5,check):
+    raw=samples()["gateway/request.csr"]
+    root="/etc/saintvision/handover/gateway"
+    assert not at("node3",f"umask 077; mkdir -p {root}; echo {b64encode(raw).decode()} | base64 -d > {root}/request.csr")
+    code,out=pc5("carry")
+    check("PUBLIC before gather",code==0 and "CARRIED 1 " in out and
+          at("node2",f"sha256sum {root}/request.csr").split()[0]==digest(raw),out)
+    return raw
+
+
+def hosts_trial(at,pc5,stage5,read5,check,request):
     """Native PC5 (or Linux stand-in) and four actual relay accounts."""
     base="/etc/saintvision/handover"
     data=samples()
@@ -173,8 +183,8 @@ def hosts_trial(at,pc5,stage5,read5,check):
     def expect(n):
         code,out=pc5("carry")
         check(f"PUBLIC carry {n}",code==0 and f"CARRIED {n} " in out,out)
-    stage("node3","gateway/request.csr",data["gateway/request.csr"])
-    expect(1)
+    data["gateway/request.csr"]=request
+    expect(0)
     stage("node2","gateway/ca.pem",data["gateway/ca.pem"])
     stage("node3","gateway/ca.pem",samples()["gateway/ca.pem"])
     code,out=pc5("carry")
@@ -202,5 +212,5 @@ def hosts_trial(at,pc5,stage5,read5,check):
             check(f"PUBLIC {slot} {path}",actual==digest(raw),actual)
     for slot,word in (("node1","handover-send gateway request.csr"),("node2","handover-store csr-full node2.csr"),
                       ("node2","handover-store gateway other.csr"),("node3","handover-store mode-key operator.pk8")):
-        result=at(slot,f"SSH_ORIGINAL_COMMAND='sv-round {word}' /usr/local/bin/sv-relay-gate {slot} </dev/null; echo $?")
+        result=at(slot,f"SSH_ORIGINAL_COMMAND='sv-round {word}' /usr/local/bin/sv-relay-gate {slot} </dev/null 2>&1; echo $?")
         check("PUBLIC gate "+word,result.strip().splitlines()==["refused","64"],result)

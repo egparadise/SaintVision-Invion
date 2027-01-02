@@ -148,7 +148,6 @@ def ready(**k):
 PLACE, BACKUP, PHRASE, OWNER = r"PLACE 를 적으세요:", r"BACKUP DONE 를 적으세요:", r"Key passphrase:", r"passphrase for key[^\n]*?:"
 part = sys.argv[1]
 if part == "carry":
-    exec(Path("win_round_first.py").read_text("utf-8"))
     sys.path[:0] = ["product/tools", "product/deploy/lan"]
     from public_trial import hosts_trial
     def stage5(path,data):
@@ -161,7 +160,8 @@ if part == "carry":
     def carry5(action):
         out=w.line("Invoke-SvRound "+action)
         return w.code(),out
-    hosts_trial(at,carry5,stage5,read5,check)
+    exec(Path("win_round_first.py").read_text("utf-8"))
+    hosts_trial(at,carry5,stage5,read5,check,early_request)
     w.close()
 if part == "first":
     exec(Path("win_round_first.py").read_text("utf-8"))

@@ -59,6 +59,9 @@ for text, why in ((f"Invoke-SvRound round {HOME}\\SvSsh\\relay", "소문자 64�
     check("거절: " + text[:60], why in out and "GATHERED" not in out and "BEGIN" not in out and w.code() not in (0, None), out)
 
 # ---- S3
+if part == "carry":
+    from public_trial import before_gather
+    early_request=before_gather(at,carry5,check)
 out = w.line("Invoke-SvRound gather")
 check("gather", "GATHERED 26" in out and w.code() == 0, out)
 if "GATHERED 26" not in out:
