@@ -19,7 +19,7 @@ def run(names, failure=False):
     p=subprocess.run(ssh,input=script,text=True,capture_output=True,timeout=60)
     print(names, p.returncode, round(time.monotonic()-start,3),flush=True)
     if failure:
-        assert p.returncode != 0 and "STOP_RECHECK_OK" not in p.stdout and "원래 정지 상태" in p.stderr
+        assert p.returncode != 0 and "STOP_RECHECK_OK" not in p.stdout and "STOP_SIGNATURE_PLACED" not in p.stdout and "원래 정지 상태" in p.stderr
     elif p.returncode:
         raise RuntimeError(p.stderr[-800:])
     return p.stdout
@@ -43,12 +43,28 @@ mapping["NB-258b가 낸 세 줄"]=f"SVSIG1 88 {hashlib.sha256(s.encode()).hexdig
 out=run(["378","258c"])
 assert f"STOP_RECHECK_OK {pin} {doc['expires']}" in out and "STOP_SIGNATURE_PLACED" in out
 read=lambda path:subprocess.check_output(["sudo","cat","/root/out/stopped."+path])
-key.public_key().verify(read("sig"),read("json"))
-assert read("json")==raw
-mapping["NB-136b가 낸 해시"]="0"*64
-run(["378"],True)
-mapping["NB-136b가 낸 해시"]=pin
+installed = read("json")
+assert installed == raw
+key.public_key().verify(read("sig"), doc["purpose"].encode()+bytes([0])+installed)
+
+
+def negative(label, content, expected):
+    # Separate unsigned input for each rejected sequence. Never change the original file.
+    folder="/root/negative-"+label
+    subprocess.run(["sudo","install","-d","-m700",folder],check=True)
+    subprocess.run(["sudo","tee",folder+"/stopped.json"],input=content,stdout=subprocess.DEVNULL,check=True)
+    subprocess.run(["sudo","chmod","600",folder+"/stopped.json"],check=True)
+    mapping["NB-136b의 OUT"]=folder
+    mapping["NB-136b가 낸 해시"]=expected
+    run(["378","258c"],True)
+    subprocess.run(["sudo","test","!","-e",folder+"/stopped.sig"],check=True)
+    print("REFUSED BEFORE INSTALL",label,flush=True)
+
+
+negative("pin",raw,"0"*64)
+expired=json.dumps({**doc,"expires":"2020-01-01T00:00:00+00:00"},sort_keys=True,separators=(",",":")).encode()
+negative("expired",expired,hashlib.sha256(expired).hexdigest())
 subprocess.run(["docker","start","-a","saintvision-worker"],check=True)
-run(["378"],True)
+negative("restarted",raw,pin)
 assert read("json")==raw and read("sig")==sig
-print("STOP RECHECK PASS reconnect, original expiry, signature, wrong PIN, restarted then stopped")
+print("STOP RECHECK PASS reconnect, original expiry, signature, wrong PIN, expiry, restarted then stopped")
