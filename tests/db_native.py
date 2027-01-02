@@ -91,3 +91,25 @@ for label,user,parent in (("ordinary","nobody",fixture),("owner",None,root)):
         import shutil
         shutil.copytree(target,"/out/transfer")
         Path("/out/pin").write_text(result["transferSha256"])
+
+stage="transition"
+run(p,"-m","alembic","upgrade","head",env=env,who="nobody")
+with psycopg.connect(host="127.0.0.1",port=35473,user="postgres",dbname="postgres",autocommit=True) as con:
+    con.execute("CREATE ROLE sv_transition_op LOGIN NOINHERIT")
+    con.execute("GRANT CREATE ON DATABASE postgres TO sv_transition_op")
+    con.execute("INSERT INTO inv.control_epoch(singleton,epoch) VALUES(true,%s) ON CONFLICT(singleton) DO UPDATE SET epoch=excluded.epoch",(epoch,))
+    con.execute("INSERT INTO inv.tenants VALUES (%s,'fixture')",(tenant,))
+for action in ("install","sync-reader"):
+    run(p,"tools/install_transition_guards.py",action,"--ledger-owner","sv_transition_op",env=env,who="nobody")
+roles=run("/usr/bin/pg_dumpall","--roles-only","--no-role-passwords","-l","postgres",env=env,who="nobody")
+run("/usr/bin/psql","-X","-q","-v","ON_ERROR_STOP=1","-h","127.0.0.1","-p","35474","-U","postgres","-d","postgres",
+    input=roles.replace(b"CREATE ROLE postgres;",b""))
+for who in ("nobody",None):
+    stage="drill-"+("ordinary" if who else "root")
+    context=dict(env,INV_RECOVERY_SOURCE_DSN="service=trial",INV_RECOVERY_ADMIN_DSN="host=127.0.0.1 port=35474 user=postgres dbname=postgres")
+    del context["PGSERVICE"]
+    x=subprocess.run([p,"tools/recovery_drill.py","--json","--definer-profile","transition","--transition-operator","sv_transition_op"],env=context,user=who,capture_output=True)
+    result=json.loads(x.stdout)
+    print(stage,x.returncode,str(result.get("error","")).isidentifier() and str(result.get("error"))[:48], [k for k,v in result.items() if v is False],flush=True)
+    assert x.returncode==0 and result["acceptance"]["passed"]
+    print(stage,"passed",flush=True)
