@@ -16,7 +16,7 @@ $busy = Get-ScheduledTask -TaskPath '\' | Where-Object { $_.TaskName -eq 'SaintV
 if ($busy) { throw '중단: 관측이 돌고 있습니다. 상태는 시작하기 전과 끝난 뒤에만 뜹니다' }
 if ($step -cne 'before') {
   $folder = Join-Path $env:ProgramData "SaintVisionObserver\windows\$window"
-  $samples = @(Get-ChildItem -LiteralPath $folder -Filter '*.samples.jsonl'); $progress = Join-Path $folder 'progress.jsonl'
+  $samples = @(if (Test-Path -LiteralPath $folder) { Get-ChildItem -LiteralPath $folder -Filter '*.samples.jsonl' }); $progress = Join-Path $folder 'progress.jsonl'
   if ($samples.Count -ne 1 -or -not (Test-Path -LiteralPath $progress)) { throw '중단: 그 창의 관측 기록이 없거나 하나가 아닙니다' }
   $state = (Get-Content -LiteralPath (Join-Path $folder 'status.json') -Raw | ConvertFrom-Json).state
   if ($state -cnotin 'Passed', 'Failed', 'Incomplete') { throw "중단: 관측이 끝나지 않았습니다: $state" }
