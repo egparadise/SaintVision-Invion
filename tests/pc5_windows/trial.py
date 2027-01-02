@@ -40,10 +40,21 @@ def good(name, label, mark, values=(), answers=(), limit=300):
 def bad(name, label, mark, values=(), answers=()):
     code, out = paste(name, values, answers); flat = out.replace("\n", "")
     assert code and re.search(mark, flat), (name, label, code, hide(out)[-1500:]); say("REFUSED", name, label); return out
+def seen(path):
+    """Who owns a synthetic folder and who may use it. ME stands for this account."""
+    me = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value"); return ps(f"(Get-Acl -LiteralPath '{path}').Sddl").replace(me, "ME") if Path(path).exists() else "absent"
+def why():
+    """Only after a failure: which condition of the owner checks did not hold."""
+    probe = TEMP / f"probe-{time.time_ns()}"; probe.mkdir(); say("WHY made here", seen(probe)[:60]); sp.run(["powershell.exe", "-NoProfile", "-Command", f"New-Item -ItemType Directory '{probe}\\child' | Out-Null"], check=True); say("WHY made by a child", seen(probe / "child")[:60])
+    typed(f"New-Item -ItemType Directory '{probe}\\window' | Out-Null"); say("WHY made in the window", seen(probe / "window")[:60])
+    say("WHY screen", seen(SCREEN)); source = (CLEAN / "tools/node_bootstrap_windows.py").read_text("utf-8"); check = re.search(r'(?s)CHECK = r"""(.*?)"""', source)[1]
+    for d in (ROOT, ROOT / "writer-operator", ROOT / "writer-operator/operator.pk8"):
+        if d.exists():
+            r = sp.run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", check], env=dict(os.environ, SV_CHECK_PATH=str(d), SV_OWNER_ONLY="1"), capture_output=True, text=True, errors="replace"); say("WHY", d.name, r.returncode, seen(d), hide(r.stderr)[:200].replace("\n", " "))
 def part(f):
     """One failing block does not hide the others. Any failure fails the job."""
     try: f()
-    except Exception as e: FAILED.append(f.__name__); say("WRONG", f.__name__, hide(str(e))[:2600], *(f"{x.lineno}" for x in traceback.extract_tb(e.__traceback__)[-3:]))
+    except Exception as e: FAILED.append(f.__name__); say("WRONG", f.__name__, hide(str(e))[:2600], *(f"{x.lineno}" for x in traceback.extract_tb(e.__traceback__)[-3:])); why()
 def tools():
     good("NB-224", "the installed Python", "PY314_READY 3.14.7 x64")
     wheels, kit = TEMP / "wheels", TEMP / "one wheel more"
