@@ -17,6 +17,7 @@ REPO = Path("/opt/saintvision/repo")
 sys.path[:0] = [str(REPO / "fieldtrial"), str(REPO / "tools"), str(REPO / "deploy/lan")]
 import departure_note as d
 
+WINDOWS = []
 T = Path("/run/trial")
 NAME, WORD = "trial_installation", "trial-word-5f1c"
 STATE = Path("/etc/saintvision/trial-state")
@@ -46,12 +47,16 @@ class psycopg:
             return [(int(p.name),) for p in (T / "sessions").iterdir()
                     if Path("/proc", p.name).exists() and p.read_text() == self.name]
 if __name__ == "__main__":
+    def told(*what):
+        import traceback
+        with open(T / "stub-errors", "a") as f: traceback.print_exception(*what, file=f)
+    sys.excepthook = told
     a = sys.argv[1:]
     at = lambda k: a[a.index(k) + 1]
     assert at("--installation-login") == "-" and stat.S_ISFIFO(os.fstat(0).st_mode)
     name, word = sys.stdin.read().splitlines()
     (T / "sessions" / str(os.getpid())).write_text(name)
-    kind = a[2] if Path(a[0]).name != a[0] and "--state" == a[0] and a[2].startswith(("stage", "authorize")) else "permit" if "--node" in a else "fleet"
+    kind = a[2] if a[0] == "--state" and a[2].startswith(("stage", "authorize")) else "permit" if "--node" in a else "fleet"
     with open(T / "calls", "a") as f: f.write(kind + "\\n")
     if (T / "environ").exists(): (T / "environ").write_bytes(Path("/proc/self/environ").read_bytes() + Path("/proc/self/cmdline").read_bytes())
     (T / "limits").write_text(Path("/proc/self/limits").read_text() + Path("/proc/self/cgroup").read_text())
@@ -199,6 +204,7 @@ def window(most=None, idle=None, word=WORD, ready=True):
         cmd = ["systemd-run", "--quiet", "--scope", "-p", "MemorySwapMax=0", "systemd-inhibit", "--what=sleep", "--mode=block", *cmd]
     w = pexpect.spawn(cmd[0], cmd[1:], encoding="utf-8", timeout=40)
     w.logfile_read = sys.stdout
+    WINDOWS.append(w)
     if w.expect(["설치 계정 이름", "중단: [^\r\n]*", pexpect.EOF]):
         assert not ready, "the window did not open"
         return w
@@ -323,8 +329,7 @@ def case_questions():
            question(value="../../x"), question(value="node2", extra="x"), question(value="node2", batch="0" * 64),
            question(kind="sql", value="select 1"), question(kind="stage", value="node2"), question(kind="stage", value="node2", receipt="../x"),
            question(kind="commit", value="node2"), question(value=["node2"]), question(value="node2", at="1"), question(value="node2\n"),
-           question(value="node2", number="x"), question(kind="fleet", value="/etc"), b"", b"{", b"{\n", b"x" * 3000, d.canonical(question(value="node2")) + b"\n{}\n",
-           question(kind="roster", value="finalize"), question(kind="roster", value="install", receipt="a" * 64),
+           question(value="node2", number="x"), question(kind="fleet", value="/etc"), b"", b"{", b"{\n", b"x" * 3000,            question(kind="roster", value="finalize"), question(kind="roster", value="install", receipt="a" * 64),
            question(kind="measure", value="node2", receipt="a" * 64)]
     for q in bad:
         answer = raw(q)
@@ -688,5 +693,15 @@ if __name__ == "__main__":
     os.umask(0o077)
     name = sys.argv[1]
     build()
-    globals()["case_" + name]()
+    try:
+        globals()["case_" + name]()
+    except BaseException:
+        for w in WINDOWS:       # what the owner would have seen
+            try:
+                w.expect(pexpect.EOF, timeout=2)
+            except Exception:
+                pass
+        if (T / "stub-errors").exists():
+            print((T / "stub-errors").read_text())
+        raise
     print("\nWINDOW PASS", name)

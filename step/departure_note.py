@@ -95,14 +95,14 @@ def loads(raw):
 
 
 def line_of(sock, until, most):
-    """One line, within one total time however it is cut up. Nothing may follow it yet."""
+    """Exactly one line, within one total time however it is cut up. What follows it is left for the next reading."""
     raw = b""
     while not raw.endswith(b"\n"):
         sock.settimeout(max(0.01, until - boot()))
-        part = sock.recv(min(4096, most + 1 - len(raw)))
+        part = sock.recv(1)
         require(part and boot() < until, "the other side stopped")
         raw += part
-        require(len(raw) <= most and b"\n" not in raw[:-1], "unknown question")
+        require(len(raw) <= most, "unknown question")
     return raw
 
 
@@ -343,10 +343,10 @@ def measure():
     until, scope = boot() + 30, b""
     while not scope.endswith(b"\n"):
         require(select.select([door], [], [], max(0, until - boot()))[0], "no scope arrived")
-        part = door.read(FRAME)
+        part = door.read(1)         # the next line may already be there
         require(part, "no scope arrived")
         scope += part
-        require(len(scope) <= 2048 and b"\n" not in scope[:-1], "unknown scope")
+        require(len(scope) <= 2048, "unknown scope")
     slots = {node: slot for slot, node in loads(read(SCOPE))["nodes"].items()}
     question = dict(kind="measure", batch=batch, value=slots[loads(scope)["node"]], receipt=digest(scope),
                     number=secrets.token_hex(16), at=time.time())
