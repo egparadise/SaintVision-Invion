@@ -14,7 +14,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import BLOCKS, PY, REPO, SHA, Site, note, run  # noqa: E402
-from terminal import where  # noqa: E402
+from terminal import block, where  # noqa: E402
 
 ETC, HERE, CARDS = Path("/etc/saintvision"), REPO / "tests/field_c19", Path("/root/cards")
 TOOLS, EXCLUDE = REPO / "fieldtrial", REPO / ".git/info/exclude"
@@ -400,9 +400,16 @@ def old_store():
         assert lan in t.ok(nb, look, "OLD_STORE_OPEN", limit=200).split("상대")[1]
         t.no("someone is connected", nb, stop, "쓰는 곳이 있습니다", 3, limit=200)
         line.close()
-        time.sleep(5)
-        t.no("someone was connected a moment ago", nb, stop, "쓰는 곳이 있습니다", 3, limit=200)
-        time.sleep(65)
+        import threading
+        late = threading.Timer(20, health)
+        late.start()
+        assert "새로 맺은 연결 1번" in t.ok(nb, look, "OLD_STORE_OPEN", limit=200)
+        late.join()
+        late = threading.Timer(20, health)
+        late.start()
+        t.no("someone came and went between two looks", nb, stop, "쓰는 곳이 있습니다", 3, limit=200)
+        late.join()
+        assert "없음" in t.ok(nb, look, "OLD_STORE_OPEN", limit=200).split("상대")[1]
         t.no("a wrong answer", nb, stop, "대상이나 번호가", 2, answer=lambda code: "yes", limit=200)
         assert state() == first and not (said / "record").exists()
         t.cut(nb, stop, at=1, target=host, limit=200)
