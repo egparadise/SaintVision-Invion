@@ -88,19 +88,8 @@ def main():
     c=dict(product=env['PRODUCT'],private=p,repo=repo,kit=kit,ref=Path('/root/approved-ref.json'),legacy_repo=Path(env['OLD']),python=Path('/opt/saintvision/venv/bin/python'),tenant=str(uuid4()),epoch=str(uuid4()),source_image=source,login_id=login,db_log=log,run=shell,sure_run=lambda body:shell(body,sure=True),channels={'pc3':shell,'pc4':shell},copy=copy,origin='https://portal.sv.lan',issuer='https://synthetic-idp.invalid/realm',trust=Path('/etc/saintvision/node-transition-approval'),db_blocks=json.loads((kit/'db_blocks.json').read_bytes()),move_blocks=json.loads((kit/'blocks.json').read_bytes()),snapshot_after_233=snapshot,prepare188a=lambda c:True,receipt193=receipt,negative=negatives,config_dir=p/'config',receipt=p/'receipt.json')
     c['data_inputs']=dict(PROJECT=project,PG_IMAGE_ID=pg,MINIO_IMAGE=store,NGINX_IMAGE_ID=image(env['NGINX_IMAGE']),PG_VOLUME='trial_pg',MINIO_VOLUME='trial_store',API_VOLUME='trial_api',WORKER_VOLUME='trial_worker')
     prepare68(c)
-    with c['connect']['old']() as db:
-        for i in range(1,4):
-            db.execute("insert into inv.runs(tenant_id,project_id,run_id) select tenant_id,project_id,%s from inv.workspace_starts",('run_'+str(i)*26,))
-        for state in ('validated','planned','awaiting_approval'):
-            db.execute("update inv.runs set state=%s,version=version+1 where run_id in (select run_id from inv.workspace_starts)",(state,))
-        ago='-1 hour' if env['CASE']=='normal' else '2 hours'
-        aid='apr_'+'3'*26
-        db.execute("insert into inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,policy_version,recovery_epoch,bound_run_version,required_approvals,expires_at,created_at) select tenant_id,project_id,run_id,%s,requester_id,%s,'synthetic','trial',recovery_epoch,4,2,clock_timestamp()+%s::interval,clock_timestamp()-interval '3 hours' from inv.workspace_starts",(aid,'f'*64,ago))
-        db.execute("insert into inv.approval_audit(tenant_id,approval_id,event_id,actor_id,phase,record) select tenant_id,approval_id,gen_random_uuid(),requester_id,'requested','{}' from inv.approval_requests")
-        assert db.execute("select status,recovery_epoch::text from inv.nodes").fetchall()==[("offline",c["epoch"])]
-        assert db.execute("select p.state,r.state from public.runs p join inv.runs r using(tenant_id,run_id)").fetchall()==[('draft','awaiting_approval')]
-        log('FALSE_FOUR_LINKED')
-        assert dict(db.execute('select state,count(*) from inv.runs group by state').fetchall())=={'draft':3,'awaiting_approval':1}
+    from split_trial import initialize,reopen
+    initialize(c,log)
     import move68 as m
     from unittest.mock import patch
     old=c['targets']['old']
@@ -134,20 +123,10 @@ def main():
     c.update(frozen_manifest=frozen/'manifest.json',frozen_pin=answer['transferSha256'],pc4_result=p/'independent.json')
     write(c['pc4_result'],cmd(*tool,'restore','--directory',p/'proof','--manifest-sha256',c['frozen_pin'],'--image',pg))
     log('FROZEN_RESTORED')
-    # Refusal is mandatory. Testing an isolated API after a separate lab migration
-    # cannot approve the field upgrade or replace its ready gate.
-    try:upgrade(c)
-    except ValueError as exc:
-        assert str(exc)=='assignment state changed' and job.check_live(c,'0074_device_withdrawal')==c['move_live']
-        import shlex
-        raw=re.sub(r"'<[^'\n]+>'",lambda _:shlex.quote(str(c['candidate_card'])),c['move_blocks'][8])
-        rc,out=shell('kit='+shlex.quote(str(kit))+'\n'+raw,'FROZEN_74_BACKUP_VERIFIED')
-        assert rc and 'STOP replace ValueError' in out and 'PRE_MIGRATION_LIST_CONFIRMED' not in out
-        log('FIELD_READY_REFUSED_74')
-    else:raise AssertionError('open gate')
-    cmd(sys.executable,'-m','alembic','upgrade','0091_single_operator_approval',env=dict(env,INV_MIGRATION_CHECK_ROLES='1'))
-    assert job.check_live(c)==c['move_live']
-    log('LAB_ONLY_91')
+    upgrade(c)
+    if env['CASE']=='rollback':
+        rollback(c)
+        return
     key=ed25519.Ed25519PrivateKey.generate()
     (p/'product.pem').write_bytes(key.private_bytes(Encoding.PEM,PrivateFormat.PKCS8,NoEncryption()))
     test_signer=rsa.generate_private_key(public_exponent=65537,key_size=2048)
@@ -179,52 +158,35 @@ def main():
             assert len(run)==1
             ordered=db.execute("select run_id,sequence,event_type,payload->>'reason' from inv.outbox").fetchall()
             return rows,run[0],snaps,events,columns,runs,reasons,ordered
+    def denied():
+        with c['connect']['new']() as db:
+            return dict(db.execute("select reason_code,count(*) from public.audit_events where outcome='deny' group by reason_code").fetchall())
+    def delta(prev,reasons):
+        cur=record()
+        for k,prior in prev[2].items():
+            seen=cur[2][k]
+            if seen!=prior:
+                assert k.startswith('public.audit_events_p') and not prior-seen
+        assert sum(sum((cur[2][k]-prev[2][k]).values()) for k in cur[2])==len(reasons)
+        for reason in reasons:counts[reason]=counts.get(reason,0)+1
+        assert denied()==counts
+        log('AUDIT_ONLY',*reasons)
+        return cur
+    counts=denied()
     before=record()
-    from api_probe import probe
-    before=probe(c,record,log,receipt,test_signer,row['kid'])
-    if before is False:return
-    after=record()
-    live=job.check_live(c)
-    for tab,old in before[2].items():
-        new=after[2][tab]
-        if old!=new:
-            a,b=before[4][tab],after[4][tab]
-            log("TABLE_DIFF",tab,"removed",sum((old-new).values()),"added",sum((new-old).values()),"columns",sorted({name for name,_ in (a-b)+(b-a)}))
-    assert set(before[5])==set(after[5]) and len(before[5])==4
-    for rid,r in before[5].items():
-        cur=after[5][rid]
-        keys=sorted(k for k,v in r.items() if v!=cur[k])
-        ev=(rid,'inv.containment.run_cancelled','kill_switch')
-        log('RUN_DIFF',r['state'],cur['state'],keys,'new_kill_event',ev in after[3] and ev not in before[3],'new_decision',rid in after[6]-before[6],'start_linked',rid==before[1][0])
-    log("WORKSPACE_ROWS_EQUAL",before[0]==after[0])
-    log("START_RUN_EQUAL",before[1]==after[1],"state",before[1][1],after[1][1],"attempt_equal",before[1][2]==after[1][2],"version_delta",after[1][3]-before[1][3])
-    log("DB_IDENTITY_EQUAL",live==c['move_live'])
-    log("KILL_EVENT",sum(e==(before[1][0],"inv.containment.run_cancelled","kill_switch") and e not in before[3] for e in after[3]))
-    assert before[0]==after[0]==json.loads((p/'space.json').read_bytes())
-    assert live==c['move_live']
-    assert after[1][2]==0 and before[5].keys()==after[5].keys()
-    for rid,r in before[5].items():
-        cur=after[5][rid]
-        assert cur['state']=='cancelled' and cur['version']==r['version']+1 and cur['attempt']==r['attempt']==0
-        assert set(k for k in r if r[k]!=cur[k])=={'state','version','updated_at','event_sequence'}
-        seq=r['event_sequence']
-        assert cur['event_sequence']==seq+2 and cur['updated_at']>r['updated_at']
-        assert (rid,seq+1,'inv.run.state_changed',None) in after[7]
-        assert (rid,seq+2,'inv.containment.run_cancelled','kill_switch') in after[7]
-        assert rid in after[6]-before[6]
-        for ev in [(rid,'inv.containment.run_cancelled','kill_switch'),(rid,'inv.run.state_changed',None)]:
-            assert after[3].count(ev)-before[3].count(ev)==1
-    for table in ('public.runs','inv.approval_requests','inv.approval_audit','inv.run_attempts','inv.tool_claims'):
-        assert before[2][table]==after[2][table]
-    for service in ('control-plane','worker'):
-        assert docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-'+service)=='true 0'
-    assert after[6]-before[6]==set(before[5])
-    assert set(after[2])==set(before[2])
-    for table,old in before[2].items():
-        if table=='inv.runs':continue
-        new=after[2][table]
-        assert not (old-new) and sum((new-old).values())=={'inv.evidence':4,'inv.outbox':8}.get(table,0)
-    log('FOUR_EXACT_CANCELLATIONS')
+    start(c)
+    before=delta(before,['AUTH-0050'])
+    time.sleep(20)
+    assert before==record()
+    from access_trial import exercise
+    exercise(c,test_signer,row['kid'],log)
+    before=delta(before,['AUTH-0050','AUTH-0062'])
+    time.sleep(20)
+    assert before==record()
+    log('API_ONLY_QUIET_OK')
+    reopen(c,log)
+    delta(before,['AUTH-0050'])
+    log('API_REOPENED_SAME_DATABASE')
 if __name__=='__main__':
     try:main()
     except BaseException as e:

@@ -18,7 +18,7 @@ export PYTHONDONTWRITEBYTECODE=1
 call() {
   "$PYTHON_BIN" -IB -c 'import runpy,sys,pathlib; p=sys.argv.pop(1); sys.path[:0]=[str(pathlib.Path.cwd()/x) for x in ("tools","src","services/control-plane/src")];runpy.run_path(p,run_name="__main__")' "$here/move68.py" "$1" "$BUNDLE" "$REF_FILE" "$REF_PIN" "${@:2}"
 }
-echo 'a5627c2f95515ea7961562bfb075007e3ba6cd025d35e08a0bdf7c035190a192  '"$here/replace_guard.py" | sha256sum -c --status
+echo 'd4c2dd2c269c2f4d342296e900805a68f3231326abe5f65d4ffdc332d1cf9de6  '"$here/replace_guard.py" | sha256sum -c --status
 rows() { "$PYTHON_BIN" -IB "$here/replace_guard.py" move; }
 case "$action" in
   backup|precheck) rows; call "$action" ;;

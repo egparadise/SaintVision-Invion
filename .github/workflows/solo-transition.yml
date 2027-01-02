@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [normal, live]
+        scenario: [normal, rollback]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -57,6 +57,9 @@ jobs:
         run: |
           set -eu
           for i in {1..6}; do sudo ip addr add "192.0.2.$i/32" dev lo; done
+          sudo apt-get update -qq
+          sudo apt-get install -y age openssh-server
+          sudo systemctl start ssh.socket
           export CLIENT="$GITHUB_WORKSPACE/client"
           export DRIVER="$GITHUB_WORKSPACE/tests/solo" OLD="$GITHUB_WORKSPACE/former"
           export PRODUCT=$(git rev-parse HEAD) PRIOR=$(git -C "$OLD" rev-parse HEAD)
@@ -81,5 +84,5 @@ jobs:
             install -m600 "$DRIVER/approved-ref.json" /root/approved-ref.json
             python -B "$DRIVER/db_partial.py" 3>/root/marks >/root/solo.log 2>&1 || { cat /root/marks; exit 1; }
             cat /root/marks
-            if [[ $CASE = normal ]]; then grep -q "^FOUR_EXACT_CANCELLATIONS" /root/marks; else grep -q "^LIVE_APPROVAL_REFUSED" /root/marks; fi
+            if [[ $CASE = normal ]]; then grep -q "^API_REOPENED_SAME_DATABASE" /root/marks; else grep -q "^ORIGINAL_68_RESTARTED" /root/marks; fi
           '

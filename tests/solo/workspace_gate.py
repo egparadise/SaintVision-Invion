@@ -29,8 +29,24 @@ class WorkspaceGate:
         require(len(set(self.ids))==len(self.ids)==3 and all(self.ids) and all(re.fullmatch("[a-f0-9]{64}",x) for x in (self.start,self.rows)),"workspace inputs")
         self.version=self.check(None)
         self.made=False
-    def check(self,version):
+    def check(self,version,*,stopped=False):
         db,control,start,ids,rows=self.read(self.ctx)
         require(db==self.db and ids==self.ids and start==self.start and rows==self.rows,"workspace records changed")
-        require(control[:2]==(self.tenant,True) and control[1] is True and type(control[2]) is int and (version is None or control[2]==version),"assignment state changed")
+        require(control[0]==self.tenant and control[1] is stopped and type(control[2]) is int and (version is None or control[2]==version),"assignment state changed")
         return control[2]
+    def after_kill(self):
+        # S7 applies one kill. Product clear and kill each increment the same version.
+        self.check(self.version+1,stopped=True)
+    def make(self,api,members,invoke):
+        require(not self.made and set(members)=={"node"+str(i) for i in range(1,6)},"founding slots")
+        ids={m["id"] for m in members.values()}
+        require(len(ids)==5 and all(ids) and not ids.intersection(self.ctx["old_node_ids"]),"old node reference")
+        self.after_kill()
+        require(api.is_file() and api.resolve()==api and "workspace" not in json.loads(api.read_bytes()),"unexpected workspace")
+        rc,text=invoke()
+        require(rc==0 and text.splitlines().count("WORKSPACE_MADE")==1 and "중단" not in text,"S13 workspace creation")
+        self.after_kill()
+        space=json.loads(api.read_bytes())["workspace"]
+        targets=[space,*space["destinations"]]
+        require(len(targets)==5 and {x["nodeId"] for x in targets}==ids,"S13 target mismatch")
+        self.made=True

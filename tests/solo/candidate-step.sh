@@ -6,7 +6,7 @@ umask 077
 here="$(cd -P -- "$(dirname -- "$0")" && pwd)"
 readonly here
 step="${1:?phase}"; readonly step
-case "$step" in ready|upgrade|start|verify) ;; *) exit 2;; esac
+case "$step" in ready|upgrade|start|worker|observer|verify) ;; *) exit 2;; esac
 if [[ $step = ready || $step = upgrade ]]; then test "${4-}" = FROZEN_74_BACKUP_VERIFIED; fi
 card="${2:?private card file}"
 readonly card
@@ -54,8 +54,10 @@ inspect() (
 )
 [[ $SPACE = keep || $SPACE = later || $SPACE = replace ]]
 if [[ $SPACE = replace ]]; then
+  readonly OLD_RUNS_PIN SCREEN_KEY_PIN LISTEN_PIN
+  export OLD_RUNS_PIN SCREEN_KEY_PIN LISTEN_PIN
   export SPACE_RECORD SPACE_PIN OLD_API OLD_API_PIN OLD_FOLDERS_SHA NEW_FOLDERS_SHA MOVE_SYSTEM MOVE_OID
-  echo 'a5627c2f95515ea7961562bfb075007e3ba6cd025d35e08a0bdf7c035190a192  '"$here/replace_guard.py" | sha256sum -c --status
+  echo 'd4c2dd2c269c2f4d342296e900805a68f3231326abe5f65d4ffdc332d1cf9de6  '"$here/replace_guard.py" | sha256sum -c --status
   "$PYTHON_BIN" -IB "$here/replace_guard.py" guard
 fi
 test "$CANDIDATE" = /root/c19-inputs/candidate/candidate.json
@@ -70,14 +72,40 @@ if [[ $step = verify ]]; then
   echo CANDIDATE_VERIFIED
   exit 0
 fi
-if [[ $step = start ]]; then
+if [[ $step = start || $step = worker || $step = observer ]]; then
 export INV_RELEASE_BACKUP_RECEIPT="${RECEIPT:?}"
 python tools/recover_pc3_data.py --approve up
 bash deploy/release/pc3-services.sh config
 preview="$(bash deploy/release/pc3-services.sh preflight 2>&1)"
 test "$(grep '^Data recreation ' <<<"$preview")" = "Data recreation not required."
-  test "${3-}" = WRITERS_STOPPED_OK
   bash deploy/release/pc3-services.sh ps
+  if [[ $SPACE = replace ]]; then
+    case "$step" in
+      start) test "${3-}" = WRITERS_STOPPED_OK; service=control-plane;;
+      worker) test "${3-}" = KILL_202_AND_DB_VERIFIED; service=worker;;
+      observer) test "${3-}" = FOUR_CANCELLED_AND_ZERO_PENDING; service=observer;;
+    esac
+    "$PYTHON_BIN" -IB "$here/replace_guard.py" guard
+    docker compose --project-name "$INV_RELEASE_COMPOSE_PROJECT" -f "$REPO/docker-compose.prod.yml" up -d --no-build --pull=never --no-deps --no-recreate "$service"
+    if [[ $step = start ]]; then
+      for i in {1..90}; do
+        if [[ $(docker inspect -f '{{.State.Health.Status}}' saintvision-control-plane) = healthy ]]; then break; fi
+        sleep 1
+      done
+      env S4_PHASE=api "$PYTHON_BIN" -IB "$here/replace_guard.py" guard
+      echo API_ONLY_CONFIRMED
+      docker inspect -f 'API_CONTAINER {{.Id}}' saintvision-control-plane
+    elif [[ $step = worker ]]; then
+      test "$(docker inspect -f '{{.State.Running}}' saintvision-worker)" = true
+      echo WORKER_CONFIRMED
+    else
+      test "$(docker inspect -f '{{.State.Running}}' saintvision-observer)" = true
+      echo OBSERVER_CONFIRMED
+    fi
+    exit 0
+  fi
+  test "$step" = start
+  test "${3-}" = WRITERS_STOPPED_OK
   bash deploy/release/pc3-services.sh up
   for name in postgres minio control-plane worker observer; do
     test "$(docker inspect --format '{{.State.Running}}' "saintvision-$name")" = true
@@ -180,7 +208,7 @@ for dsn in json.loads(sys.stdin.readline()):
                read('exec',obj['Id'],'stat','-c','%d:%i',row[4]),
                {k:os.environ[k] for k in ('FROZEN_PIN','INSTALL_PIN','TEMP_PIN','HISTORY_PIN','CP_PIN','CP_COUNT','MANIFEST_SHA256','INV_RECOVERY_EPOCH')}]
         if os.environ['SPACE']=='replace':
-            proof.append([os.environ[k] for k in ('SPACE_PIN','OLD_FOLDERS_SHA','NEW_FOLDERS_SHA','OLD_API_PIN')])
+            proof.append([os.environ[k] for k in ('SPACE_PIN','OLD_FOLDERS_SHA','NEW_FOLDERS_SHA','OLD_API_PIN','OLD_RUNS_PIN','LISTEN_PIN','SCREEN_KEY_PIN')])
         print(hashlib.sha256(json.dumps(proof,sort_keys=True).encode()).hexdigest())
 try: prove()
 except Exception as e: raise SystemExit("STOP target "+type(e).__name__) from None

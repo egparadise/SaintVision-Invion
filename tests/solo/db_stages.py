@@ -100,6 +100,22 @@ def prepare68(c):
         db.execute("insert into inv.workspace_starts(tenant_id,project_id,run_id,start_id,workspace_id,step_id,requester_id,recovery_epoch,workload,snapshot) values(%s,%s,%s,%s,%s,'python',%s,%s,%s::jsonb,%s)",(tid,project,rid,sid,w,subject,epoch,json.dumps(wl),payload))
         c['workspace_ids']=[x[0] for x in db.execute('select workspace_id from public.workspaces order by 1')]
         c['old_node_ids']=[node]
+        for i in (2,3,4):
+            other='nod_'+str(i)*26
+            db.execute("insert into inv.nodes(tenant_id,node_id,status,recovery_epoch,clock_skew_seconds) values(%s,%s,'offline',%s,0)",(tid,other,epoch))
+            c['old_node_ids'].append(other)
+        for i in range(1,4):
+            db.execute("insert into inv.runs(tenant_id,project_id,run_id) select tenant_id,project_id,%s from inv.workspace_starts",('run_'+str(i)*26,))
+        for state in ('validated','planned','awaiting_approval'):
+            db.execute("update inv.runs set state=%s,version=version+1 where run_id in (select run_id from inv.workspace_starts)",(state,))
+        ago='-1 hour' if c.get('approval_case','expired')=='expired' else '2 hours'
+        aid='apr_'+'3'*26
+        db.execute("insert into inv.approval_requests(tenant_id,project_id,run_id,approval_id,requester_id,action_digest,policy_decision_id,policy_version,recovery_epoch,bound_run_version,required_approvals,expires_at,created_at) select tenant_id,project_id,run_id,%s,requester_id,%s,'synthetic','trial',recovery_epoch,4,2,clock_timestamp()+%s::interval,clock_timestamp()-interval '3 hours' from inv.workspace_starts",(aid,'f'*64,ago))
+        db.execute("insert into inv.approval_audit(tenant_id,approval_id,event_id,actor_id,phase,record) select tenant_id,approval_id,gen_random_uuid(),requester_id,'requested','{}' from inv.approval_requests")
+        assert db.execute("select status,recovery_epoch::text from inv.nodes").fetchall()==[("offline",c["epoch"])]*4
+        assert db.execute("select p.state,r.state from public.runs p join inv.runs r using(tenant_id,run_id)").fetchall()==[('draft','awaiting_approval')]
+        log(c,'FALSE_FOUR_LINKED')
+        assert dict(db.execute('select state,count(*) from inv.runs group by state').fetchall())=={'draft':3,'awaiting_approval':1}
     record=p/'space.json'
     c['space_pin']=one(cmd(c['python'],'-IB',c['kit']/'replace_guard.py','record',record,env=env),'REPLACE_REVIEW')
     old['space_pin']=c['space_pin']
@@ -114,7 +130,10 @@ def prepare68(c):
     c['old_api_pin']=pin(c['old_api'])
     def dummy(name,*mount):
         return docker('run','-d','--name','fixture-old-'+name,'--network','none','--restart','unless-stopped','--stop-signal','SIGKILL',*mount,'--entrypoint','sleep',image,'infinity')
-    c['old_args']=dict(API=dummy('api','-v',str(root)+':/old:ro'),OBSERVER=dummy('observer'),SCREENS=' '.join(dummy('screen'+str(i)) for i in range(4)),DB=box,LOGIN=c['login_id'],DB_NAME='sample',DB_USER='postgres',FOLDERS=' '.join(map(str,folders)))
+    c.update(legacy_root=root,legacy_folders=folders,legacy_db=box)
+    api=c['start_legacy_api'](c) if 'start_legacy_api' in c else dummy('api','-v',str(root)+':/old:ro')
+    require(re.fullmatch('[0-9a-f]{64}',api) and docker('inspect','-f','{{.State.Running}}',api)=='true','old API')
+    c['old_args']=dict(API=api,OBSERVER=dummy('observer'),SCREENS=' '.join(dummy('screen'+str(i)) for i in range(4)),DB=box,LOGIN=c['login_id'],DB_NAME='sample',DB_USER='postgres',FOLDERS=' '.join(map(str,folders)))
     log(c,'SOURCE_68_PREPARED')
 def approve(c,role):
     old=role=='old';p=c['private']
@@ -147,6 +166,7 @@ def move(c):
     def transition(step,*args):
         if step=='stop-writers':
             c['db_started']=time.monotonic()
+            require(c['check_old_runs'](c) is True,'158 old mismatch')
             s=block(c,'230',dict(a,STEP='stop',PIN=old_pin),'OLD_STACK_STOPPED',True)
             c['old_folders']=one(s,'OLD_FOLDERS_SHA')
         elif step=='copy-to-pc4':
@@ -182,7 +202,7 @@ def move(c):
             require(c['prepare188a'](c) is True,'188a')
         else:raise ValueError('transition')
         return True
-    c['move_target']=link.move74(c['move_blocks'],targets,perform,observe,transition)
+    c['move_target']=link.move74(c['move_blocks'][:12],targets,perform,observe,transition)
     with c['connect']['new']() as db:
         require(db.execute('select rolname from pg_roles where rolcanlogin').fetchall()==[('postgres',)],'imported login')
     block(c,'233',dict(ENV=c['env_file']),'NEW_LOGINS_READY sv_runtime sv_business')
@@ -199,7 +219,7 @@ def upgrade(c):
     live=c['move_live']
     manifest=c['frozen_manifest']
     require(c['targets']['new']['space_pin']==c['space_pin']==pin(c['targets']['new']['space_record']),'new approval')
-    fields=dict(c['candidate_fields'])
+    fields=dict(c['candidate_fields'],OLD_RUNS_PIN=c['old_runs_pin'],SCREEN_KEY_PIN=c['screen_key_pin'],LISTEN_PIN=c['listen_pin'])
     require(set(s)==set("MOVE_TENANT TEMP_OPERATION INSTALL_PIN TEMP_PIN HISTORY_FILE HISTORY_PIN CP_FILE CP_PIN CP_SECONDS INSTALL_SECONDS CP_COUNT".split()),'S3 approval fields')
     fields.update(s)
     fields.update(NEW_ENV=c['env_file'],DIR=c['config_dir'],RECEIPT=c['receipt'],REPO=c['repo'],PYTHON_BIN=c['python'],APPROVED_SHA=c['product'],SPACE='replace',FROZEN_DIR=manifest.parent,FROZEN_PIN=c['frozen_pin'],OLD_API=c['old_api'],OLD_API_PIN=c['old_api_pin'],OLD_FOLDERS_SHA=c['old_folders'],NEW_FOLDERS_SHA=c['new_folders'],SPACE_RECORD=c['targets']['new']['space_record'],SPACE_PIN=c['space_pin'],MOVE_SYSTEM=live[0],MOVE_OID=live[2])
@@ -207,7 +227,7 @@ def upgrade(c):
     card=c['private']/'candidate.card'
     write(card,''.join(k+'='+shlex.quote(str(v))+'\n' for k,v in fields.items()))
     c.update(fields=fields,installation_pin=s['INSTALL_PIN'],cp_cert=Path(s['CP_FILE']),candidate_card=card)
-    prefix,approved=job.upgrade_bound(c,saved,c['move_blocks'][8:],c['kit'],card,manifest,c['pc4_result'],fields)
+    prefix,approved=job.upgrade_bound(c,saved,c['move_blocks'][8:12],c['kit'],card,manifest,c['pc4_result'],fields)
     c.update(prefix=prefix,approved=approved)
     log(c,'BOUND_91_OK')
     return prefix,approved
@@ -236,16 +256,50 @@ def start(c):
     require('NEW_CONFIG_FILES' in text and c['receipt193'](c) is True,'config or receipt')
     if 'negative' in c:c['negative'](c)
     c['start_attempted']=True
-    for i,key in [(10,'CANDIDATE_UP_CONFIRMED'),(11,'CANDIDATE_VERIFIED')]:
-        if i==11:
-            for _ in range(90):
-                if all(docker('inspect','-f','{{.State.Health.Status}}','saintvision-'+n)=='healthy' for n in ('control-plane','observer')) and docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-worker')=='true 0':break
-                time.sleep(1)
-            else:raise ValueError('writer health')
-        rc,out=c['run'](c['prefix']+c['move_blocks'][i],'')
-        require(rc==0 and key in out and 'REPLACE_OK' in out,'229d '+key)
-        log(c,key)
-    require(job.check_live(c)==c['move_live'],'final identity')
+    phase(c,10,'API_ONLY_CONFIRMED')
+    healthy('control-plane')
+    absent('worker','observer')
+    c['api_start']=stamp('control-plane')
+    c['api_container']=c['api_start'].split()[0]
+    require(job.check_live(c)==c['move_live'],'api identity')
     job.verify_files(*c['approved'][1:])
-    log(c,'READY_91',round(time.monotonic()-c['db_started'],2))
+    c.update(start_worker=start_worker,start_observer=start_observer)
+    log(c,'API_ONLY_91',round(time.monotonic()-c['db_started'],2))
     return c['approved']
+
+def stamp(role):
+    return docker('inspect','-f','{{.Id}} {{.State.StartedAt}}','saintvision-'+role)
+def absent(*roles):
+    for role in roles:
+        require(not docker('ps','-aq','--filter','name=^/saintvision-'+role+'$'),'unexpected '+role)
+def healthy(role):
+    for _ in range(90):
+        if docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-'+role)=='true 0' and (role=='worker' or docker('inspect','-f','{{.State.Health.Status}}','saintvision-'+role)=='healthy'):return
+        time.sleep(1)
+    raise ValueError('health '+role)
+def phase(c,i,key):
+    safe(c)
+    require(job.check_live(c)==c['move_live'],'service DB')
+    job.verify_files(*c['approved'][1:])
+    rc,out=c['run'](c['prefix']+c['move_blocks'][i],'')
+    require(rc==0 and key in out and 'REPLACE_OK' in out,'229d '+key)
+    log(c,key)
+def start_worker(c):
+    require(c['kill_202'] is True and stamp('control-plane')==c['api_start'],'API or 202')
+    absent('worker','observer')
+    healthy('control-plane')
+    require(c['check_pending'](c) is True,'158 worker')
+    phase(c,12,'WORKER_CONFIRMED')
+    healthy('worker')
+    absent('observer')
+    c['worker_start']=stamp('worker')
+    return stamp('control-plane')==c['api_start']
+def start_observer(c):
+    require(stamp('control-plane')==c['api_start'] and stamp('worker')==c['worker_start'],'writers changed')
+    absent('observer')
+    phase(c,13,'OBSERVER_CONFIRMED')
+    for name in ('control-plane','worker','observer'):healthy(name)
+    phase(c,11,'CANDIDATE_VERIFIED')
+    require(stamp('control-plane')==c['api_start'] and stamp('worker')==c['worker_start'],'writer restart')
+    log(c,'READY_91',round(time.monotonic()-c['db_started'],2))
+    return True
