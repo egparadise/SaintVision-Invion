@@ -1,5 +1,5 @@
 """Five offline desks. No product imports, subprocess, clipboard, key material or network."""
-import csv, hashlib, json, os, secrets, sys, time
+import base64, csv, hashlib, json, os, secrets, sys, time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent
 PINS={'practice.py':'61b50fcd9b824edde9a77a9d841d0eaab43a9d4f4fa085ba4a88fd24cfb2158e',
@@ -29,6 +29,12 @@ RESULT=('capture OK|SVSTOP1|SVSIG1 세 줄|T0 준비|T1 네 값|STOP_RECHECK_OK 
         'NODE5_FW_CHECKED|NODE5_CONNECTED|NODE5_TIMEOUT|NODE5_CONNECTED|S12 CLOSED · 작업 일치|공식 complete').split('|')
 WINDOWS={16:'운반 일반',29:'표시와 추가 관리자 역할',31:'기동 일반',32:'규칙 확인 관리자 역할',36:'마감 일반'}
 def code(seed):return str(int(digest(('drill/'+seed).encode())[:12],16)%1000000).zfill(6)
+def message(seed,response=False):
+    # Non-product markers. Same line widths as the observed 11-line example and three-line reply.
+    raw=hashlib.shake_256(('DEMO/'+seed+('/reply' if response else '/request')).encode()).digest(64 if response else 456)
+    data=base64.b64encode(raw).decode('ascii')
+    prefix='DEMOS1' if response else 'DEMOST1'
+    return [f'{prefix} {len(data)} {digest(data.encode())}']+[data[i:i+64] for i in range(0,len(data),64)]
 def normal():
     if os.name!='nt':return os.geteuid()!=0
     import ctypes as c
@@ -103,6 +109,7 @@ class Desk:
             self.answer('다른 접속 없음과 가상 관리자 창 종료를 확인 · 실제 K1은 실행 금지 · Enter')
             self.pause(7978)
             self.answer('모의 NONE · AGENTS STOPPED · 종료 0이면 YES','YES')
+        if n==2:self.show('가상 PC3 내용 · PC5의 모의 PC3 창에서도 같은 열한 줄을 봅니다. PIN만 직접 적어 가세요.')
         if n==1:self.show('처음 적을 모의 PIN '+self.val('PIN')+' · 증거 60분 · GO 15분')
         if n in (6,7,8):self.show('원래 PIN과 만료를 대조 · 모의 PIN '+self.val('PIN'))
         if n==4:self.answer('서명 세 줄을 확인 · 같은 사용자로 가상 재접속 한 번 Enter')
@@ -116,12 +123,19 @@ class Desk:
         if n==35:self.answer('PC2의 NODE5_TIMEOUT과 종료 1을 모두 본 경우만 YES','YES')
         for field in r['direct']:
             val=self.val(field)
-            if field=='SIG':
-                for part in ('DEMO-SVSIG1',val,'DEMO-END'):
-                    self.show('가상 응답 '+part)
-                    self.answer('모의 응답 한 줄씩 복사',part)
+            if field in ('SIG','EVIDENCE'):
+                lines=message(self.seed,field=='SIG')
+                if field=='EVIDENCE':
+                    self.show('PC5에서 보는 가상 PC3 원본 · 아래 열한 줄만 한 번에 선택해 복사하세요. 제목은 제외합니다.\n'+'\n'.join(lines))
+                else:
+                    self.show('PC5에서 적어 온 연습 응답 세 줄을 순서대로 입력하세요. PC3는 답을 표시하지 않습니다.')
+                for j,part in enumerate(lines,1):
+                    self.answer(f'{field} 연습 {j}/{len(lines)}',part)
                 challenge=secrets.token_hex(3)
-                self.answer('모의 세 줄 종료 확인 '+challenge,challenge)
+                self.answer('모의 전달 끝 확인 '+challenge,challenge)
+                continue
+            if field=='WANT':
+                self.answer('PC3에서 직접 적어 온 연습 PIN 64자',val)
                 continue
             self.show('가상 원본 '+field+' · '+val)
             self.answer(field+' 연습값만 복사',val)
@@ -138,7 +152,8 @@ class Desk:
         if n==9:self.show('가상 원문 75분·증거 60분으로 출발 · BEGIN까지 남은 초 '+str((900*UNIT-self.guard())//UNIT))
         if n==3:
             self.show('가상 세 줄 · PC3에서 확인할 때까지 유지')
-            for part in ('DEMO-SVSIG1',self.val('SIG'),'DEMO-END'):self.show(part)
+            self.show('세 줄을 적어서 PC3로 가져가세요.\n'+'\n'.join(message(self.seed,True)))
+        if n==2:self.show('모의 전달 원문\n'+'\n'.join(message(self.seed)))
         self.answer(RESULT[n-1]+(' · 종료 1' if n==34 else ' · 종료 0')+' · 맞으면 YES','YES')
     def run(self):
         self.seed=self.session+'/'+str(self.turn)
@@ -182,7 +197,7 @@ class Desk:
             self.streak=0
             self.record(self.turn,'중단',max(0,self.clock()-self.t0) if self.t0 is not None else 0,0)
             raise
-        self.show('세 번 연속 시간 연습 통과 · 처리 대역 · 현장 보류' if self.pc==3 else '이 본체 완료 · PC3에서 전체 판정 확인')
+        self.show('시간 기준 세 번 연속 충족 · 처리 대역 예행 전용 · 현장 보류' if self.pc==3 else '이 본체 완료 · PC3에서 전체 판정 확인')
 
 def main(args):
     say('정지 증거 연습 · 실제 키·망·관리자 사용 금지 · 6·7장 보류')

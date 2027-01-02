@@ -11,11 +11,16 @@ class Trial(unittest.TestCase):
         self.assertEqual(len(s.WINDOWS),5)
         boxes={p:queue.Queue() for p in range(1,6)}
         t=[0]
+        notes={}
         sequence=[];records=[];errors=[];words=[];opens=[]
         def run(pc):
             last=['']
             def show(msg):
                 last[0]=msg
+                if msg.startswith('처음 적을'):notes['PIN']=msg.split()[4]
+                if msg.startswith('모의 전달 원문'):notes['EVIDENCE']=msg.splitlines()[1:]
+                if msg.startswith('세 줄을 적어'):notes['SIG']=msg.splitlines()[1:]
+                if msg.startswith('PC5에서 보는'):self.assertEqual(msg.splitlines()[1:],notes['EVIDENCE'])
                 if msg.startswith('다음 PC'):boxes[int(msg[5])].put(msg.split()[-1])
             def read(label,hidden=False):
                 if '에서 받은' in label:
@@ -25,8 +30,10 @@ class Trial(unittest.TestCase):
                 if '새 연습 창' in label:
                     opens.append(pc)
                     return s.code('window/'+last[0].split()[-1])
+                if label.startswith('PC3에서 직접'):return notes['PIN']
+                if label.startswith(('SIG 연습','EVIDENCE 연습')):return notes[label.split()[0]][int(label.split()[-1].split('/')[0])-1]
                 if '복사' in label:return last[0].split()[-1]
-                if '종료 확인 ' in label and len(label.split()[-1])==6:return label.split()[-1]
+                if '끝 확인 ' in label and len(label.split()[-1])==6:return label.split()[-1]
                 if 'YES' in label:return 'YES'
                 if '결정' in label:
                     words.append(label.split()[-1])
@@ -84,6 +91,13 @@ class Trial(unittest.TestCase):
             finally:a.out.close()
             with a.file.open(encoding='utf-8-sig') as fp:
                 self.assertEqual(list(csv.reader(fp))[1],['연습','1','3','걷기·처리 포함 전체','2879.999999999','1'])
+    def test_transfer(self):
+        for reply,count in [(True,3),(False,11)]:
+            lines=s.message('12345678/1',reply)
+            self.assertEqual(len(lines),count)
+            self.assertTrue(all(len(x)==64 for x in lines[1:-1]))
+            self.assertNotEqual(lines,s.message('12345678/2',reply))
+            self.assertEqual(lines[0].split()[-1],s.digest(''.join(lines[1:]).encode()))
     def test_distinct(self):
         self.assertEqual(len({s.code('12345678/'+str(t)+'/'+str(j)) for t in range(1,4) for j in range(1,42)}),123)
 
