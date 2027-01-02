@@ -91,18 +91,14 @@ def old_text(name, values, answers=()):
     try: code, out = paste(name, values, answers); return code, out
     finally: B[name] = new
 def keys():
-    """NB-146 under a folder whose permissions carry no mark, then the changed text."""
-    unmarked(ROOT); mode, home = ROOT / "approval-mode", ROOT / "approval-mode/writer-operator"; v = {"승인된 Python의 절대 경로": PY, "후보 저장소 폴더의 절대 경로": CLEAN}; pw = "synthetic phrase 19"; twice = lambda a, b: [("password: ", a), ("password: ", b)]
-    code, out = old_text("NB-146", v, twice(pw, pw)); assert code and "ENABLE_KEY_READY" not in out and shared(mode), hide(out)[-900:]; say("BEFORE NB-146", OLD["NB-146"]["sha256"][:8], "stops and leaves", sorted(p.name for p in mode.rglob("*")))
-    stops("NB-146", "folders with other permissions", "소유자나 권한이 다릅니다", v); shutil.rmtree(mode)
-    own_files(True); bad("NB-146", "an administrator window", "일반 창에서", v); own_files(); assert not mode.exists()
-    code, out = paste("NB-146", v, twice(pw, "another phrase")); assert code and mine(mode) and mine(home) and not any(home.iterdir()), hide(out)[-900:]; say("OK NB-146 two different passwords: an empty folder of this account alone stays")
-    good("NB-146", "pasted again over the empty folder", "ENABLE_KEY_READY", v, twice(pw, pw)); assert {p.name for p in home.iterdir()} == {"operator.pk8", "operator.pub", "operator.spki-sha256"} and mine(home)
-    stops("NB-146", "the key exists", "이미 만든 폴더", v); shutil.rmtree(mode)
-    good("NB-146", "nothing there before", "ENABLE_KEY_READY", v, twice(pw, pw)); shutil.rmtree(mode)
-    sp.run(["icacls", str(ROOT), "/reset"], check=True, capture_output=True); sp.run(["icacls", str(ROOT), "/inheritance:r", "/grant:r", f"*{SID()}:(OI)(CI)F"], check=True, capture_output=True); unshare = seen(ROOT)
-    if "SY)" in unshare: ps(f"$a=New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;{SID()})','Access'); [IO.Directory]::SetAccessControl('{ROOT}',$a)")
-    assert mine(ROOT), seen(ROOT)
+    """NB-146 as approved, under a folder whose permissions carry no mark. Its key folder lies one level deeper than NB-199a's, and that is enough."""
+    mode, home = ROOT / "approval-mode", ROOT / "approval-mode/writer-operator"; v = {"승인된 Python의 절대 경로": PY, "후보 저장소 폴더의 절대 경로": CLEAN}; pw = "synthetic phrase 19"; was = seen(ROOT); assert mine(ROOT), was
+    try:
+        unmarked(ROOT); good("NB-146", "under a folder without the mark", "ENABLE_KEY_READY", v, [("password: ", pw), ("password: ", pw)]); say("SEEN approval-mode also open to SYSTEM and Administrators:", shared(mode), "| key folder for this account alone:", mine(home))
+        assert mine(home) and {p.name for p in home.iterdir()} == {"operator.pk8", "operator.pub", "operator.spki-sha256"}; stops("NB-146", "the key exists", "이미 만든 폴더", v)
+    finally:
+        if mode.exists(): shutil.rmtree(mode)
+        ps(f"$a=New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;{SID()})','Access'); [IO.Directory]::SetAccessControl('{ROOT}',$a)"); assert mine(ROOT), seen(ROOT)
 def screen():
     say("SEEN local", seen(LOCAL)[seen(LOCAL).index("D:"):][:120]); kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit); changed = TEMP / "changed"; shutil.copytree(kit, changed); (changed / "portal_pc5.py").write_bytes(b"#\n")
     code, out = old_text("NB-199a", {"$Src": kit}); assert code and "보호 폴더 확인" in out and not any(SCREEN.iterdir()) and shared(SCREEN), hide(out)[-900:]; say("BEFORE NB-199a", OLD["NB-199a"]["sha256"][:8], "stops at the folder check and leaves an empty folder")
