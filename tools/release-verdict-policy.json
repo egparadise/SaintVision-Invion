@@ -4351,6 +4351,21 @@
    ]
   },
   {
+   "title": "배포 의존성 기록",
+   "workflow": "deployed-dependency-scan.yml",
+   "optional": true,
+   "start": [
+    {
+     "event": "workflow_dispatch"
+    }
+   ],
+   "jobs": [
+    {
+     "name": "scan"
+    }
+   ]
+  },
+  {
    "title": "AC-11 보안",
    "workflow": "ac11-security-scan.yml",
    "start": [

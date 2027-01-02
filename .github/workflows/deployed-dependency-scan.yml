@@ -1,0 +1,87 @@
+name: Deployed dependency record
+
+# What AC-11 does not read: the npm lock, the Go programs and the container images.
+# A record, not a gate. AC-11's inputs, severity rule and allowlist are unchanged.
+on:
+  workflow_dispatch:
+  # GitHub refuses to dispatch a workflow that is not on main and has never run.
+  push:
+    branches: ['ci/deployed-dependency-scan/**']
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/node-agent/go.mod
+          cache: false
+      - name: Install pinned scanners
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 -o "$RUNNER_TEMP/osv-scanner" https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod 755 "$RUNNER_TEMP/osv-scanner"
+          GOBIN="$RUNNER_TEMP" GOTOOLCHAIN=auto go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Fetch the deployed bases and build the backend image
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/images"
+          save() { docker save "$2" -o "$RUNNER_TEMP/images/$1.tar"; }
+          hub() {
+            ref=$(python3 tools/ci_images.py --ref "$2")
+            save "$1" "$ref"
+          }
+          idp() { sed -n "s/^$1=.*:-\([^}]*\)}.*/\1/p" deploy/intranet/idp-up.sh; }
+          last_base() { sed -n 's/^FROM \([^: @]*\)[^ @]*\(@sha256:[0-9a-f]*\).*/\1\2/p' "$1" | tail -n 1; }
+          python3 tools/ci_images.py postgres:16-alpine python:3.12-slim
+          save database postgres:16-alpine
+          docker build --pull=false -f deploy/Dockerfile.backend -t deployed-backend:scan .
+          save backend deployed-backend:scan
+          hub object-store coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+          hub portal-base "$(last_base deploy/intranet/portal/Dockerfile)"
+          hub workload-base "$(last_base deploy/workload/Dockerfile)"
+          hub login-database "$(idp POSTGRES_IMAGE)"
+          login=$(idp KEYCLOAK_IMAGE)
+          case "$login" in quay.io/keycloak/keycloak@sha256:*) ;; *) echo "unexpected login image: $login" >&2; exit 1 ;; esac
+          docker run --rm --pull always --entrypoint /bin/true "$login"
+          save login "$login"
+      - name: Scan
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/scan"
+          mkdir -p "$out"
+          # osv-scanner leaves 1 when it found something; every other failure stops this step.
+          osv() { rc=0; "$RUNNER_TEMP/osv-scanner" "$@" || rc=$?; test "$rc" -le 1; }
+          targets=()
+          osv scan source --no-resolve --all-packages -L apps/web/package-lock.json --format json --output-file "$out/web.json"
+          targets+=("web=osv:$out/web.json")
+          for image in "$RUNNER_TEMP"/images/*.tar; do
+            name=$(basename "$image" .tar)
+            osv scan image --archive "$image" --all-packages --format json --output-file "$out/$name.json"
+            targets+=("$name=osv:$out/$name.json")
+          done
+          # From source: in a stripped executable every known symbol counts as called.
+          for program in inv-node inv-supervisor inv-discover; do
+            (cd services/node-agent && "$RUNNER_TEMP/govulncheck" -format json "./cmd/$program") > "$out/$program.json"
+            targets+=("$program=go:$out/$program.json")
+          done
+          python3 tools/scan_deployed_dependencies.py --revision "$GITHUB_SHA" --out evidence "${targets[@]}"
+          cat evidence/deployed-dependency-scan.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: deployed-dependency-scan-${{ github.sha }}
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 30
