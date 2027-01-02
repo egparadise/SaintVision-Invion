@@ -11,7 +11,8 @@ NEW,OLD,K1=block("new-INSTALL.md","## PC5"),block("old-INSTALL.md","## PC5"),blo
 NAMES=sorted(p.name for p in KIT.glob("*.py")); assert len(NAMES)==6
 CLEAN=re.compile(r"\x1b(\][^\x07\x1b]*(\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[=>()][0-9A-Z]?)")
 def paste(name,text,source,before=""):
-    env=dict(os.environ,USERPROFILE=str(W/name/"home"))
+    # The runner starts us from PowerShell 7, whose module path hides the 5.1 commands. A window of its own has none of it.
+    env={k:v for k,v in os.environ.items() if k.upper()!="PSMODULEPATH"}; env["USERPROFILE"]=str(W/name/"home")
     p=PtyProcess.spawn(["powershell.exe","-NoLogo","-NoProfile"],cwd=str(source),env=env,dimensions=(60,300)); raw=[]
     def pump():
         try:
