@@ -1,0 +1,26 @@
+name: Isolated K1 checks
+on:
+  push:
+    branches: [ci/codex/k1-empty]
+permissions:
+  contents: read
+jobs:
+  network:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'hosted only'}
+          if ((Get-Service docker).Status -ne 'Running'){
+            Start-Service docker
+            (Get-Service docker).WaitForStatus('Running',[TimeSpan]::FromSeconds(40))
+          }
+          $dir=(Resolve-Path k1-check).Path
+          docker run --rm --network none --isolation=process -v "$($dir):C:\checks:ro" mcr.microsoft.com/windows/servercore:ltsc2022 powershell.exe -NoProfile -File C:\checks\check.ps1
+          $rc=$LASTEXITCODE
+          if($rc){throw 'K1 network'}
