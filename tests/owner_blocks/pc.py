@@ -26,6 +26,8 @@ def ps(n,args,expected,bad=False):
         text,count=re.subn(r"(?m)^\$"+k+r" = '<[^']+>'",lambda m:"$"+k+" = '"+str(value)+"'",text)
         assert count==1,k
     proc=sp.run(["pwsh","-NoProfile","-NonInteractive","-Command",text],capture_output=True,timeout=120)
+    if bad:
+        assert b"NODE_ARGV_READY" not in proc.stdout
     if bool(proc.returncode)!=bad or expected not in (proc.stdout+proc.stderr).decode():
         print("MISMATCH",n,proc.returncode,bad,flush=True)
         for flag in ["CommandNotFoundException","ValueError","CalledProcessError","FileNotFoundError","RuntimeError","PermissionError","관리","자료","컨테이너","도구","볼륨","폴더","형식","묶음","해시"]:
@@ -40,6 +42,19 @@ ps("148b",dict(image=node,name="trial"),"NODE_ARGV_READY")
 assert info("ps","-aq","--no-trunc")==ids and (config/"trial/inv-node").stat().st_size>0
 assert json.loads((config/"trial/argv.json").read_bytes())[0]=="--serve"
 ps("148b",dict(image=node,name="trial"),"이미",True)
+shim=base/"docker"
+shim.write_text('#!/bin/sh\nif [ "$1" = rm ]; then exit 3; fi\nexec /usr/bin/docker "$@"\n')
+shim.chmod(0o700)
+old=os.environ["PATH"]
+os.environ["PATH"]=str(base)+":"+old
+try:
+    ps("148b",dict(image=node,name="interrupted"),"지우지 못한 임시 컨테이너",True)
+finally:
+    os.environ["PATH"]=old
+left,=set(info("ps","-aq","--no-trunc").split())-set(ids.split())
+assert info("inspect","-f","{{.Image}} {{.State.Status}}",left)==node+" created"
+info("rm",left)
+assert info("ps","-aq","--no-trunc")==ids
 ok("148b")
 other=info("create","--network=none","--restart=always",node)
 ps("169b",{},"꺼지지",True)

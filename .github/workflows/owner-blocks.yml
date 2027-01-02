@@ -52,11 +52,11 @@ jobs:
           chmod 600 ~/.ssh/authorized_keys
           echo "localhost $(cut -d' ' -f1-2 /etc/ssh/ssh_host_ed25519_key.pub)" >> ~/.ssh/known_hosts
           sudo install -d -m700 /root/kit /root/c19-inputs /opt/saintvision/repo
-          sudo cp -r tools /opt/saintvision/repo/
+          sudo cp -r tools src services /opt/saintvision/repo/
           sudo install -m600 found/tests/founding_blocks/site_inputs.py /root/c19-inputs/
           sudo install -m600 auth/tests/integration/s2_loopback.py /root/kit/
           python -m venv "$RUNNER_TEMP/env"
-          "$RUNNER_TEMP/env/bin/pip" install cryptography 'psycopg[binary]' pexpect
+          "$RUNNER_TEMP/env/bin/pip" install ./services/control-plane pexpect
           sudo ln -s "$RUNNER_TEMP/env" /opt/saintvision/venv
           cat > "$RUNNER_TEMP/test" <<'SH'
           #!/bin/bash
@@ -133,3 +133,23 @@ jobs:
         working-directory: screen/apps/web
       - run: python -X utf8 ../tests/owner_blocks/screen.py.patch.py
       - run: python -X utf8 tests/integration/windows_screen.py
+
+  writer:
+    runs-on: windows-2025
+    timeout-minutes: 7
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: b8c10b9975f869524c5f52b47f94615c32f40f99
+          path: owner
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install cryptography pywinpty
+      - run: python tests/owner_blocks/writer.py
