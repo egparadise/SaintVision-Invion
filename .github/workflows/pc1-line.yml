@@ -1,0 +1,17 @@
+name: PC1 line preservation
+on:
+  push:
+    branches: [ci/codex/pc1-line]
+permissions:
+  contents: read
+jobs:
+  firewall:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Temporary rule on disposable machine
+        shell: powershell
+        run: tests/pc1_line/real.ps1
