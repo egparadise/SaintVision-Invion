@@ -147,7 +147,9 @@ if [ $SLOT = node3 ]; then sudo install -d -m 700 /etc/saintvision/trial-state /
 P=/etc/saintvision/renewal-relay; W=/etc/saintvision/sv-renewal-window; AR=/var/lib/sv-renewal-archive; sudo install -d -m 700 $P
 N=nod_$(printf "${SLOT#node}%.0s" {1..26})
 hash(){ awk -v c="$1" '$1==c{print $2}' $FX/cases.txt; }
-lay(){ H=$(hash $1); sudo cp -r $FX/plans/$1/$H $P/; sudo chown -R root:root $P; sudo chmod -R go-rwx $P; go="$E worker $SLOT $H install $N"; fin="$E worker $SLOT $H finalize $N"; }
+lay(){ H=$(hash $1); sudo cp -r $FX/plans/$1/$H $P/; sudo chown -R root:root $P; sudo chmod -R go-rwx $P; go="$E worker $SLOT $H install $N"; fin="$E worker $SLOT $H finalize $N"; [ $SLOT != node3 ] || journal; }
+# 제어 서버가 지금 진행 중인 갱신. 명단을 읽는 명령이 이탈이 있는지 먼저 여기서 본다
+journal(){ printf '{"batchDigest":"%s","bundlePath":"%s","phase":"staging","stagedNodeIds":[]}' "$H" "$P/$H/approval" | sudo tee /etc/saintvision/trial-state/leaf-rotation-batch.json >/dev/null; sudo chmod 600 /etc/saintvision/trial-state/leaf-rotation-batch.json; }
 wipe(){ sudo find $P -mindepth 1 -delete; sudo rm -f $W; }
 force(){ printf '%s %s %s\n' $H $SLOT 00000000-0000-4000-8000-000000000000 | sudo tee $W >/dev/null; sudo chmod 400 $W; }   # 창이 잘못 열려 있더라도 확인서가 막는지 본다
 lay good; has '열기 전에는 거절' "$(r relay sv-relay "$go")" 'refused: closed'

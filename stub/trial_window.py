@@ -1,4 +1,4 @@
-"""Stand-in for the owner's window, which needs systemd and a terminal. Same socket, same questions, only the fleet check.
+"""Stand-in for the owner's window, which needs systemd and a terminal. Same socket, same questions, only the fleet check and the roster.
 
 note BATCH NODE DEPARTURE | serve BATCH
 """
@@ -20,9 +20,10 @@ with socket.socket(socket.AF_UNIX) as door:
         line = door.accept()[0]
         with line:
             raw = b""
-            while part := line.recv(4096):
+            while not raw.endswith(b"\n") and (part := line.recv(4096)):
                 raw += part
             q = json.loads(raw)
-            ok = q["kind"] == "fleet" and q["batch"] == sys.argv[2] and len(list((d.PROOFS / q["value"]).iterdir())) == 4
-            out = json.dumps(dict(body=dict(kind="fleet", issued=time.time(), batch=q["batch"]), signature="2" * 128)).encode()
+            listed = Path("/etc/saintvision/trial-roster", q["value"]) if q["kind"] == "roster" else None
+            ok = q["batch"] == sys.argv[2] and listed.exists() if listed else q["kind"] == "fleet" and q["batch"] == sys.argv[2] and len(list((d.PROOFS / q["value"]).iterdir())) == 4
+            out = listed.read_bytes() if ok and listed else json.dumps(dict(body=dict(kind="fleet", issued=time.time(), batch=q["batch"]), signature="2" * 128)).encode()
             line.sendall(d.canonical(dict(ok=ok, out=out.hex() if ok else "")))

@@ -1,14 +1,17 @@
 """PC3 only, root only. One member left during a renewal. The remaining ones are finished through this file.
 
 departure_note.py write DEPARTURE REVOCATIONS    once, after the departure is applied (NB-45b)
-departure_note.py serve                          the owner's own window while the remaining nodes are installed (NB-46w)
+departure_note.py serve                          the owner's own window, once for the installs and once after the switch (NB-46w)
+departure_note.py roster BATCH STEP              the product's roster. Through the window only when this batch has a departure
+departure_note.py measure                        first renewal only: the measurement of NB-142a after a departure, over stdin and stdout
 departure_note.py stage SLOT RECEIPT_SHA256      first renewal only, in place of the stage command of NB-140
 departure_note.py gone BATCH                     the node ID that the note of this batch names, or nothing
 
 The note only names one departure of one batch. It proves nothing. The product checks the approval, the isolation,
 the revocation and the roster against its own ledger in every command, and so does the window before every command.
 The installation login is typed once into the window. It stays in that process and goes to the product by pipe only.
-The window does three fixed things for the relay: one fleet check, one install permit, one recorded receipt.
+The window does four fixed things for the relay: fleet check, install permit, recorded receipt, roster. The measurement
+for the first permits has its own door. Both doors take a slot, a step or a number, never a path, a command or an option.
 """
 import ctypes
 from getpass import GetPassWarning, getpass
@@ -43,10 +46,30 @@ LIMIT = 1 << 20
 MOST, IDLE = 3600, 900      # seconds. Fixed by the owner. There is no way to ask for more
 OLD = 25                    # seconds after which a question is no longer answered
 CHILD = 100                 # seconds for one product command, never beyond the end of the window
+SESSION, SAMPLES = 600, 30              # one measurement of a first permit, however many samples the signer needs
+FRAME = 65536               # the product's own limit for one line of a measurement
+ENDPOINT = Path("/opt/saintvision/renewal-endpoint")
+INSTALLING = ("prepared", "staging", "staged")
+DOORS = {"window": ("fleet", "permit", "stage", "roster"), "measure": ("measure",)}
+STEPS = {"install": ("fleet", "permit", "stage", "roster"), "finalize": ("roster", "measure")}
+SAMPLE = {"checkpoint", "previous", "members", "certificate", "commit", "expected", "departure", "isolation"}
+# The only texts of the product that are ever shown or written. Anything else becomes the name of the error.
+PHRASES = frozenset((
+    "active CP writer", "approved founding departure required", "approved membership differs", "assignments must be closed",
+    "assignments must remain closed", "channel stage differs", "complete waiting or restarting handoff first",
+    "CP journal changed during measurement", "departure isolation changed", "incomplete CP commit",
+    "installation authority differs", "installation history changed", "installation login unavailable",
+    "membership writer busy", "missing ledger writer", "open departure evidence differs", "outside stop window",
+    "publication changed", "renewal channel changed", "signed quarantine differs", "stop confirmation differs",
+    "unexpected surviving nodes", "unfinished departure", "wrong active publication", "wrong installation identity"))
 LIVE = {"permit": 60, "fleet": 600}     # how long the product itself accepts the answer
 SLOTS = ("node1", "node2", "node3", "node4", "node5")
 PURPOSES = ("saintvision/renewal-revoked-install/v1", "saintvision/renewal-revoked-switched/v1")
 KEYS = {"batch", "approval", "node", "departure", "revocations", "tenant", "epoch"}
+
+
+class Stop(Exception):
+    """Nothing more may be asked of this window."""
 
 
 class Missing(ValueError):
@@ -69,6 +92,27 @@ def loads(raw):
     doc = json.loads(raw, object_pairs_hook=unique)
     require(type(doc) is dict, "unexpected document")
     return doc
+
+
+def line_of(sock, until, most):
+    """One line, within one total time however it is cut up. Nothing may follow it yet."""
+    raw = b""
+    while not raw.endswith(b"\n"):
+        sock.settimeout(max(0.01, until - boot()))
+        part = sock.recv(min(4096, most + 1 - len(raw)))
+        require(part and boot() < until, "the other side stopped")
+        raw += part
+        require(len(raw) <= most and b"\n" not in raw[:-1], "unknown question")
+    return raw
+
+
+def reason(err):
+    """The name of the last error and, only for a text that we know by heart, that text."""
+    last = err.strip().split(b"\n")[-1].decode("utf-8", "replace")
+    found = re.fullmatch(r"(?:[A-Za-z_]+[.])*([A-Za-z]{1,40})(?:: (.*))?", last) or re.fullmatch(r".*[(]([A-Za-z]{1,40})[)]()", last)
+    if found and found[1] and found[2] in PHRASES:
+        return found[1] + ": " + found[2]
+    return found[1] if found and re.search("(Error|Exception|Privilege|Canceled|Available|Timeout|refused)$", found[1]) else "refused"
 
 
 def private(path):
@@ -183,6 +227,38 @@ def bound():
         os._exit(1)
 
 
+def piped(args, login, doc, **more):
+    """A product command that takes the login from one more pipe, which only this child gets and reads once."""
+    departure, = (loads(read(Path(doc["departure"]) / "approval.json"))["authorization"],)
+    require(re.fullmatch("[0-9a-f-]{36}", departure), "departure number differs")
+    get, give = os.pipe()
+    try:
+        child = subprocess.Popen([*map(str, args), "--installation-fd", str(get), "--stopped-node", doc["node"], "--departure-id",
+                                  departure], stderr=subprocess.PIPE, stdout=subprocess.PIPE, start_new_session=True,
+                                 preexec_fn=bound, pass_fds=(get,), **more)
+    except BaseException:
+        os.close(give)
+        raise
+    finally:
+        os.close(get)
+    try:
+        os.write(give, (login[0] + "\n" + login[1] + "\n").encode())
+    except BrokenPipeError:
+        pass        # it ended before it read the login; its own exit says why
+    finally:
+        os.close(give)
+    return child
+
+
+def end(child):
+    if child.poll() is None:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    child.wait()
+
+
 def product(script, *words, doc, login, seconds=CHILD):
     """One product command with both departure arguments. The login goes in by pipe and nowhere else."""
     args = [sys.executable, str(secure(NORMAL / "tools" / script)), *map(str, words), "--departure", doc["departure"],
@@ -225,10 +301,10 @@ def write(departure, revocations):
     print("DEPARTURE_NOTED", node, batch)
 
 
-# ---- the relay's side. It never sees the login. It can only ask the window one of three fixed things.
+# ---- the relay's side. It never sees the login. It can only ask the window one of these fixed things.
 
 def ask(kind, batch, value, receipt=None, wait=CHILD):
-    """fleet NONCE | permit SLOT | stage SLOT RECEIPT_SHA256. Returns the product's own answer."""
+    """fleet NONCE | permit SLOT | stage SLOT RECEIPT_SHA256 | roster STEP. Returns the product's own answer."""
     require(departed(batch) is not None, "no departure here")
     question = dict(kind=kind, batch=batch, value=value, receipt=receipt, number=secrets.token_hex(16), at=time.time())
     with socket.socket(socket.AF_UNIX) as line:
@@ -237,8 +313,7 @@ def ask(kind, batch, value, receipt=None, wait=CHILD):
             line.connect(str(RUN / "window"))
         except (FileNotFoundError, ConnectionRefusedError):
             raise Missing("DEPARTURE: open the departure window on PC3 first (NB-46w).") from None
-        line.sendall(canonical(question))
-        line.shutdown(socket.SHUT_WR)
+        line.sendall(canonical(question) + b"\n")
         raw = b""
         while part := line.recv(65536):
             raw += part
@@ -248,6 +323,58 @@ def ask(kind, batch, value, receipt=None, wait=CHILD):
     if answer["ok"] is not True:
         raise Missing("DEPARTURE: the window on PC3 refused this step. Read its last line there.")
     return bytes.fromhex(answer["out"])
+
+
+def roster(batch, step):
+    """What the relay asks before each stop permit. Without a departure this is the product's command, unchanged."""
+    require(HEX.fullmatch(batch) and step in STEPS, "unknown operation")
+    if departed(batch) is None:
+        os.execv(str(secure(ENDPOINT)), [str(ENDPOINT), "roster", batch, step])
+    sys.stdout.buffer.write(ask("roster", batch, step, wait=55))
+
+
+def measure():
+    """Started by the one forced command of NB-175c. Carries lines between the signer's machine and the window."""
+    door, far = sys.stdin.buffer.raw, sys.stdout.buffer.raw
+    _, _, journal, _, _ = now()
+    batch = journal["batchDigest"]
+    require(departed(batch) is not None, "no departure here")
+    until, scope = boot() + 30, b""
+    while not scope.endswith(b"\n"):
+        require(select.select([door], [], [], max(0, until - boot()))[0], "no scope arrived")
+        part = door.read(FRAME)
+        require(part, "no scope arrived")
+        scope += part
+        require(len(scope) <= 2048 and b"\n" not in scope[:-1], "unknown scope")
+    slots = {node: slot for slot, node in loads(read(SCOPE))["nodes"].items()}
+    question = dict(kind="measure", batch=batch, value=slots[loads(scope)["node"]], receipt=digest(scope),
+                    number=secrets.token_hex(16), at=time.time())
+    with socket.socket(socket.AF_UNIX) as line:
+        line.settimeout(20)
+        try:
+            line.connect(str(RUN / "measure"))
+        except (FileNotFoundError, ConnectionRefusedError):
+            raise Missing("DEPARTURE: open the departure window on PC3 first (NB-46w).") from None
+        line.sendall(canonical(question) + b"\n")
+        require(line.recv(1) == b"+", "the window on PC3 refused this measurement. Read its last line there")
+        line.sendall(scope)
+        until, both = boot() + SESSION, [door, line]
+        while True:
+            ready = select.select(both, [], [], max(0, until - boot()))[0]
+            require(ready, "measurement took too long")
+            if line in ready:
+                part = line.recv(65536)
+                if not part:
+                    return          # the window ended it. The product on the other machine knows whether that was early
+                while part:
+                    part = part[far.write(part):]
+            if door in ready:
+                part = door.read(65536)
+                if part:
+                    line.sendall(part)
+                else:
+                    line.shutdown(socket.SHUT_WR)
+                    both = [line]
 
 
 # ---- the owner's side
@@ -321,6 +448,8 @@ class Window:
                 "wrong slot map")
         self.rest = members - {self.doc["node"]}
         self.first = (FIRST / self.batch).is_dir()
+        self.step = "install" if journal["phase"] in INSTALLING else "finalize"
+        self.kinds = [k for k in STEPS[self.step] if k != "measure" or self.first]
         self.answers = {}
         self.log = Journal(self.batch)
 
@@ -329,8 +458,8 @@ class Window:
 
     def staged(self):
         _, _, journal, _, gone = now()
-        require(journal["batchDigest"] == self.batch and journal["phase"] in ("prepared", "staging", "staged")
-                and gone == [self.doc["node"]], "this renewal is no longer in its installation stage")
+        require(journal["batchDigest"] == self.batch and journal["phase"] in (INSTALLING if self.step == "install" else ("switched",))
+                and gone == [self.doc["node"]], "this renewal is no longer in the stage of this window")
         return set(journal["stagedNodeIds"])
 
     def still(self, kind, slot=None):
@@ -342,25 +471,56 @@ class Window:
                 "the signed confirmation does not allow this step now")
         return self.staged()
 
+    def quiet(self):
+        """The command is over only when the database has no session of this login any more."""
+        until = boot() + 15
+        while sessions(self.state, self.login[0]):
+            if boot() > until:
+                raise Stop("a database session of the last command is still open. Nothing more is done here")
+            time.sleep(0.3)
+
+    def known(self):
+        """The login itself, and the closed assignments, before the doors open. Each command proves the departure again."""
+        import lan_pilot as pilot
+        saved = pilot.load(self.state)
+        with pilot.psycopg.connect(saved["adminDSN"], user=self.login[0], password=self.login[1], connect_timeout=5) as conn:
+            conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (self.doc["tenant"],))
+            closed = conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (self.doc["tenant"],)).fetchone()
+            conn.rollback()
+        require(closed == (True,), "assignments are not closed")
+        self.quiet()
+
+    def listed(self, step, seconds):
+        """The product's roster with the departure. Only its own four fields, and only the members that we expect."""
+        env = dict(PATH="/usr/bin:/bin", LC_ALL="C.UTF-8")
+        child = piped([secure(ENDPOINT), "roster", self.batch, step], self.login, self.doc, stdin=subprocess.DEVNULL, env=env)
+        try:
+            out, err = child.communicate(timeout=max(1, seconds))
+        finally:
+            end(child)
+        if child.returncode == 0:
+            answer = loads(out)
+            require(set(answer) == {"batch", "action", "active", "closed"} and answer["batch"] == self.batch and answer["action"] == step
+                    and answer["active"] == sorted(self.rest) and type(answer["closed"]) is list and self.doc["node"] in answer["closed"]
+                    and all(type(n) is str and NODE.fullmatch(n) for n in answer["closed"]), "unexpected answer")
+        return child.returncode, out, err
+
     def settle(self):
         """A command whose end we never saw. Nothing new starts before its effect is read from the product's own record."""
         row = self.log.open
         if row is None:
             return
         import lan_pilot as pilot
-        until = boot() + 15
-        while sessions(self.state, self.login[0]) - self.others:
-            require(boot() < until, "a database session of the last command is still open")
-            time.sleep(0.5)
+        self.quiet()
         with pilot.leaf_writer(self.state / "leaf-rotation.lock"):      # nobody is writing any more
-            done = row["kind"] == "stage" and self.ids[row["value"]] in self.staged()
+            done = row["kind"] == "stage" and self.ids[row["value"]] in now()[2]["stagedNodeIds"]
         keep = {k: row[k] for k in ("number", "kind", "value", "receipt")}
         # A permit or a fleet check changes nothing in the ledger. It may have been signed, so it counts as given.
         self.log.add("done" if done or row["kind"] != "stage" else "not-done", **keep, settled=True)
         print("SETTLED", row["kind"], row["value"][:8], "반영됨" if done else "반영되지 않음" if row["kind"] == "stage" else "", flush=True)
 
     def words(self, kind, value, receipt):
-        """The only three commands. Nothing of the question reaches them except a checked slot or nonce."""
+        """The only three commands that go through --installation-login. Nothing of the question reaches them except a checked slot or nonce."""
         fleet = ("node_fleet_preflight.py", "--state", self.state, "--bundle", self.bundle)
         if kind == "fleet":
             proofs = secure(PROOFS / value)
@@ -376,44 +536,54 @@ class Window:
         require(digest(raw) == receipt and loads(raw)["nodeId"] == self.ids[value], "another receipt")
         return ("lan_pilot.py", "--state", self.state, "stage-leaf-rotation-batch", "--bundle", self.bundle, "--node-receipt", path)
 
-    def handle(self, raw):
-        """Returns the answer and whether this was new, valid work."""
+    def asked(self, raw, door):
+        """One of the fixed questions, new, recent, for this batch and for a door and a stage that know it."""
         q = loads(raw)
         require(set(q) == {"kind", "batch", "value", "receipt", "number", "at"} and q["batch"] == self.batch
                 and type(q["at"]) is float and re.fullmatch("[0-9a-f]{32}", q["number"]), "unknown question")
         kind, value, receipt = q["kind"], q["value"], q["receipt"]
+        require(type(kind) is str and kind in DOORS[door], "unknown question")
+        require(kind in self.kinds, "not in this stage")
         require(type(value) is str and ((kind == "fleet" and HEX.fullmatch(value) and receipt is None)
                 or (kind == "permit" and value in SLOTS and receipt is None)
-                or (kind == "stage" and value in SLOTS and type(receipt) is str and HEX.fullmatch(receipt))), "unknown question")
-        require(kind == "fleet" or self.ids[value] in self.rest, "not a remaining node")
+                or (kind == "roster" and value == self.step and receipt is None)
+                or (kind in ("stage", "measure") and value in SLOTS and type(receipt) is str and HEX.fullmatch(receipt))),
+                "unknown question")
+        require(kind in ("fleet", "roster") or self.ids[value] in self.rest, "not a remaining node")
         require(-2 <= time.time() - q["at"] <= OLD, "old question")
         require(q["number"] not in self.log.seen, "used question")
+        return q
+
+    def handle(self, q):
+        """Returns the answer and whether this was new, valid work."""
+        kind, value, receipt = q["kind"], q["value"], q["receipt"]
         kept = self.answers.get((kind, value, receipt))
-        staged = self.still(kind, None if kind == "fleet" else value)
+        staged = self.still(kind, value if value in SLOTS else None)
         if kept and boot() < kept[1]:
             return kept[0], False           # the same work again: the same answer, no second command
-        if kind != "fleet" and self.ids[value] in staged:
+        if value in SLOTS and self.ids[value] in staged:
             require(kind == "stage", "already recorded")
             self.words(kind, value, receipt)
             return b"{}", False
         before = self.log.last.get((kind, value))
-        require(kind == "stage" or before is None or not 0 <= time.time() - before <= LIVE[kind],
+        require(kind not in LIVE or before is None or not 0 <= time.time() - before <= LIVE[kind],
                 "an earlier answer may still be valid. Wait for it to expire")
-        words = self.words(kind, value, receipt)
+        words = None if kind == "roster" else self.words(kind, value, receipt)
         require(time.time() - q["at"] <= OLD and self.left() > 5, "no time left for this question")
         mark = dict(number=q["number"], kind=kind, value=value, receipt=receipt)
         self.log.add("begin", **mark)
         began = boot()
         try:
-            code, out, err = product(*words, doc=self.doc, login=self.login, seconds=min(CHILD, self.left() - 2))
+            code, out, err = self.listed(value, min(40, self.left() - 2)) if words is None else \
+                product(*words, doc=self.doc, login=self.login, seconds=min(CHILD, self.left() - 2))
         except subprocess.TimeoutExpired:
             self.settle()
             raise ValueError("the command was stopped at its time limit") from None
         if code:
-            known = re.search(rb"[(]([A-Za-z]{1,40})[)]\s*$|^([A-Za-z]{1,40}): ", err.strip().split(b"\n")[-1])
             # A refusal leaves nothing behind, but only the product's record can say so for a receipt.
-            self.settle() if kind == "stage" else self.log.add("refused", **mark)
-            raise ValueError("product: " + ((known[1] or known[2]).decode() if known else "refused"))
+            self.settle() if kind == "stage" else self.log.add("refused", **mark, why=reason(err))
+            raise ValueError("product: " + reason(err))
+        self.quiet()
         require(0 < len(out) <= LIMIT, "unexpected answer")
         self.log.add("done", **mark)
         if kind in LIVE:
@@ -421,29 +591,106 @@ class Window:
             self.answers[kind, value, receipt] = (out, began + LIVE[kind] - 5)
         return out, True
 
-    def one(self, line):
-        new, kind = False, "?"
+    def sample(self, raw, slot):
+        """One measurement as the signer's product reads it. Its fields are fixed and name this departure."""
+        doc = loads(raw)
+        require(set(doc) == SAMPLE and doc["departure"] == self.doc["approval"] and type(doc["isolation"]) is dict
+                and doc["isolation"].get("device") == self.doc["node"] and type(doc["checkpoint"]) is str
+                and HEX.fullmatch(doc["checkpoint"]) and type(doc["expected"]) is dict
+                and doc["expected"].get("nodeId") == self.ids[slot], "unexpected measurement")
+
+    def measured(self, line, q):
+        """The product's own measurement over one connection: measure as often as asked, then final and close."""
+        slot, until = q["value"], boot() + min(SESSION, self.left() - 5)
+        self.still("measure", slot)
+        line.sendall(b"+")
+        raw = line_of(line, min(until, boot() + 5), 2048)
+        scope = loads(raw)
+        require(digest(raw) == q["receipt"] and set(scope) == {"operation", "node", "batch", "tenant", "epoch", "generation"}
+                and (scope["node"], scope["batch"], scope["tenant"], scope["epoch"])
+                == (self.ids[slot], self.batch, self.doc["tenant"], self.doc["epoch"])
+                and type(scope["operation"]) is str and re.fullmatch("[0-9a-f-]{36}", scope["operation"])
+                and type(scope["generation"]) is int, "another scope")
+        mark = {k: q[k] for k in ("number", "kind", "value", "receipt")}
+        self.log.add("begin", **mark)
+        env = dict(PATH="/usr/bin:/bin", HOME="/root", LC_ALL="C.UTF-8",
+                   PYTHONPATH=f"{BASE / 'services/control-plane/src'}:{BASE / 'src'}")
+        child = piped([sys.executable, "-B", secure(NORMAL / "deploy/lan/node_first_release_cli.py"), "serve", "--state", self.state,
+                       "--batch", self.bundle, "--commits", secure(FILES / self.batch / "commits")], self.login, self.doc,
+                      stdin=subprocess.PIPE, env=env, bufsize=0)
+        last, count, good, why = None, 0, False, "ended early"
         try:
-            line.settimeout(3)
+            child.stdin.write(raw)
+            while last != b'"close"\n':
+                # After the last sample the product itself waits two seconds for the end, with its locks held.
+                limit = min(until, boot() + 2) if last == b'"final"\n' else until
+                while line not in (ready := select.select([line, sys.stdin], [], [], max(0, min(1, limit - boot())))[0]):
+                    require(boot() < limit and child.poll() is None, "measurement took too long")
+                    if sys.stdin in ready:
+                        sys.stdin.readline()
+                        raise Stop("사용자가 닫음")
+                word = line_of(line, min(limit, boot() + 2), 16)
+                require(word in ((b'"close"\n',) if last == b'"final"\n' else (b'"measure"\n', b'"final"\n', b'"close"\n')), "unknown question")
+                if word != b'"close"\n':
+                    count += 1
+                    require(count <= SAMPLES, "too many measurements")
+                    self.still("measure", slot)
+                child.stdin.write(word)
+                if word != b'"close"\n':
+                    answer, stop = b"", min(until, boot() + 14)
+                    while not answer.endswith(b"\n"):
+                        require(select.select([child.stdout], [], [], max(0, stop - boot()))[0], "measurement took too long")
+                        part = os.read(child.stdout.fileno(), FRAME)
+                        require(part, "the product ended the measurement")
+                        answer += part
+                        require(len(answer) <= FRAME, "unexpected measurement")
+                    self.sample(answer, slot)
+                    line.settimeout(max(0.01, min(3, until - boot())))
+                    line.sendall(answer)
+                done, last = last, word
+            good = child.wait(timeout=5) == 0 and done == b'"final"\n'
+            why = None if good else "ended without a last sample"
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        finally:
+            early = child.poll() not in (None, 0)
+            end(child)
+            if early:
+                why = reason(child.stderr.read(FRAME))
+            for pipe in (child.stdin, child.stdout, child.stderr):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+            self.log.add("done" if good else "refused", **mark, **({} if good else {"why": why or "ended early"}))
+            self.quiet()
+        require(good, "measurement: " + str(why))
+
+    def one(self, line, door):
+        new, answer = False, None
+        try:
             _, uid, _ = struct.unpack("3i", line.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
             require(uid == 0, "not from root")
-            raw = b""
-            while part := line.recv(4096):
-                raw += part
-                require(len(raw) <= 2048, "unknown question")
             began = boot()
-            out, new = self.handle(raw)
-            kind = " ".join(str(loads(raw)[k])[:8] for k in ("kind", "value"))
-            print(time.strftime("%H:%M:%S"), kind, "OK" if new else "AGAIN", f"{boot() - began:.1f}s", flush=True)
-            answer = dict(ok=True, out=out.hex())
+            q = self.asked(line_of(line, began + 3, 2048), door)
+            if door == "measure":
+                self.measured(line, q)
+                new = True
+            else:
+                out, new = self.handle(q)
+                answer = dict(ok=True, out=out.hex())
+            print(time.strftime("%H:%M:%S"), q["kind"], q["value"][:8], "OK" if new else "AGAIN", f"{boot() - began:.1f}s", flush=True)
+        except Stop:
+            raise
         except Exception as error:
             # Our own short sentences or the name of an error. Never a text of the product or the database.
             text = str(error) if type(error) in (ValueError, Missing) else type(error).__name__
             print(time.strftime("%H:%M:%S"), "REFUSED", text, flush=True)
-            answer = dict(ok=False, out="")
+            answer = None if door == "measure" else dict(ok=False, out="")
         try:
-            line.settimeout(3)
-            line.sendall(canonical(answer))
+            if answer is not None:
+                line.settimeout(3)
+                line.sendall(canonical(answer))
         except OSError:
             pass
         return new
@@ -454,54 +701,58 @@ class Window:
         with open(RUN / "lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             guarded()
-            self.still("fleet")
+            self.still("fleet" if self.step == "install" else "roster")
             self.login = ask_login()
-            self.others = set()
             require(not sessions(self.state, self.login[0]), "another session of this login is open. Close it first")
+            self.known()
             self.settle()
-            code, out, _ = product("lan_pilot.py", "--state", self.state, "authorize-renewal-departure", "--bundle", self.bundle,
-                                   "--check", doc=self.doc, login=self.login, seconds=min(CHILD, self.left()))
-            # The product checks the isolation, the closed assignments, the revocation and the members in this command.
-            require(code == 0 and loads(out)["confirm"] == self.doc["approval"]
-                    and set(loads(out)["remaining"]) == self.rest, "the product refused the login or the departure")
-            path = RUN / "window"
-            path.unlink(missing_ok=True)
-            why = "상한 60분"
-            with socket.socket(socket.AF_UNIX) as door:
-                door.bind(str(path))
-                os.chmod(path, 0o600)
-                door.listen(4)
+            if not self.first:
+                require(self.listed(self.step, min(40, self.left()))[0] == 0, "the product refused the departure")
+                self.quiet()
+            why, rest, doors = "상한 60분", None, {}
+            try:
+                for name in DOORS:
+                    (RUN / name).unlink(missing_ok=True)
+                    if name == "window" or "measure" in self.kinds:
+                        doors[door := socket.socket(socket.AF_UNIX)] = name
+                        door.bind(str(RUN / name))
+                        os.chmod(RUN / name, 0o600)
+                        door.listen(4)
                 self.log.add("open")
-                print("DEPARTURE_WINDOW_OPEN 최대 60분, 새 일이 15분 없으면 닫힙니다. 먼저 닫으려면 Enter", flush=True)
-                try:
-                    quiet = boot() + IDLE
-                    parent = os.getppid()
-                    while self.left() > 5:
-                        if self.rest <= self.staged():
-                            why = "남은 노드의 설치가 모두 기록됨"
-                            break
-                        if boot() > quiet:
-                            why = "15분 동안 새 일이 없음"
-                            break
-                        require(os.getppid() == parent, "sleep is no longer blocked")
-                        ready = select.select([door, sys.stdin], [], [], 1)[0]
-                        if sys.stdin in ready:
-                            sys.stdin.readline()
-                            why = "사용자가 닫음"
-                            break
-                        if door in ready:
-                            awake()
-                            line = door.accept()[0]
-                            with line:
-                                if self.one(line):
-                                    quiet = boot() + IDLE
-                finally:
-                    path.unlink(missing_ok=True)
-                    name, self.login, self.answers = self.login[0], None, {}
-                    until = boot() + 15
-                    while (rest := sessions(self.state, name)) and boot() < until:
-                        time.sleep(0.5)
-                    self.log.add("close")
+                print("DEPARTURE_WINDOW_OPEN", "설치" if self.step == "install" else "마감",
+                      "최대 60분, 새 일이 15분 없으면 닫힙니다. 먼저 닫으려면 Enter", flush=True)
+                quiet, parent = boot() + IDLE, os.getppid()
+                while self.left() > 5:
+                    staged = self.staged()
+                    if self.step == "install" and self.rest <= staged:
+                        why = "남은 노드의 설치가 모두 기록됨"
+                        break
+                    if boot() > quiet:
+                        why = "15분 동안 새 일이 없음"
+                        break
+                    require(os.getppid() == parent, "sleep is no longer blocked")
+                    ready = select.select([*doors, sys.stdin], [], [], 1)[0]
+                    if sys.stdin in ready:
+                        sys.stdin.readline()
+                        why = "사용자가 닫음"
+                        break
+                    for door in ready:
+                        awake()
+                        line = door.accept()[0]
+                        with line:
+                            if self.one(line, doors[door]):
+                                quiet = boot() + IDLE
+            except Stop as stop:
+                why = str(stop)
+            finally:
+                for door, name in doors.items():
+                    door.close()
+                    (RUN / name).unlink(missing_ok=True)
+                name, self.login, self.answers = self.login[0], None, {}
+                until = boot() + 15
+                while (rest := sessions(self.state, name)) and boot() < until:
+                    time.sleep(0.5)
+                self.log.add("close")
             require(not rest, "창은 닫혔지만 DB 접속이 남았습니다. 알려 주세요")
         print("DEPARTURE_WINDOW_CLOSED", why)
 
@@ -539,6 +790,6 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         require(os.geteuid() == 0, "root only")
-        {"write": write, "serve": serve, "stage": stage, "gone": gone}[sys.argv[1]](*sys.argv[2:])
+        {"write": write, "serve": serve, "stage": stage, "gone": gone, "roster": roster, "measure": measure}[sys.argv[1]](*sys.argv[2:])
     except (Exception, KeyboardInterrupt) as error:
-        sys.exit("중단: " + (str(error) if type(error) in (ValueError, Missing) else type(error).__name__))
+        sys.exit("중단: " + (str(error) if type(error) in (ValueError, Missing, Stop) else type(error).__name__))

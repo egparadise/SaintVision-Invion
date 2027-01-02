@@ -35,11 +35,13 @@ def leaf_writer(path):
         yield
 class psycopg:
     class connect:
-        def __init__(self, *a, **k): pass
+        def __init__(self, *a, user=None, password=None, **k):
+            if user and password != "trial-word-5f1c": raise RuntimeError("secret detail of the database")
         def __enter__(self): return self
         def __exit__(self, *a): pass
         def rollback(self): (T / "rollback").touch()
         def execute(self, sql, args): self.name = args[0]; return self
+        def fetchone(self): return (not (T / "assignments-open").exists(),)
         def fetchall(self):
             return [(int(p.name),) for p in (T / "sessions").iterdir()
                     if Path("/proc", p.name).exists() and p.read_text() == self.name]
@@ -74,6 +76,52 @@ if __name__ == "__main__":
         if (T / "slow-before").exists(): time.sleep(60)
         print(json.dumps(dict(kind=kind, at=time.time(), node=at("--node") if kind == "permit" else None)))
 '''
+LOGIN = '''import json, os, stat, sys, time
+from pathlib import Path
+T = Path("/run/trial")
+def login(kind):
+    a = sys.argv
+    fd = int(a[a.index("--installation-fd") + 1])
+    assert stat.S_ISFIFO(os.fstat(fd).st_mode) and fd > 2
+    with os.fdopen(fd) as f: name, word = f.read().splitlines()
+    assert a[a.index("--stopped-node") + 1].startswith("nod_5") and len(a[a.index("--departure-id") + 1]) == 36
+    (T / "sessions" / str(os.getpid())).write_text(name)
+    with open(T / "calls", "a") as f: f.write(kind + chr(10))
+    if (T / "environ").exists(): (T / "environ").write_bytes(Path("/proc/self/environ").read_bytes() + Path("/proc/self/cmdline").read_bytes())
+    if word != "trial-word-5f1c" or (T / "deny").exists():
+        sys.exit("Traceback" + chr(10) + "psycopg.errors.InsufficientPrivilege: secret detail of the database")
+'''
+ROSTER = "#!/opt/saintvision/venv/bin/python\n" + LOGIN + '''
+b, step = sys.argv[2:4]
+assert sys.argv[1] == "roster"
+rest = json.loads((T / "rest").read_text())
+if "--installation-fd" in sys.argv: login("roster")
+else: open(T / "calls", "a").write("plain-roster" + chr(10))
+if (T / "slow-before").exists(): time.sleep(60)
+answer = dict(batch=b, action=step, active=sorted(rest), closed=["nod_" + "5" * 26])
+if (T / "odd").exists(): answer["more"] = 1
+sys.stdout.write(json.dumps(answer))
+'''
+SERVE = LOGIN + '''
+import select
+assert sys.argv[1] == "serve" and sys.argv[sys.argv.index("--commits") + 1].endswith("/commits")
+login("measure")
+scope = json.loads(sys.stdin.buffer.raw.readline())
+approval = json.loads(Path("/run/trial/ledger").read_text())["nod_" + "5" * 26][1]
+while True:
+    word = json.loads(sys.stdin.buffer.raw.readline() or b\'"gone"\')
+    if word == "close": break
+    if word == "gone": sys.exit(1)
+    if (T / "slow-before").exists(): time.sleep(60)
+    row = dict(checkpoint="a" * 64, previous=None, members=[], certificate="00", commit="00", expected=dict(nodeId=scope["node"]),
+               departure=approval, isolation=dict(device="nod_" + "5" * 26))
+    if (T / "odd").exists(): row["more"] = "x"
+    sys.stdout.write(json.dumps(row) + chr(10)); sys.stdout.flush()
+    if word == "final":
+        assert select.select([sys.stdin.buffer.raw], [], [], 2)[0], "final publication deadline exceeded"
+        assert json.loads(sys.stdin.buffer.raw.readline()) == "close"
+        break
+'''
 HISTORY = '''import json
 from pathlib import Path
 def history(conn, state):
@@ -101,6 +149,8 @@ def build(staged=()):
     put(d.NORMAL / "tools/lan_pilot.py", STUB, 0o644)
     put(d.NORMAL / "tools/node_fleet_preflight.py", STUB, 0o644)
     put(d.NORMAL / "tools/node_renewal_survivors.py", HISTORY, 0o644)
+    put(d.NORMAL / "deploy/lan/node_first_release_cli.py", SERVE, 0o644)
+    put(d.ENDPOINT, ROSTER, 0o755)
     put(d.CHECK, "import sys\nfrom pathlib import Path\nassert sys.argv[1] == 'departure'\nsys.exit(Path('/run/trial/expired').exists())\n", 0o644)
     bundle = STATE / "bundle"
     put(bundle / "batch.json", dict(nodes=[dict(nodeId=n) for n in IDS.values()]))
@@ -111,7 +161,8 @@ def build(staged=()):
                                                             stagedNodeIds=sorted(IDS[s] for s in staged))))
     put(d.TRUST / "layout-state", str(STATE))
     put(d.SCOPE, dict(nodes=IDS))
-    put(STATE / "departure/approval.json", dict(purpose=d.PURPOSES[0], batchSHA256=BATCH, removedNodeId=GONE, tenant="t", epoch="e"))
+    put(STATE / "departure/approval.json", dict(purpose=d.PURPOSES[0], batchSHA256=BATCH, removedNodeId=GONE, tenant="t", epoch="e",
+                                                  authorization="12345678-1234-4234-8234-123456789abc"))
     APPROVAL = d.digest((STATE / "departure/approval.json").read_bytes())
     put(STATE / "revoked", "[1]")
     put(T / "rest", json.dumps([n for n in IDS.values() if n != GONE]))
@@ -184,7 +235,7 @@ def raw(question, uid=None):
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(20)
         s.connect(str(d.RUN / "window"))
-        s.sendall(question if type(question) is bytes else d.canonical(question))
+        s.sendall(question if type(question) is bytes else d.canonical(question) + b"\n")
         s.shutdown(socket.SHUT_WR)
         got = b""
         while part := s.recv(65536):
@@ -257,7 +308,7 @@ def case_normal():
     refused(lambda: d.ask("permit", BATCH, "node1"), "NB-46w")
     rows = log()
     assert [r["event"] for r in rows if r.get("kind") == "stage"] == ["begin", "done"] * 4 and rows[-1]["event"] == "close"
-    assert set().union(*rows) <= {"number", "kind", "value", "receipt", "event", "at", "settled"}
+    assert set().union(*rows) <= {"number", "kind", "value", "receipt", "event", "at", "settled", "why"}
     secret_free()
     assert tool("gone", BATCH).stdout.strip() == GONE and tool("gone", "c" * 64).stdout == ""
 
@@ -272,7 +323,9 @@ def case_questions():
            question(value="../../x"), question(value="node2", extra="x"), question(value="node2", batch="0" * 64),
            question(kind="sql", value="select 1"), question(kind="stage", value="node2"), question(kind="stage", value="node2", receipt="../x"),
            question(kind="commit", value="node2"), question(value=["node2"]), question(value="node2", at="1"), question(value="node2\n"),
-           question(value="node2", number="x"), question(kind="fleet", value="/etc"), b"", b"{", b"x" * 3000]
+           question(value="node2", number="x"), question(kind="fleet", value="/etc"), b"", b"{", b"{\n", b"x" * 3000, d.canonical(question(value="node2")) + b"\n{}\n",
+           question(kind="roster", value="finalize"), question(kind="roster", value="install", receipt="a" * 64),
+           question(kind="measure", value="node2", receipt="a" * 64)]
     for q in bad:
         answer = raw(q)
         assert answer == dict(ok=False, out=""), (q, answer)
@@ -281,7 +334,7 @@ def case_questions():
     probe = ("import socket,sys; s=socket.socket(socket.AF_UNIX); s.connect('/run/sv-departure/window'); "
              "s.sendall(sys.stdin.buffer.read()); s.shutdown(1); print(s.recv(999).decode())")
     other = lambda: subprocess.run(["setpriv", "--reuid=65534", "--regid=65534", "--clear-groups", "/usr/bin/python3", "-c", probe],
-                                   input=d.canonical(question(value="node2")), capture_output=True)
+                                   input=d.canonical(question(value="node2")) + b"\n", capture_output=True)
     assert b"PermissionError" in other().stderr
     d.RUN.chmod(0o711), (d.RUN / "window").chmod(0o666)
     assert json.loads(other().stdout)["ok"] is False
@@ -309,7 +362,7 @@ def case_questions():
     w = window()
     assert raw(dict(good, at=time.time()))["ok"] is False and raw(question())["ok"] is False
     j.write_text(j.read_text().replace('"staging"', '"switched"'))
-    w.expect("중단: this renewal is no longer")
+    w.expect("DEPARTURE_WINDOW_CLOSED this renewal is no longer")
     w.expect(pexpect.EOF)
 
 
@@ -383,7 +436,13 @@ def case_limits():
     (T / "slow-before").unlink()
     # A wrong login opens nothing.
     w = window(word="wrong", ready=False)
-    w.expect("중단: the product refused the login")
+    w.expect("중단: RuntimeError")
+    assert "secret detail" not in w.before
+    w.expect(pexpect.EOF)
+    (T / "assignments-open").touch()
+    w = window(ready=False)
+    w.expect("중단: assignments are not closed")
+    w.expect(pexpect.EOF)
     assert not (d.RUN / "window").exists()
 
 
@@ -418,6 +477,180 @@ def case_dump():
         w = pexpect.spawn(cmd[0], [*cmd[1:], sys.executable, "-B", TOOL, "serve", "inside"], encoding="utf-8", timeout=30)
         assert w.expect(["설치 계정", text]) == 1
         w.expect(pexpect.EOF)
+
+
+def switched(first=False):
+    j = json.loads((STATE / "leaf-rotation-batch.json").read_bytes())
+    put(STATE / "leaf-rotation-batch.json", json.dumps(dict(j, phase="switched", stagedNodeIds=sorted(set(IDS.values()) - {GONE}))))
+    if first:
+        for p in (d.FIRST / BATCH, d.FILES / BATCH / "commits"):
+            p.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+
+def case_roster():
+    """Installing and finalizing. Without a departure it is the product's own command and no window."""
+    state = STATE / "private-state.json"
+    kept = state.read_text()
+    state.write_text(kept.replace("true", "false"))
+    done = tool("roster", BATCH, "install")
+    assert done.returncode == 0 and json.loads(done.stdout)["action"] == "install" and calls() == ["plain-roster"], done.stderr
+    state.write_text(kept)
+    assert "NB-45b" in tool("roster", BATCH, "install").stderr and calls() == ["plain-roster"]
+    note()
+    assert "NB-46w" in tool("roster", BATCH, "install").stderr
+    for step in ("install", "finalize"):
+        if step == "finalize":
+            switched()
+        w = window()
+        (T / "environ").touch()
+        before = calls().count("roster")
+        done = tool("roster", BATCH, step)
+        assert done.returncode == 0 and json.loads(done.stdout) == dict(
+            batch=BATCH, action=step, active=sorted(set(IDS.values()) - {GONE}), closed=[GONE]), done.stderr
+        assert tool("roster", BATCH, step).returncode == 0 and calls().count("roster") == before + 2, "a roster was answered from memory"
+        assert tool("roster", BATCH, "finalize" if step == "install" else "install").returncode
+        assert tool("roster", BATCH, step, "--installation-fd", "3").returncode
+        assert WORD.encode() not in (T / "environ").read_bytes() and NAME.encode() not in (T / "environ").read_bytes()
+        (T / "environ").unlink()
+        (T / "odd").touch()
+        assert tool("roster", BATCH, step).returncode, "an answer with more fields was passed on"
+        (T / "odd").unlink()
+        (T / "deny").touch()
+        assert tool("roster", BATCH, step).returncode
+        (T / "deny").unlink()
+        w.expect("REFUSED product: InsufficientPrivilege")
+        assert log()[-1]["why"] == "InsufficientPrivilege"
+        assert not (d.RUN / "measure").exists()
+        if step == "finalize":
+            assert raw(question())["ok"] is False
+        w.sendline("")
+        w.expect("DEPARTURE_WINDOW_CLOSED 사용자가 닫음")
+        w.expect(pexpect.EOF)
+        assert "secret detail" not in w.before
+    secret_free()
+
+
+def scope(slot="node1", **more):
+    return d.canonical(dict(dict(operation="12345678-1234-4234-8234-123456789abc", node=IDS[slot], batch=BATCH, tenant="t", epoch="e",
+                                 generation=1), **more)) + b"\n"
+
+
+def signer(*lines, pause=0.0, hold=0.0):
+    """The forced command as the signer's machine sees it."""
+    p = subprocess.Popen([sys.executable, "-B", TOOL, "measure"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    got = []
+    try:
+        for line in lines:
+            time.sleep(pause)
+            p.stdin.write(line)
+            p.stdin.flush()
+            if line in (b'"measure"\n', b'"final"\n'):
+                got.append(p.stdout.readline())
+                time.sleep(hold if line == b'"final"\n' else 0)
+    except BrokenPipeError:
+        pass
+    out, err = p.communicate(timeout=40)
+    return [x for x in got if x] + ([out] if out else []), err.decode()
+
+
+def case_measure():
+    """The signer's machine measures, signs elsewhere, measures again, takes the last sample and closes."""
+    note()
+    M, F, C = b'"measure"\n', b'"final"\n', b'"close"\n'
+    switched(first=True)
+    assert "NB-46w" in signer(scope(), M)[1]
+    w = window()
+    (T / "environ").touch()
+    got, err = signer(scope(), M, M, M, F, C)
+    assert len(got) == 4 and len(set(got)) == 1 and json.loads(got[0])["expected"]["nodeId"] == IDS["node1"], (got, err)
+    w.expect("measure node1 OK")
+    assert log()[-1]["event"] == "done" and calls() == ["measure"]
+    assert WORD.encode() not in (T / "environ").read_bytes()
+    got, _ = signer(scope(), M, C)                                      # no last sample: allowed to end, but not finished work
+    assert len(got) == 1 and log()[-1]["event"] == "refused"
+    n = len(calls())
+    for bad in (scope("node5"), scope(batch="0" * 64), scope(tenant="x"), scope(generation="1"), scope(extra=1), b"{}\n", b"x" * 3000):
+        got, err = signer(bad, M, C)
+        assert not got, got
+    assert len(calls()) == n
+    for lines, count in (((scope(), b'"sql"\n'), 0), ((scope(), M, b'"measure" \n'), 1), ((scope(), F, M), 1), ((scope(), *[M] * 31), 30)):
+        got, _ = signer(*lines)
+        assert len(got) == count and log()[-1]["event"] == "refused", (lines[:3], len(got))
+    began = time.time()
+    got, _ = signer(scope(), F, C, hold=3.5)                            # the end after the last sample comes too late
+    assert len(got) == 1 and log()[-1]["event"] == "refused"
+    for name in ("odd", "deny", "expired"):
+        (T / name).touch()
+        assert not signer(scope(), M, C)[0], name
+        (T / name).unlink()
+    # The relay's door does not know this question and the measuring door knows no other.
+    assert raw(question(kind="measure", receipt=d.digest(scope())))["ok"] is False
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(20)
+        s.connect(str(d.RUN / "measure"))
+        s.sendall(d.canonical(question(kind="roster", value="finalize")) + b"\n")
+        assert s.recv(99) == b""
+    with socket.socket(socket.AF_UNIX) as s:                            # one byte at a time ends after three seconds altogether
+        s.connect(str(d.RUN / "measure"))
+        began = time.time()
+        try:
+            for _ in range(20):
+                s.sendall(b"{")
+                time.sleep(0.5)
+        except OSError:
+            pass
+        assert time.time() - began < 6
+    # What changed between two samples is seen before the next one.
+    p = subprocess.Popen([sys.executable, "-B", TOOL, "measure"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p.stdin.write(scope() + M), p.stdin.flush()
+    assert p.stdout.readline()
+    ledger(sha="0" * 64)
+    p.stdin.write(F), p.stdin.flush()
+    assert p.stdout.readline() == b""
+    p.communicate(timeout=20)
+    ledger()
+    assert len(signer(scope("node2"), F, C)[0]) == 1
+    # A hanging measurement does not hold the window for longer than the product's own fifteen seconds.
+    (T / "slow-before").touch()
+    began = time.time()
+    assert not signer(scope(), M)[0] and time.time() - began < 25
+    (T / "slow-before").unlink()
+    assert not [p for p in (T / "sessions").iterdir() if Path("/proc", p.name).exists()]
+    # Enter ends a measurement too.
+    p = subprocess.Popen([sys.executable, "-B", TOOL, "measure"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p.stdin.write(scope() + M), p.stdin.flush()
+    assert p.stdout.readline()
+    w.sendline("")
+    w.expect("DEPARTURE_WINDOW_CLOSED 사용자가 닫음")
+    w.expect(pexpect.EOF)
+    p.communicate(timeout=20)
+    assert not list(d.RUN.glob("*w")) and not (d.RUN / "measure").exists() and "secret detail" not in w.before
+    secret_free()
+
+
+def case_measure_killed():
+    """The window is killed during a measurement: its product command ends, and the window opens again."""
+    note()
+    switched(first=True)
+    w = window()
+    p = subprocess.Popen([sys.executable, "-B", TOOL, "measure"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p.stdin.write(scope() + b'"measure"\n'), p.stdin.flush()
+    assert p.stdout.readline()
+    pid = inner()
+    child, = subprocess.run(["pgrep", "-P", str(pid)], capture_output=True, text=True).stdout.split()
+    os.kill(pid, signal.SIGKILL)
+    w.expect(pexpect.EOF)
+    p.communicate(timeout=20)
+    time.sleep(0.5)
+    assert not Path("/proc", child).exists() and log()[-1]["event"] == "begin"
+    w = window(ready=False)
+    w.expect("SETTLED measure node1")
+    w.expect("DEPARTURE_WINDOW_OPEN")
+    assert len(signer(scope(), b'"final"\n', b'"close"\n')[0]) == 1
+    w.sendline("")
+    w.expect("DEPARTURE_WINDOW_CLOSED")
+    w.expect(pexpect.EOF)
+    secret_free()
 
 
 def case_notes():
