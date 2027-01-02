@@ -61,7 +61,7 @@ def images(self):
         self.r.put(work / label / "evidence.json", raw)
         index[label] = dict(row, evidenceSHA256=digest(raw))
     self.r.put(work / "images.json", canonical(index))
-    self.images = {IMAGES: work, PIN: digest((work / "images.json").read_bytes())}
+    self.images = {STATE: self.state, IMAGES: work, PIN: digest((work / "images.json").read_bytes())}
     from node_workspace_profile_digest import fingerprint
     profile = dict(json.loads((REPO / "deploy/release/training-profile.example.json").read_bytes()), images=[self.job_image])
     self.scope = TRUST / "workspace-profiles" / self.r.tenant / self.r.epoch
@@ -74,7 +74,7 @@ def images(self):
 def bindings(self, profile):
     with Site(pc3=True, hide=self.hidden) as t:
         who = conninfo_to_dict(self.ledger)["user"]
-        named = {**self.images, "NB-138의 창설 표 계정 이름": who}
+        named = {**{k: v for k, v in self.images.items() if k != STATE}, "NB-138의 창설 표 계정 이름": who}
         # The product's own file points at the trial's database; the block wants the site's name, so the same login with that name is there for the time of the block.
         file, kept = self.dsn, self.dsn.read_bytes()
         assert file == self.state / "admin.dsn"
