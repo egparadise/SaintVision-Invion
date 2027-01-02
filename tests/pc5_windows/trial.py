@@ -16,7 +16,7 @@ sha = lambda p: hashlib.sha256(p if isinstance(p, bytes) else Path(p).read_bytes
 hide = lambda s: re.sub(r"[0-9a-fA-F]{32,}|(?:\d{1,3}\.){3}\d{1,3}", "#", s)
 FAILED = []
 def ps(text): return sp.run(["powershell.exe", "-NoProfile", "-Command", text], check=True, capture_output=True, text=True).stdout.strip()
-def own_files():
+def own_files(administrators=False):
     """The runner is elevated, so Administrators would own new files. PC5's owner is an ordinary account."""
     api, kernel = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
@@ -25,7 +25,9 @@ def own_files():
     api.SetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     token, size, user = wintypes.HANDLE(), wintypes.DWORD(), ctypes.create_string_buffer(256)
     assert api.OpenProcessToken(kernel.GetCurrentProcess(), 0x0088, ctypes.byref(token)) and api.GetTokenInformation(token, 1, user, len(user), ctypes.byref(size))
-    owner = ctypes.c_void_p.from_buffer(user); assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner))
+    owner = ctypes.c_void_p.from_buffer(user)
+    if administrators: api.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]; owner = ctypes.c_void_p(); assert api.ConvertStringSidToSidW("S-1-5-32-544", ctypes.byref(owner))
+    assert api.SetTokenInformation(token, 4, ctypes.byref(owner), ctypes.sizeof(owner))
 def fill(name, values):
     """A blank is either '<label>' or $Name=''. Nothing else of the text changes."""
     text = B[name]["text"]
@@ -71,23 +73,45 @@ def tools():
     assert not VENV.exists() and not (ROOT / "product").exists()
     good("NB-194.2", f"{len(names)} wheels offline, folder names with a space are in use below", "(?m)^PC5_TOOLS_READY", v, limit=900)
     bad("NB-194.2", "already installed", "입력 또는 기존 설치", v)
-def cause():
-    """A new folder under a parent with and without the mark that its permissions are inherited (AI). Synthetic folders only."""
-    say("SEEN profile", seen(HOME)[:200]); say("SEEN local", seen(LOCAL)[:200]); marks = {}
-    for mark in ("", "AI"):
-        p = TEMP / ("parent" + mark); p.mkdir(); me = ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
-        sddl = f"D:P{mark}(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{me})"
-        ps(f"$a=New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm('{sddl}','Access'); [IO.Directory]::SetAccessControl('{p}',$a); New-Item -ItemType Directory '{p}\\child' | Out-Null")
-        before = seen(p / "child"); sp.run(["icacls", str(p / "child"), "/inheritance:r", "/grant:r", f"*{me}:(OI)(CI)F"], check=True, capture_output=True); after = seen(p / "child")
-        marks[mark] = after.count("(A;"); say("CAUSE parent", seen(p)[seen(p).index("D:"):][:8], "| child", before[before.index("D:"):], "| after the block's icacls", after[after.index("D:"):])
+OLD = json.loads((HERE / "before.json").read_text("utf-8"))
+SID = lambda: ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
+def unmarked(path):
+    """Permissions as on a real profile: handed down, but without the mark (AI) that says so. Only the old call leaves the mark out."""
+    api, sd = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.c_void_p()
+    assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + SID() + ")"), 1, ctypes.byref(sd), None)
+    assert api.SetFileSecurityW(ctypes.c_wchar_p(str(path)), 4, sd); text = seen(path); assert "D:P(" in text, text
+def shared(path): return "(A;OICI;FA;;;SY)" in seen(path)
+def mine(path): text = seen(path); return text.startswith("O:LA") and text[text.index("D:"):] in ("D:P(A;OICI;FA;;;LA)", "D:PAI(A;OICI;FA;;;LA)")
+def stops(name, label, mark, values=()):
+    """It refuses and leaves the folder exactly as it was."""
+    at = SCREEN if name == "NB-199a" else ROOT / "approval-mode"; was = (seen(at), sorted(str(p) for p in at.rglob("*")) if at.exists() else []); out = bad(name, label, mark, values)
+    assert (seen(at), sorted(str(p) for p in at.rglob("*")) if at.exists() else []) == was; return out
+def old_text(name, values, answers=()):
+    new, B[name] = B[name], OLD[name]
+    try: code, out = paste(name, values, answers); return code, out
+    finally: B[name] = new
+def keys():
+    """NB-146 under a folder whose permissions carry no mark, then the changed text."""
+    unmarked(ROOT); mode, home = ROOT / "approval-mode", ROOT / "approval-mode/writer-operator"; v = {"승인된 Python의 절대 경로": PY, "후보 저장소 폴더의 절대 경로": CLEAN}; pw = "synthetic phrase 19"; twice = lambda a, b: [("password: ", a), ("password: ", b)]
+    code, out = old_text("NB-146", v, twice(pw, pw)); assert code and "ENABLE_KEY_READY" not in out and shared(mode), hide(out)[-900:]; say("BEFORE NB-146", OLD["NB-146"]["sha256"][:8], "stops and leaves", sorted(p.name for p in mode.rglob("*")))
+    stops("NB-146", "folders with other permissions", "소유자나 권한이 다릅니다", v); shutil.rmtree(mode)
+    own_files(True); bad("NB-146", "an administrator window", "일반 창에서", v); own_files(); assert not mode.exists()
+    code, out = paste("NB-146", v, twice(pw, "another phrase")); assert code and mine(mode) and mine(home) and not any(home.iterdir()), hide(out)[-900:]; say("OK NB-146 two different passwords: an empty folder of this account alone stays")
+    good("NB-146", "pasted again over the empty folder", "ENABLE_KEY_READY", v, twice(pw, pw)); assert {p.name for p in home.iterdir()} == {"operator.pk8", "operator.pub", "operator.spki-sha256"} and mine(home)
+    stops("NB-146", "the key exists", "이미 만든 폴더", v); shutil.rmtree(mode)
+    good("NB-146", "nothing there before", "ENABLE_KEY_READY", v, twice(pw, pw)); shutil.rmtree(mode)
+    sp.run(["icacls", str(ROOT), "/reset"], check=True, capture_output=True); sp.run(["icacls", str(ROOT), "/inheritance:r", "/grant:r", f"*{SID()}:(OI)(CI)F"], check=True, capture_output=True); unshare = seen(ROOT)
+    if "SY)" in unshare: ps(f"$a=New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;{SID()})','Access'); [IO.Directory]::SetAccessControl('{ROOT}',$a)")
+    assert mine(ROOT), seen(ROOT)
 def screen():
-    cause()
-    kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit); changed = TEMP / "changed"; shutil.copytree(kit, changed); (changed / "portal_pc5.py").write_bytes(b"#\n")
-    line = "& icacls.exe $H /inheritance:r"; text = B["NB-199a"]["text"]; assert text.count(line) == 1
-    code, out = paste("NB-199a", {"$Src": kit}); say("AS WRITTEN NB-199a", B["NB-199a"]["sha256"][:8], "code", code, "stops at the folder check" if "보호 폴더 확인" in out else "", seen(SCREEN))
-    if code: assert "보호 폴더 확인" in out and [p.name for p in SCREEN.iterdir()] == []; FAILED.append("NB-199a as written")   # stays a failure of the block
-    shutil.rmtree(SCREEN); text = text.replace(line, "& icacls.exe $H /reset\nif ($LASTEXITCODE -ne 0) {throw 'ACL'}\n" + line); B["NB-199a"] = dict(text=text, sha256=hashlib.sha256(text.encode()).hexdigest()); say("PROPOSED NB-199a with one /reset before it", B["NB-199a"]["sha256"])
-    bad("NB-199a", "a changed file", "portal_pc5.py", {"$Src": changed}); shutil.rmtree(SCREEN)
+    say("SEEN local", seen(LOCAL)[seen(LOCAL).index("D:"):][:120]); kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit); changed = TEMP / "changed"; shutil.copytree(kit, changed); (changed / "portal_pc5.py").write_bytes(b"#\n")
+    code, out = old_text("NB-199a", {"$Src": kit}); assert code and "보호 폴더 확인" in out and not any(SCREEN.iterdir()) and shared(SCREEN), hide(out)[-900:]; say("BEFORE NB-199a", OLD["NB-199a"]["sha256"][:8], "stops at the folder check and leaves an empty folder")
+    stops("NB-199a", "an empty folder with other permissions", "보호 폴더 확인", {"$Src": kit}); shutil.rmtree(SCREEN)
+    own_files(True); bad("NB-199a", "an administrator window", "일반 창에서", {"$Src": kit}); own_files(); assert not SCREEN.exists()
+    other = TEMP / "elsewhere"; other.mkdir(); sp.run(["cmd", "/c", "mklink", "/J", str(SCREEN), str(other)], check=True, capture_output=True); bad("NB-199a", "a link to an empty folder", "보호 폴더 확인", {"$Src": kit}); assert not any(other.iterdir()); os.rmdir(SCREEN)
+    bad("NB-199a", "a folder without the files", "screen_setup.py|screen.py|portal_|Cannot find", {"$Src": other}); assert mine(SCREEN) and not any(SCREEN.iterdir()); say("OK NB-199a stopped before the first file: an empty folder of this account alone stays")
+    good("NB-199a", "pasted again over the empty folder", "LOCAL LEAF [0-9a-f]{64}", {"$Src": kit}); assert mine(SCREEN); shutil.rmtree(SCREEN)
+    bad("NB-199a", "a changed file", "portal_pc5.py", {"$Src": changed}); stops("NB-199a", "files of a stopped try are there", "기존 설치 확인", {"$Src": kit}); shutil.rmtree(SCREEN)
     out = good("NB-199a", "keys and certificate made", "LOCAL LEAF [0-9a-f]{64}", {"$Src": kit})
     assert {"screen.identity", "screen.identity.pub", "localhost.key", "localhost.cer", "ca.pem", "localhost.pem"} <= {p.name for p in SCREEN.iterdir()}
     leaf = re.search("LOCAL LEAF ([0-9a-f]{64})", out)[1]; assert leaf == sha(SCREEN / "localhost.cer")
@@ -189,7 +213,7 @@ def blanks():
 def main():
     own_files(); os.environ.pop("PSModulePath", None)   # the job shell is PowerShell 7; its module path hides 5.1's own
     say("WINDOWS", ps("$PSVersionTable.PSVersion.ToString()"), sp.run(["py", "-0"], capture_output=True, text=True).stdout.replace("\n", " ")[:300])
-    for f in dict(folders=(tools, screen, unused), others=(tools, names, before_install, memory, renewal, blanks))[sys.argv[1]]: t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
+    for f in dict(folders=(tools, screen, keys, unused), others=(tools, names, before_install, memory, renewal, blanks))[sys.argv[1]]: t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
     assert not FAILED, FAILED
     say("PC5_WINDOWS_PASS", sys.argv[1])
 if __name__ == "__main__": main()
