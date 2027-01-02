@@ -128,11 +128,11 @@ def backup(self):
         self.rolled["oid"] = names()["saintvision"]
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PG", "INV_"))}
         env.update(PGSERVICEFILE=str(PLACE / "service.conf"), PGPASSFILE=str(PLACE / "pass"), PGSERVICE="sv_backup")
-        done = subprocess.run([PY, "tools/pc3_restore.py", "backup", "--directory", str(ROOT / "first"), "--ledger-owner", self.rolled["operator"], "--revision", "0091_single_operator_approval", "--expect-renewal", "extended"],
+        done = subprocess.run([PY, "-B", "tools/pc3_restore.py", "backup", "--directory", str(ROOT / "first"), "--ledger-owner", self.rolled["operator"], "--revision", "0091_single_operator_approval", "--expect-renewal", "extended"],
                               cwd=CHECKOUT, env=env, capture_output=True, stdin=subprocess.DEVNULL, timeout=100, check=True)
         self.rolled["pin"] = json.loads(done.stdout)["transferSha256"]
         with Site(pc3=True) as t:
-            t.no("another backup hash", "NB-137a", given(self, transferSha256="0" * 64), bare=bare())
+            t.no("another backup hash", "NB-137a", given(self, transferSha256="0" * 64), "Stopped: ", bare=bare())
             t.no("another operation", "NB-137a", given(self, **{"본 발급 계획과 창설 원문의 작업 번호": r.epoch}), "approval state is not", bare=bare())
             assert set(names()) == {"saintvision"}
             killed(t, self, "NB-137a")
@@ -189,7 +189,7 @@ def there_and_back(self):
             other = names()
             replaced, = (n for n in other if n.startswith("saintvision_replaced_"))
             assert other == {"saintvision": f["oid"], replaced: now["saintvision"]} and phases() == ["prepared"]
-            t.no("taken back twice", "NB-137c", given(self), bare=bare(), target="saintvision")
+            t.no("taken back twice", "NB-137c", given(self), "Stopped: ", bare=bare(), target="saintvision")
             assert names() == other and not Path("/run/sv-begin-restore").exists()
     finally:
         rename("saintvision", f["live"])
