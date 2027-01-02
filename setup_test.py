@@ -310,6 +310,69 @@ ThreadingHTTPServer(('0.0.0.0', {port}), H).serve_forever()"""], stdout=subproce
     root("rm -r /run/sv-screen; systemctl stop 'sv-screen-close-*'")
     code, out = owner(SC + "check")
     check("PC가 다시 켜진 것처럼 비면 닫힘", code == 0 and "SCREEN CLOSED" in out and "Permission denied" in end(way(*good)), out)
+    # ---- the 24 hour watch: another key, one fixed length, never together with the screen
+    sh(f"ssh-keygen -q -t ed25519 -N '' -C watch -f {K}/watch; ssh-keygen -q -t ed25519 -N '' -C w2 -f {K}/w2; sudo cp {K}/watch.pub {K}/w2.pub {D}/; sudo chown owner: {D}/watch.pub {D}/w2.pub")
+    WATCH, REG, LINE = SC + f"watch {D}/watch.pub", "/home/sv-screen/.ssh/registered", "/run/sv-screen/watch"
+    shut_now = lambda: "SCREEN CLOSED" in owner(SC + "check")[1]
+    for name, arg in (("화면 열쇠", f"{D}/screen.pub"), ("다른 데 쓰는 열쇠", f"{D}/agent-read.pub"), ("없는 파일", f"{D}/none.pub"), ("시간을 붙임", f"{D}/watch.pub 24"), ("파일 없이", "")):
+        code, out = owner(SC + "watch " + arg)
+        check("관측용 거절: " + name, code == (64 if name in ("시간을 붙임", "파일 없이") else 2) and "WATCH OPEN." not in out and "SCREEN OPEN." not in out and shut_now(), out)
+    code, out = owner(SC + "on")
+    was = root(f"cat {window} {live_key}").stdout
+    code, out = owner(WATCH)
+    check("화면이 열려 있으면 관측용으로 열지 않음", code and "먼저 off" in out and root(f"cat {window} {live_key}").stdout == was, out)
+    owner(SC + "off")
+    code, out = owner(WATCH)
+    line = root(f"cat {live_key}").stdout
+    left = time.mktime(time.strptime(re.search(r'expiry-time="(\d{14})Z"', line)[1], "%Y%m%d%H%M%S")) - time.mktime(time.gmtime())
+    check("관측용은 26시간", code == 0 and "WATCH OPEN" in out and "SCREEN OPEN" not in out and re.search(r"(1559|1560)분", out) and 93500 < left <= 93600, (out, left))
+    check("제한은 화면의 등록과 열쇠만 다름", root(f"cat {LINE}").stdout.split()[0] == root(f"cat {REG}").stdout.split()[0] and line == re.search('expiry[^,]*,', line)[0] + root(f"cat {LINE}").stdout, line)
+    p = way(*good, key="watch")
+    check("관측용 열쇠로 정한 곳 하나는 됨", page(18081) == "PAGE8080" and p.poll() is None)
+    for name, to in (("다른 포트", "127.0.0.1:8081"), ("SSH 포트", "127.0.0.1:22"), ("이 PC의 다른 주소", me + ":8080")):
+        q = way("-L", "127.0.0.1:18082:" + to, key="watch")
+        got = sh("curl -s -m 5 --http0.9 http://127.0.0.1:18082/").stdout
+        check("관측용 통로 거절: " + name, got == "", got + end(q))
+    check("관측용 통로 거절: 명령", not subprocess.run([*base("watch"), f"sv-screen@{HERE}", "id"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20).stdout)
+    check("관측용 통로 거절: 다른 주소에서 옴", "Permission denied" in end(way("-L", "127.0.0.1:18086:127.0.0.1:8080", key="watch", source="127.0.0.2")))
+    check("그동안 화면 열쇠는 거절", "Permission denied" in end(way("-L", "127.0.0.1:18086:127.0.0.1:8080")))
+    was = root(f"cat {window} {live_key}").stdout
+    said = [owner(SC + "on"), owner(SC + "on 8"), owner(SC + f"watch {D}/w2.pub")]
+    check("관측용이 열려 있으면 화면이나 다른 열쇠로 바꾸지 않음", all(c and "OPEN" not in o for c, o in said) and root(f"cat {window} {live_key}").stdout == was and p.poll() is None, said)
+    code, out = owner(WATCH)
+    check("관측용을 다시 해도 닫히는 시각은 그대로", code == 0 and "그대로입니다" in out and root(f"cat {window} {live_key}").stdout == was and p.poll() is None, out)
+    code, out = owner(f"sudo bash {D}/sv-keytime.sh check")
+    check("관측용이 열려 있어도 키를 쓰지 말라고 함", code == 3 and "sv-screen" in out, out)
+    end(p)
+    p = way(*good, key="watch")
+    check("끊겨도 다시 이어짐", page(18081) == "PAGE8080" and p.poll() is None)
+    # the clock is moved on, not the limit: sshd sees the date, the closing job sees the seconds since boot
+    number, last = root(f"cat {window}").stdout.split()[:2]
+    root("timedatectl set-ntp false; date -s '+25 hours 50 minutes'")
+    check("25시간 50분 뒤: 새 접속이 됨", not re.search("Permission denied", end(way("-L", "127.0.0.1:18086:127.0.0.1:8080", key="watch"))) and p.poll() is None)
+    root("date -s '+15 minutes'")
+    check("26시간이 지난 뒤: 새 접속은 거절", "Permission denied" in end(way("-L", "127.0.0.1:18086:127.0.0.1:8080", key="watch")))
+    root("date -s '-26 hours 5 minutes'; timedatectl set-ntp true")
+    later = lambda seconds: root(f"timeout 6 unshare --time --boottime {seconds} --fork {tool} expire {number} {last}").returncode
+    check("켜진 뒤의 시간으로 25시간 50분: 닫지 않음", later(93000) == 124 and p.poll() is None and "WATCH OPEN" in owner(SC + "check")[1])
+    check("켜진 뒤의 시간으로 26시간: 열린 연결까지 끊고 닫음", root(f"unshare --time --boottime 93700 --fork timeout 40 {tool} expire {number} {last}").returncode == 0 and p.wait(20) is not None and shut_now() and not root("ls -A /run/sv-screen").stdout)
+    end(p)
+    root(f"systemctl stop sv-screen-close-{number}")
+    owner(WATCH)
+    for name, spoil in (("다른 열쇠로 바꿈", f"cp {REG} {LINE}"), ("주소를 바꿈", f"sed -i s/127.0.0.1/10.0.0.1/ {LINE}"), ("기록이 없음", f"rm {LINE}"), ("관측용 표시를 지움", f"sed -i s/.watch// {window}")):
+        root(f"cp -p {LINE} /root/line; cp -p {window} /root/window; " + spoil)
+        code, out = owner(SC + "check")
+        root(f"cp -p /root/line {LINE}; cp -p /root/window {window}")
+        check("관측용 기록이 다르면 열렸다고 하지 않음: " + name, code and "OPEN" not in out, out)
+    p = way(*good, key="watch")
+    code, out = owner(SC + "off")
+    check("off로 관측용도 닫힘", code == 0 and "SCREEN CLOSED" in out and p.wait(20) is not None and not root("ls -A /run/sv-screen").stdout, out)
+    check("닫힌 뒤 관측용 열쇠 거절", "Permission denied" in end(way(*good, key="watch")))
+    root(f"install -m 0644 {REG} {LINE}")
+    check("여는 도중에 끊겨 남은 것은 닫혔다고 하지 않고 off로 정리", owner(SC + "check")[0] and owner(SC + "off")[0] == 0 and shut_now())
+    code, out = owner(SC + "on")
+    check("관측 뒤에 화면은 전처럼 2시간", code == 0 and "SCREEN OPEN" in out and ("119분" in out or "120분" in out), out)
+    owner(SC + "off")
     code, out = owner(SC + "on")
     p = way(*good)
     check("새로 열면 됨", code == 0 and page(18081) == "PAGE8080", out)

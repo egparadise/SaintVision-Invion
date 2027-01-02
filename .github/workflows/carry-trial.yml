@@ -96,3 +96,34 @@ jobs:
           python -B public_trial.py
           if ($LASTEXITCODE) { exit 1 }
           python win_round.py ${{ matrix.part }} $me; if ($LASTEXITCODE) { exit 1 }
+  ssh:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        slot: [node1, node2, node3, node4]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - run: bash test.sh ${{ matrix.slot }}
+  setup:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+        slot: [node1, node2, node3]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 setup_test.py ${{ matrix.slot }}

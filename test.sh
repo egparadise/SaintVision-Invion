@@ -58,6 +58,8 @@ has '컨테이너 이름' "$all" saintvision-postgres; has '실행 상태 개수
 for c in '' bash sh 'containers x' 'host;id' 'host && id' 'host|id' '$(id)' '`id`' 'docker ps' 'sudo -n docker ps' 'sudo -n /usr/local/sbin/sv-read-docker containers' '/bin/bash -c id' $'host\nid' ' host' 'HOST' 'internal-sftp' 'scp -t /tmp/x' '*' 'logs'; do
   o=$(r agent-read sv-read "$c"); is "조회 거절: ${c//$'\n'/\\n}" "$?:$o" '64:refused'; done
 
+. ./boundary_test.sh
+
 echo '== 중계 계정'
 H=$(printf 'a%.0s' {1..64}); N=nod_01ARZ3NDEKTSV4RRFFQ69G5FAV; E='sudo -n /opt/saintvision/renewal-endpoint'; L='sudo -n /opt/saintvision/layout-endpoint'; G='sudo -n /opt/saintvision/layout-gate'; S=sudo\ -n\ /opt/saintvision/s12; F='sudo -n /opt/saintvision/first-release-endpoint'
 has 'layout-endpoint' "$(r relay sv-relay "$L")" 'ENTRY layout-endpoint uid=0 args=[]'
@@ -266,7 +268,7 @@ hold(){ ssh -F none -i $K/$1 -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHos
 hold relay sv-relay "$E worker $SLOT $H install $N"; p1=$!; sleep 2; has '중계 하나는 허용' "$(acc quiet)" '중계 접속 1개'
 hold relay sv-relay "$E worker $SLOT $H install $N"; p2=$!; sleep 2; has '중계 둘은 거절' "$(acc quiet)" 'NOT CLEAR'; kill $p1 $p2; sudo pkill -u sv-relay; sleep 1
 hold other owner 'sleep 30'; p3=$!; sleep 2; has '다른 접속은 거절' "$(acc quiet)" 'NOT CLEAR'; kill $p3
-has remove "$(acc remove)" REMOVED; for u in sv-read sv-relay sv-issue; do id $u >/dev/null 2>&1 && fail "$u 남음" || pass "$u 없음"; done
+has remove "$(acc remove)" REMOVED; [ ! -e /usr/local/sbin/sv-read-boundary ] && pass "boundary 명령 없음" || fail "boundary 명령 남음"; for u in sv-read sv-relay sv-issue; do id $u >/dev/null 2>&1 && fail "$u 남음" || pass "$u 없음"; done
 is '설치한 파일 없음' "$(sudo sh -c 'ls /usr/local/bin/sv-* /usr/local/sbin/sv-* /usr/local/share/sv-* /etc/sudoers.d/sv-* 2>/dev/null' | wc -l)" 0
 is '지운 뒤 열쇠 목록 그대로' "$(AK)" "$now"
 echo "RESULT $SLOT $VERSION_ID ok=$ok bad=$bad"; [ $bad = 0 ]

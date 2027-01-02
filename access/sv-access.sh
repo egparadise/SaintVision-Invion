@@ -84,13 +84,13 @@ create() {
   local s=''; [ "$slot" != node3 ] || [ ! -e "$SRC/screen.pub" ] || s="$(blob screen.pub)"
   [ "$(printf '%s\n' "$r" "$a" "$(blob agent-old.pub)" ${o:+"$o"} ${i:+"$i"} ${s:+"$s"} | sort | uniq -d)" = '' ] || die '서로 다른 열쇠여야 합니다'
   for u in sv-read sv-relay sv-issue sv-screen; do ! id "$u" >/dev/null 2>&1 || die "$u 계정이 이미 있습니다"; done
-  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/ssh/sshd_config.d/00-sv-screen.conf /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue /home/sv-screen /var/lib/sv-screen; do
+  for u in /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-read-boundary /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/ssh/sshd_config.d/00-sv-screen.conf /usr/local/share/sv-access /etc/saintvision/sv-approval /etc/sudoers.d/sv-read /etc/sudoers.d/sv-relay /etc/sudoers.d/sv-issue /home/sv-read /home/sv-relay /home/sv-issue /home/sv-screen /var/lib/sv-screen; do
     sudo test ! -e "$u" || die "이미 있습니다: $u"; done
   sudo visudo -cf "$SRC/sudoers-sv-read" >/dev/null; sudo visudo -cf "$SRC/$rules" >/dev/null; sudo visudo -cf "$SRC/sudoers-sv-relay-renewal" >/dev/null
   [ -z "$i" ] || sudo visudo -cf "$SRC/sudoers-sv-issue-$slot" >/dev/null
   trap 'echo "중단: 도중에 멈췄습니다. bash sv-access.sh remove 로 정리하세요" >&2' ERR
   sudo install -o root -g root -m 0755 "$SRC/sv-read-gate" "$SRC/sv-relay-gate" /usr/local/bin/
-  sudo install -o root -g root -m 0755 "$SRC/sv-read-docker" "$SRC/sv-founding-backup" "$SRC/sv-renewal-window" "$SRC/sv-round" /usr/local/sbin/
+  sudo install -o root -g root -m 0755 "$SRC/sv-read-docker" "$SRC/sv-read-boundary" "$SRC/sv-founding-backup" "$SRC/sv-renewal-window" "$SRC/sv-round" /usr/local/sbin/
   sudo install -o root -g root -m 0644 "$SRC/sv-renewal-approval" /usr/local/sbin/
   # 창설 뒤의 닫기는 여기 고정한 공개키로 서명된 것만 받는다
   sudo install -d -o root -g root -m 0755 /etc/saintvision /etc/saintvision/sv-approval /etc/saintvision/sv-approval/issuance /usr/local/share/sv-access
@@ -235,7 +235,7 @@ remove() {
     # sudo로 도는 명령은 실제 사용자만 이 계정이므로 -u와 -U를 둘 다 본다
     for _ in 1 2 3 4 5 6 7 8 9 10; do t=0; sudo pkill -KILL -u "$u" 2>/dev/null || t=$((t+1)); sudo pkill -KILL -U "$u" 2>/dev/null || t=$((t+1)); [ "$t" -lt 2 ] || break; sleep 1; done
     if id "$u" >/dev/null 2>&1; then sudo deluser --quiet "$u"; sudo rm -rf -- "/home/$u"; fi; done
-  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/saintvision/sv-renewal-window
+  sudo rm -f -- /usr/local/bin/sv-read-gate /usr/local/bin/sv-relay-gate /usr/local/sbin/sv-read-docker /usr/local/sbin/sv-read-boundary /usr/local/sbin/sv-founding-backup /usr/local/sbin/sv-renewal-window /usr/local/sbin/sv-renewal-approval /usr/local/sbin/sv-round /usr/local/sbin/sv-screen /etc/saintvision/sv-renewal-window
   sudo rm -rf -- /etc/saintvision/sv-approval /usr/local/share/sv-access
   echo 'REMOVED. 이 계정의 열쇠 목록은 바꾸지 않았습니다'
 }
