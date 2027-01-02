@@ -1,7 +1,7 @@
 name: S12 founding backup inventory
 on:
   push:
-    branches: [ci/codex/late-stage-14]
+    branches: [ci/codex/stop18-times]
 permissions:
   contents: read
   actions: read
@@ -188,3 +188,24 @@ jobs:
             grep -qx CHECK_S11_STOP_BACKUP_RESTORE_SIGNED /root/marks
             grep -qx CHECK_S12_SEALED_FOUR /root/marks
           '
+
+  measure-windows:
+    runs-on: windows-2022
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: powershell
+        run: |
+          $ErrorActionPreference='Stop'
+          foreach($n in 1..3) {
+            $watch=[Diagnostics.Stopwatch]::StartNew()
+            $result=& "$PSHOME/powershell.exe" -NoProfile -File "tests/solo-time/K1.ps1"
+            $rc=$LASTEXITCODE
+            $watch.Stop()
+            if($rc -notin 0,1,2){throw 'unexpected exit'}
+            Write-Host "K1_MEASURE sample=$n exit=$rc elapsed_ms=$($watch.ElapsedMilliseconds)"
+            if($rc -eq 2){throw 'K1 could not inspect'}
+          }
+          exit 0

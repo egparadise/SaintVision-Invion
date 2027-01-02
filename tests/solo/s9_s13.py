@@ -198,12 +198,18 @@ class Later(Middle):
              and set(renewal["nodeExpiries"].values())=={renewal["controlExpiry"]}
              and expires(renewal["controlExpiry"])-self.until==43*3600,"47h")
         self.approve(path,reg,True)
+        import time as _wall
+        _tic=_wall.monotonic()
         self.carry()
+        self.c["db_log"]("CHECK_STOP18","carry", round(_wall.monotonic()-_tic,4))
         folder=self.five/"handover/plan-full"
         self.talk("pc5",self.py5(CA+"/sign_issuance.py","transfer","--plan",folder/"plan.json","--key",l["transfer_key"],
            "--proof",folder/"proof.json","--reviewed-sha256",reg["sha256"],"--output",folder/"plan-signatures.json"),
            [("Key passphrase: ",c["answer"]("transfer"))])
+        import time as _wall
+        _tic=_wall.monotonic()
         self.carry()
+        self.c["db_log"]("CHECK_STOP18","carry", round(_wall.monotonic()-_tic,4))
         home=c["trust"]/"founding"/self.op
         home.mkdir(mode=0o700,parents=True,exist_ok=True)
         for name in ("plan.json","legacy.json","use01b.json","plan-signatures.json"):
@@ -219,7 +225,10 @@ class Later(Middle):
                      "--csr",l["csr"][slot],"--chain",l["chain"],"--issuer-key",self.f["issuer_key"],"--output",out/(slot+".pem")),
                      [("Key passphrase: ",c["answer"]("issuer"))],"Founding leaf issued.")
         finally:self.nb("167","pc2","RELEASED",STEP="release",ACCESS=self.f["access"])
+        import time as _wall
+        _tic=_wall.monotonic()
         self.carry()
+        self.c["db_log"]("CHECK_STOP18","carry", round(_wall.monotonic()-_tic,4))
         for slot in ("CP",*SLOTS):
             install(c["public"]/(self.op+"-"+slot+".pem"),(out/(slot+".pem")).read_bytes())
         time.sleep(1.05)
@@ -309,7 +318,10 @@ class Later(Middle):
         bundles=self.nb("149",marker="NODE_BUNDLES_READY",APPROVAL=self.path,STATE=c["state"],OUT=H/"bundles")
         self.bundle_pins={}
         check_limits(H/"limits",c["limits"])
+        import time as _wall
+        _tic=_wall.monotonic()
         self.carry()
+        self.c["db_log"]("CHECK_STOP18","carry", round(_wall.monotonic()-_tic,4))
         for i,slot in enumerate(SLOTS,1):
             pc="pc"+str(i)
             args=l["node"][slot]
@@ -690,3 +702,24 @@ elif name=='inline':
 else:
     runpy.run_module(name,run_name='__main__')
 """
+
+
+# Only emit fixed action identifiers after a successful call, never its data.
+def _timed(name,fun):
+    import time
+    def run(self,*a,**kw):
+        tic=time.monotonic()
+        result=fun(self,*a,**kw)
+        label=name
+        if name=='nb':
+            if not a or a[0] not in ('136b','136d','149','150','215a','263a','168'):return result
+            label+='-'+a[0]+'-'+str(a[1] if len(a)>1 else kw.get('pc','pc3'))
+            if a[0]=='263a':label+='-'+kw['WHEN']
+        elif name in ('founding','status'):label+='-'+a[0]
+        self.c['db_log']('CHECK_STOP18',label,round(time.monotonic()-tic,4))
+        return result
+    return run
+Later.nb=_timed("nb",Later.nb)
+Later.founding=_timed("founding",Later.founding)
+Later.status=_timed("status",Later.status)
+Later.node5=_timed("node5",Later.node5)
