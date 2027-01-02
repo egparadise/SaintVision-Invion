@@ -4,7 +4,7 @@ bad=0; ok(){ echo "ok   $1"; }; no(){ bad=$((bad+1)); echo "FAIL $1 | ${2:0:600}
 chmod 755 /opt # as on an ordinary Linux; the hosted image leaves it open to everyone
 H=/opt/saintvision; PY=$H/venv/bin/python; umask 022
 mkdir -p $H/normal/deploy/lan /etc/saintvision/node-transition-approval; chmod 700 /etc/saintvision/node-transition-approval
-cp -r product $H/repo; rm -rf $H/repo/.git; mkdir -p $H/repo/fieldtrial; cp step/renewal_step.py $H/repo/fieldtrial/; echo 'print("trial")' > $H/repo/fieldtrial/s14.py
+cp -r product $H/repo; rm -rf $H/repo/.git; mkdir -p $H/repo/fieldtrial; cp step/*.py $H/repo/fieldtrial/; echo 'print("trial")' > $H/repo/fieldtrial/s14.py
 cp $H/repo/deploy/lan/worker_leaf_rotation.py $H/normal/deploy/lan/; chown -R root:root $H; chmod -R go-w $H
 python3 -m venv --copies $H/venv; $H/venv/bin/pip -q install cryptography==46.0.3 'psycopg[binary]'; chmod -R go-w $H
 S14="$(sha256sum < $H/repo/fieldtrial/s14.py | cut -c1-64)"
@@ -17,6 +17,7 @@ chmod 664 $H/repo/fieldtrial/renewal_step.py; o="$(block s14-install $H/repo/too
 o="$(block s14-check $H/repo/tools)"; [[ $o = *'LAYOUT_COMMAND_READY s14-check'* && $o = *'종료 코드 0'* && $o != *RENEWAL_COMMANDS* && ! -e $H/renewal-step ]] && ok 'the other role stays as it was' || no 's14-check' "$o"
 o="$(block s14-install $H/repo/tools)"; [[ $o = *'RENEWAL_COMMANDS_READY'*'LAYOUT_COMMAND_READY s14-install'*'종료 코드 0'* ]] && ok 'placed' || no 'placed' "$o"
 [ "$(stat -c %u:%g:%a $H/renewal-endpoint $H/renewal-step | sort -u)" = 0:0:755 ] && ok 'owned by root' || no owner
+for f in renewal-endpoint renewal-step s14-check s14-install; do grep -q ' PYTHONDONTWRITEBYTECODE=1 ' $H/$f && ok "every program $f starts leaves no cache" || no "$f cache" "$(cat $H/$f)"; done
 ls /etc/sudoers.d | grep -q saintvision && no 'a sudo rule was added' || ok 'no sudo rule added'
 o="$(block s14-install $H/repo/tools)"; [[ $o = *'이미 있습니다'* ]] && ok 'again: refused, nothing replaced' || no again "$o"
 B="$(printf 'a%.0s' {1..64})"; N=nod_01ARZ3NDEKTSV4RRFFQ69G5FAV
