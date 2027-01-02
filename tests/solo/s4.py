@@ -42,6 +42,8 @@ b=json.loads(subprocess.check_output(tool+['backup','--directory',backup,'--revi
 copy=tmp_path/'proof74';shutil.copytree(backup,copy)
 out=json.loads(subprocess.check_output(tool+['restore','--directory',copy,'--manifest-sha256',b['transferSha256'],'--image',image('postgres:16-alpine')]))
 assert out['pinConfirmed'] and out['contentMatched'] and out['databasePropertiesMatched'] and out['revision']=='0074_device_withdrawal'
+fields.update(FROZEN_DIR=backup,FROZEN_PIN=b['transferSha256'])
+card.write_text(render(fields))
 print('FROZEN_COPY_VERIFIED',file=os.fdopen(3,'w',closefd=False),flush=True)
 start='kit='+shlex.quote(str(kit))+'\n'+fill(8,card)
 prefix=start.removesuffix('candidate ready CHECK\n')
@@ -50,8 +52,10 @@ trace="""set -T
 trap 'case "$BASH_COMMAND" in "test "*FROZEN_74_BACKUP_VERIFIED) echo AT_FROZEN_TEST >&2;; esac' DEBUG
 """
 paste('229d-missing',trace+start,'REFUSED','NO\n',bad=True)
-paste('229d-ready',start,'PRE_MIGRATION_LIST_CONFIRMED',answer)
-paste('229d-upgrade',prefix+fill(9),'BASE_PROFILE_OK',answer)
+proof=paste('229d-ready',start,'PRE_MIGRATION_LIST_CONFIRMED',answer)
+assert len(proof)==64
+paste('229d-mismatch',prefix+fill(9,'0'*64),'REFUSED',answer,bad=True)
+paste('229d-upgrade',prefix+fill(9,proof),'BASE_PROFILE_OK',answer)
 command('bash','tests/pc3_frozen_copy.sh')
 paste('229d-start',prefix+fill(10),'CANDIDATE_UP_CONFIRMED')
 command('curl','-fsS','--retry','30','--retry-all-errors','--retry-delay','1','http://127.0.0.1:8080/readyz')

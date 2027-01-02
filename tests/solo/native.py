@@ -28,5 +28,10 @@ confirm=paste('229c-check',s+fill(5),'CHECK_68')
 paste('229c-apply',s+fill(6,confirm),'FORWARD_72_OK')
 paste('229c-base',s+fill(7),'ORIGINAL_ROWS_OK 0074_device_withdrawal')
 os.environ.update(PRIVATE=str(p),FIXTURE_TENANT=tenant,INV_RECOVERY_EPOCH=epoch,INV_MIGRATION_DSN='postgresql+psycopg:///?service=move')
+with m.connect() as c:
+ assert c.execute("select rolname from pg_roles where rolcanlogin").fetchall()==[('postgres',)]
+ c.execute('create role fixture_kernel login in role inv_kernel')
+ c.execute('create role fixture_business login in role inv_app')
+ c.commit()
 from real_s3 import trial
 trial()

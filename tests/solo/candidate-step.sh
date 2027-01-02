@@ -17,6 +17,8 @@ source "$card" >/dev/null 2>&1
 S4_PHASE=$step
 readonly S4_PHASE SPACE MOVE_TENANT TEMP_OPERATION INSTALL_PIN TEMP_PIN HISTORY_FILE HISTORY_PIN CP_FILE CP_PIN CP_COUNT CP_SECONDS INSTALL_SECONDS
 export TEMP_OPERATION INSTALL_PIN TEMP_PIN HISTORY_FILE HISTORY_PIN CP_FILE CP_PIN CP_COUNT CP_SECONDS INSTALL_SECONDS
+readonly FROZEN_DIR FROZEN_PIN
+export FROZEN_DIR FROZEN_PIN
 export S4_PHASE SPACE RECEIPT MOVE_TENANT
 readonly APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 REPO PYTHON_BIN CANDIDATE NEW_ENV DIR ORIGIN ISSUER RECEIPT
 export APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 CANDIDATE DIR ORIGIN ISSUER
@@ -79,7 +81,7 @@ test "$(grep '^Data recreation ' <<<"$preview")" = "Data recreation not required
 fi
 test "${4-}" = FROZEN_74_BACKUP_VERIFIED
 python tools/check_migration_roles.py
-python -I -B - <<'PY'
+proof=$(python -I -B - <<'PY'
 import json, os, secrets, select, subprocess as sp, psycopg
 from contextlib import ExitStack
 def prove():
@@ -98,6 +100,7 @@ def prove():
             c.read_only=True
             return c
         c=local("MIGRATION")
+        c.execute('set transaction isolation level repeatable read read only')
         if c.execute(identity).fetchone()!=(expected["system_identifier"],expected["current_database"]):
             raise SystemExit("STOP target migration")
         def match(row):
@@ -140,11 +143,44 @@ for dsn in json.loads(sys.stdin.readline()):
                     raise SystemExit("STOP existing storage records")
         if c.execute("select tenant_id::text from inv.tenants").fetchall()!=[(os.environ["MOVE_TENANT"],)] or c.execute("select tenant_id::text from public.tenants").fetchall()!=[(os.environ["MOVE_TENANT"],)]: raise SystemExit("STOP organization")
         if c.execute("select version_num from public.alembic_version").fetchall()!=[("0074_device_withdrawal",)] or c.execute("select epoch::text from inv.control_epoch where singleton").fetchall()!=[(os.environ["INV_RECOVERY_EPOCH"],)] or c.execute("select to_regnamespace('sv_transition') is null").fetchone()!=(True,): raise SystemExit("STOP source")
+        import hashlib,sys
+        from pathlib import Path
+        sys.path.insert(0,str(Path.cwd()/'tools'))
+        import pc3_restore as pc
+        def need(x):
+            if not x:raise SystemExit('STOP frozen mismatch')
+        folder=Path(os.environ['FROZEN_DIR'])
+        need(folder.is_absolute() and folder.resolve()==folder)
+        with pc.opened(folder/'manifest.json') as stream:
+            need(pc.digest(stream)==os.environ['FROZEN_PIN'])
+            stream.seek(0)
+            m=json.load(stream)
+        with pc.opened(folder/'snapshot.dump') as stream:
+            need(pc.digest(stream)==m['archiveSha256'] and os.fstat(stream.fileno()).st_size==m['archiveBytes'])
+        row,=c.execute("""select oid,extract(epoch from pg_postmaster_start_time())::text,
+            extract(epoch from stats_reset)::text,(pg_control_checkpoint()).timeline_id,
+            current_setting('data_directory') from pg_database cross join pg_stat_wal
+            where datname=current_database() and not pg_is_in_recovery()""").fetchall()
+        need(row[0]==m['sourceOid'] and row[2] and row[4]=='/var/lib/postgresql/data')
+        need(m['revision']=='0074_device_withdrawal' and m['operational']==pc.operational_settings(c))
+        need(pc.inventory(c)==m['inventory'] and pc.content_digest(c,m['inventory'])==m['contentSha256'])
+        obj,=json.loads(read('inspect',container))
+        mount,=[x for x in obj['Mounts'] if x['Destination']==row[4]]
+        need(mount['Type']=='volume' and mount['Name']==os.environ['INV_POSTGRES_VOLUME'] and mount['RW'])
+        vol,=json.loads(read('volume','inspect',mount['Name']))
+        need(vol['Mountpoint']==mount['Source'] and vol['Driver']=='local')
+        proof=[row,expected,obj['Id'],obj['Image'],obj['State']['StartedAt'],mount,vol['CreatedAt'],
+               read('exec',obj['Id'],'stat','-c','%d:%i',row[4]),
+               {k:os.environ[k] for k in ('FROZEN_PIN','INSTALL_PIN','TEMP_PIN','HISTORY_PIN','CP_PIN','CP_COUNT','MANIFEST_SHA256','INV_RECOVERY_EPOCH')}]
+        print(hashlib.sha256(json.dumps(proof,sort_keys=True).encode()).hexdigest())
 try: prove()
 except Exception as e: raise SystemExit("STOP target "+type(e).__name__) from None
 PY
+)
+[[ $proof =~ ^[0-9a-f]{64}$ ]]
+if [[ $step = upgrade && ${5-} != "$proof" ]]; then echo "STOP frozen identity" >&2; exit 1; fi
 "$PYTHON_BIN" -IB "$here/before91.py"
-echo PRE_MIGRATION_LIST_CONFIRMED
+echo PRE_MIGRATION_LIST_CONFIRMED "$proof"
 if [[ $step = upgrade ]]; then
   test "${3-}" = APPROVE_0074_TO_0091
   INV_MIGRATION_CHECK_ROLES=1 python -m alembic upgrade 0091_single_operator_approval

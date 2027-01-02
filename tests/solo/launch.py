@@ -9,7 +9,6 @@ s=s[:s.index('python -m alembic upgrade')] + '''export TRIAL_NODE=$node
 python "$DRIVER/driver.py"
 if [[ $CASE = rollback ]]; then exit 0; fi
 ready
-python "$DRIVER/real_s3.py"
 ''' +s[s.index("printf '%s\\n%s\\n'"):]
 s=s[:s.index('# Check the previous installation')] +s[s.index('cd "$GITHUB_WORKSPACE"'):]
 s=s.replace('python -u tests/release_journey.py "$@"','python -u /root/tail.py')
@@ -21,6 +20,8 @@ s=s.replace('export SAINTVISION_DEV_CERT_DIR=', '''if [[ $INV_MINIO_IMAGE == doc
   fi
 fi
 export SAINTVISION_DEV_CERT_DIR=''')
+pos=s.index("docker exec saintvision-postgres pg_dump")
+s=s[:pos]+'python "$DRIVER/real_s3.py"\n'+s[pos:]
 Path('/root/launch').write_text(s)
 t=Path('tests/release_journey.py').read_text().split('launch(first=True)')[0]
 t=t.split("command('python','tools/prepare_server_config.py'")[0]

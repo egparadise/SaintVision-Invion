@@ -151,6 +151,8 @@ def trial():
  target=intended
  action('base','--confirm','APPROVE_72_TO_74')
  action('verify','--expect',m.BASE)
+ with m.connect() as c:assert c.execute("select rolname from pg_roles where rolcanlogin").fetchall()==[('postgres',)]
+ log('ONLY_INSTALLER_LOGIN')
  log('BASE_OK')
  if os.environ['CASE']=='rollback':
   up(repo,'0091')

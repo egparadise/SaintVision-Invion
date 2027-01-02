@@ -13,6 +13,8 @@ def paste(stage,s,expected,answer='',bad=False):
  cmd=['bash','-eu','-c',s]
  if os.environ.get('PASTE_IN_CONTAINER')=='1':cmd=['docker','exec','-i','field-shell',*cmd]
  result=sp.run(cmd,input=answer,text=True,capture_output=True,env=dict(PATH='/usr/bin:/bin',HOME='/root',LC_ALL='C.UTF-8'))
+ if stage=='229d-mismatch':
+  assert result.returncode==1 and 'STOP frozen identity' in result.stderr and 'BASE_PROFILE_OK' not in result.stdout
  if stage=='229d-missing':
   assert result.returncode==1 and result.stderr.count('AT_FROZEN_TEST')==1 and 'CANDIDATE_INPUT_OK' not in result.stdout
  if not ((result.returncode!=0)==bad and (bad or expected in result.stdout)):
