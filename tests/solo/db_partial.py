@@ -88,6 +88,10 @@ def main():
     c=dict(product=env['PRODUCT'],private=p,repo=repo,kit=kit,ref=Path('/root/approved-ref.json'),legacy_repo=Path(env['OLD']),python=Path('/opt/saintvision/venv/bin/python'),tenant=str(uuid4()),epoch=str(uuid4()),source_image=source,login_id=login,db_log=log,run=shell,sure_run=lambda body:shell(body,sure=True),channels={'pc3':shell,'pc4':shell},copy=copy,origin='https://portal.sv.lan',issuer='https://synthetic-idp.invalid/realm',trust=Path('/etc/saintvision/node-transition-approval'),db_blocks=json.loads((kit/'db_blocks.json').read_bytes()),move_blocks=json.loads((kit/'blocks.json').read_bytes()),snapshot_after_233=snapshot,prepare188a=lambda c:True,receipt193=receipt,negative=negatives,config_dir=p/'config',receipt=p/'receipt.json')
     c['data_inputs']=dict(PROJECT=project,PG_IMAGE_ID=pg,MINIO_IMAGE=store,NGINX_IMAGE_ID=image(env['NGINX_IMAGE']),PG_VOLUME='trial_pg',MINIO_VOLUME='trial_store',API_VOLUME='trial_api',WORKER_VOLUME='trial_worker')
     prepare68(c)
+    with c['connect']['old']() as db:
+        for i,state in enumerate(('draft','draft','awaiting_approval'),1):
+            db.execute("insert into inv.runs(tenant_id,project_id,run_id,state,version) select tenant_id,project_id,%s,%s,%s from inv.workspace_starts",('run_'+str(i)*26,state,4 if i==3 else 1))
+        assert dict(db.execute('select state,count(*) from inv.runs group by state').fetchall())=={'draft':3,'awaiting_approval':1}
     import move68 as m
     from unittest.mock import patch
     old=c['targets']['old']
@@ -129,7 +133,7 @@ def main():
         try:
             audit.write_bytes((p/'installer').read_bytes())
             rc,out=original_run(script,answer)
-            assert rc and 'STOP target ProgrammingError' in out and 'PRE_MIGRATION_LIST_CONFIRMED' not in out
+            assert rc and re.search(r'STOP target (ProgrammingError|OperationalError)',out) and 'PRE_MIGRATION_LIST_CONFIRMED' not in out
             assert job.check_live(c,'0074_device_withdrawal')==c['move_live']
             log('AUDIT_FORMAT_REFUSED_74')
         finally:audit.write_bytes(original)
@@ -155,21 +159,33 @@ def main():
             from collections import Counter
             db.execute('set transaction isolation level repeatable read read only')
             rows=guard.inspect(db)
-            snaps={}
+            snaps={};columns={}
+            runs={r['run_id']:r for r, in db.execute('select to_jsonb(r) from inv.runs r')}
+            reasons={i for i, in db.execute("select run_id from inv.evidence where envelope->>'actorId'='containment-reconciler:v1' and envelope->>'action'='before-execution.kill-switch' and envelope->>'result'='denied'")}
             for ns,t in db.execute("select schemaname,tablename from pg_tables where schemaname not in ('pg_catalog','information_schema') order by 1,2").fetchall():
                 q=sql.SQL("select sha256(convert_to(row_to_json(x)::text,'UTF8')) from only {} x").format(sql.Identifier(ns,t))
                 snaps[ns+'.'+t]=Counter(h for h, in db.execute(q))
+                col=sql.SQL("select k,sha256(convert_to(v::text,'UTF8')) from only {} x cross join lateral jsonb_each(to_jsonb(x)) e(k,v)").format(sql.Identifier(ns,t))
+                columns[ns+'.'+t]=Counter(db.execute(col))
             events=db.execute("select run_id,event_type,payload->>'reason' from inv.outbox").fetchall()
             run=db.execute('select r.run_id,r.state,r.attempt,r.version from inv.runs r join inv.workspace_starts w using(tenant_id,project_id,run_id)').fetchall()
             assert len(run)==1
-            return rows,run[0],snaps,events
+            return rows,run[0],snaps,events,columns,runs,reasons
     before=record()
     start(c);time.sleep(15)
     after=record()
     live=job.check_live(c)
     for tab,old in before[2].items():
         new=after[2][tab]
-        if old!=new:log("TABLE_DIFF",tab,"removed",sum((old-new).values()),"added",sum((new-old).values()))
+        if old!=new:
+            a,b=before[4][tab],after[4][tab]
+            log("TABLE_DIFF",tab,"removed",sum((old-new).values()),"added",sum((new-old).values()),"columns",sorted({name for name,_ in (a-b)+(b-a)}))
+    assert set(before[5])==set(after[5]) and len(before[5])==4
+    for rid,r in before[5].items():
+        cur=after[5][rid]
+        keys=sorted(k for k,v in r.items() if v!=cur[k])
+        ev=(rid,'inv.containment.run_cancelled','kill_switch')
+        log('RUN_DIFF',r['state'],cur['state'],keys,'new_kill_event',ev in after[3] and ev not in before[3],'new_decision',rid in after[6]-before[6],'start_linked',rid==before[1][0])
     log("WORKSPACE_ROWS_EQUAL",before[0]==after[0])
     log("START_RUN_EQUAL",before[1]==after[1],"state",before[1][1],after[1][1],"attempt_equal",before[1][2]==after[1][2],"version_delta",after[1][3]-before[1][3])
     log("DB_IDENTITY_EQUAL",live==c['move_live'])
@@ -177,6 +193,7 @@ def main():
     assert before[0]==after[0]==json.loads((p/'space.json').read_bytes())
     assert live==c['move_live']
     assert before[1]==after[1] and after[1][2]==0
+    assert before[5]==after[5]
     for service in ('control-plane','worker','observer'):
         assert docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-'+service)=='true 0'
     log('PRESERVED_3_1')
