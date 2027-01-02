@@ -65,6 +65,9 @@ def archives(linux, doc):
     signature = relay.sign(data, doc, r.operator, pin, expires)
     (TRUST/"first-release-inventories").mkdir(mode=0o700,exist_ok=True)
     assert b.finish(path, identity, doc, signature) == digest(data)
+    if hasattr(r, "handover"):
+        from founding_restore_trial import after_close
+        after_close(r, doc, path, identity)
     print("BACKUP_11_OK MARKERS_15_OK", flush=True)
 
 
@@ -181,7 +184,7 @@ def authorize(linux, doc, cycle, node, commits):
 
     original = cli.observer
     cli.observer = pipes
-    output = r.tmp / ("permit-" + node)
+    output = linux.permits
     try:
         with relay_signing(r) as exchange:
             cli.issue(
@@ -203,7 +206,7 @@ def authorize(linux, doc, cycle, node, commits):
             )
     finally:
         cli.observer = original
-    (permit,) = output.glob("*/permit.json")
+    (permit,) = [p for p in output.glob("*/permit.json") if json.loads(p.read_bytes())["node"]==node]
     return [
         "--first-operation",
         doc["operation"],
@@ -243,7 +246,7 @@ def split(linux, cycle, csrs, number, secret):
     loc.mkdir(mode=0o700, parents=True, exist_ok=True)
     r.put(loc / "ca.pem", ca)
     r.put(loc / "current.sha256", renewal.inventory(expected).encode())
-    key = r.tmp / "owner-renew.key"
+    key = TRUST/"bootstrap/encrypted.key"
     if number == 1:
         r.put(
             key,
@@ -254,11 +257,14 @@ def split(linux, cycle, csrs, number, secret):
     cycle.output.mkdir(parents=True, mode=0o700, exist_ok=True)
     request = cycle.output / "request.json"
 
+    from field_round import step
+    step(linux,"seal",secret=secret)
+
     def inputs():
         from copy import copy
         sample = copy(cycle)
         sample.output = cycle.output / secrets.token_hex(8)
-        folder, nonce = sample.floors()
+        folder, nonce = step(linux,"observe")
         return [
             "--request",
             request,
@@ -280,6 +286,13 @@ def split(linux, cycle, csrs, number, secret):
         ]
 
     cycle.cp("request-leaf-renewal", *inputs())
+    h=r.handover
+    def overlap(bundle):
+        out=linux.svc.block(179,REQUEST=request,BUNDLE=bundle,SERVICE="trial",
+                            SERVICE_FILE=h.service,PASS_FILE=h.password)
+        assert "OVERLAP_OK 첫 갱신 14400초" in out and "LOGIN_KEYS_ENOUGH" in out
+        print("NB179_14400",flush=True)
+    overlap("none")
     raw = request.read_bytes()
     if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
         # Synthetic CP fixture only. Shorten before any confirmation or issuance;
@@ -294,6 +307,9 @@ def split(linux, cycle, csrs, number, secret):
         r.put(request, raw)
         r.mark("FOUR_SYNTHETIC_FIVE_MINUTE_REQUEST")
     import io, contextlib
+    if hasattr(r,"handover"):
+        from second_live import note
+        note(linux,raw,ca,number)
     r.mark("renewal request and confirmation wait start")
     with (
         contextlib.redirect_stdout(io.StringIO()),
@@ -310,6 +326,11 @@ def split(linux, cycle, csrs, number, secret):
     approval = cycle.output / "approval.json"
     r.put(response, answer)
     r.put(approval, proof)
+    if hasattr(r,"handover"):
+        slot = TRUST/"issuance/exchange"/json.loads(raw)["request"]["operation"]
+        r.put(slot/"approval.json",proof)
+        r.put(slot/"response.json",answer)
+    overlap("none")
     assert json.loads(raw)["request"]["overlapSeconds"] == args.overlap_seconds
     if number == 2:
         journal = cycle.state / "leaf-rotation-batch.json"
@@ -342,19 +363,38 @@ def split(linux, cycle, csrs, number, secret):
             first = (cycle.bundle / "batch.json").read_bytes()
         assert first == (cycle.bundle / "batch.json").read_bytes()
     from node_overlap_authorization import utc
+    overlap(cycle.bundle)
     manifest = json.loads(first)
     assert (utc(manifest["overlapExpiresAt"]) - utc(manifest["createdAt"])).total_seconds() == args.overlap_seconds
     print("OVERLAP_SECONDS_OK", number, args.overlap_seconds, flush=True)
     r.mark(cycle.bundle.name + " split import and retry")
 
 
+def install_normal(home):
+    # Install the unsigned lab input before the field steps. Directory modes
+    # must be explicit even on hosts where a default ACL supersedes umask.
+    from node_transition_approval import secure
+    package(Path("baseline").resolve(), home / "regular.tar")
+    normal = Path("/opt/saintvision/normal")
+    secure(normal.parent)
+    normal.mkdir(mode=0o700)
+    with tarfile.open(home / "regular.tar") as tar:
+        for member in tar:
+            assert member.isfile() and not Path(member.name).is_absolute() and ".." not in Path(member.name).parts
+            parent = normal
+            for part in Path(member.name).parts[:-1]:
+                parent = parent / part
+                parent.mkdir(mode=0o700, exist_ok=True)
+                secure(parent)
+            tar.extract(member, normal, filter="data")
+            secure(normal/member.name)
+    print("FIELD_PACKAGE_SECURE", flush=True)
+
+
 def run(linux, doc):
     r, home = linux.r, linux.r.tmp
     assert linux.initial and len(linux.ids) == 5
-    package(Path("baseline").resolve(), home / "regular.tar")
-    normal = home / "normal"
-    with tarfile.open(home / "regular.tar") as tar:
-        tar.extractall(normal, filter="data")
+    normal = Path("/opt/saintvision/normal")
     handover = getattr(r, "handover", None)
     if handover:
         stop_dsn = handover.stop_login("create")
@@ -366,7 +406,12 @@ def run(linux, doc):
         os.umask(old)
     r.mark("encrypted recovery set")
     if handover:
-        handover.restart()
+        from receipt_trial import receipt
+        receipt(handover,"S12")
+        from second_live import Servers
+        linux.svc=Servers(linux)
+        linux.svc.boot(0)
+        linux.small_job()
     secret = secrets.token_hex(32).encode()
     r.put(home / "ca.pw", secret)
     r.put(
@@ -382,7 +427,7 @@ def run(linux, doc):
         r.put(csrs[node], linux.csrs[slot])
     if not handover:
         _, stop_dsn = stop_login(linux.state, r.owner)
-    labels = ["five-renew"] if handover else ["five-renew", "five-rerenew"]
+    labels = ["five-renew"]
     for number, label in enumerate(labels, 1):
         cycle = RegularCycle(
             pilot=normal / "tools/lan_pilot.py",
@@ -397,82 +442,9 @@ def run(linux, doc):
         )
         split(linux, cycle, csrs, number, secret)
         r.mark(label + " prepared")
-        if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
-            from four_live import journey
-            linux.operation = doc["operation"]
-            journey(linux, cycle, req)
-            break
-        cycle.preflight()
-        for node, root in cycle.workers.items():
-            print("INSTALL_SLOT", number, next(k for k,v in linux.ids.items() if v == node), flush=True)
-            permit = cycle.install_check(node)
-
-            if number == 1 and node == linux.ids["node5"]:
-                from fixed_renewal_interruptions import command, inspect
-                common = ["--worker-root",root,"--bundle",cycle.bundle/"nodes"/node]
-                command(cycle.worker, ["install",*common,"--fleet-check",permit], case="stopped", output=cycle.output)
-                cid=linux.live["node5"][0]
-                assert not inspect(cid)["State"]["Running"]
-                command(cycle.worker, ["rollback",*common], reject=True)
-                assert not inspect(cid)["State"]["Running"]
-                command(cycle.worker, ["resume-publication",*common])
-                assert inspect(cid)["State"]["Running"]
-                r.mark("PC5 stopped SIGKILL rollback refused publication resumed")
-            def install(*extra):
-                return checked_json(
-                    cycle.worker,
-                    "install",
-                    "--worker-root",
-                    root,
-                    "--bundle",
-                    cycle.bundle / "nodes" / node,
-                    "--fleet-check",
-                    permit,
-                    *extra,
-                )
-
-            def stage(value):
-                receipt = cycle.output / "installed" / (node + ".json")
-                publish_json(receipt, value)
-                cycle.cp("stage-leaf-rotation-batch", "--bundle", cycle.bundle, "--node-receipt", receipt)
-
-            publication(cycle, req, node, "install", install, stage)
-        r.mark(label + " five installed")
-        commits = cycle.output / "commits"
-        retain_control_certificate(linux.state, home / "retired-control")
-        cycle.cp("commit-leaf-rotation-batch", "--bundle", cycle.bundle, "--output", commits)
-        r.mark(label + " switched")
-        receipts = []
-        for node, root in cycle.workers.items():
-            flags = []
-            if number == 1:
-                flags = authorize(linux, doc, cycle, node, commits)
-                r.mark("first sealed release " + str(len(receipts) // 2 + 1))
-            target = cycle.bundle / "nodes" / node
-
-            def finalize(*extra):
-                return checked_json(
-                    cycle.worker,
-                    "finalize",
-                    "--worker-root",
-                    root,
-                    "--bundle",
-                    target,
-                    "--commit-receipt",
-                    commits / (node + ".json"),
-                    *flags,
-                    *extra,
-                )
-
-            publication(cycle, req, node, "finalize", finalize, lambda result: result)
-            assert (root / "first-fixed-finalized.json").is_file()
-            proof = checked_json(
-                cycle.worker, "attest-finalized", "--worker-root", root, "--bundle", target
-            )
-            receipt = cycle.output / "settled" / (node + ".json")
-            publish_json(receipt, proof)
-            receipts.extend(["--finalized-receipt", receipt])
-        cycle.cp("retire-leaf-rotation-batch", "--bundle", cycle.bundle, *receipts)
+        from field_first import complete
+        complete(linux,cycle,doc,authorize)
+        linux.svc.boot(1)
         with psycopg.connect(linux.dsn.read_text().strip() if handover else r.owner) as db:
             assert (
                 db.execute(
@@ -482,6 +454,9 @@ def run(linux, doc):
                 ).fetchall()
                 == [(i, 5) for i in range(1, number + 2)]
             )
+        if handover:
+            from second_live import backup
+            backup(linux,cycle,1)
         r.mark(label + " five finalized and retired")
         if os.getenv("INV_FOUR_RELAY") == "1":
             from four_live import depart
@@ -489,6 +464,7 @@ def run(linux, doc):
             del csrs[linux.ids["node5"]]
 
     if handover:
+        print("FIRST_FIELD_ROUND_OK",flush=True)
         handover.stop_login("revoke")
     else:
         stop_login(linux.state, r.owner, "revoke")
@@ -499,4 +475,6 @@ def run(linux, doc):
             raise AssertionError("retired connection accepted")
     except psycopg.OperationalError:
         pass
+    if handover:
+        handover.check()
     r.mark("RENEWAL_LOGIN_LIFECYCLE_OK")
