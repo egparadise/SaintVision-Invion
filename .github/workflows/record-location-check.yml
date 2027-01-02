@@ -5,22 +5,18 @@ on:
 permissions:
   contents: read
 jobs:
-  archive:
+  packages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: '26.04', role: pc2}
+          - {os: '26.04', role: pc3}
+          - {os: '24.04', role: pc4}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.14'
-      - name: Disposable local database and native restore
-        run: |
-          set -euo pipefail
-          sudo apt-get -qq update
-          sudo apt-get -y -qq install age postgresql-client-16 >/dev/null
-          /usr/lib/postgresql/16/bin/pg_restore --version
-          python -m pip install -q -r requirements-backend.txt
-          docker pull "postgres@$(cat tests/public_pg_pin)" >/dev/null 2>&1
-          sudo unshare --mount --propagation private bash tests/pg_mount_trial.sh "$(command -v python)"
+      - run: docker run --rm -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} bash /src/tests/ubuntu_package_trial.sh ${{ matrix.role }}

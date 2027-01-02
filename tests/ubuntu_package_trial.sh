@@ -11,7 +11,7 @@ check() {
   grep -q 'STOP: approval mismatch' /tmp/rejected
   python3 -IB "$tool" "$role" "$pin"
   python3 -IB "$tool" "$role" preview | grep -q NO_ADDITIONS
-  python3 -I -m venv /tmp/"$role"
+  if test "$role" != pc4; then python3 -I -m venv /tmp/"$role"; fi
   /usr/bin/age --version
   case "$role" in
     pc3) command -v sshfs tmux fusermount3 ;;

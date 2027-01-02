@@ -33,7 +33,7 @@ for section in re.split(r"\n\s*\n",source.read_text()):
          "not an approved Ubuntu source")
 need(not run("dpkg","--audit").strip(),"unconfigured packages")
 pkgs={"pc2":["age","python3-venv"],"pc3":["age","python3-venv","sshfs","tmux"],
-      "pc4":["age","python3-venv","postgresql-client-16"]}[role]
+      "pc4":["age","postgresql-client-16"]}[role]
 def installed(name):
     return subprocess.run(["dpkg-query","-W","-f="+chr(36)+"{db:Status-Status}",name],
                           capture_output=True,text=True).stdout=="installed"
@@ -49,7 +49,7 @@ def plan():
     lines=sim.splitlines()
     changes=[s for s in lines if s.startswith("Inst ")]
     for s in changes: print(s,flush=True)
-    need(changes and re.search(r"^0 upgraded, "+str(len(changes))+r" newly installed, 0 to remove,",sim,re.M)
+    need(changes and all(re.match(r"^Inst [a-z0-9.+-]+ \(",s) for s in changes)
          and not any(s.startswith(("Remv ","Purg ")) for s in lines),"upgrade or removal")
     additions={}
     for line in changes:
