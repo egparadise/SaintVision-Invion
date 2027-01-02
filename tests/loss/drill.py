@@ -49,6 +49,23 @@ def keys():
     call(cmd,rc=1)
     print("S3_UNUSED_ARCHIVE_NEW_PAIR_OK",flush=True)
 
+    layout=etc/"layout"
+    layout.write_text(json.dumps(["--client-ca","/config/client-ca.pem","--tls-cert","/config/node-cert.pem",
+                                  "--tls-key","/config/node-key.pem","--peer-policy","/state/peer-policy.json"]))
+    node=etc/"founding-node"
+    args=["node","--slot","node1","--port","4444","--layout",layout,*args[1:-1],node]
+    call([*python,__file__,"trace",source,"csr = x509.CertificateSigningRequestBuilder",*args],rc=-9)
+    old=(node/"node-key.pem").read_bytes()
+    cmd=[*cmd[:-3],"node1",node,cmd[-1]]
+    call(cmd[:-3]+["node2",node,cmd[-1]],rc=1)
+    assert call(cmd).startswith(b"UNUSED_ARCHIVED node1 ")
+    kept,=etc.glob("founding-node.unused-*")
+    assert (kept/"node-key.pem").read_bytes()==old
+    call([*python,__file__,"plain",source,*args])
+    assert (node/"node-key.pem").read_bytes()!=old and (node/"public/node1.csr").is_file()
+    call(cmd,rc=1)
+    print("S3_NODE_NEW_PAIR_OK",flush=True)
+
 def seals():
     from fixture import r,CHAIN,TENANT,EPOCH,ID,OWNER,ser,b64encode
     scope=dict(tenant=TENANT,epoch=EPOCH,nodes=ID)
@@ -125,11 +142,14 @@ def storage():
             assert rr.snapshot("S4")==json.loads((path/"freeze.json").read_bytes())
             print("PAUSED_KILL_PARENT_RECOVERY_OK",flush=True)
         else:
+            frozen=(path/"freeze.json").read_bytes()
             rr.docker("kill","--signal=KILL",cid)
             rr.docker("start",cid)
             rr.healthy(cid)
             assert rr.inspect(cid)["State"]["StartedAt"]!=json.loads((path/"freeze.json").read_bytes())["minio"][1]
-            call(cmd,rc=1)
+            stopped=sp.run(cmd,capture_output=True,timeout=45)
+            assert stopped.returncode==1 and stopped.stderr.strip()==b"identity changed"
+            assert frozen==(path/"freeze.json").read_bytes()
             assert not (path/"receipt.json").exists()
             print("STORAGE_KILL_RESTART_OLD_RECORD_REJECTED",flush=True)
 

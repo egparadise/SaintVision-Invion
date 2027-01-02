@@ -46,6 +46,7 @@ def archive(repo, role, folder, attestation):
             check(p.parent)
         absent(base/"founding-node")
     elif role in ("product","gateway") and not windows:
+        need(p==(Path("/root/s3-product") if role=="product" else base/"gateway-s3"))
         need(entries==({"product.pem"} if role=="product" else {"key.pem"}))
         if role=="product":
             check(p.parent)

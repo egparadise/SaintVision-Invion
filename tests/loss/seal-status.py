@@ -9,7 +9,7 @@ import sys
 sys.path[:0] = ["/opt/saintvision/repo/tools", "/opt/saintvision/repo/deploy/lan"]
 import node_offline_renewal as r
 from node_issuance_authority import parse, verify
-from node_transition_approval import secure
+from node_transition_approval import NODE, secure
 
 def need(value):
     if not value:
@@ -45,6 +45,8 @@ def main(slot, ca_pin, body_pin, signature):
             need(state=="CA_ONLY")
             data = raw(home/"scope.json")
             scope = parse(data)
+            need(set(scope)=={"tenant","epoch","nodes"} and type(scope["nodes"]) is dict)
+            need(all(NODE.fullmatch(value) for value in scope["nodes"].values()) and len(set(scope["nodes"].values()))==5)
             need(data==r.canonical(scope) and sorted(scope["nodes"])==["node"+str(i) for i in range(1,6)])
             need(scope["nodes"][slot]==mine["node"] and all(scope[k]==mine[k] for k in ("tenant","epoch")))
             body = r.canonical(dict(scope=scope,ca=ca_pin))
