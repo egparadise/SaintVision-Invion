@@ -1,0 +1,18 @@
+CREATE ROLE inv_kernel;
+CREATE ROLE inv_app;
+CREATE ROLE inv_renewal_worker;
+CREATE ROLE fixture_writer LOGIN IN ROLE inv_app;
+CREATE SCHEMA inv;
+CREATE SCHEMA sv_transition;
+CREATE TABLE inv.control_epoch(singleton boolean,epoch uuid);
+INSERT INTO inv.control_epoch VALUES(true,'22222222-2222-4222-8222-222222222222');
+CREATE FUNCTION sv_transition.approved_kill(text,text) RETURNS TABLE(gate_version int) LANGUAGE sql AS 'SELECT 1';
+CREATE TABLE inv.nodes(tenant_id text,node_id text);
+INSERT INTO inv.nodes VALUES('11111111-1111-4111-8111-111111111111','node1');
+CREATE TABLE inv.execution_sessions(tenant_id text,node_id text,node_state text);
+CREATE TABLE inv.resource_leases(tenant_id text,resource_id text,released_at timestamptz);
+CREATE TABLE inv.resources(tenant_id text,resource_id text,node_id text);
+CREATE TABLE inv.tool_claims(tenant_id text,node_id text,command_id text,claim_id text,project_id text,run_id text);
+CREATE TABLE inv.node_stop_receipts(tenant_id text,command_id text,claim_id text);
+CREATE TABLE inv.execution_deliveries(tenant_id text,node_id text,phase text);
+CREATE TABLE inv.runs(tenant_id text,project_id text,run_id text,state text);
