@@ -95,7 +95,11 @@ def ordinary():
     token, less, made, code = H(), H(), Made(), wintypes.DWORD(); start = Start(cb=ctypes.sizeof(Start), flags=0x100)
     log = open(TEMP / "ordinary.log", "wb"); os.set_handle_inheritable(msvcrt.get_osfhandle(log.fileno()), True); none = open(os.devnull, "rb"); os.set_handle_inheritable(msvcrt.get_osfhandle(none.fileno()), True)
     start.i = msvcrt.get_osfhandle(none.fileno()); start.o = start.e = msvcrt.get_osfhandle(log.fileno())
-    assert api.OpenProcessToken(kernel.GetCurrentProcess(), 0x00AB, ctypes.byref(token)) and api.CreateRestrictedToken(token, 4, 0, None, 0, None, 0, None, ctypes.byref(less)), ctypes.get_last_error()
+    # An elevated process makes its objects, the new token among them, for Administrators and SYSTEM alone. The ordinary window must be able to open its own.
+    sd, dacl, there, default = ctypes.c_void_p(), ctypes.c_void_p(), wintypes.BOOL(), wintypes.BOOL(); api.SetTokenInformation.argtypes = [H, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p("D:(A;;GA;;;ME)(A;;GA;;;BA)(A;;GA;;;SY)".replace("ME", SID())), 1, ctypes.byref(sd), None) and api.GetSecurityDescriptorDacl(sd, ctypes.byref(there), ctypes.byref(dacl), ctypes.byref(default)) and there
+    assert api.OpenProcessToken(kernel.GetCurrentProcess(), 0x00AB, ctypes.byref(token)) and api.SetTokenInformation(token, 6, ctypes.byref(dacl), ctypes.sizeof(dacl)), ctypes.get_last_error()
+    assert api.CreateRestrictedToken(token, 4, 0, None, 0, None, 0, None, ctypes.byref(less)), ctypes.get_last_error()
     line = ctypes.create_unicode_buffer(sp.list2cmdline([sys.executable, "-u", "-B", str(Path(__file__).resolve()), "ordinary"]))
     assert api.CreateProcessAsUserW(less, None, line, None, None, True, 0, None, None, ctypes.byref(start), ctypes.byref(made)), ctypes.get_last_error()
     shown = 0; done = False
