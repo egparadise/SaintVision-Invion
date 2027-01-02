@@ -53,3 +53,15 @@ jobs:
         with:
           persist-credentials: false
       - run: sudo GITHUB_ACTIONS=true python3 tests/old_db_shape/trial365.py
+  node:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo GITHUB_ACTIONS=true python3 tests/old_db_shape/trial228.py
