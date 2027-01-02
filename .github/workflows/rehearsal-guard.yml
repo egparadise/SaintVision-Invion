@@ -1,0 +1,36 @@
+name: Rehearsal guard trial
+on:
+  push:
+    branches: [ci/claude/rehearsal-guard]
+permissions:
+  contents: read
+jobs:
+  trial:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [clean, mixed, late, closed]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: c9dbf43c04a7f0554585b47f0aedc762b047f690
+          path: linkage
+          persist-credentials: false
+      - name: First reading of the host
+        run: |
+          set -euo pipefail
+          cd tests/continuous
+          python3 -B guard/make_allow.py "$RUNNER_TEMP/allow.json" "${{ matrix.mode }}"
+          sudo python3 -B footprint.py origin "$RUNNER_TEMP/origin.json" "$RUNNER_TEMP/allow.json"
+      - run: python3 -B tests/continuous/test_footprint.py
+      - name: Trial
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0
+          sudo --preserve-env=RUNNER_ENVIRONMENT,RUNNER_TEMP,GITHUB_ACTIONS env PATH="$PATH" "$RUNNER_TEMP/tty/bin/python" -B tests/continuous/guard/trial_guard.py "${{ matrix.mode }}"

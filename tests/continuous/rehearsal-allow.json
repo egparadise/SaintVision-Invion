@@ -1,0 +1,76 @@
+{
+ "format": "sv-rehearsal-allow/1",
+ "noise": [
+  {
+   "path": "/var/log",
+   "reason": "system and container logs are written all the time"
+  },
+  {
+   "path": "/var/cache",
+   "reason": "package and font caches"
+  },
+  {
+   "path": "/var/lib/docker",
+   "reason": "read through the docker lists and the database reading"
+  },
+  {
+   "path": "/var/lib/containerd",
+   "reason": "the engine's own store"
+  },
+  {
+   "path": "/run/docker",
+   "reason": "the engine's sockets"
+  },
+  {
+   "path": "/run/containerd",
+   "reason": "the engine's sockets"
+  },
+  {
+   "path": "/var/lib/dpkg",
+   "reason": "read as the package list"
+  },
+  {
+   "path": "/var/lib/apt",
+   "reason": "downloaded package lists"
+  },
+  {
+   "path": "/var/lib/systemd",
+   "reason": "timers and random seed kept by the system"
+  },
+  {
+   "path": "/run/systemd",
+   "reason": "the system manager's own state"
+  },
+  {
+   "path": "/run/udev",
+   "reason": "device list kept by the system"
+  },
+  {
+   "path": "/run/user",
+   "reason": "login sessions"
+  },
+  {
+   "path": "/run/log",
+   "reason": "system log"
+  },
+  {
+   "path": "/run/sudo",
+   "reason": "remembered sudo sessions"
+  },
+  {
+   "path": "/home/runner/work",
+   "reason": "the trial's own source and temporary files. a block that reads here shows an unknown value"
+  },
+  {
+   "path": "/home/runner/actions-runner",
+   "reason": "the hosted runner program"
+  },
+  {
+   "path": "/var/lib/waagent",
+   "reason": "the hosted machine's agent"
+  }
+ ],
+ "services": [],
+ "standins": [],
+ "allow": []
+}
