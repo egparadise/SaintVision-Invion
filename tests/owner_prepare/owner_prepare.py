@@ -1,8 +1,9 @@
 """Hosted continuation: the owners' recovery copies and the first ledger record, before the founding plan is made.
 
 Two calls, as in the field. place() in the preparation, before the code list of PC2 is taken for NB-227: the tool files and
-the accounts. run() once between S8 and S9: seal, store, origin. Files put on PC2 after that list would stop every key use. The install text and every seal, store and origin command are the ones in INSTALL.md and
-OWNER-RECOVERY.md. The passphrases are made in this process, typed into the tool's own prompt, and never kept or printed.
+the two transfer entries. run() once between S8 and S9: seal, store, origin. Files put on PC2 after that list would stop every key
+use. The accounts, the SSH keys and the connection tables are A0 and A1 and come between the two calls; run() refuses without them.
+The install texts and every seal, store and origin command are the ones in INSTALL.md and OWNER-RECOVERY.md. The passphrases are made in this process, typed into the tool's own prompt, and never kept or printed.
 A person writing them on paper, and reading one screen against another, is a stand-in here.
 """
 from pathlib import Path
@@ -19,7 +20,9 @@ KIT={"owner_catalog.py":"1e8a99ff970048f737c09ffd2863ce235c1c073981d293eca25927e
      "owner_vault.py":"8311204b12635c6f7f497a81590c6adfeac7352e897a3597af19e498dbf98d03",
      "issuance_transfer.py":"4445e595a657633cee1e0a7589060aa3240da35164c19a1c8d3abbe0cd451455",
      "SHA256SUMS":"b788c5a72a764a2b3c8a598eb64a3087dc54e86064277c3830923579d1e27002"}
-INSTALL_TEXT="4be21ef7223f38517b6db294a609e6efd0885b7e83511ffaa07c31065c83e0ee"
+TEXTS={"install":"4be21ef7223f38517b6db294a609e6efd0885b7e83511ffaa07c31065c83e0ee",
+       "entry":"7a41140bcad1c0abbceee98bbacb6b283ecea900eec0d1d35e6c3a4b18c274a7",
+       "folder":"5168fe3b2ddfe09815908d314eea8093cca40197a0d6f1c738bb3be61c79244b"}
 ACCESS={"sv-access.sh":"0fb72b277734138380ce7d1298351ebe05e82e1d90e62267b128a71cabb07933",
         "sudoers-sv-issue-node2":"b3de5b0a7799d13ba0620fdba33243a0b911dc7583208413755b9f7bb7b1ad0b",
         "sudoers-sv-issue-node3":"2033ced9b07ac07489ed0ae088528d33a423de775a72327363414e500cf63eb3"}
@@ -71,54 +74,35 @@ for d in tools deploy/lan; do test -d "$TOOL/$d" && test ! -L "$TOOL/$d" || exit
 "$SYSTEM" -EsB -c 'import sys;sys.path[:0]=sys.argv[1:];import node_offline_renewal' "$TOOL/tools" "$TOOL/deploy/lan"
 echo TREES_READY
 """
-SERVER="""set -eu
-mkdir -p /run/sshd
-test -s /etc/ssh/ssh_host_ed25519_key || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
-ss -Hltn 'sport = :22' | grep -q . || /usr/sbin/sshd -o PasswordAuthentication=no -o PermitRootLogin=no
-ss -Hltn 'sport = :22' | grep -q .
-cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
-echo SERVER_READY
-"""
-ENTRY="""set -eu
-umask 022
-F="$TOOL/issuance-transfer-$SLOT"
-test ! -e "$F" && test ! -L "$F" || exit 2
-printf '#!/bin/sh\\nexec /usr/bin/python3 -EsB /opt/saintvision/issuance_transfer.py %s\\n' "$SLOT" >"$F"
-chmod 755 "$F"
-! id sv-issue >/dev/null 2>&1 || exit 3
-account sv-issue "/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/issuance-transfer-$SLOT" "$KEY" "$FROM"
-visudo -cf "$RULES" >/dev/null
-install -o root -g root -m 0440 "$RULES" /etc/sudoers.d/sv-issue
-visudo -c >/dev/null
-! id -nG sv-issue | tr ' ' '\\n' | grep -Eqx 'sudo|admin|docker|lxd|root|adm|disk'
-echo ENTRY_READY
-"""
-HOLDER="""set -eu
-id "$U" >/dev/null
-H="$(getent passwd "$U" | cut -d: -f6)"
-install -d -o "$U" -g "$U" -m 700 "$H/.ssh" "$H/sv-recovery"
-K="$H/.ssh/authorized_keys"
-test ! -L "$K"
-touch "$K"
-! grep -qF -- "$KEY" "$K" || exit 2
-printf 'from="%s",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ssh-ed25519 %s sv-owner\\n' "$FROM" "$KEY" >>"$K"
-chown "$U:$U" "$K"
-chmod 600 "$K"
-echo HOLDER_READY
+# What A0 leaves on PC5. Only names, places and accounts are read; no key is opened.
+TABLES="""import json,sys
+from pathlib import Path
+five,keys=Path(sys.argv[1]),Path.home()/'SvSsh'
+for name,slots,key in (('issuance-transfer.json',('node2','node3'),'issue'),('recovery-owners.json',('node1','node4'),'owner')):
+    table=json.loads((five/name).read_bytes())
+    assert tuple(sorted(table))==slots
+    for slot,site in table.items():
+        assert site['alias']==slot and site['knownHosts']==str(five/(slot+'.known')) and site['identity']==str(keys/key)
+        assert (site['user']=='sv-issue')==(key=='issue') and Path(site['knownHosts']).is_file() and Path(site['identity']).is_file()
+print('TABLES_READY')
 """
 
 def collect(kit,access):
     """Local builder. The approved files and the install text, by hash."""
     files={n:(Path(kit)/n).read_bytes() for n in KIT}
     need({n:digest(v) for n,v in files.items()}==KIT,"recovery kit")
-    text,=re.findall(r"(?ms)^```bash\n(.*?)^```$",(Path(kit)/"INSTALL.md").read_bytes().decode("utf8"))
-    need(digest(text.encode())==INSTALL_TEXT,"install text")
+    texts=dict(zip(TEXTS,re.findall(r"(?ms)^```bash\n(.*?)^```$",(Path(kit)/"INSTALL.md").read_bytes().decode("utf8")),strict=True))
+    need({n:digest(t.encode()) for n,t in texts.items()}==TEXTS,"install texts")
     rules={n:(Path(access)/n).read_bytes() for n in ACCESS}
     need({n:digest(v) for n,v in rules.items()}==ACCESS,"account kit")
-    return dict(files=files,install=text,access=rules)
+    return dict(files=files,access=rules,**texts)
 
 def variables(**kw):
     return "".join(k+"="+shlex.quote(str(v))+"\n" for k,v in kw.items())
+
+def filled(text,slot,value):
+    need(text.count(slot)==1,"blank in the field text")
+    return text.replace(slot,value)
 
 class KeyUse:
     """NB-167 around one key use on PC2."""
@@ -149,16 +133,12 @@ class KeyUse:
                 if fault is None:raise
 
 class Kit:
-    """The preparation half. Needs c["owner_sources"] from collect, c["users"], and c["address"]: pc1 to pc4 as PC5 reaches them.
-    c["pc5_seen"] is PC5's own address as each of the four sees it, because PC1 may be on another link."""
+    """The preparation half. Needs c["owner_sources"] from collect."""
     def __init__(self,c,five):
         self.c=c
         self.k=c["owner_sources"]
-        self.a=c["address"]
-        self.seen=c["pc5_seen"]
         self.five=Path(five)
-        linux={"pc"+str(i) for i in range(1,5)}
-        need(self.five.is_absolute() and set(self.a)==set(self.seen)==linux and len(set(self.a.values()))==4,"addresses")
+        need(self.five.is_absolute(),"folder on PC5")
 
     def call(self,pc,script,marker=None):
         rc,text=self.c["channels"][pc](script,"")
@@ -176,47 +156,23 @@ class Kit:
             self.call(pc,variables(TOOL=TOOL,SYSTEM=SYSTEM)+TREES,"TREES_READY")
             text=self.call(pc,"cd "+shlex.quote(str(SOURCE))+"\n"+self.k["install"])
             need(all(text.count(str(TOOL/n)+": OK")==1 for n in KIT if n!="SHA256SUMS"),"installed kit "+pc)
+            slot="node"+pc[-1]
+            self.call(pc,filled(self.k["entry"],"<PC2는 node2, PC3은 node3>",slot),"TRANSFER_ENTRY_READY "+slot)
         for name,raw in self.k["files"].items():
             if name!="SHA256SUMS":self.place("pc5",self.five/name,raw)      # NTFS copy on the real PC5: new files only, same bytes
-
-    def connect(self):
-        """One transfer key for PC2 and PC3, the owner's own key for PC1 and PC4. Every host key is pinned on PC5."""
-        home=Path(self.call("pc5",'printf "%s\\n" "$HOME"').strip())
-        keys=home/"SvSsh"
-        self.call("pc5",cmd(PY,"-I","-c",FOLDERS,keys),"FOLDERS_READY")
-        key={}
-        for name in ("issue","owner"):
-            self.call("pc5","test ! -e "+shlex.quote(str(keys/name))+" || exit 2\n"+cmd("ssh-keygen","-q","-t","ed25519","-N","","-C","synthetic","-f",keys/name))
-            key[name]=one("^ssh-ed25519 ([A-Za-z0-9+/=]+)(?: |$)",self.call("pc5",cmd("cat",str(keys/name)+".pub")))
-        sites={}
-        for i in range(1,5):
-            pc,slot="pc"+str(i),"node"+str(i)
-            host=one("^(ssh-ed25519 [A-Za-z0-9+/=]+)$",self.call(pc,SERVER,"SERVER_READY"))
-            alias="sv-"+slot+"-"+("issue" if i in (2,3) else "owner")
-            known=keys/("known-"+alias)
-            self.place("pc5",known,(alias+" "+host+"\n").encode())
-            sites[slot]=dict(host=self.a[pc],port=22,alias=alias,knownHosts=str(known),user="sv-issue" if i in (2,3) else self.c["users"][pc],
-                             identity=str(keys/("issue" if i in (2,3) else "owner")))
-        account=re.search(r"(?ms)^account\(\) \{.*?^\}\n",self.k["access"]["sv-access.sh"].decode("utf8"))[0]
-        for slot in ("node2","node3"):
-            pc,rules="pc"+slot[-1],"sudoers-sv-issue-"+slot
-            self.place(pc,SOURCE/rules,self.k["access"][rules])
-            self.call(pc,account+variables(SLOT=slot,KEY=key["issue"],FROM=self.seen[pc],RULES=SOURCE/rules,TOOL=TOOL)+ENTRY,"ENTRY_READY")
-        for slot in ("node1","node4"):
-            self.call("pc"+slot[-1],variables(U=self.c["users"]["pc"+slot[-1]],KEY=key["owner"],FROM=self.seen["pc"+slot[-1]])+HOLDER,"HOLDER_READY")
-        for name,slots in (("issuance-transfer.json",("node2","node3")),("recovery-owners.json",("node1","node4"))):
-            self.place("pc5",self.five/name,json.dumps({s:sites[s] for s in slots},sort_keys=True,separators=(",",":")).encode())
 
     def run(self):
         need("owner_kit" not in self.c and "pc2_review" not in self.c,"the kit comes before the code list of PC2")
         self.install()
-        self.connect()
         self.c["owner_kit"]=self.five
         print("OWNER_KIT_PLACED",flush=True)
         return True
 
 class Owner(KeyUse,Later):
     """The half at the end of S8. Nothing is placed here."""
+    @property
+    def folder(self):return self.c["owner_sources"]["folder"]
+
     def own5(self,word,*args):
         return self.pc5("inline",OWNER5,word,*args)
 
@@ -230,6 +186,9 @@ class Owner(KeyUse,Later):
         c=self.c
         need("owner_custody" not in c,"recovery already prepared")
         need(c.get("owner_kit")==self.five,"the kit was not placed in the preparation")
+        self.call("pc5",cmd(PY,"-I","-c",TABLES,self.five),"TABLES_READY")
+        for pc in ("pc1","pc4"):
+            self.call(pc,cmd("runuser","-l",c["users"][pc],"-c",self.folder),"RECOVERY_FOLDER_READY")
         tenant,epoch=c["tenant"],c["epoch"]
         issuance=c["trust"]/"issuance"
         for pc,names in (("pc2",[issuance/"exchange",issuance/"sealed"]),("pc3",[issuance/"exchange",issuance/"recovery"/tenant]),

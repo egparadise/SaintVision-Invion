@@ -186,7 +186,7 @@ class Later(Middle):
         try:
             self.nb("227","pc2",**self.f["code_check"])
             for slot in ("CP",*SLOTS):
-                self.talk("pc2",cmd(PY,self.f["repos"]["pc2"]/CA/"prepare_leaf.py",slot,"--operation",self.op,
+                self.talk("pc2",cmd(PY,"-B",self.f["repos"]["pc2"]/CA/"prepare_leaf.py",slot,"--operation",self.op,
                      "--csr",l["csr"][slot],"--chain",l["chain"],"--issuer-key",self.f["issuer_key"],"--output",out/(slot+".pem")),
                      [("Issuer passphrase: ",c["answer"]("issuer"))])
         finally:self.nb("167","pc2","RELEASED",STEP="release",ACCESS=self.f["access"])

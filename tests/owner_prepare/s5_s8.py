@@ -184,7 +184,7 @@ class Middle:
         self.block("167","pc2","KEY_USE_CLEAR",STEP="hold",ACCESS=f["access"])
         try:
             self.block("227","pc2",**f["code_check"])
-            with c["spawn"]("pc2",cmd(PY,f["exchange"],"--tenant",c["tenant"],"--key",f["issuer_key"],"seal")) as child:
+            with c["spawn"]("pc2",cmd(PY,"-B",f["exchange"],"--tenant",c["tenant"],"--key",f["issuer_key"],"seal")) as child:
                 child.expect_exact("Key passphrase: ")
                 child.sendline(c["answer"]("issuer"))
                 child.expect(r"Public request: ([a-f0-9]{64}\.json) SHA256 ("+HEX+")")

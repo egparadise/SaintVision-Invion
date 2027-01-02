@@ -15,6 +15,39 @@ TENANT,EPOCH="11111111-1111-4111-8111-111111111111","22222222-2222-4222-8222-222
 TRUST=Path("/etc/saintvision/node-transition-approval")
 FIVE=Path("/root/SaintVisionIssuance")
 
+SERVER="""set -eu
+mkdir -p /run/sshd
+test -s /etc/ssh/ssh_host_ed25519_key || ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key
+ss -Hltn 'sport = :22' | grep -q . || /usr/sbin/sshd -o PasswordAuthentication=no -o PermitRootLogin=no
+cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub
+"""
+def access(c,m,seen):
+    """Stand-in for A0 and A1: the field's own account() and rules, one-line pins and the tables that Test-NewLogin.ps1 writes."""
+    k=c["owner_sources"]["access"]; account=re.search(r"(?ms)^account\(\) \{.*?^\}\n",k["sv-access.sh"].decode("utf8"))[0]
+    def call(pc,script,data=None):
+        rc,text=c["channels"][pc](script,data or ""); assert rc==0,(pc,rc); return text
+    call("pc5","umask 077; mkdir /root/SvSsh; for n in issue owner; do ssh-keygen -q -t ed25519 -N '' -C synthetic -f /root/SvSsh/$n; done")
+    key={n:call("pc5","cut -d' ' -f2 /root/SvSsh/"+n+".pub").strip() for n in ("issue","owner")}; sites={}
+    for i in range(1,5):
+        pc,slot="pc%d"%i,"node%d"%i; issue=i in (2,3)
+        host=re.search("(?m)^(ssh-ed25519 \\S+)$",call(pc,SERVER))[1]
+        call("pc5","umask 077; cat >"+str(FIVE/(slot+".known")),slot+" "+host+"\n")
+        user="sv-issue" if issue else c["users"][pc]
+        sites[slot]=dict(host=c["address"][pc],user=user,port=22,alias=slot,knownHosts=str(FIVE/(slot+".known")),identity="/root/SvSsh/"+("issue" if issue else "owner"))
+        v=o.variables(KEY=key["issue" if issue else "owner"],FROM=seen[pc],U=user,SLOT=slot)
+        if issue:
+            call(pc,account+v+"""set -eu; umask 022
+account sv-issue "/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /opt/saintvision/issuance-transfer-$SLOT" "$KEY" "$FROM"
+umask 077; cat >/root/rules; visudo -cf /root/rules; install -o root -g root -m 0440 /root/rules /etc/sudoers.d/sv-issue; rm /root/rules; visudo -c >/dev/null
+""",k["sudoers-sv-issue-"+slot].decode())
+        else:
+            call(pc,v+"""set -eu; H="$(getent passwd "$U" | cut -d: -f6)"; install -d -o "$U" -g "$U" -m 700 "$H/.ssh"
+printf 'from="%s",no-agent-forwarding,no-port-forwarding,no-X11-forwarding ssh-ed25519 %s sv-owner\\n' "$FROM" "$KEY" >"$H/.ssh/authorized_keys"
+chown "$U:$U" "$H/.ssh/authorized_keys"; chmod 600 "$H/.ssh/authorized_keys"
+""")
+    for name,slots in (("issuance-transfer.json",("node2","node3")),("recovery-owners.json",("node1","node4"))):
+        call("pc5","umask 077; cat >"+str(FIVE/name),json.dumps({n:sites[n] for n in slots},separators=(",",":"))+"\n")
+
 def main():
     hosted()
     start=time.monotonic()
@@ -64,7 +97,6 @@ def main():
     m.sh("pc5","umask 077; "+"".join(key(FIVE/n) for n in ("bootstrap/encrypted.key","transfer/encrypted.key","writer-operator/operator.pk8","approval-mode/writer-operator/operator.pk8")))
     c=dict(users=user,tenant=TENANT,epoch=EPOCH,trust=TRUST,middle=dict(repos=dict(pc2="/opt/saintvision/repo",pc3="/opt/saintvision/repo",pc5="/root/product"),dirs=dict(pc2="/root/private"),access="/root/key-code"),middle_blocks={},
            later=dict(home5=FIVE),later_blocks={(n,1):t for n,t in json.loads((HERE/"blocks.json").read_bytes()).items()},owner_sources=o.collect(HERE/"kit",HERE/"sv-access"),
-           pc5_seen={p:m.address("pc5") for p in ("pc1","pc2","pc3","pc4")},
            address={**{p:m.address(p) for p in ("pc1","pc2","pc4")},"pc3":fx.docker("network","inspect","-f","{{(index .IPAM.Config 0).Gateway}}","trial-private")})
     job_channels.attach(c,m.ids)
     seen=[]
@@ -94,7 +126,26 @@ def main():
     try:
         bare=shown()
         assert o.place(c,FIVE) is True
-        check=shown(); assert check!=bare        # so the list has to be taken after the kit
+        kit=shown(); assert kit!=bare        # so the list has to be taken after the kit
+        entry=c["owner_sources"]["entry"]; blank="<PC2는 node2, PC3은 node3>"
+        for slot,want in (("node2",0),("node3",1),("node4",2)):
+            rc,text=c["channels"]["pc2"](entry.replace(blank,slot),""); assert rc==want and ("TRANSFER_ENTRY_READY node2" in text)==(want==0),(slot,rc)
+        assert shown()==kit
+        m.sh("pc2","cp -a /opt/saintvision/issuance-transfer-node2 /root/was; echo >>/opt/saintvision/issuance-transfer-node2")
+        rc,text=c["channels"]["pc2"](entry.replace(blank,"node2"),""); assert rc==1 and "READY" not in text
+        m.sh("pc2","cp -a /root/was /opt/saintvision/issuance-transfer-node2; test -z \"$(ls -A /opt/saintvision | grep '^.entry')\"")
+        assert shown()==kit; print("RESULT entry: again the same, other slot and other content refused",flush=True)
+        try:o.run(c)
+        except RuntimeError as e:assert "preparation pc5" in str(e),str(e)
+        else:raise AssertionError("went on without the tables")
+        access(c,m,{p:m.address("pc5") for p in ("pc1","pc2","pc3","pc4")})
+        check=shown(); assert check!=kit        # and after A1 on PC2
+        print("RESULT the code list changes with A1 on PC2",flush=True)
+        folder=c["owner_sources"]["folder"]
+        rc,_=c["channels"]["pc1"](folder,""); assert rc==2
+        rc,_=c["channels"]["pc4"]("runuser -l trialrestore -c 'mkdir -m 755 sv-recovery'",""); assert rc==0
+        rc,text=c["channels"]["pc4"](cmd("runuser","-l","trialrestore","-c",folder),""); assert rc==1 and "READY" not in text
+        m.sh("pc4","rmdir /home/trialrestore/sv-recovery"); print("RESULT folder: root and open folder refused",flush=True)
         c["middle"]["code_check"]=dict(T="/root/key-code/pc2_code_check.py",CHECK="0"*64,OPERATOR="trialuser")
         before_units=timers(); assert before_units
         stopped("NB-227"); print("RESULT other-code: nothing sealed, lock taken back, timers",len(before_units),flush=True)
@@ -133,13 +184,13 @@ def main():
         box=json.loads(m.sh(pc,"cat /home/"+u+"/sv-recovery/*")); assert (box["role"],box["tenant"])==(role,TENANT)
     print("RESULT copies-private",flush=True)
     # The transfer login gives no shell, and the key does not work from another address.
-    line="ssh -F none -T -n -i /root/SvSsh/issue -oBatchMode=yes -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes -oHostKeyAlias=sv-node2-issue -oUserKnownHostsFile=/root/SvSsh/known-sv-node2-issue -oGlobalKnownHostsFile=none sv-issue@"+c["address"]["pc2"]
+    line="ssh -F none -T -n -i /root/SvSsh/issue -oBatchMode=yes -oIdentitiesOnly=yes -oStrictHostKeyChecking=yes -oHostKeyAlias=node2 -oUserKnownHostsFile=/root/SaintVisionIssuance/node2.known -oGlobalKnownHostsFile=none sv-issue@"+c["address"]["pc2"]
     text=m.sh("pc5",line+" id 2>&1 || true"); assert "uid=" not in text and "STOP: transfer not confirmed" in text,text
-    m.sh("pc1","mkdir -p /root/SvSsh",); 
-    for n in ("issue","known-sv-node2-issue"):m.sh("pc1","umask 077; cat >/root/SvSsh/"+n,data=m.on("pc5","cat","/root/SvSsh/"+n)+"\n")
+    m.sh("pc1","mkdir -p /root/SvSsh /root/SaintVisionIssuance")
+    for n in ("SvSsh/issue","SaintVisionIssuance/node2.known"):m.sh("pc1","umask 077; cat >/root/"+n,data=m.on("pc5","cat","/root/"+n)+"\n")
     text=m.sh("pc1",line+" id 2>&1 || true"); assert "Permission denied" in text,text
     print("RESULT login-limited",flush=True)
     log=sp.run(["bash","-c","cat /etc/saintvision/node-transition-approval/issuance/recovery/*/origin.json"],capture_output=True,text=True).stdout
     assert json.loads(log)==dict(tenant=TENANT,epoch=EPOCH,pc2=made["pc2"],pc5=made["pc5"])
-    print("RESULT origin; OWNER_TRIAL_DONE 9",round(time.monotonic()-start),flush=True)
+    print("RESULT origin; OWNER_TRIAL_DONE 12",round(time.monotonic()-start),flush=True)
 main()
