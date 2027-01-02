@@ -1,19 +1,39 @@
-name: Record location checks
+name: Ubuntu tool rehearsal
 on:
   push:
     branches: [ci/codex/c19-record-probe]
 permissions:
   contents: read
 jobs:
-  probes:
+  compatibility:
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ['26.04', '24.04']
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Exercise backup record directories
+      - name: Prepare distribution and wheels
         run: |
           set -euo pipefail
-          command -v mkfs.vfat || { sudo apt-get update -qq && sudo apt-get install -qy dosfstools; }
-          sudo /usr/bin/python3 -I -B tests/run_backup_probe.py
+          docker run --name lab -d -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} sleep infinity
+          docker exec lab bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -qq update
+            apt-get -qq install --no-install-recommends -y ca-certificates python3 python3-cryptography git > /dev/null
+            python3 -IB -c "import sys,cryptography; print(sys.version,cryptography.__version__)"
+            apt-cache policy python3-venv postgresql-client-16 docker-compose-v2
+            apt-get -qq install --no-install-recommends -y python3-venv >/dev/null
+            cp -r /src /lab
+            cd /lab
+            python3 -Im venv /v
+            /v/bin/python -Im pip download --only-binary=:all: -d /wheels -r requirements-backend.txt "setuptools>=77" wheel -q
+          '
+      - name: Offline checks
+        run: |
+          set -euo pipefail
+          docker network disconnect bridge lab
+          docker exec -w /lab lab bash tests/ubuntu_tool_trial.sh
