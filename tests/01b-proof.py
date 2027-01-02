@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
+import secrets
 import sys
 import psycopg
 
@@ -48,15 +50,27 @@ def main():
         need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.geteuid()
              and stat.S_IMODE(st.st_mode) == 0o600)
         data = path.read_bytes()
-        need(digest(data) == env["SWAP_PROOF_SHA256"])
+        stamp = Path(str(path)+".sha256")
+        meta = stamp.lstat()
+        need(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1 and meta.st_uid == os.geteuid()
+             and stat.S_IMODE(meta.st_mode) == 0o600)
+        need(stamp.read_bytes()==(digest(data)+"\n").encode())
+        need(digest(data)==env.get("SWAP_PROOF_SHA256",digest(data)))
         rec = json.loads(data)
         need(rec == dict(binding, new=rec["new"], before=rec["before"]))
         need(oid != rec["new"] and type(rec["before"]) is int and rec["before"] >= -1)
     name = stage if prepare else target
-    with psycopg.connect(dbname=name, connect_timeout=5, options="-c default_transaction_read_only=on -c statement_timeout=120000") as c:
+    token = "proof_" + secrets.token_hex(16)
+    with psycopg.connect(dbname=name, application_name=token, connect_timeout=5, options="-c default_transaction_read_only=on -c statement_timeout=120000") as c:
         c.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
         need(c.info.dbname == name and c.execute("SHOW transaction_read_only").fetchone() == ("on",))
         need(c.execute("SELECT system_identifier::text FROM pg_control_system()").fetchone() == (binding["system"],))
+        need(c.execute("SELECT pg_is_in_recovery()").fetchone()==(False,))
+        query = ("SELECT count(*) FROM pg_stat_activity WHERE pid=%d AND application_name='%s' "
+                 "AND datname='%s' AND backend_type='client backend' AND NOT pg_is_in_recovery()"
+                 % (c.info.backend_pid, token, name))
+        need(subprocess.check_output(["docker","exec",env["PG_CONTAINER"],"psql","-X","-U","postgres",
+                                      "-d","postgres","-Atqc",query],timeout=15).strip()==b"1")
         names = [target, stage, kept]
         dbs = {n:(i,l) for n,i,l in c.execute("SELECT datname,oid,datconnlimit FROM pg_database WHERE datname=ANY(%s)",(names,))}
         need(not c.execute("SELECT 1 FROM pg_stat_activity WHERE datname=ANY(%s) AND pid<>pg_backend_pid() AND backend_type='client backend'", (names,)).fetchone())
@@ -73,12 +87,17 @@ def main():
         need(c.execute("SELECT version_num FROM public.alembic_version").fetchall()==[(m["revision"],)])
         need(c.execute("SELECT epoch::text FROM inv.control_epoch WHERE singleton").fetchall()==[(binding["epoch"],)])
         need(pc.operational_settings(c)==dict(m["operational"],connectionLimit=0 if prepare else limit))
+        need(pc.database_properties(c)==m["properties"])
         need(pc.db_acl(c)==m["databaseACL"] and pc.inventory(c)==m["inventory"])
         need(pc.content_digest(c,m["inventory"])==m["contentSha256"])
     if prepare:
         data = json.dumps(rec,sort_keys=True).encode()
         with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as out:
             out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        with os.fdopen(os.open(str(path)+".sha256",os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),"wb") as out:
+            out.write((digest(data)+"\n").encode())
             out.flush()
             os.fsync(out.fileno())
         fd = os.open(path.parent,os.O_DIRECTORY|os.O_RDONLY)

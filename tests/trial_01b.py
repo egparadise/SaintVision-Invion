@@ -133,10 +133,10 @@ source "$0" """
     log('blocked migration left original content intact')
     block=psycopg.connect(db)
     block.execute('LOCK TABLE public.alembic_version IN SHARE MODE')
-    proc=sp.Popen([sys.executable,'-m','alembic','upgrade',h.HEAD],env=dict(audit,INV_MIGRATION_CHECK_ROLES='1'),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    proc=sp.Popen([sys.executable,'-m','alembic','upgrade',h.HEAD],env=dict(audit,INV_MIGRATION_CHECK_ROLES='1',PGAPPNAME='trial_01b_alembic'),stdout=sp.DEVNULL,stderr=sp.DEVNULL)
     for _ in range(300):
         with psycopg.connect(db) as probe:
-            if probe.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid() AND xact_start IS NOT NULL").fetchone():
+            if probe.execute("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND pid<>pg_backend_pid() AND xact_start IS NOT NULL AND application_name='trial_01b_alembic' AND %s=ANY(pg_blocking_pids(pid))",(block.info.backend_pid,)).fetchone():
                 break
         time.sleep(.1)
     else: raise AssertionError('no migration wait')
@@ -192,7 +192,9 @@ source "$0" """
     run(*inspect_cmd,env=dict(opts,PC2_SEAL_STATUS='unknown'),reject=True)
     run(*inspect_cmd,env=dict(opts,EXPECTED_RECOVERY_EPOCH=str(uuid4())),reject=True)
     assert 'ROLLBACK_RESTORE_OBSERVED' in run(*inspect_cmd,env=opts)
-    log('COMMIT_LOST_RECONSTRUCTED')
+    opts.pop('SWAP_PROOF_SHA256')
+    assert 'FORWARD_ONLY' in run(*inspect_cmd,env=opts)
+    log('PSQL_RETURNED_SHELL_ACK_LOST_RECONSTRUCTED')
     return
 try:
     with tempfile.TemporaryDirectory(dir='/root') as root: main(Path(root))

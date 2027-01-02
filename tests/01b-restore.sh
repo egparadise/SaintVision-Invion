@@ -63,12 +63,16 @@ ORIG_CONNLIMIT="$(printf '%s\n' "SELECT datconnlimit::text FROM pg_database WHER
   | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v ON_ERROR_STOP=1 -v target_db="$TARGET_DB" -At)"
 [[ "$ORIG_CONNLIMIT" =~ ^-?[0-9]+$ ]] || { echo "invalid original datconnlimit: $ORIG_CONNLIMIT" >&2; exit 2; }
 
+stage_id() {
+  printf '%s\n' "SELECT d.oid FROM pg_database d, pg_control_system() s WHERE d.datname=:'stage_db' AND d.datconnlimit=0 AND s.system_identifier::text=:'sysid' AND NOT pg_is_in_recovery();" |
+    docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -At -v ON_ERROR_STOP=1 -v stage_db="$STAGE_DB" -v sysid="$EXPECTED_SYSID"
+}
 cleanup_stage() {
   if [[ "$SWAPPED" -eq 0 && "$STAGE_CREATED" -eq 1 ]]; then
-    printf '%s\n%s\n' \
-      "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'stage_db' AND pid <> pg_backend_pid();" \
-      'DROP DATABASE IF EXISTS :"stage_db";' \
-      | docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -v stage_db="$STAGE_DB" >/dev/null 2>&1 || true
+    if [[ -n "${STAGE_OID:-}" && "$(stage_id)" == "$STAGE_OID" ]]; then
+      printf '%s\n' "SELECT format('DROP DATABASE %I',datname) FROM pg_database WHERE datname=:'stage_db' AND oid=:'oid'::oid AND datconnlimit=0 AND NOT pg_is_in_recovery() AND (SELECT system_identifier::text FROM pg_control_system())=:'sysid' AND NOT EXISTS(SELECT FROM pg_stat_activity WHERE datname=:'stage_db')" '\gexec' |
+        docker exec -i "$PG_CONTAINER" psql -U postgres -d postgres -X -At -v ON_ERROR_STOP=1 -v oid="$STAGE_OID" -v stage_db="$STAGE_DB" -v sysid="$EXPECTED_SYSID" >/dev/null || echo STOP_STAGE_UNCONFIRMED >&2
+    fi
   fi
 }
 trap cleanup_stage EXIT
@@ -101,6 +105,8 @@ case "$PROV" in
     ;;
 esac
 
+STAGE_OID="$(stage_id)"
+[[ "$STAGE_OID" =~ ^[1-9][0-9]*$ ]]
 STAGE_CREATED=1
 EXPECTED_PROPS="${ENC}|${COL}|${CTY}|${PROV}|${ICU}|${RULES}|${COLLVER}|postgres"
 ACTUAL_PROPS="$(printf '%s\n' "SELECT pg_encoding_to_char(encoding) || '|' || datcollate || '|' || datctype || '|' || datlocprovider::text || '|' || coalesce(daticulocale, '') || '|' || coalesce(daticurules, '') || '|' || coalesce(datcollversion, '') || '|' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = :'stage_db';" \
@@ -173,6 +179,7 @@ PROOF_TOOL="$(dirname "$0")/01b-proof.py"
 printf '%s  %s\n' "${PROOF_TOOL_SHA256:?}" "$PROOF_TOOL" | sha256sum -c -
 "$PYTHON_BIN" -I -B "$PROOF_TOOL" prepare
 NEW_OID="$(jq -er .new "$SWAP_PROOF")"
+test "$NEW_OID" = "$STAGE_OID"
 printf '%s\n' \
   "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname IN (:'target_db', :'stage_db') AND pid <> pg_backend_pid();" \
   'BEGIN;' \
