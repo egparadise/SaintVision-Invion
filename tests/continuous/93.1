@@ -1,0 +1,32 @@
+( start || exit
+ready REPO PYTHON_BIN APPROVED_SHA; : "${REPO:?}" "${PYTHON_BIN:?}"; tool() { "$PYTHON_BIN" -B "$REPO/tools/pitr_archive.py" --config /etc/saintvision/pitr.json "$@"; }
+cmp -- "$REPO/tools/pitr_archive.py" /opt/saintvision/current/tools/pitr_archive.py || { echo '중단: 설치된 릴리스의 도구가 승인된 것과 다릅니다' >&2; exit 2; }
+"$PYTHON_BIN" -I -c 'import json, os; raise SystemExit(os.path.ismount(json.load(open("/etc/saintvision/pitr.json"))["offsite"] or ""))' || { echo '중단: offsite가 연결 지점 자체입니다. 켜지 말고 NB-90b부터 다시 하세요' >&2; exit 2; }
+tool verify --switch
+sudo -v </dev/tty
+sudo install -m 0644 "$REPO/deploy/release/sv-pitr-collect.service" "$REPO/deploy/release/sv-pitr-collect.timer" /etc/systemd/system/
+sudo systemctl daemon-reload; sudo systemctl enable --now sv-pitr-collect.timer
+since="$(date +%s%6N)"; SECONDS=0
+while :; do
+  RC=0; LOG="$(sudo journalctl -u sv-pitr-collect.service --since "@${since%??????}" -o json --no-pager)" || { echo '중단: 타이머의 기록을 읽지 못했습니다' >&2; exit 1; }
+  "$PYTHON_BIN" -I -c 'import json, sys
+since, waited = int(sys.argv[1]), int(sys.argv[2])
+good, refused, odd = {}, [], []
+for line in filter(str.strip, sys.stdin):
+    row = json.loads(line)
+    text, run = row.get("MESSAGE"), row.get("_SYSTEMD_INVOCATION_ID")
+    if int(row["__REALTIME_TIMESTAMP"]) < since or not run or not isinstance(text, str) or not text.startswith("{"): continue
+    value = json.loads(text)
+    if "refused" in value: refused.append(value["refused"])
+    if "alarms" in value:
+        codes = {a["code"] for a in value["alarms"]}
+        if codes - {"NO_BASE_BACKUP", "BASE_BACKUP_OLD"}: odd.append(sorted(codes))
+        else: good[run] = sorted(codes)
+if refused or odd: raise SystemExit("중단: 타이머 결과에 문제가 있습니다. 경보 %s, 거절 %s" % (odd[-1:], refused[-1:]))
+if len(good) >= 2: print("ARCHIVING_OK 새 타이머 결과 %d번, %d초, 남은 경보 %s" % (len(good), waited, list(good.values())[-1])); sys.exit(0)
+if waited >= 240: raise SystemExit("중단: %d초 동안 새 성공 결과가 %d번뿐입니다. 두 번이어야 합니다" % (waited, len(good)))
+sys.exit(4)' "$since" "$SECONDS" <<<"$LOG" || RC=$?
+  [ "$RC" = 4 ] || exit "$RC"
+  sleep 5
+done
+)

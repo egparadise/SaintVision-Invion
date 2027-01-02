@@ -1,0 +1,62 @@
+( start || exit; umask 077
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+SLOT='<node1, node2, node4 가운데 이 PC의 자리>'
+TAR_SHA='<NB-149 화면에서 적은 이 자리 묶음의 SHA-256 64자>'
+PIN='<PC3 승인 화면에서 적은 창설 원문의 SHA-256 64자>'
+[[ $SLOT =~ ^node[124]$ && $TAR_SHA =~ ^[0-9a-f]{64}$ && $PIN =~ ^[0-9a-f]{64}$ ]] || { echo '중단: 세 칸을 확인하세요. PC3에서는 붙이지 않습니다' >&2; exit 2; }
+python3 -I - "$SLOT" "$TAR_SHA" "$PIN" <<'PY'
+import hashlib, io, os, stat, subprocess, sys, tarfile
+from pathlib import Path
+slot, tar_sha, pin = sys.argv[1:]
+source, home = Path("/etc/saintvision/handover/bundles") / (slot + ".tar"), Path("/etc/saintvision/founding-approved")
+out = home / "founding.json"
+
+
+def need(ok, why):
+    if not ok:
+        raise SystemExit("중단: " + why)
+
+
+def safe(path, mode, kind=stat.S_ISREG):
+    need(path.resolve(strict=True) == path, "바른 경로가 아닙니다: " + str(path))
+    s = path.lstat()
+    need(kind(s.st_mode) and s.st_uid == 0 and stat.S_IMODE(s.st_mode) == mode and (kind is stat.S_ISDIR or s.st_nlink == 1), "root만 여는 것이 아닙니다: " + str(path))
+    for up in path.parents:
+        need(up.stat().st_uid == 0 and not up.stat().st_mode & 0o022, "위의 폴더를 다른 계정이 바꿀 수 있습니다: " + str(up))
+
+
+def main():
+    need(os.path.lexists(source), "carry로 온 묶음이 없습니다: " + str(source))
+    safe(source, 0o600)
+    with source.open("rb") as file:
+        raw = file.read(65537)
+    need(len(raw) <= 65536 and hashlib.sha256(raw).hexdigest() == tar_sha, "묶음이 PC3 화면에서 적은 해시와 다릅니다")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tar:
+        found = [m for m in tar.getmembers() if m.name == slot + "/founding.json"]
+        need(len(found) == 1 and found[0].isreg(), "묶음에 창설 원문이 없습니다. 예전 NB-149로 만든 묶음입니다")
+        data = tar.extractfile(found[0]).read()
+    need(hashlib.sha256(data).hexdigest() == pin, "창설 원문이 승인 해시와 다릅니다")
+    if not os.path.lexists(home):
+        home.mkdir(mode=0o700)
+        subprocess.run(["sync", "--", home.parent], check=True)
+    safe(home, 0o700, stat.S_ISDIR)
+    if not os.path.lexists(out):
+        part = home / ("founding.json.part-" + os.urandom(6).hex())
+        with part.open("xb") as file:
+            file.write(data)
+            file.flush()
+            os.fsync(file.fileno())
+        subprocess.run(["mv", "-T", "-n", "--", part, out], check=True)  # 다 쓴 파일만 한 번에 놓음
+        need(not os.path.lexists(part), "그사이 다른 파일이 생겼습니다: " + str(out))
+    safe(out, 0o600)
+    need(out.read_bytes() == data, "내용이 다른 파일이 이미 있습니다. 지우지 말고 알립니다: " + str(out))
+    subprocess.run(["sync", "--", home], check=True)
+    print("FOUNDING_APPROVED", slot, out, pin)
+
+
+try:
+    main()
+except (OSError, tarfile.TarError, subprocess.SubprocessError) as error:
+    raise SystemExit("중단: 파일을 읽거나 쓰지 못했습니다 (" + type(error).__name__ + ")") from None
+PY
+)
