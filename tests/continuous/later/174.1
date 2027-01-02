@@ -13,7 +13,7 @@ if ($without -cnotmatch '^(-|node[1-5](,node[1-5]){0,2})$' -or ($without -cne '-
 $words = @($step -csplit '-'); if ($needs) { $words += $batch }
 if ($without -cne '-') { foreach ($s in $without -csplit ',') { $words += @('--without', $s) } }
 $tool = Join-Path $copy 'fieldtrial\sv_round.py'
-if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash -ne '81c1ac89112c1382b75a69547ae802b15eb1563ea74a29204798c59e5b007d07') { throw '중단: sv_round.py가 승인된 파일과 다릅니다' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash -ne '691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d') { throw '중단: sv_round.py가 승인된 파일과 다릅니다' }
 Push-Location $copy
 try { & $python -B $tool @words } finally { Pop-Location }
 if ($LASTEXITCODE) { throw '중단: 위의 멈춘 곳을 확인하세요. 다음 단계로 가지 않습니다' }

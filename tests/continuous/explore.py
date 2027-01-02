@@ -229,7 +229,7 @@ def main(relay_only=False):
         phase("pc3-host")
         quiet(fx.host)
         quiet(fx.cmd,"systemctl","mask","--runtime","nginx.service")
-        quiet(fx.cmd,"apt-get","install","-yqq","--no-install-recommends","nginx","sshfs","less","lsof","gnupg","libnss3-tools","tmux","python3-cryptography","openssh-server")
+        quiet(fx.cmd,"apt-get","install","-yqq","--no-install-recommends","nginx","less","lsof","gnupg","libnss3-tools","tmux","python3-cryptography","openssh-server")
         phase("images")
         from concurrent.futures import ThreadPoolExecutor
         def build(pc):
@@ -238,7 +238,7 @@ def main(relay_only=False):
                 body+="\nRUN apt-get update && apt-get install -yqq --no-install-recommends python3-cryptography\n"
             if pc=="pc5":
                 body+="\nRUN apt-get update && apt-get install -y --no-install-recommends libicu74 libssl3t64 nginx iproute2 docker.io && (command -v docker || apt-get install -yqq --no-install-recommends docker-cli) && mkdir -p /opt/microsoft/powershell\n"
-            if pc=="pc5": body+='\nRUN apt-get update && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus && mkdir -p /etc/docker && echo \'{"storage-driver":"vfs","iptables":false,"ip6tables":false,"bip":"172.28.5.1/24","ip-forward":false,"ip-masq":false}\' >/etc/docker/daemon.json && systemctl enable docker.service && systemctl mask nginx.service\n'
+            if pc=="pc5": body+='\nRUN apt-get update && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus && mkdir -p /etc/docker && echo \'{"storage-driver":"vfs","iptables":false,"ip6tables":false,"bip":"198.18.5.1/24","ip-forward":false,"ip-masq":false}\' >/etc/docker/daemon.json && systemctl enable docker.service && systemctl mask nginx.service\n'
             if pc=="pc2":
                 body+="\nRUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y libpam-systemd sudo python3-cryptography && useradd -m -s /bin/bash trialuser\n"
             if pc=="ubuntu24":
@@ -369,6 +369,11 @@ def main(relay_only=False):
                 print("ITEM",int(number),state,flush=True,file=report)
             if any(x[2] in ("UNREAD","DIFF") for x in rows):return False
             details={x[1]:x[3] for x in rows}
+            if not again:
+                missing=re.fullmatch(r"missing now: to install:(.*?) not needed on PC1:.*",details["15"])
+                require(missing is not None,"NB-225b missing list")
+                c["pc1_missing"]=missing[1].split()
+                require(bool(c["pc1_missing"])==(dict((n,state) for _,n,state,_ in rows)["15"]=="INSTALL"),"NB-225b missing state")
             require(details["18"]=="no containers","inventory")
             disk_read(details["21"])
             phase("NB-242")
@@ -418,7 +423,7 @@ def main(relay_only=False):
             if args[0]=="ubuntu24":phase("NB-238a-transfer")
             return transfer(*args)
         ctx["copy"]=timed_copy
-        ctx["pc1_os_install"]=fx.pc1_install(m)
+        m.give("pc1",Path.cwd()/"pc1_additions.py","/root/pc1_additions.py")
         ctx["additions_review"]=lambda *args:quiet(fx.additions,*args)
         class Inputs(dict):
             def __missing__(self,k):
@@ -682,7 +687,7 @@ def main(relay_only=False):
             ctx["pc3_issuance_ready"]=ctx["tenant"]
             require(owner_prepare.run(ctx) is True,"owner custody")
             def db_log(label,*unused):
-                if label in ("CHECK_S13_SERVERS_FIVE_ONLINE_CLOSED","CHECK_S13_BOOT_FOUR_NODE5_ON","CHECK_PC5_BOOT_CALL"):
+                if label in ("CHECK_S13_SERVERS_FIVE_ONLINE_CLOSED","CHECK_S13_BOOT_FOUR_NODE5_ON","CHECK_PC5_BOOT_CALL","S13_LINUX_EMPTY_ENGINE_WINDOWS_K1_UNVERIFIED"):
                     print(label,file=report,flush=True)
             ctx["db_log"]=db_log
             quiet(s11_link.prepare8,ctx,s9_s13.Later(ctx))
@@ -718,8 +723,11 @@ def main(relay_only=False):
             quiet(later.issue,out,registered)
             phase("S11-backup")
             quiet(later.stop_and_backup)
+            import linux_boot_probe
+            checked=linux_boot_probe.bind(ctx,later)
             require(quiet(s11_link.run,ctx,later,out,registered) is ctx,"S13 context")
-            print("S13_LINKED_SAME_LEDGER LINUX_PC5 NO_S14",file=report,flush=True)
+            require(checked==list(s9_s13.SLOTS[:-1]),"Linux checks")
+            print("S13_LINKED_SAME_LEDGER LINUX_PC5 NO_S14 WINDOWS_K1_UNVERIFIED",file=report,flush=True)
             phase("S14-input")
             raise RuntimeError("next stage not supplied")
     except Exception as exc:

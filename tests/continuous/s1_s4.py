@@ -1060,6 +1060,7 @@ def receipt_store(c,stage):
     if rc:
         reason="중단: 물리 디스크를 알아낼 수 없습니다. 별도 디스크를 적습니다. 없으면 소유자의 승인을 받습니다"
         observed=[x for x in answer.splitlines() if x.strip()]
+        if observed[-2:]==["종료 코드 1","exit"]:observed.pop()
         require(rc==1 and observed in (["DISK unknown",reason,"종료 코드 1"],[reason,"DISK unknown","종료 코드 1"]),"326 refusal")
         from job_channels import hosted
         hosted()

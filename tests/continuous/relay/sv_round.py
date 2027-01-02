@@ -40,7 +40,20 @@ FIRST = {"receipt": "설치 영수증", "proof": "마감 증명", "commit": "서
 PLAN = {"plan.json": ("node3", ["node2", "node5"]), "legacy.json": ("node3", ["node2", "node5"]), "use01b.json": ("node3", ["node2", "node5"]),
         "plan-signatures.json": ("node5", ["node2", "node3"])}
 # 창설 때 한 PC가 만들고 다른 PC가 읽는 공개 파일: 폴더 -> 파일 -> (만드는 자리, 받는 자리). 두 쪽의 표는 같아야 한다
+PUBLIC_FLOW = {
+    "gateway": {"request.csr": ("node3", ["node2"]), "fullchain.pem": ("node2", ["node3"]), "ca.pem": ("node2", ["node3"])},
+    "stop-key": {"operator.pub": ("node5", ["node1", "node2", "node3", "node4"])},
+    "mode-key": {"operator.pub": ("node5", ["node3"])},
+    "product-key": {"product.pub": ("node3", ["node2", "node5"])},
+    "csr-temporary": {"CP.csr": ("node3", ["node2"])},
+    "csr-full": {role + ".csr": ("node3", ["node2"]) for role in ("CP", "node1", "node3", "node4", "node5")},
+    "transfer-key": {"transfer.pub": ("node5", ["node2"]), "transfer.spki-sha256": ("node5", ["node2"])},
+    "history-issued": {"history.json": ("node2", ["node3"])},
+    "mode-enable": {"enable.json": ("node3", ["node5"]), "enable.sig": ("node5", ["node3"])},
+    "screen": {"auth-config.js": ("node3", ["node5"])},
+}
 FLOW = {
+    **PUBLIC_FLOW,
     "installation": {"installation.json": ("node3", ["node2", "node5"]), "installation.sha256": ("node3", ["node2", "node5"]),
                      "inventory.json": ("node3", ["node5"]), "installation.sig": ("node5", ["node2", "node3"]), "chain.pem": ("node2", ["node3"])},
     "history-temporary": {"history.json": ("node2", ["node3"])},
@@ -56,6 +69,121 @@ NODE5 = ["node5.csr", "node5.json", "node5.argv.json", "bootstrap.pub", "bootstr
 
 def public(raw):
     require(0 < len(raw) <= 65536 and b"PRIVATE KEY" not in raw.upper() and b"AGE-SECRET-KEY" not in raw.upper(), "공개 파일이 아닙니다")
+    return raw
+
+
+def signature64(raw):
+    value = b64decode(raw, validate=True)
+    require(len(value) == 64 and b64encode(value) == raw, "invalid public signature")
+
+
+def issued_history(raw):
+    """Transport schema only. The consumer must replay the signed evidence with the pinned plan."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization as ser
+    doc = parse(raw)
+    rows = doc["history"]
+    require(set(doc) == {"history"} and type(rows) is list and 3 <= len(rows) <= 5, "invalid history")
+    fields = set("purpose tenant epoch planId planSha256 operation slot number previous spki nonce expires".split())
+    for i, row in enumerate(rows):
+        r = row["request"]
+        slot = ("root", "issuer")[i] if i < 2 else "CP"
+        require(set(row) == {"request", "ack", "result"} and set(r) == fields
+                and r["purpose"] == "saintvision/bootstrap-reservation/v1" and r["slot"] == slot
+                and type(r["number"]) is int and r["number"] == max(1, i - 1)
+                and all(str(UUID(r[k])) == r[k] for k in ("tenant", "epoch", "planId", "operation"))
+                and UUID(r["operation"]).version == 4 and (r["operation"] == r["planId"]) == (i < 2)
+                and all(r[k] == rows[0]["request"][k] for k in ("tenant", "epoch", "planId", "planSha256"))
+                and all(HEX.fullmatch(r[k]) for k in ("planSha256", "spki", "nonce"))
+                and r["previous"] == digest(canonical(rows[:i]))
+                and datetime.strptime(r["expires"], "%Y-%m-%dT%H:%M:%S.%fZ").isoformat(timespec="microseconds") + "Z" == r["expires"],
+                "invalid reservation")
+        signature64(row["ack"].encode("ascii"))
+        if row["result"] == "spent" and 2 <= i < len(rows) - 1:
+            continue
+        der = b64decode(row["result"], validate=True)
+        cert = x509.load_der_x509_certificate(der)
+        require(b64encode(der).decode() == row["result"] and cert.public_bytes(ser.Encoding.DER) == der
+                and digest(cert.public_key().public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)) == r["spki"],
+                "invalid public certificate")
+
+
+def enable_document(raw):
+    require(len(raw) <= 16384, "document too large")
+    doc = parse(raw)
+    fields = set("purpose tenant previousVersion operatorPersonId operatorSubject operatorClientId measurementId "
+                 "measurementResultSha256 receiptSpki decisionSha256 reason expires".split())
+    require(set(doc) == fields and doc["purpose"] == "saintvision/approval-mode/v1"
+            and all(str(UUID(doc[k])) == doc[k] for k in ("tenant", "operatorPersonId", "measurementId"))
+            and all(HEX.fullmatch(doc[k]) for k in ("measurementResultSha256", "receiptSpki", "decisionSha256"))
+            and all(doc[k] and doc[k].isprintable() for k in ("operatorSubject", "operatorClientId", "reason"))
+            and doc["reason"].strip() == doc["reason"] and len(doc["reason"]) <= 300
+            and type(doc["previousVersion"]) is int and doc["previousVersion"] >= 0
+            and datetime.fromisoformat(doc["expires"]).astimezone(timezone.utc).isoformat() == doc["expires"],
+            "invalid approval document")
+
+
+def screen_config(raw):
+    import re
+    from render_portal_idp_config import render_auth_config, signing_keys, clean_issuer
+    prefix = b"\nwindow.__SAINTVISION_CONFIG__ = "
+    doc = json.loads(raw.split(prefix, 1)[1][:-2].decode("ascii"), object_pairs_hook=unique)
+    issuer = clean_issuer(doc["issuer"])
+    keys = signing_keys(doc["jwks"], "public screen")
+    require(re.fullmatch(r"https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?/realms/[A-Za-z0-9_.-]+", issuer)
+            and all(re.fullmatch(r"[A-Za-z0-9_-]+", k[field]) for k in keys
+                    for field in (("kid", "n", "e") if k["kty"] == "RSA" else ("kid", "x", "y")))
+            and raw == render_auth_config("cutover", issuer, "https://127.0.0.1:18443/callback", keys).encode(),
+            "invalid public screen configuration")
+
+
+def transfer_pair(key, pin):
+    from cryptography.hazmat.primitives import serialization as ser
+    der = ser.load_pem_public_key(key).public_bytes(ser.Encoding.DER, ser.PublicFormat.SubjectPublicKeyInfo)
+    require(digest(der).encode() == pin, "transfer pin differs")
+
+
+def carried(name, file, raw):
+    public(raw)
+    try:
+        return validated(name, file, raw)
+    except Exception:
+        raise ValueError("invalid handover file") from None
+
+
+def validated(name, file, raw):
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from cryptography.hazmat.primitives.asymmetric.ec import SECP256R1, EllipticCurvePublicKey
+    require(file in FLOW.get(name, {}), "unlisted file")
+    if name not in PUBLIC_FLOW:
+        return raw
+    if file.endswith(".pub"):
+        key = ser.load_pem_public_key(raw)
+        require(isinstance(key, Ed25519PublicKey) and key.public_bytes(ser.Encoding.PEM, ser.PublicFormat.SubjectPublicKeyInfo) == raw,
+                "one public key required")
+    elif file.endswith(".csr"):
+        csr = x509.load_pem_x509_csr(raw)
+        key = csr.public_key()
+        valid = isinstance(key, EllipticCurvePublicKey) and isinstance(key.curve, SECP256R1) if name == "gateway" else isinstance(key, Ed25519PublicKey)
+        require(valid and csr.is_signature_valid and csr.public_bytes(ser.Encoding.PEM) == raw, "invalid certificate request")
+    elif file.endswith(".pem"):
+        cert = x509.load_pem_x509_certificate(raw)
+        require(cert.public_bytes(ser.Encoding.PEM) == raw and
+                cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca == (file == "ca.pem"), "invalid gateway certificate")
+    elif file == "transfer.spki-sha256":
+        require(len(raw) == 64 and HEX.fullmatch(raw.decode("ascii")), "invalid transfer pin")
+    elif file == "history.json":
+        issued_history(raw)
+    elif file == "enable.json":
+        enable_document(raw)
+    elif file == "enable.sig":
+        signature64(raw)
+    elif file == "auth-config.js":
+        screen_config(raw)
+    else:
+        raise ValueError("unknown public file")
     return raw
 
 
@@ -130,10 +258,32 @@ def private(path):
     return relay.protected(path)
 
 
+def receive_public(path, raw):
+    # Publish a fully written file without replacing a concurrent arrival.
+    tmp = path.with_name(".carry-" + secrets.token_hex(16))
+    append(tmp, raw)
+    try:
+        if os.name == "nt":
+            os.rename(tmp, path)
+        else:
+            os.link(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def carry():
     cfg, home = config(nodes=False), private(TRUST / "handover")
-    found = {slot: answer["sets"] for slot, answer in everyone(lambda slot: call(cfg, slot, "handover-list"), LINUX).items()}
-    found["node5"] = {name: {f: digest(public(read(home / name / f))) for f in files if os.path.lexists(home / name / f)} for name, files in FLOW.items()}
+    found = {}
+    for slot, answer in everyone(lambda slot: call(cfg, slot, "handover-list"), LINUX).items():
+        require(answer["slot"] == slot, "wrong handover host")
+        found[slot] = answer["sets"]
+        for name, files in found[slot].items():
+            require(name in FLOW and type(files) is dict and all(
+                f in FLOW[name] and (slot == FLOW[name][f][0] or slot in FLOW[name][f][1])
+                and HEX.fullmatch(pin) for f, pin in files.items()), "invalid handover list")
+    found["node5"] = {name: {f: digest(carried(name, f, read(home / name / f))) for f, (maker, readers) in files.items() if "node5" in (maker, *readers) and os.path.lexists(home / name / f)} for name, files in FLOW.items()}
+    if found["node5"]["transfer-key"]:
+        transfer_pair(*(read(home / "transfer-key" / file) for file in ("transfer.pub", "transfer.spki-sha256")))
     rows = [(name, f, maker, reader) for name, files in FLOW.items() for f, (maker, readers) in files.items()
             for reader in readers if f in found[maker].get(name, {})]
     wrong = [row for row in rows if found[row[3]].get(row[0], {}).get(row[1], found[row[2]][row[0]][row[1]]) != found[row[2]][row[0]][row[1]]]
@@ -144,9 +294,9 @@ def carry():
     for name, f, maker, reader in todo:
         want = found[maker][name][f]
         raw = read(home / name / f) if maker == "node5" else b64decode(call(cfg, maker, "handover-send", name, f)["files"][f], validate=True)
-        require(digest(public(raw)) == want, name + "/" + f + ": 옮기는 사이에 바뀌었습니다")
+        require(digest(carried(name, f, raw)) == want, name + "/" + f + ": 옮기는 사이에 바뀌었습니다")
         if reader == "node5":
-            append(private(home / name) / f, raw)
+            receive_public(private(home / name) / f, raw)
             kept = digest(read(home / name / f))
         else:
             kept = call(cfg, reader, "handover-store", name, f, data=dict(files={f: b64encode(raw).decode("ascii")}))["sha256"]

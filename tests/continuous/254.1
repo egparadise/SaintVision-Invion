@@ -17,7 +17,15 @@ ROOT, KEEP = Path("/opt/saintvision"), Path("/root/saintvision-pc1-tools.list")
 FIELD = {"s12.py": "f9605991db1ce5bd6f73d5794fe2d11612fdef64467911cc1ec61a1a632c627b", "s14.py": "e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf",
          "renewal_step.py": "e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe", "cut_stop.py": "f5bf98ecd4ca65419cd7c243ef32660a9493c52f597b9ef811df5b5f1e9ca455",
          "node_record_trial.py": "1781b51dbe73c7b412c4586a3bc8997a62498366ad6bf6fce6fe1e11fe389f01"}
-LINKS = {"venv/lib64": "lib", "venv/bin/python": "python3.12", "venv/bin/python3": "python3.12", "venv/bin/python3.12": "/usr/bin/python3.12"}
+import platform
+o = platform.freedesktop_os_release()
+if (o.get("ID"), o.get("VERSION_ID"), o.get("VERSION_CODENAME"), sys.version_info[:2]) not in {("ubuntu","24.04","noble",(3,12)), ("ubuntu","26.04","resolute",(3,14))}:
+    raise SystemExit("중단: PC1 배포판과 Python이 맞지 않습니다")
+py = "python%d.%d" % sys.version_info[:2]
+if str(Path("/usr/bin/python3").resolve(strict=True)) != "/usr/bin/" + py: raise SystemExit("중단: 기본 Python 경로")
+LINKS = {"venv/lib64": "lib", "venv/bin/python": py, "venv/bin/python3": py, "venv/bin/"+py: "/usr/bin/"+py}
+if py == "python3.14" and sys.getfilesystemencoding() == "utf-8":
+    LINKS["venv/bin/\U0001d70bthon"] = py
 GIT = r"HEAD|FETCH_HEAD|config|description|index|packed-refs|info/exclude|hooks/[a-z-]+\.sample|objects/[0-9a-f]{2}/[0-9a-f]{38}|objects/pack/pack-[0-9a-f]{40}\.(pack|idx|rev)|objects/info/(packs|commit-graph|commit-graphs/(commit-graph-chain|graph-[0-9a-f]{40}\.graph))|logs/HEAD|(logs/)?refs/(heads|remotes/origin|tags)/[A-Za-z0-9._/-]+"
 sha = lambda raw: hashlib.sha256(raw).hexdigest()
 show = lambda names: ", ".join(ascii(str(n)) for n in sorted(names)[:20])
@@ -86,9 +94,9 @@ if step == "make":
     same({n: v for n, v in made.items() if n not in egg}, {**source, **{"build/lib/" + n: v for n, v in product.items()}}, "build")
     folder = Path(wheels); text = (folder / "SHA256SUMS").read_bytes(); need(sha(text) == list_sha, "wheel 목록이 승인한 것이 아닙니다")
     listed = dict(reversed(l.split("  ", 1)) for l in text.decode().splitlines()); need({p.name for p in folder.iterdir()} == {*listed, "SHA256SUMS"}, "wheel 폴더가 목록과 다릅니다")
-    venv, site, known, tops, skipped = inside("venv"), "lib/python3.12/site-packages/", set(), {}, set()
-    programs = {"activate", "activate.csh", "activate.fish", "Activate.ps1", "pip3.12", *project["scripts"]}
-    boot = list(Path("/usr/share/python-wheels").glob("pip-*.whl")) + list(Path("/usr/lib/python3.12/ensurepip/_bundled").glob("pip-*.whl"))
+    venv, site, known, tops, skipped = inside("venv"), f"lib/{py}/site-packages/", set(), {}, set()
+    programs = {"activate", "activate.csh", "activate.fish", "Activate.ps1", "pip"+py[6:], *project["scripts"]}
+    boot = list(Path("/usr/share/python-wheels").glob("pip-*.whl")) + list(Path(f"/usr/lib/{py}/ensurepip/_bundled").glob("pip-*.whl"))
     for p in [folder / n for n in sorted(listed)] + boot:
         raw = p.read_bytes(); need(p in boot or sha(raw) == listed[p.name], "wheel이 목록과 다릅니다: " + ascii(p.name))
         with zipfile.ZipFile(io.BytesIO(raw)) as z: inner = {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
@@ -102,18 +110,21 @@ if step == "make":
             part, at = n.split("/", 2), site + n
             if part[0].endswith(".data"):
                 if part[1] == "scripts": programs.add(part[2]); continue   # 설치할 때 첫 줄이 바뀐다
-                name = re.search(rb"(?m)^Name: (\S+)", inner[info + "/METADATA"])[1].decode(); at = {"purelib": site, "platlib": site, "headers": f"include/site/python3.12/{name}/", "data": ""}[part[1]] + part[2]
+                name = re.search(rb"(?m)^Name: (\S+)", inner[info + "/METADATA"])[1].decode(); at = {"purelib": site, "platlib": site, "headers": f"include/site/{py}/{name}/", "data": ""}[part[1]] + part[2]
             need(at in venv and venv[at][0] == sha(b), "가상환경이 wheel과 다릅니다: " + ascii(n)); known.add(at)
     need(skipped <= {"setuptools", "wheel", "packaging"}, "설치되지 않은 꾸러미가 있습니다: " + show(skipped - {"setuptools", "wheel", "packaging"}))
     same({n[len(site):]: v for n, v in venv.items() if n.startswith(site + "inv/") and not n.endswith(".pyc")}, product, "설치된 제품"); known |= {site + n for n in product}
     need({n[4:] for n in venv if n.startswith("bin/")} == programs, "가상환경의 실행 파일이 빠졌거나 모르는 것입니다: " + show({n[4:] for n in venv if n.startswith("bin/")} ^ programs))
     mine = f"{ours}-{project['version']}.dist-info"; infos = {n[len(site):].split("/", 1)[0] for n in venv if re.match(re.escape(site) + r"[^/]+\.dist-info/", n)}; need(infos == {*tops, mine}, "꾸러미가 빠졌거나 모르는 것입니다: " + show(infos ^ {*tops, mine}))
     must = {"pyvenv.cfg", *("bin/" + n for n in programs), *(f"{site}{i}/{n}" for i in infos for n in ("RECORD", "INSTALLER")), *(f"{site}{mine}/{n}" for n in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "direct_url.json"))}
+    if py == "python3.14":
+        need(venv.get(".gitignore", ("",))[0] == sha(b"# Created by venv; see https://docs.python.org/3/library/venv.html\n*\n"), "venv .gitignore 확인")
+        must.add(".gitignore")
     need(must <= set(venv), "가상환경에 빠진 파일이 있습니다: " + show(must - set(venv))); known |= must | {f"{site}{i}/REQUESTED" for i in infos}
-    left = [n for n in set(venv) - known if not ((c := re.fullmatch(r"(.*/)__pycache__/([^/]+)\.cpython-312\.pyc", n)) and c[1] + c[2] + ".py" in known)]
+    left = [n for n in set(venv) - known if not ((c := re.fullmatch(rf"(.*/)__pycache__/([^/]+)\.{sys.implementation.cache_tag}\.pyc", n)) and c[1] + c[2] + ".py" in known)]
     need(not left, "가상환경에 모르는 파일이 있습니다: " + show(left))
     full = {str(q) for n in [*data, *links, *folders] for q in Path(n).parents}; empty = {n for n in folders - full if not re.fullmatch(r"(repo|current)/\.git/(branches|refs/(heads|tags)|objects/(info|pack))", n)}
-    empty -= {"venv/include/python3.12", build[0] + "/control-plane/build/bdist.linux-x86_64"}; need(not empty, "모르는 빈 폴더가 있습니다: " + show(empty))
+    empty -= {f"venv/include/{py}", build[0] + "/control-plane/build/bdist.linux-x86_64"}; need(not empty, "모르는 빈 폴더가 있습니다: " + show(empty))
 body = ("\n".join(rows) + "\n").encode(); got = sha(body)
 if step == "make":
     if os.path.lexists(KEEP): need(KEEP.is_file() and not KEEP.is_symlink() and KEEP.read_bytes() == body, "전에 만든 목록과 다릅니다")

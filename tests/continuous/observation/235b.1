@@ -1,0 +1,32 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T4부터 다시 붙입니다' >&2; exit 2; }
+STEP='<look, pause, resume, alone, clear 가운데 하나>'
+[[ $STEP =~ ^(look|pause|resume|alone|clear)$ ]] || { echo '중단: STEP을 고치세요' >&2; exit 2; }
+U=saintvision-node.service; files "${ROOT:?}/fixed-host.json"
+CID="$("$PY" -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["container"])' "$ROOT/fixed-host.json")"; [[ $CID =~ ^[0-9a-f]{64}$ ]] || exit 2
+node() { docker inspect --type container --format '{{.State.Status}} {{.HostConfig.RestartPolicy.Name}}' "$CID" | sed 's/ $/ no/'; }
+has() { [ -e "$ROOT/$1" ] || [ -L "$ROOT/$1" ]; }
+read_all() { local s k; NOW="$(node)" && [[ $NOW =~ ^[a-z]+\ [a-z-]+$ ]] || { echo '중단: 노드 컨테이너를 읽지 못했습니다. 꺼진 것으로 보지 않습니다' >&2; exit 3; }
+  s="$(systemctl show -p LoadState -p UnitFileState -p ActiveState -p SubState -p MainPID -p ControlPID $U)" || s=
+  for k in LoadState UnitFileState ActiveState SubState MainPID ControlPID; do printf -v "$k" '%s' "$(sed -n "s/^$k=//p" <<<"$s")"; done
+  [[ -n $LoadState && -n $ActiveState && -n $SubState ]] || { echo '중단: 감독의 상태를 읽지 못했습니다. 꺼진 것으로 보지 않습니다' >&2; exit 3; }; }
+look() { local m=없음 p=없음; read_all; for k in boot-pin.json boot-paused boot-isolated boot-retired; do has $k || continue; [ -f "$ROOT/$k" ] && [ ! -L "$ROOT/$k" ] || { echo "중단: 보통 파일이 아닙니다: $k" >&2; exit 3; }; done
+  if has boot-paused; then m="$(cat -- "$ROOT/boot-paused")"; fi; if has boot-pin.json; then p=있음; fi; if has boot-isolated; then p=격리; fi; if has boot-retired; then p=회수; fi
+  echo "BOOT_STATE 노드=$NOW 자동=${UnitFileState:-없음} 감독=$ActiveState/$SubState 등록=$p 멈춤표시=$m"; }
+idle() { [[ $ActiveState/$SubState = inactive/dead && ${MainPID:-0} = 0 && ${ControlPID:-0} = 0 && ( $UnitFileState = disabled || $LoadState = not-found ) ]]; }
+off() { read_all; idle && [[ $NOW = "$1 no" ]]; }
+boot() { run "$PY" "${LAN:?}/node_host_boot.py" "$1" --worker-root "$ROOT" "${@:2}"; }
+look
+case "$STEP" in
+  look) ;;
+  pause) has boot-pin.json || { echo '중단: 등록되지 않은 노드입니다. 멈추면 제품으로 다시 켤 수 없습니다. 멈추지 않았습니다' >&2; exit 3; }
+    boot pause; off exited || { echo '중단: 멈춘 것을 확인하지 못했습니다. 키를 쓰지 않습니다' >&2; exit 3; }; echo NODE_PAUSED;;
+  resume) boot resume; for _ in {1..90}; do [[ $(node) = 'running no' ]] && systemctl is-active --quiet $U && break; sleep 1; done
+    systemctl is-enabled --quiet $U && systemctl is-active --quiet $U && [[ $(node) = 'running no' ]] || { look; echo '중단: 노드가 켜진 것을 확인하지 못했습니다' >&2; exit 3; }; echo NODE_RESUMED;;
+  alone) [[ $NOW = 'running no' ]] || { [[ $NOW = 'exited no' ]] && ! has boot-pin.json; } || { echo '중단: 노드가 꺼져 있습니다. resume부터 합니다. 바꾸지 않았습니다' >&2; exit 3; }
+    WAS="${NOW% no}"; boot pause --supervision-only; off "$WAS" || { echo '중단: 확인하지 못했습니다' >&2; exit 3; }; echo NODE_UNSUPERVISED;;
+  clear) ! has boot-pin.json || { echo '중단: 아직 등록된 노드입니다. 바꾸지 않았습니다' >&2; exit 3; }
+    ! has boot-isolated && ! has boot-retired || { echo '중단: 격리했거나 회수한 노드입니다. 지우지 않았습니다' >&2; exit 3; }
+    if has boot-paused; then boot unpause; else echo '표시가 없습니다'; fi; read_all; idle && ! has boot-paused || { echo '중단: 감독이 꺼져 있지 않거나 표시가 남았습니다. 상태 미확인으로 알립니다' >&2; exit 3; }; echo BOOT_MARK_CLEARED;;
+esac
+)

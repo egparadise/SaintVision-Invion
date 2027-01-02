@@ -1,0 +1,17 @@
+export AC='<승인한 현장 도구 폴더>'
+export AC_PINS='8cf170dc93d18de7551e2ab773bdda6674063b36c8280137bcdec9ade2139e9d'
+ready AC
+ac_guard() {
+  filled "${AC:?}" "${AC_PINS:?}" "${APPROVED_SHA:?}" "${PYTHON_BIN:?}"
+  unset PYTHONPATH PYTHONHOME
+  export PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+  tooldir "${REPO:?}"
+  [ -z "$(git status --porcelain --untracked-files=all)" ]
+  (cd "$AC"; [ -O . ]; files "$AC/SHA256SUMS" "$AC/pins.json"
+   printf '%s  %s\n' 'de782132ee4ea251b6c1decc1a883d057bc1ebeeac2757401bdd3eb7fb99ce14' SHA256SUMS "$AC_PINS" pins.json | sha256sum --check -
+   sha256sum --check SHA256SUMS
+   "$PYTHON_BIN" -B -c 'from register import pin;from pathlib import Path;import sys;sys.exit(0 if pin(Path(sys.argv[1]).resolve())==sys.argv[2] else 1)' "$REPO" "$APPROVED_SHA")
+}
+( start || exit
+ac_guard
+)

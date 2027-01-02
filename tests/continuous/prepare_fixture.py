@@ -196,20 +196,18 @@ def signed_package(m):
 WANTED=dict(pc2={"age","python3-venv"},pc3={"age","python3-venv","sshfs","tmux"},pc3pg={"postgresql-client-16"},pc4={"age","postgresql-client-16","python3-pip-whl"})
 def additions(ctx,role,lines):
     """Stand-in for the installer's owner: only new packages, and nothing that the role does not ask for or need."""
+    if role=="pc1":
+        items=[x.split() for x in lines if x.startswith("ADD ")]
+        wanted={"age","python3-pip-whl","python3-setuptools-whl",{"26.04":"python3.14-venv","24.04":"python3.12-venv"}[RELEASE["pc1"]]}
+        if not items or any(len(x)!=4 or x[1] not in wanted or not re.fullmatch("[a-f0-9]{64}",x[3]) for x in items):return None
+        pins=re.findall(r"(?m)^CHECK_ADDITIONS pc1 ([0-9a-f]{64})$","\n".join(lines))
+        return pins[0] if len(pins)==1 else None
     new=[x.split()[1] for x in lines if x.startswith("Inst ")]
     print("ADDITIONS",role,len(new),flush=True)
     if not new or not set(new)<=WANTED[role]|{"libpq5","postgresql-client-common","python3-pip-whl","python3-setuptools-whl","libevent-core-2.1-7t64","libutempter0","libfuse3-4"}|{x for x in new if re.match(r"python3\.1\d-venv$",x)}:
         print("ADDITIONS_UNEXPECTED",role,sorted(new),flush=True); return None
     found=re.findall(r"(?m)^CHECK_ADDITIONS "+role+r" ([0-9a-f]{64})$","\n".join(lines))
     return found[0] if len(found)==1 else None
-
-def pc1_install(m):
-    def install(ctx):
-        """The OS owner's approved installation on PC1. No field block does this yet."""
-        venv={"26.04":"python3.14-venv","24.04":"python3.12-venv"}[RELEASE["pc1"]]
-        m.sh("pc1",f"apt-get -qq update; DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends age {venv} >/dev/null")
-        return True
-    return install
 
 def pc5(m,ctx_inputs):
     """What the PC5 blocks leave behind, on Linux. This never counts as a run of the Windows blocks."""

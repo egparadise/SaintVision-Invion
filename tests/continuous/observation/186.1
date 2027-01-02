@@ -1,0 +1,36 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+CHECK='<keys, on, off 가운데 하나>'
+case "$CHECK" in keys|on|off) ;; *) echo '중단: CHECK는 keys, on, off 가운데 하나입니다' >&2; exit 2 ;; esac
+KEYS=/etc/saintvision/login-keys/login_keys.py; printf '%s  %s\n' '14f7b602bc20c74ab819ccd55eca6650c9e98503df616f1f4fcea7dfb04724a2' "$KEYS" | sha256sum -c --status || { echo '중단: 로그인 공개키 도구가 없거나 승인된 파일이 아닙니다. NB-198a부터 봅니다. 여기서 멈췄습니다' >&2; exit 2; } # 로그인 공개키
+"$PYTHON_BIN" -I -B "$KEYS" "${REPO:?}" need 72 # 로그인 공개키
+[ "$CHECK" != keys ] || { echo "LOGIN_KEYS_OK $(date -u +%FT%TZ)"; exit 0; }
+if [ "$CHECK" = on ]; then for t in sv-upload-writer.timer sv-upload-maintain.timer; do
+  systemctl is-active --quiet "$t" || { echo "중단: 정기 작업이 켜져 있지 않습니다: $t. 파일 항목을 시작하지 않습니다" >&2; exit 3; }; done; fi
+STARTED="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' saintvision-control-plane)"; [[ $STARTED = 'true '* ]] || { echo '중단: 통합 서버가 켜져 있지 않습니다' >&2; exit 3; }
+docker exec -i saintvision-control-plane python -B - "$CHECK" "${STARTED#true }" <<'PY' || { echo '중단: 위의 까닭을 확인하세요. 파일 항목과 05의 9~11을 시작하지 않습니다' >&2; exit 3; }
+import calendar, json, os, re, sys, time
+from pathlib import Path
+want, started = sys.argv[1:]
+try:
+    path = Path(os.environ["INV_API_CONFIG"])
+    # UTC with Z and at most nine digits. Anything else stops here as an error.
+    second, part = re.fullmatch(r"([0-9]{4}(?:-[0-9]{2}){2}T[0-9]{2}(?::[0-9]{2}){2})(?:[.]([0-9]{1,9}))?Z", started).groups()
+    began = calendar.timegm(time.strptime(second, "%Y-%m-%dT%H:%M:%S")) * 10**9 + int((part or "").ljust(9, "0"))
+    # The server read this file once, when it started. A later change is not what it runs with.
+    if max(path.stat().st_ctime_ns, path.stat().st_mtime_ns) >= began: print("UPLOADS_CONFIG_CHANGED"); sys.exit(4)
+    cfg = json.loads(path.read_bytes())
+    on = cfg.get("userUploads") is True and cfg.get("business") is True
+    if on != (want == "on"): print("UPLOADS_" + ("ON_BUT_NOT_DECIDED" if on else "OFF")); sys.exit(3)
+    if on:
+        from inv.db import Database
+        from inv.object_store_config import configured_object_store, parse_object_store_configuration
+        from inv.user_upload_maintenance import check_deployment
+        db = Database(os.environ["INV_RUNTIME_DSN"], recovery_epoch=os.environ["INV_RECOVERY_EPOCH"])
+        check_deployment(db, cfg["identity"]["tenant_id"], configured_object_store(parse_object_store_configuration(cfg["configurationReadiness"]["objectStore"])))
+        print("UPLOADS_PROVED")
+except Exception as error:
+    print("UPLOADS_NOT_PROVED", type(error).__name__); sys.exit(4)
+PY
+if [ "$CHECK" = on ]; then echo "UPLOADS_ON $(date -u +%FT%TZ)"; else echo "UPLOADS_OFF_AS_DECIDED $(date -u +%FT%TZ)"; fi
+)

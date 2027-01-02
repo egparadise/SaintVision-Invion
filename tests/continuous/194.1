@@ -33,8 +33,10 @@ case "$PC" in
     done
     owner=$(dpkg-query -S "$wheel") || exit 2
     [[ $owner == "python3-pip-whl: $wheel" ]] || exit 2 ;;
-  PC1) BASE_PY=$(command -v python3.12) || exit 2
-    "$BASE_PY" -IB -c 'import sys,venv,ensurepip; assert sys.version_info[:2]==(3,12)' ;;
+  PC1) py=$(/usr/bin/python3 -ISB -c 'import platform,sys; o=platform.freedesktop_os_release(); assert (o.get("ID"),o.get("VERSION_ID"),o.get("VERSION_CODENAME"),sys.version_info[:2]) in {("ubuntu","24.04","noble",(3,12)),("ubuntu","26.04","resolute",(3,14))}; print("python%d.%d"%sys.version_info[:2])') || { echo '중단: PC1 배포판과 Python을 확인하세요' >&2; exit 2; }
+    BASE_PY=/usr/bin/$py
+    [[ $(realpath -e /usr/bin/python3) == "$BASE_PY" ]] || exit 2
+    "$BASE_PY" -IB -c 'import venv,ensurepip' ;;
   PC2|PC3) BASE_PY=/usr/bin/python3
     "$BASE_PY" -IB -c 'import sys,venv,ensurepip,platform; o=platform.freedesktop_os_release(); assert (o["ID"],o["VERSION_ID"])==("ubuntu","26.04") and sys.version_info[:3]==(3,14,4)' ;;
 esac

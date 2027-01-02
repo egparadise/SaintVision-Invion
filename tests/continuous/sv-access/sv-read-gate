@@ -11,5 +11,6 @@ case "${SSH_ORIGINAL_COMMAND-}" in
             systemctl list-timers --no-legend --no-pager ;;
   sessions) loginctl list-sessions --no-legend --no-pager ;;
   containers|health|images|runs) exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-read-docker "$SSH_ORIGINAL_COMMAND" ;;
+  boundary) exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-read-boundary ;;
   *) echo 'refused' >&2; exit 64 ;;
 esac

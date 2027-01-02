@@ -3,7 +3,6 @@ from pathlib import Path
 import base64,json,re,shlex,time
 from hashlib import sha256
 from datetime import datetime,timezone
-from contextlib import nullcontext
 from s5_s8 import check_limits,BASE,HEX,PY,OLD,Middle,RESTORE,backup_script,cmd,db,need,one,pin,render,room,terminal_end
 from job_channels import hosted
 
@@ -451,16 +450,27 @@ class Later(Middle):
                  SERVICE="sv_backup" if i==3 else "none",IDENTITY=l["identity"] if i==4 else "none",
                  FOLDER=l["store"] if i==4 else "none",END=l["end"] if i==4 else "none")
         self.nb("215c","pc4","BACKUP_RECORD_READY",FOLDER=l["store"],CHECK=l["record_folder"])
+        self.pc5_engine("look")
+        self.pc5_engine("stop")
+        self.pc5_engine("check")
         script=self.pc5("node_founding_backup_relay","collect","--approval",self.approved,"--sha256",self.sha,"--expires",l["end"],"--work",l["work5"])
         text=self.talk("pc5",script,[(re.compile("Inventory SHA256 ("+HEX+r")\r?\nRetype inventory SHA256: "),lambda m:m[1]),self.operator()])
         proof=one("^Verified and pinned ("+HEX+")$",text)
         need(proof==one("^Inventory SHA256 ("+HEX+")$",text),"inventory")
         c["founding_backup_pin"]=proof
+        self.pc5_engine("check")
         self.receipt("S12",c["env_file"])
+        self.pc5_engine("check")
         self.renewal_ca()
         self.checkfile("pc5",self.f["round"],one(r"Hash -ne '("+HEX+")'",self.b["174",1]))
         self.talk("pc5",self.pc5("external",self.f["round"],"seal"),
                   [("BACKUP DONE 를 적으세요: ","BACKUP DONE"),("Key passphrase: ",c["answer"]("bootstrap"))],"RENEWAL ONLY")
+
+        self.pc5_engine("check")
+        need(self.stopped() and "s12_restart_at" not in c,"pre-restart state")
+        (at,),=db(c,"SELECT clock_timestamp()")
+        self.pc5_engine("start")
+        c["s12_restart_at"]=at
 
     def renewal_ca(self):
         c,l=self.c,self.l
@@ -559,6 +569,10 @@ class Later(Middle):
                 shown=page.locator('[data-testid^="node-status-badge-"]').evaluate_all(
                     "els => els.filter(e=>e.textContent.trim()==='ONLINE').map(e=>e.dataset.testid.slice('node-status-badge-'.length))")
                 need(len(shown)==5 and set(shown)==ids,"five online, blocked")
+                at=c["s12_restart_at"]
+                fresh=db(c,"""SELECT node_id FROM inv.nodes WHERE tenant_id=%s AND status='online'
+                         AND heartbeat_at>%s AND probe_started_at>%s""",c["tenant"],at,at)
+                need(len(fresh)==5 and {k for k, in fresh}==ids,"five new signals")
                 c["workspace_gate"].after_kill()
             finally:page.close()
 
@@ -567,58 +581,96 @@ class Later(Middle):
         text=self.call("pc5",cmd(PY,"-I","-c",LOOK5,node),"PC5_OTHERS_NONE")
         need(text.splitlines()==["PC5_OTHERS_NONE"],"PC5 operator action required")
 
+    def pc5_engine(self,step):
+        import boot_trial
+        node=self.doc["members"]["node5"]["id"]
+        if step=="look":
+            return boot_trial.run5(self,"261",dict(step=step,node=node,line="none"),"PC5_OTHERS_NONE")
+        need(step in ("stop","check","start"),"PC5 step")
+        return boot_trial.run5(self,"235c",dict(step=step,node=node,repo=self.repo5,python=PY),
+                               "PC5_NODE_ON" if step=="start" else "PC5_NODE_OFF")
+
     def boot(self):
+        import boot_trial
+        hosted()
         c,l=self.c,self.l
-        relay=l["boot_method"]=="relay"
-        need(l["boot_method"]=="screen" or relay and l.get("relay_trial") is True,"boot transport")
-        if relay:
-            self.checkfile("pc5",l["boot_round"],"691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d")
-            for i in range(1,5):
-                self.checkfile("pc"+str(i),"/usr/local/sbin/sv-round","e7c806ddae8c8693df80cd9e3699d8ae384c407ca8b2d8ac2a52fae0f71c612f")
-                self.checkfile("pc"+str(i),l["relay_gate"],"8a2ca23e4a7f180289e58bb661c2f16720a34ac55cf5c4c208dfce31a0fef7f7")
+        check=c.get("k1_check")
+        need(l["boot_method"]=="relay" and l.get("relay_trial") is True and callable(check)
+             and "s13_boot_register" not in c and "boot_seconds" not in c,"file boot and K1 required")
+        self.checkfile("pc5",l["boot_round"],"691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d")
+        for i in range(1,5):
+            self.checkfile("pc"+str(i),"/usr/local/sbin/sv-round","e7c806ddae8c8693df80cd9e3699d8ae384c407ca8b2d8ac2a52fae0f71c612f")
+            self.checkfile("pc"+str(i),l["relay_gate"],"8a2ca23e4a7f180289e58bb661c2f16720a34ac55cf5c4c208dfce31a0fef7f7")
         self.checkfile("pc5",l["boot_sign"],"8a4e33962ebdf5bde7bff60dc683cbcfd13e57bff0e2927635fb7fefd7a7d2e6")
-        if "s13_boot_register" in c:
-            hosted()
-            import boot_trial
-            need(not relay and c["s13_boot_register"] is boot_trial.register and "boot_seconds" not in c,"S13 boot source")
-            boot_trial.register(self)
-            times=c["boot_seconds"]
-            need(set(times)==set(SLOTS[:-1]) and all(0<=t<300 for t in times.values()),"S13 boot times")
-            return
-        self.check_pc5_others(self.doc["members"]["node5"]["id"])
-        self.call("pc5",cmd(PY,"-I","-c",STOP5,self.doc["members"]["node5"]["id"]),"PC5_NODE_OFF")
+        self.pc5_engine("look")
+        self.pc5_engine("stop")
         times={}
         for i,slot in enumerate(SLOTS[:-1],1):
             pc="pc"+str(i)
             node=self.doc["members"][slot]["id"]
-            with (c["spawn"]("pc5",self.pc5("external",l["boot_round"],"boot",slot)) if relay else nullcontext()) as child:
-                if relay:child.expect_exact("파일을 나릅니다",timeout=30)
+            began=time.monotonic()
+            out=self.nb("10a",pc,LINEAGE="founding",SLOT=slot)
+            need(one(r"^노드 (\S+)$",out)==node,"boot node")
+            container=one("^컨테이너 ("+HEX+")$",out)
+            request,h=public_line(out,"REQUEST",slot)
+            transport=self.pc5("external",l["boot_round"],"boot",slot)
+            def asked(child):
+                child.expect_exact(f"[{slot}] 요청을 놓음 {h}.",timeout=100)
+            def confirmed(child):
+                child.expect_exact(f"[{slot}] 확인을 놓음 {g}.",timeout=100)
+                child.expect_exact("서명할 폴더 "+str(folder)+"\r\n",timeout=30)
+            with c["spawn"]("pc5",transport) as child:
+                asked(child)
+                need(0<=time.monotonic()-began<900,"request expired")
                 start=time.monotonic()
-                out=self.nb("10a",pc,LINEAGE="founding",SLOT=slot if relay else "none")
-                need(one(r"^노드 (\S+)$",out)==node,"boot node")
-                container=one("^컨테이너 ("+HEX+")$",out)
-                request,h=public_line(out,"REQUEST",slot if relay else None)
-                if relay:child.expect_exact("요청을 놓음 "+h,timeout=100)
                 out=self.nb("10b",REQUEST=request,REQUEST_SHA=h,NODE=node,DSN_FILE=l["runtime"],TOOL=l["boot_tool"])
-                grant,g=public_line(out,"GRANT",slot if relay else None)
+                grant,g=public_line(out,"GRANT",slot)
                 folder=self.five/"handover"/("boot-"+g)
-                if relay:child.expect_exact("서명할 폴더 "+str(folder),timeout=100)
-                else:self.write5(folder/"grant.json",base64.b64decode(grant,validate=True))
-                need(not self.call("pc5","docker ps -q --no-trunc").strip(),"PC5 still running")
-                text=self.talk("pc5",self.pc5("external",l["boot_sign"],"--release",self.repo5,"--folder",folder,
-                    "--pc3-sha256",g,"--slot",slot,"--tenant",c["tenant"],"--epoch",c["epoch"],"--node",node,"--container",container),
-                    [("맞으면 SIGN "+slot+" 을 적으세요: ","SIGN "+slot),self.operator()],"BOOT_SIGNED "+slot+" "+g)
-                if relay:
-                    child.expect_exact("BOOT FILES DONE "+slot+" "+g,timeout=80)
-                    terminal_end(child)
-                signature="none" if relay else one("^BOOT_SIGNATURE ([0-9a-f]{128})$",text)
-                need(time.monotonic()-start<300,"boot expired")
-                text=self.nb("10c",pc,GRANT=grant,GRANT_SHA=g,SIGNATURE=signature)
-                times[slot]=time.monotonic()-start
-                need(times[slot]<300 and text.splitlines().count("BOOT_REGISTERED")==1,"boot registration")
-        self.call("pc5",self.py5("tools/pc5_manager.py","start"))
-        need(len(self.call("pc5","docker ps -q --no-trunc").splitlines())==1,"node5 restart")
-        c["boot_seconds"]=times
+                confirmed(child)
+                import pexpect
+                child.sendintr()
+                child.expect_exact("중단: KeyboardInterrupt",timeout=30)
+                child.expect(pexpect.EOF,timeout=30)
+                child.close()
+                need(child.exitstatus==1 and child.signalstatus is None,"boot transport not stopped")
+            self.pc5_engine("check")
+            self.pc5_engine("look")
+            need(check(slot,"boot") is True,"K1 refused")
+            def remaining(minimum=0):
+                now=time.monotonic()
+                need(began<=start<=now and now-began<900 and now-start<300
+                     and min(began+900,start+300)-now>=minimum,"boot request or grant expired")
+                return now-start
+            def sign(_):
+                remaining(60)
+                return "SIGN "+slot
+            remaining(60)
+            marker="BOOT_SIGNED "+slot+" "+g
+            text=boot_trial.run5(self,"235a",dict(python=PY,repo=self.repo5,tool=l["boot_sign"],slot=slot,
+                tenant=c["tenant"],epoch=c["epoch"],node=node,container=container,grant="relay",sha=g),
+                marker,[("맞으면 SIGN "+slot+" 을 적으세요: ",sign),self.operator()])
+            one("^BOOT_SIGNATURE ([0-9a-f]{128})$",text)
+            remaining()
+            with c["spawn"]("pc5",transport) as child:
+                asked(child)
+                confirmed(child)
+                child.expect_exact("BOOT FILES DONE "+slot+" "+g,timeout=80)
+                terminal_end(child)
+            remaining()
+            text=self.nb("10c",pc,GRANT=grant,GRANT_SHA=g,SIGNATURE="none")
+            times[slot]=remaining()
+            need(0<=times[slot]<300 and text.splitlines().count("BOOT_REGISTERED")==1,"boot registration")
+        (stamp,),=db(c,"SELECT clock_timestamp()")
+        self.pc5_engine("start")
+        end=time.monotonic()+90
+        while time.monotonic()<end:
+            rows=db(c,"""SELECT 1 FROM inv.nodes WHERE tenant_id=%s AND node_id=%s AND status='online'
+                         AND probe_started_at>%s AND heartbeat_at>%s""",c["tenant"],self.doc["members"]["node5"]["id"],stamp,stamp)
+            if rows==[(1,)] and time.monotonic()<end:
+                c["boot_seconds"]=times
+                return
+            time.sleep(2)
+        need(False,"node5 signal missing")
 
 READ_SPENT="""from pathlib import Path
 import json,sys,stat

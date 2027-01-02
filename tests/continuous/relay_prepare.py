@@ -6,9 +6,9 @@ from continuity import require
 from s5_s8 import cmd,PY
 
 HERE=Path(__file__).parent
-BUNDLE="72cb6df1312aa6e01a000cb3c635d4fc4b999ec4375393f36dc35d37fcc8d925"
-ROUND="a39ac98e9e20e674b0fc750ea1ca61345e981e4d617b264b519ecd2e19923a94"
-FIVE="81c1ac89112c1382b75a69547ae802b15eb1563ea74a29204798c59e5b007d07"
+BUNDLE="8b3b7967d5a888a973f27869f3804fdeaa6e4490dddf5180fa38fbf166fe5ea7"
+ROUND="e7c806ddae8c8693df80cd9e3699d8ae384c407ca8b2d8ac2a52fae0f71c612f"
+FIVE="691e5f32dc9e0819fd55e7393ca9cab3f60387b6e6eca06aaf4383ba76c5f59d"
 LOGIN="0568ddd18cfe89801eca79d88ee8cd1c35b29a11a826bfa03cf9dd42b3015f6d"
 PCS=("pc2","pc3","pc1","pc4")
 USERS=dict(pc1="trialuser",pc2="trialuser",pc3="trialsetup",pc4="trialsetup")

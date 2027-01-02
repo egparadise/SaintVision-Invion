@@ -1,0 +1,25 @@
+(
+set -eu
+trap 'echo "종료 코드 $?"' EXIT
+SRC='<이 PC의 승인된 내부망 IPv4>'
+DST='<NB-371에 출력된 PC5 IPv4>'
+PORT='<NB-371에 출력된 TCP 외부 포트>'
+/usr/bin/python3 -ISB - "$SRC" "$DST" "$PORT" <<'PY'
+import ipaddress, socket, sys
+src,dst,port=sys.argv[1:]
+for value in (src,dst):
+    ip=ipaddress.IPv4Address(value)
+    if str(ip)!=value or ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        raise SystemExit("중단: 주소 오류")
+if src==dst or not port.isdecimal() or not 1<=int(port)<=65535: raise SystemExit("중단: 대상 오류")
+with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s:
+    s.settimeout(5)
+    s.bind((src,0))
+    print("NODE5_TCP",s.getsockname(),dst,int(port),flush=True)
+    try: s.connect((dst,int(port)))
+    except ConnectionRefusedError: raise SystemExit("NODE5_REFUSED")
+    except TimeoutError: raise SystemExit("NODE5_TIMEOUT")
+    except OSError: raise SystemExit("NODE5_UNCONFIRMED")
+    print("NODE5_CONNECTED")
+PY
+)

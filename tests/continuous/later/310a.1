@@ -1,0 +1,23 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+"${PYTHON_BIN:?}" -B - "${REPO:?}/tools" <<'PY'
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import founding_prepare as fp
+SRC, NAMES = Path("/etc/saintvision/handover/plan-full"), ("plan.json", "legacy.json", "use01b.json", "plan-signatures.json")
+def need(ok, why):
+    if not ok: raise SystemExit("중단: " + why)
+def main():
+    files = {n: fp.read(SRC / n) for n in NAMES}; raw = files["plan.json"]; plan, now = fp.parse(raw), datetime.now(timezone.utc)
+    home = fp.gate.directory(fp.TRUST, plan["operation"]); left = int((fp.utc(plan["expires"]) - now).total_seconds() // 60)
+    need(plan["renewal"] and left >= 0, "본 계획이 아니거나 기한이 지났습니다")
+    for n, data in files.items(): need(fp.read(home / n) == data, "NB-282가 놓은 파일이 나른 것과 다릅니다: " + n)
+    fp.gate.verify_founding(raw, files["plan-signatures.json"], fp.TRUST, now)   # 제품의 서명, 승인, 이력, 기한 확인
+    for n, data in files.items(): print(fp.digest(data), n)
+    print("남은 시간(분)", left); print("PLAN_INSTALLED", plan["operation"])
+try: main()
+except Exception as e: raise SystemExit("중단: 설치된 계획을 확인하지 못했습니다. 발급하지 말고 알립니다 (" + type(e).__name__ + " " + str(e)[:140] + ")") from None
+PY
+)

@@ -6,7 +6,7 @@ if not Path("/").is_absolute():
 import re, shlex
 
 BASE = "825de23c349467ee959921bf426ded0194bdb7a8"
-ORDER = "225a 225b 242 224 238a 226b 238b 226a 226c 134 243 194 191a".split()
+ORDER = "225a 225b 242 224 238a 226b 238b 226a 226c 134 248 243 194 191a".split()
 LINUX = ("pc1","pc2","pc3","pc4")
 HOME = Path("/opt/saintvision")
 # The approved checker refuses any parent folder others can write to, so this cannot be below /var/tmp.
@@ -133,9 +133,17 @@ def run(ctx):
     for pc in LINUX:
         target=Path("/opt/trial-pc1-checkout") if pc=="pc1" and ctx.get("trial_late_pc1") else HOME/"repo"
         paste(pc,render(checkout,SOURCE=target),["승인 커밋 확인: "+BASE,"종료 코드 0"])
-    # No field block installs on PC1 yet. The OS owner's approved install is a stand-in here.
-    need(ctx["pc1_os_install"](ctx) is True,"PC1 packages")
-    ctx["surrogates"].append("pc1 package install by the OS owner")
+    missing=ctx.get("pc1_missing")
+    need(isinstance(missing,list) and len(missing)==len(set(missing)) and all(re.fullmatch(r"age(?:-keygen)?|python3[.]1[24]-venv",n) for n in missing),"PC1 item 15")
+    if missing:
+        def pc1_add(check):
+            return paste("pc1",render(src["248",1],T="/root/pc1_additions.py",NEED=" ".join(missing),CHECK=check),["종료 코드 0"]).splitlines()
+        lines=pc1_add("preview")
+        pin=ctx["additions_review"](ctx,"pc1",lines)
+        need(isinstance(pin,str) and re.fullmatch("[a-f0-9]{64}",pin) and lines.count("CHECK_ADDITIONS pc1 "+pin)==1,"approved PC1 additions")
+        need(pc1_add(pin).count("ADDITIONS_INSTALLED pc1 "+pin)==1,"installed PC1 additions")
+        ctx["surrogates"].append("NB-248 synthetic package list approval")
+    else:print("NB-248 SKIP item 15 OK",flush=True)
     paste("pc1",src["243",1],["PC1_TOOLS_READY","종료 코드 0"],user=True,t0=False)
     for pc in LINUX:
         if pc=="pc1" and ctx.get("trial_late_pc1"):

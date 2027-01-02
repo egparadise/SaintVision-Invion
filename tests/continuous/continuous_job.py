@@ -199,6 +199,9 @@ def run_after_first(ctx,out,registered,manifest):
     require(s15_after.after_second(ctx,out,registered) is ctx and ctx.get("s15_verified") is True,"S15 missing")
     require(ctx.get("s15_project") and ctx["s15_project"]!=original and ctx["s0_project"]==original,
             "trial project separation")
+    import s16_after
+    require(part_pins(s16_after.collect(ctx["s16_sources"]))==manifest["s16"],"S16 sources")
+    require(s16_after.run(ctx) is ctx,"S16 context replaced")
 
 def attach_browser(ctx,browser,realm):
     # BrowserContext must belong to the existing synthetic realm and its trusted CA.

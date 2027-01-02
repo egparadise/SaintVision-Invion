@@ -48,7 +48,7 @@ def prepare(c,x):
         t4[pc]=dict(THIS_NODE=x.doc['members'][slot]['id'],PY=PY,LAN=tools,
                     ROOT='/srv/saintvision-node/'+slot+'/worker',NORMAL='/opt/saintvision/normal',PRIVATE=x.f['dirs'][pc])
         x.checkfile(pc,tools/'node_host_boot.py',pin(c['repo']/'tools/node_host_boot.py'))
-    x.l.update(boot_method='screen',boot_sign=dest,t4=t4,boot_tool=t4['pc3']['LAN']/'node_host_boot.py')
+    x.l.update(boot_method='relay',relay_trial=True,boot_round=x.f['round'],relay_gate='/usr/local/bin/sv-relay-gate',boot_sign=dest,t4=t4,boot_tool=t4['pc3']['LAN']/'node_host_boot.py')
     c['workspace_gate'].after_kill()
     x.boot()
     c['workspace_gate'].after_kill()
