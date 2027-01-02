@@ -131,7 +131,15 @@ def archive(dsn):
         t.no("a plan that is still good", "NB-221a", given(live, sha), "아직 쓸 수 있는 계획", 1)
         shutil.rmtree(source)
         sha = delivered(old, past)
-        kept, before = ROOT / "founding-plans" / old, tree(source)
+        public = ROOT / "founding-public-full"  # what NB-283 and NB-282 left for the plan that has expired
+        public.mkdir(mode=0o700)
+        for name, data in (("chain.pem", b"c"), ("plan.json", (source / "plan-full/plan.json").read_bytes()), ("node1.json", b"n")):
+            (public / name).write_bytes(data)
+            (public / name).chmod(0o600)
+        kept, before, shown = ROOT / "founding-plans" / old, tree(source), tree(public)
+        (public / "plan.json").write_bytes(b"{}")
+        t.no("another plan in the public folder", "NB-221a", given(old, sha), "다른 계획이 있습니다", 1)
+        (public / "plan.json").write_bytes((source / "plan-full/plan.json").read_bytes())
         t.no("another hash", "NB-221a", given(old, "0" * 64), "앞 계획과 다릅니다", 1)
         t.no("another operation", "NB-221a", given(live, sha), "앞 계획과 다릅니다", 1)
         t.no("PC2 before PC3", "NB-221a", given(old, sha, "node2"), "PC3부터 합니다", 2)
@@ -162,27 +170,45 @@ def archive(dsn):
         assert tree(source) == before and not kept.exists()
         t.cut("NB-221a", given(old, sha), at=1)
         assert tree(source) == before
+        (public / "chain.pem").chmod(0o666)
+        t.no("a public file others can write", "NB-221a", given(old, sha), "root만 쓰는", 1)
+        (public / "chain.pem").chmod(0o600)
         t.cut("NB-221a", given(old, sha), at=2)
         assert tree(source) == before and (kept / "handover.sha256").exists()
         t.cut("NB-221a", given(old, sha), at=2)
-        assert {p.name for p in source.iterdir()} == {"plan-full"} and {p.name for p in (kept / "handover").iterdir()} == {"history-full"}
+        assert tree(source) == before and not public.exists() and tree(kept / "handover/founding-public-full") == shown
+        t.cut("NB-221a", given(old, sha), at=2)
+        assert {p.name for p in source.iterdir()} == {"plan-full"} and {p.name for p in (kept / "handover").iterdir()} == {"history-full", "founding-public-full"}
         plan = source / "plan-full/owner.sig"
         plan.write_bytes(b"x")
         t.no("a file changed in between", "NB-221a", given(old, sha), "적어 둔 해시와 다릅니다", 1)
         plan.write_bytes(b"o")
+        def all_kept():
+            moved = kept / "handover/founding-public-full"
+            there = tree(moved) == shown
+            moved.rename(ROOT / "aside")
+            try:
+                return there and tree(kept / "handover") == before
+            finally:
+                (ROOT / "aside").rename(moved)
         line = f"PLAN_ARCHIVED {old} {sha} node3"
         for _ in range(2):  # and once more, after it is done
             t.ok("NB-221a", given(old, sha), line)
-            assert tree(kept / "handover") == before and not list(source.iterdir())
+            assert all_kept() and not public.exists() and not list(source.iterdir())
+        public.mkdir(mode=0o700)
+        t.no("a new public folder is there already", "NB-221a", given(old, sha), "함께 있습니다", 1)
+        public.rmdir()
         delivered(live, later)
         t.no("a new plan is there already", "NB-221a", given(old, sha), "함께 있습니다", 1)
-        assert tree(kept / "handover") == before
+        assert all_kept()
         # PC2 is another PC: no database, its own folders.
         shutil.rmtree(ROOT)
         ROOT.mkdir(mode=0o700)
         assert delivered(old, past) == sha
+        public.mkdir(mode=0o700)  # only PC3's folder is put away
         t.no("another PC's line", "NB-221a", given(old, sha, "node2", line.replace(old, live)), "PC3부터 합니다", 2)
         t.ok("NB-221a", given(old, sha, "node2", line), f"PLAN_ARCHIVED {old} {sha} node2")
+        assert public.is_dir() and not list(public.iterdir())
         assert tree(kept / "handover") == before
     shutil.rmtree(ROOT)
     note("archive PASS")
