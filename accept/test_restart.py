@@ -65,6 +65,12 @@ run("a break, a failed answer, then the same boot", False, ["(?m)^앞의 접속�
 before()
 def false_then_real(): false_back(); time.sleep(7); restart()
 text = run("the same, then a real restart", True, ["(?m)^앞의 접속은", B1, *B3], "wait", do=false_then_real); assert int(re.search(r"wait를 붙이고 (\d+)초", text)[1]) > 40, text
+CUT = "(?m)^앞의 접속이 끊겼거나"; took = lambda text: int(re.search(r"wait를 붙이고 (\d+)초", text)[1])
+def gap(wait): down(); time.sleep(12); say(fail=1); up(); time.sleep(12); down(); time.sleep(wait); say(str(uuid.uuid4()), -1, -2); up()
+before(); run("connected, cut again, the new boot answers after the limit", False, [CUT, *NOT], "wait", do=lambda: gap(40), short=[(LIMITS, "$sshLimit = 45; $nodeLimit = 300")], never=[B1, *B3])
+before(); text = run("connected, cut again, the new boot answers in time", True, [CUT, B1, *B3], "wait", do=lambda: gap(15)); assert took(text) >= 36, text
+def silent(): down(); time.sleep(12); say(fail=1); up(); time.sleep(8); say(fail=1, hold=90); time.sleep(70); say(str(uuid.uuid4()), -1, -2)
+before(); text = run("connected, then one answer never ends", True, [CUT, B1, *B3], "wait", do=silent); assert took(text) >= 75, text
 before(); start = time.monotonic(); run("the first new answer comes after the limit", False, NOT, "wait", do=lambda: say(str(uuid.uuid4()), -1, -2, hold=40), short=[(LIMITS, "$sshLimit = 20; $nodeLimit = 300")], never=[B1, *B3]); assert time.monotonic() - start < 40
 before()
 def late_node(): down(); time.sleep(12); say(fail=1); up(); time.sleep(8); say(str(uuid.uuid4()), -1, -2, hold=40)

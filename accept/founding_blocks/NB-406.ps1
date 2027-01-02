@@ -51,7 +51,8 @@ while ($true) {
   }
   if ($new) { if ($null -eq $back) { $back = $now; $backAt = $at }; break }
   if ($same) { $away = $false; if ($null -ne $back) { $back = $null; "앞의 접속은 다시 시작하기 전이었습니다. 계속 기다립니다. $at" } }
-  elseif ($seen.state -ceq 'down' -and $null -eq $back) { $away = $true }
+  elseif ($seen.state -cin 'down', 'slow' -and $null -ne $back) { $back = $null; $away = $true; "앞의 접속이 끊겼거나 답이 끝나지 않았습니다. 그 시각은 쓰지 않고 다시 봅니다. $at" }
+  elseif ($seen.state -ceq 'down') { $away = $true }
   elseif ($seen.state -ceq 'up' -and $away -and $null -eq $back) { $back = $now; $backAt = $at; "SSH가 이어졌습니다. 다시 시작한 뒤인지는 아직 모릅니다. $at" }
   Start-Sleep -Seconds 5
 }
