@@ -56,6 +56,8 @@ def seen():
 
 def main():
     os.chdir("/")
+    import store_trial
+    store_trial.main()
     BASE.mkdir(mode=0o700)
     db, wal, away = disk("db", 1500), disk("archive", 200000), disk("away", 200000)
     (db / "data").mkdir()

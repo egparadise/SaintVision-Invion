@@ -1,4 +1,4 @@
-"""The backup before the first renewal, cut in four places and carried on with NB-210 to NB-212. The founding, the nodes, age,
+"""The backup before the first renewal, cut in thirteen places and carried on with NB-210 to NB-212. The founding, the nodes, age,
 the dump and the product's programs are real. One machine stands in for five, so three sources read their own settings in a mount
 namespace; PowerShell runs on Linux and only what Windows provides is answered here."""
 from base64 import b64decode
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import stat
 import subprocess
 import time
 
@@ -17,6 +18,7 @@ from common import PY, REPO, Site, note, run
 from field_lines import LOGIN
 from first_start import WORK, flat
 from founding_linux import TRUST, canonical, digest
+from node_founding_backup import names as names_of
 from terminal import block
 
 HOME = Path("/root/cut-backup")
@@ -51,6 +53,7 @@ except Exception as exc: sys.exit("Backup not confirmed: " + type(exc).__name__)
 PC4 = '''#!/bin/sh
 at="$(cat {home}/cut 2>/dev/null)"
 case "$at:$1" in
+  store:*) exec {py} -EsB {repo}/tests/field_c19/store_cut.py "$at" "$@";;
   draft-before:draft) touch {home}/reached; exec sleep 900;;
   draft-after:draft|finish-after:finish) {login} {entry} "$@" >/dev/null || exit 1; touch {home}/reached; exec sleep 900;;
 esac
@@ -133,6 +136,18 @@ def cut_backup(self, doc):
             time.sleep(0.5)
         note("FACT cut at", place, "files on PC4", len(list(Path(json.loads(HERE.read_bytes())["folder"]).iterdir())), "pinned", pinned.exists())
 
+    def killed(place, values, files, pin=False):
+        """PC4's program itself is killed at this place of store(). What stays is checked by name."""
+        CUT.write_text(place)
+        REACHED.unlink(missing_ok=True)
+        code, out = pwsh("NB-212", values)
+        CUT.unlink()
+        assert code and "Backup not confirmed" in out and REACHED.exists(), out[-900:]
+        folder = Path(json.loads(HERE.read_bytes())["folder"])
+        assert ({p.name for p in folder.iterdir()} - names_of(doc), pinned.exists()) == (set(files), pin), (place, sorted(p.name for p in folder.iterdir()), pinned.exists())
+        note("CUT", place, "left on PC4:", *(files or ["neither list nor signature"]), "pin" if pin else "no pin")
+        return folder
+
     def pc4(said, pin=sha):
         return {"따로 적어 둔 창설 원문의 SHA-256 64자": pin, "NB-210의 마지막 줄 전체": said}
 
@@ -177,8 +192,10 @@ def cut_backup(self, doc):
         (second / "backup.json").write_bytes(b"")  # and PC4 too
         (second / "backup.json").chmod(0o600)
         said, third, _ = turned(t, second)
-        # 3. PC4 finished the list, PC5 never got it.
-        stop_at("draft-after", "NB-212", go(said, "work-3"))
+        # 3. PC4 dies while it stores the list, just before its name and just after it. PC5 never got it.
+        said = turned(t, killed("store:backup.json:write", go(said, "work-3a"), []))[0]
+        said = turned(t, killed("store:backup.json:before", go(said, "work-3b"), []))[0]
+        third = killed("store:backup.json:after", go(said, "work-3c"), ["backup.json"])
         made = (third / "backup.json").read_bytes()
         before = HERE.read_bytes(), sorted(p.name for p in third.parent.iterdir())
         out = t.ok("NB-211", pc4(look("PC5_BACKUP_NOT_COMPLETE")), "PC4_BACKUP_COMPLETE " + digest(made) + " " + op)
@@ -188,8 +205,36 @@ def cut_backup(self, doc):
         code, out = pwsh("NB-212", go(said, "work-bad", copy[:-8] + "AAAAAAA="))
         assert code and not (ISSUE / "work-bad").exists()
         note("REFUSED NB-212 a changed copy")
+        # The same list again on PC4, its answer lost.
+        stop_at("draft-after", "NB-212", go(said, "work-4", copy))
+        # The signature and the pin, each at the three places. Every try goes on with the same list.
+        listed, sig = ["backup.json"], ["backup.json", "backup.sig"]
+        said = look("PC5_BACKUP_COMPLETE")
+        again = go(said, "work-4")
+
+        def stuck(path, word):
+            """A cut file is never replaced, by the fixed product either. NB-211 does not take it over."""
+            held = path.read_bytes()
+            for _ in range(2):
+                code, out = pwsh("NB-212", again)
+                assert code and "Backup not confirmed" in out and path.read_bytes() == held
+            t.no("a list PC5 holds whole", "NB-211", pc4(look("PC5_BACKUP_COMPLETE")), "완성된 것이 있으면", 2)
+            note("REFUSED NB-212 twice,", word, len(held), "bytes stay as they were")
+            path.unlink()  # only this test does this, to go on
+        killed("store:old:backup.sig:write", again, sig)
+        stuck(third / "backup.sig", "before the fix: the cut signature")
+        for at in ("write", "before"):
+            killed("store:backup.sig:" + at, again, listed)
+        killed("store:backup.sig:after", again, sig)
+        signed = (third / "backup.sig").stat().st_ino
+        killed("store:old:pin:write", again, sig, True)
+        stuck(pinned, "before the fix: the cut pin")
+        for at in ("write", "before"):
+            killed("store:pin:" + at, again, sig)
+        killed("store:pin:after", again, sig, True)
+        assert (third / "backup.sig").stat().st_ino == signed
         # 4. Signed and pinned on PC4, the answer lost.
-        stop_at("finish-after", "NB-212", go(said, "work-4", copy))
+        stop_at("finish-after", "NB-212", again)
         assert pinned.read_text() == digest(made)
         whole = {p.name: (digest(p.read_bytes()), p.stat().st_ino) for p in third.iterdir()}
         said = look("PC5_BACKUP_COMPLETE")
@@ -199,7 +244,10 @@ def cut_backup(self, doc):
         assert code == 0 and "Verified and pinned " + digest(made) in out and "FOUNDING_BACKUP_PINNED " + op in out, out[-900:]
         note("OK NB-212")
         assert {p.name: (digest(p.read_bytes()), p.stat().st_ino) for p in third.iterdir()} == whole and len(whole) == 13 and pinned.read_text() == digest(made)
-    assert CALLS.read_text().split() == ["collect", "collect", "collect", "collect", "resume", "resume"]
+        for path in (third / "backup.json", third / "backup.sig", pinned):
+            info = path.lstat()
+            assert (stat.S_IMODE(info.st_mode), info.st_uid, info.st_nlink) == (0o600, 0, 1)
+    assert CALLS.read_text().split() == ["collect"] * 6 + ["resume"] * 15
     check = """import json, sys
 from pathlib import Path
 sys.path[:0] = sys.argv[1:3]
@@ -212,7 +260,7 @@ print(check_cutover(confirmation=CONFIRM, raw=(folder / "backup.json").read_byte
                     trust=TRUST, authenticate=age_authenticator(home / "age/identity"), **scope(json.loads((home / "in/founding.json").read_bytes()))))"""
     got = subprocess.run([PY, "-I", "-B", "-c", check, str(REPO / "tools"), str(REPO / "deploy/lan"), str(HOME), str(third)], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     assert got.returncode == 0 and got.stdout.strip() == digest(made), got.stderr[-800:]
-    note("OK the backup cut in four places is complete, signed, pinned and accepted by the first renewal's check")
+    note("OK the backup cut in thirteen places is complete, signed, pinned and accepted by the first renewal's check")
 
 
 def refusals(t, pc4, folder, pinned, op, doc):
@@ -290,7 +338,7 @@ def setup(self, doc):
                 program(own, f"#!/bin/sh\nexec unshare -m sh -c 'mount --bind {HOME}/{slot}.json {HERE} && exec {ENTRY} \"$@\"' sh \"$@\"\n")
                 program(HOME / slot, SOURCE.format(home=HOME, own=own))
                 routes[slot] = [str(HOME / slot)]
-    program(HOME / "node4", PC4.format(home=HOME, login=login, entry=ENTRY))
+    program(HOME / "node4", PC4.format(py=PY, repo=REPO, home=HOME, login=login, entry=ENTRY))
     routes["node4"] = [str(HOME / "node4")]
     self.r.put(Path("/etc/saintvision/backup-node5/founding.json"), raw)
     got = subprocess.run([PY, "-B", str(REPO / "tools/pc5_manager.py"), "backup-setup", "--sha256", sha, "--recipient", public], capture_output=True, stdin=subprocess.DEVNULL,

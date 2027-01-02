@@ -198,6 +198,48 @@ describe('Studio', () => {
     expect(at('studio-terminal-unavailable')!.querySelector('button')).toBeNull();
   });
 
+  describe('the next Run in the Workspace taken from the last one', () => {
+    const readiness = (canPrepare: boolean) => ({
+      projectId, workspaceId: B, canPrepare, blockedBy: canPrepare ? [] : ['resource_ceiling_reached'], objectiveRequired: true, approvalMode: 'two-person',
+      profile: { name: 'p', version: 'p:1', nodeId: 'nod_1', commands: ['python3'], maxTimeoutSeconds: 60, renewable: false, allowTerminal: false, maxCpuMillis: 500, maxMemoryBytes: 1 << 27 },
+    });
+    let free: boolean;
+    const reads = () => calls.filter((url) => url.includes(`start-readiness?workspaceId=${B}`)).length;
+    beforeEach(async () => {
+      free = false; // The Run on screen still holds what the project may use.
+      const before = vi.mocked(client.apiClient).getMockImplementation()!;
+      vi.mocked(client.apiClient).mockImplementation((async (url: string, ...rest: any[]) => {
+        if (!url.includes('start-readiness')) return before(url, ...rest);
+        calls.push(url);
+        return readiness(free);
+      }) as any);
+      await studio();
+      expect(reads()).toBe(1);
+      free = true; // It ends.
+    });
+
+    it('is judged by what the server says after the Run, on any earlier step', async () => {
+      await act(async () => { at('studio-stepper-step-3')!.click(); });
+      await later();
+      expect(reads()).toBe(2);
+      expect(at('studio-start-readiness-blocked')).toBeNull();
+    });
+
+    it('is asked about again when the person picks the same Workspace', async () => {
+      await act(async () => { at('studio-stepper-step-1')!.click(); });
+      await later();
+      const asked = reads();
+      free = false;
+      await act(async () => { (host.querySelector(`[aria-label="워크스페이스 ${B} 선택"]`) as HTMLElement).click(); });
+      await later();
+      expect(reads()).toBe(asked + 1);
+      await act(async () => { at('studio-stepper-step-3')!.click(); });
+      await later();
+      expect(reads()).toBe(asked + 1);
+      expect(at('studio-start-readiness-blocked')).not.toBeNull();
+    });
+  });
+
   it('asks again after a failed read', async () => {
     starts.run_B = refused(503);
     await studio();
