@@ -25,6 +25,7 @@ jobs:
           python3 -m venv env
           env/bin/pip install cryptography==46.0.3
           sudo env PYTHONPATH=product/tools env/bin/python -B wait_test.py
+          sudo env GITHUB_ACTIONS=true PYTHONPATH=product/tools env/bin/python -B runner_trial.py
   windows-import:
     runs-on: windows-2025
     timeout-minutes: 8
