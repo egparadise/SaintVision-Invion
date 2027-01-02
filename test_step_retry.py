@@ -228,7 +228,16 @@ CHANGES = dict(
     offline=lambda s: sql(s.e, "UPDATE inv.nodes SET status='offline' WHERE node_id=%s", s.r.node.node_id),
     quarantined=lambda s: sql(s.e, "UPDATE inv.nodes SET status='quarantined' WHERE node_id=%s", s.r.node.node_id),
     journal=lambda s: (s.state / "leaf-rotation-batch.json").write_bytes(b"[]"),
-    receipt=lambda s: (s.home / "accepted.json").write_bytes(b"[]"))
+    receipt=lambda s: (s.home / "accepted.json").write_bytes(b"[]"),
+    phase=lambda s: force(s.e, "UPDATE inv.node_renewal_fences SET phase='isolated',ended_at=clock_timestamp() WHERE attempt_id=%s", s.r.key[0]),
+    stop=lambda s: force(s.e, "UPDATE inv.renewal_stop_events SET expires_at=expires_at-interval '1 millisecond' WHERE attempt_id=%s", s.r.key[0]))
+
+
+def force(e, text, *args):
+    """A change that the product's own rules would not let another program make."""
+    with psycopg.connect(e.owner) as c:
+        c.execute("SET LOCAL session_replication_role=replica")
+        assert c.execute(text, args).rowcount
 
 
 @pytest.mark.parametrize("when", ["before", "meanwhile", "pause"])
@@ -237,6 +246,8 @@ CHANGES = dict(
 def test_the_words_alone_are_never_enough(step, monkeypatch, stage, change, when):
     if when == "before" and change in ("journal", "receipt"):
         pytest.skip("a record differs only from an earlier reading")
+    if change in ("phase", "stop") and (stage == "begin" or when == "before"):
+        pytest.skip("there is a stop record only while the restarted node is verified")
     step.use(step.proof[2])
     if stage == "verify":
         step.begin()
@@ -254,7 +265,8 @@ def test_the_words_alone_are_never_enough(step, monkeypatch, stage, change, when
     phase = step.r.status()["phase"]
     with pytest.raises(DomainError) as stopped:
         step.begin() if stage == "begin" else finish(step, monkeypatch, busy)
-    assert busy.calls == 1 and app.overtaken(stopped.value, stage == "begin") and step.r.status()["phase"] == phase
+    assert busy.calls == 1 and app.overtaken(stopped.value, stage == "begin")
+    assert step.r.status()["phase"] == ("isolated" if change == "phase" else phase)
 
 
 def test_verify_asks_again_when_the_place_was_taken(step, monkeypatch):
