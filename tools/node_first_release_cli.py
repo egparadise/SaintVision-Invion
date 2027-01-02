@@ -40,11 +40,12 @@ def send_frame(stream, frame):
     stream.flush()
 
 
-def isolated_peer(conn, scope, node, proposed, row, survivors):
+def isolated_peer(conn, scope, node, proposed, row, survivors, *, staged=True):
     tenant = scope["tenant"]
     device = node["nodeId"]
     require(node.get("credentialRevoked") is True and row[:4] == (
-        proposed["targetChannelVersion"]+1, proposed["nextNodeCertificateSHA256"], False, scope["epoch"]),
+        proposed["targetChannelVersion" if staged else "currentChannelVersion"]+1,
+        proposed["nextNodeCertificateSHA256" if staged else "currentNodeCertificateSHA256"], False, scope["epoch"]),
         "isolated channel differs from the committed device")
     require(conn.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s FOR SHARE",
                          (tenant,)).fetchone() == (True,), "assignments must be closed")
@@ -83,6 +84,19 @@ def isolated_peer(conn, scope, node, proposed, row, survivors):
                 survivors=survivors)
 
 
+def founding_departure(pilot, conn, path, state, journal, batch, bundles, active, scope):
+    """Read the one applied, still-open departure under the same membership fence."""
+    from node_renewal_survivors import history, validate_inventory
+    removed, = set(bundles) - set(active)
+    records = history(conn, state)
+    require(set(records) == {removed} and
+            validate_inventory(conn, pilot, path, state, records, pending=removed) == set(active),
+            "approved founding departure required")
+    from node_renewal_survivors import open_departure
+    return open_departure(conn, pilot, state, journal, batch, bundles, active, scope["batch"],
+                          removed, records[removed])
+
+
 def measure(pilot, conn, args, scope):
     secure(args.batch)
     secure(args.commits)
@@ -102,12 +116,18 @@ def measure(pilot, conn, args, scope):
     journal = pilot._load_batch_journal(args.state)
     pilot._assert_batch_journal(journal, manifest_raw=raw, manifest=batch, bundle=args.batch)
     members = sorted(bundles)
-    require(journal["phase"] == "switched" and sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
+    require(journal["phase"] == "switched", "incomplete CP commit")
     active = sorted(n["nodeId"] for n in pilot.active_configured_nodes(state))
     isolated = None
     if active != members:
         require(len(members)==5 and len(active)==4 and set(active)<set(members) and scope["node"] in active,
                 "incomplete CP survivor set")
+    departure = None
+    if active != members and state.get("origin") == "fleet-founding":
+        departure, pin = founding_departure(pilot, conn, args.state, state, journal, batch, bundles, active, scope)
+        history = [*history, pin]
+    else:
+        require(sorted(journal["stagedNodeIds"]) == members, "incomplete CP commit")
     configured = {n["nodeId"]: n for n in pilot.configured_nodes(state)} if active != members else None
     channels = {}
     for node_id in members:
@@ -127,10 +147,16 @@ def measure(pilot, conn, args, scope):
             require(row[:4] == (proposal["targetChannelVersion"], proposal["nextNodeCertificateSHA256"],
                                 True, scope["epoch"]), "channel stage differs")
         else:
-            isolated = isolated_peer(conn,scope,node,proposal,row,active)
+            isolated = isolated_peer(conn,scope,node,proposal,row,active, staged=node_id in journal["stagedNodeIds"])
             release.validate_isolation(isolated,scope)
-        require(control == files["control-cert.pem"] and
-                secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
+        require(control == files["control-cert.pem"], "control certificate differs")
+        if departure and node_id not in active:
+            require(isolated["receiptId"] == departure["quarantine"]["receipt"]["receiptId"]
+                    and isolated["revocationVersion"] == departure["revokedVersion"]
+                    and isolated["revokedAt"] == departure["revokedAt"], "departure isolation changed")
+            channels[node_id] = [*row[:5], row[5].isoformat(), None]
+            continue
+        require(secure(pilot.node_certificate_path(args.state,state,node)).read_bytes() == files["node-cert.pem"] and
                 secure(pilot.node_policy_path(args.state,state,node)).read_bytes() == files["peer-policy-final.json"],
                 "published certificates or policy differ")
         channels[node_id] = [*row[:5], row[5].isoformat(), digest(files["peer-policy-final.json"])]
@@ -148,6 +174,8 @@ def measure(pilot, conn, args, scope):
     require(cert.not_valid_before_utc <= now < cert.not_valid_after_utc, "CP certificate expired")
     checkpoint = digest(release.canonical([scope, history, journal, channels, digest(control), digest(commit)]))
     extra = {}
+    if departure is not None:
+        extra["departure"] = pin
     if isolated is not None:
         checkpoint = digest(release.canonical([checkpoint,isolated]))
         extra["isolation"] = isolated
@@ -271,14 +299,27 @@ def publish(path, raw):
         tmp.unlink(missing_ok=True)
 
 
-def retained(path, raw, sig):
+def retained(path, raw, sig, *, departure=None):
     """The caller owns the issuance lock. Keep a single unexpired permit per device and batch."""
     grant = json.loads(raw)
     if path.exists():
         old = json.loads(secure(path).read_bytes(), object_pairs_hook=unique)
         prev, signature = bytes.fromhex(old["permit"]), bytes.fromhex(old["signature"])
-        original = json.loads(prev)
+        original = json.loads(prev, object_pairs_hook=unique)
         fields = release.SCOPE | {"checkpoint","inventory","controlCommit","restoreEvidence"}
+        if departure is not None and original.get("purpose") == release.PURPOSE:
+            # Only a verified, expired ordinary permit can give way to the first
+            # freshly measured isolated permit. Never move between departures.
+            before = datetime.fromisoformat(original["verifiedAt"])
+            end = datetime.fromisoformat(original["expires"])
+            require(release.HEX.fullmatch(departure) and grant["purpose"] == release.ISOLATED_PURPOSE
+                    and set(original) == release.FIELDS and before.tzinfo == end.tzinfo == timezone.utc
+                    and before < end <= before + release.MAX_AGE
+                    and end <= datetime.fromisoformat(grant["verifiedAt"]) <= datetime.now(timezone.utc)
+                    and original["nonce"] != grant["nonce"] and original["checkpoint"] != grant["checkpoint"],
+                    "previous ordinary release still active or inconsistent")
+            signed_document(prev, signature, release.PURPOSE, TRUST, at=before)
+            fields.remove("checkpoint")
         require(all(original[k] == grant[k] for k in fields), "previous release evidence differs")
         if datetime.fromisoformat(original["expires"]) > datetime.now(timezone.utc):
             return prev, signature
@@ -343,7 +384,7 @@ def issue(args):
             custody()
             require(sample("final")==first,"final CP state changed")
             custody()
-            raw,sig = retained(home / (slot + ".json"),raw,sig)
+            raw,sig = retained(home / (slot + ".json"),raw,sig,departure=first.get("departure"))
             grant = release.verify_node(raw,sig,**values)
             dest = private_dir(private_dir(args.output_root) / grant["nonce"])
             publish(dest / "permit.json", raw)
