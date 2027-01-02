@@ -115,6 +115,101 @@ def local_login(cycle):
         dict(pass_fds=(get,)), hand_over
 
 
+def variants(cycle):
+    """Every wrong local input: another departure, another stopped node, a file, standard input, a missing option."""
+    good = ["--stopped-node", cycle.departure_login[3], "--departure-id", read(cycle.departure_options[1] / "approval.json")["authorization"]]
+    other = next(iter(cycle.workers))
+    yield "other departure", [*good[:3], str(uuid4())], "pipe"
+    yield "other node", ["--stopped-node", other, *good[2:]], "pipe"
+    yield "a file", good, "file"
+    yield "no departure number", good[:2], "pipe"
+    yield "wrong login", good, "wrong"
+
+
+def tried(cycle, program, options, source, talk):
+    """One product command with one wrong thing. talk drives its standard input. Returns the exit code and the output."""
+    raw = Path(cycle.departure_login[1]).read_bytes()
+    if source == "file":
+        get = os.open(cycle.departure_login[1], os.O_RDONLY)
+    else:
+        get, give = os.pipe()
+    with sp.Popen([sys.executable, *map(str, program), "--installation-fd", str(get), *options], stdin=sp.PIPE, stdout=sp.PIPE,
+                  stderr=sp.PIPE, pass_fds=(get,)) as child:
+        os.close(get)
+        if source != "file":
+            os.write(give, raw if source == "pipe" else raw.replace(b"\n", b"x\n"))
+            os.close(give)
+        try:
+            out = talk(child)
+        except BrokenPipeError:
+            out = b""
+        try:
+            more, err = child.communicate(timeout=60)
+        except (BrokenPipeError, ValueError):
+            more, err = b"", b""
+    assert raw.splitlines()[1] not in out + more + err, "the login was shown"
+    return child.returncode, out + more
+
+
+def refuses_roster(cycle, program, batch, action):
+    if not hasattr(cycle, "departure_login") or getattr(cycle, "roster_tried", False):
+        return
+    cycle.roster_tried = True
+    silent = lambda child: b""
+    for label, options, source in variants(cycle):
+        code, out = tried(cycle, [program, "roster", batch, action], options, source, silent)
+        assert code and not out, "roster accepted " + label
+        say("LOCAL REFUSED roster", label)
+    good = next(o for name, o, _ in variants(cycle) if name == "a file")
+    for label, one, step in (("other batch", "0" * 64, action), ("other step", batch, "finalize" if action == "install" else "install")):
+        code, out = tried(cycle, [program, "roster", one, step], good, "pipe", silent)
+        assert code and not out, "roster accepted " + label
+        say("LOCAL REFUSED roster", label)
+
+
+def refuses_measurement(cycle, program, commits, scope):
+    if not hasattr(cycle, "departure_login") or getattr(cycle, "measure_tried", False):
+        return
+    cycle.measure_tried = True
+    serve = [program, "serve", "--state", cycle.state, "--batch", cycle.bundle, "--commits", commits]
+
+    def once(doc, *words, change=None):
+        def talk(child):
+            got = b""
+            child.stdin.write(canonical(doc) + b"\n")
+            for n, word in enumerate(words):
+                if n and change:
+                    change()
+                child.stdin.write(canonical(word) + b"\n")
+                child.stdin.flush()
+                line = child.stdout.readline()
+                got += b"+" if line else b"-"
+            return got
+        return talk
+    for label, options, source in variants(cycle):
+        code, out = tried(cycle, serve, options, source, once(scope, "measure"))
+        assert code and out in (b"", b"-"), "measurement accepted " + label
+        say("LOCAL REFUSED measurement", label)
+    good = next(o for name, o, _ in variants(cycle) if name == "a file")
+    for label, doc in (("other batch", dict(scope, batch="0" * 64)), ("the removed node", dict(scope, node=cycle.departure_login[3]))):
+        code, out = tried(cycle, serve, good, "pipe", once(doc, "measure"))
+        assert code and out in (b"", b"-"), "measurement accepted " + label
+        say("LOCAL REFUSED measurement", label)
+    # Something changes between two samples: another publisher starts, and then the journal itself differs.
+    lock, kept = cycle.state / "leaf-rotation.lock", journal(cycle).read_bytes()
+    code, out = tried(cycle, serve, good, "pipe", once(scope, "measure", "final", change=lambda: lock.touch(mode=0o600)))
+    lock.unlink()
+    assert code and out == b"+-", "a second publisher was not seen"
+    say("LOCAL REFUSED measurement after another publisher started")
+    moved = canonical(dict(json.loads(kept), phase="finalized"))
+    try:
+        code, out = tried(cycle, serve, good, "pipe", once(scope, "measure", "final", change=lambda: journal(cycle).write_bytes(moved)))
+    finally:
+        journal(cycle).write_bytes(kept)
+    assert code and out == b"+-", "a changed journal was not seen"
+    say("LOCAL REFUSED measurement after the journal changed")
+
+
 def roster(cycle, action, gone=None):
     """What the relay gate asks before every stop permit: the product's own list from the ledger."""
     from node_transition_approval import TRUST
@@ -136,6 +231,7 @@ def roster(cycle, action, gone=None):
         if not path.exists():
             path.write_text(str(value))
             path.chmod(0o600)
+    refuses_roster(cycle, Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py", digest(batch), action)
     more, extra, hand_over = local_login(cycle)
     with sp.Popen([sys.executable, str(Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py"), "roster",
                    digest(batch), action, *more], stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.PIPE, **extra) as child:

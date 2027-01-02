@@ -142,7 +142,8 @@ def authorize(linux, doc, cycle, node, commits):
     # CP process and the real durable issuer, including its final locked sample.
     @contextmanager
     def pipes(args, scope):
-        from install_departure import local_login
+        from install_departure import local_login, refuses_measurement
+        refuses_measurement(cycle, name, commits, scope)
         command, extra, kept = local_login(cycle)
         with subprocess.Popen(
             [sys.executable, str(name), "serve", "--state", cycle.state, "--batch", cycle.bundle, "--commits", commits, *command]
