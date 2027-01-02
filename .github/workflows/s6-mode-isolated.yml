@@ -1,0 +1,29 @@
+name: Isolated S6 mode
+on:
+  push:
+    branches: [ci/codex/s6-mode-isolated]
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install and exercise disposable S6
+        run: |
+          set -euo pipefail
+          cp -r tests/s6_mode "$RUNNER_TEMP/"
+          git checkout --detach 825de23c349467ee959921bf426ded0194bdb7a8
+          sudo mkdir /opt/saintvision
+          sudo chown "$USER" /opt/saintvision
+          python -m venv /opt/saintvision/venv
+          /opt/saintvision/venv/bin/python -m pip install -q -r requirements-core.txt pytest pexpect==4.9.0 httpx
+          sudo chown -R root:root "$GITHUB_WORKSPACE"
+          sudo env -i HOME=/root PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 GITHUB_ACTIONS="$GITHUB_ACTIONS" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_REF="$GITHUB_REF" /opt/saintvision/venv/bin/python -B "$RUNNER_TEMP/s6_mode/run.py"
