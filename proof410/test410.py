@@ -17,7 +17,9 @@ def test_pitr(postgres,tmp_path):
         p=sp.run(cmd,input=inp,capture_output=True,env=env,timeout=240)
         if p.returncode:
             if cmd[0]=='sudo':print(p.stdout.decode()[:100])
-            if cmd[0]==sys.executable:print(json.loads(p.stdout or b'{}').get('error','refused'))
+            if cmd[0]==sys.executable:
+                report=json.loads(p.stdout or b'{}')
+                print(report.get('error','refused'),[k for k,v in report.items() if v is False])
             raise AssertionError('command failed '+str(p.returncode))
         return p.stdout
     def source(*args):return run('docker','exec','sv410src',*args)
@@ -28,6 +30,13 @@ def test_pitr(postgres,tmp_path):
     with psycopg.connect(dsn) as c:
         c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES (%s,%s,'training')",(tenant,'fixture-'+tenant))
         c.execute("INSERT INTO public.users(user_id,tenant_id,external_subject,display_name) VALUES (%s,%s,%s,'operator')",(user,tenant,'test-'+tenant))
+    import install_transition_guards as guards
+    from psycopg import sql
+    with psycopg.connect(dsn,autocommit=True) as c:
+        c.execute("CREATE ROLE training_operator NOLOGIN NOINHERIT")
+        c.execute(sql.SQL("GRANT CREATE ON DATABASE {} TO training_operator").format(sql.Identifier(db)))
+        guards.install(c,'training_operator')
+    print('TRANSITION_OK',flush=True)
     key=tmp_path/'key'
     run('age-keygen','-o',key)
     recipient=run('age-keygen','-y',key).decode().strip()
@@ -40,7 +49,12 @@ def test_pitr(postgres,tmp_path):
     with psycopg.connect(dsn) as c:c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES (%s,%s,'before')",(str(uuid.uuid4()),'before-'+tenant))
     before=snapshot('before')
     with psycopg.connect(dsn) as c:goal=c.execute('SELECT clock_timestamp()').fetchone()[0]
-    with psycopg.connect(dsn) as c:c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES (%s,%s,'after')",(str(uuid.uuid4()),'after-'+tenant))
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from saintvision.services.projects import create_project
+    from saintvision.db.session import tenant_scope
+    with Session(create_engine('postgresql+psycopg://',connect_args=conninfo_to_dict(dsn))) as session,session.begin(),tenant_scope(session,uuid.UUID(tenant)):
+        create_project(session,tenant_id=uuid.UUID(tenant),code='pitr-drill-example',display_name='PITR training only',created_by_user_id=user,now=dt.datetime.now(dt.timezone.utc))
     after=snapshot('after')
     with psycopg.connect(dsn) as c:seg=c.execute('SELECT pg_walfile_name(pg_switch_wal())').fetchone()[0]
     for _ in range(60):
@@ -68,9 +82,27 @@ def test_pitr(postgres,tmp_path):
     replay=dt.datetime.fromisoformat(shot['lastReplayAt'])
     assert replay<=goal and (dt.datetime.fromisoformat(after['takenAt'])-replay).total_seconds()<=900
     assert before['archiving'] and not shot['inRecovery']
-    print('PITR_SNAPSHOTS_OK',flush=True)
-    env=dict(os.environ,INV_RECOVERY_SOURCE_DSN=dsn,INV_RECOVERY_ADMIN_DSN=os.environ['INV_TEST_ADMIN_DSN'],INV_RECOVERY_CONTAINER_DSN=make_conninfo(dsn,host='127.0.0.1',port=5432))
-    r=json.loads(run(sys.executable,'tools/recovery_drill.py','--docker','sv410src','--tenant',tenant,'--user',user,'--json',env=env))
+    sys.path.insert(0,str(Path('proof410').resolve()))
+    import measure410
+    shots=dict(before=before,after=after,target=shot,still=still)
+    assert measure410.verify(shots,goal.isoformat())[0]<=900
+    for wrong in (dict(shots,target=after),dict(shots,still=before),dict(shots,after=before)):
+        try:measure410.verify(wrong,goal.isoformat())
+        except ValueError:continue
+        raise AssertionError('bad snapshot accepted')
+    bad=cmd.copy();bad[5]='0'*64
+    assert sp.run(bad,capture_output=True).returncode==2
+    print('PITR_SNAPSHOTS_OK REFUSALS_OK',flush=True)
+    assert after['counts']['public.projects']==before['counts']['public.projects']+1
+    admin=make_conninfo(os.environ['INV_TEST_ADMIN_DSN'],port=55482)
+    roles=source('pg_dumpall','-U','postgres','--roles-only','--no-role-passwords','-l',db)
+    run('docker','exec','-i','sv410logical','psql','-X','-q','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres',inp=roles.replace(b'CREATE ROLE postgres;',b''))
+    env=dict(os.environ,INV_RECOVERY_SOURCE_DSN=dsn,INV_RECOVERY_ADMIN_DSN=admin)
+    cmd=[sys.executable,'tools/recovery_drill.py','--definer-profile','transition','--transition-operator','training_operator','--json']
+    first=json.loads(run(*cmd,env=env))
+    assert first['transitionRebound'] and first['acceptance']['passed'] and not first.get('drillId')
+    print('DRILL_PREVIEW_OK',flush=True)
+    r=json.loads(run(*cmd,'--tenant',tenant,'--user',user,env=env))
     assert r['acceptance']['passed'] and r['drillId']
     with psycopg.connect(dsn) as c:
         assert c.execute("SELECT outcome,met_targets FROM public.recovery_drills WHERE drill_id=%s",(r['drillId'],)).fetchone()==('passed',True)
