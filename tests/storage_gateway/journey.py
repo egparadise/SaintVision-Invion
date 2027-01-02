@@ -74,6 +74,41 @@ def compose(env, *args):
     assert not done.returncode, "compose " + args[0] + " " + re.sub(r"[0-9a-f]{16,}", "<hex>", done.stderr.decode())[-300:]
 
 
+WHY = r"""
+import inspect, traceback, inv.app as app
+def told(at, error):
+    print("WHY", at, type(error).__name__, str(getattr(error, "code", "")), str(error)[:200].replace("\\n", " "), *[f"{f.filename.rsplit('/', 1)[-1]}:{f.lineno}" for f in traceback.extract_tb(error.__traceback__)][-5:])
+text = inspect.getsource(app.create_configured_app)
+cut = "    except Exception:\\n        raise RuntimeError("
+assert text.count(cut) == 1
+exec(text.replace(cut, "    except ZeroDivisionError:\\n        raise RuntimeError("), vars(app))
+try:
+    made = app.create_configured_app()
+    print("WHY the application was made")
+    from fastapi.testclient import TestClient
+    print("WHY readyz", TestClient(made).get("/readyz").text[:300])
+except BaseException as error:
+    told("start", error)
+"""
+
+
+def why(env):
+    """The product hides the cause of a refused configuration; say here where it stopped. Synthetic values only."""
+    note("SERVER", run("docker", "inspect", "--format", "{{.State.Status}} {{.RestartCount}} {{.State.ExitCode}}", "saintvision-control-plane"))
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8080/readyz", timeout=5) as answer:
+            note("READYZ", answer.status)
+    except urllib.error.HTTPError as error:
+        note("READYZ", error.code, error.read()[:300].decode("utf-8", "replace"))
+    except OSError as error:
+        note("READYZ", type(error).__name__)
+    log = subprocess.run(["docker", "logs", "--tail", "80", "saintvision-control-plane"], capture_output=True, text=True)
+    note("LOG", re.findall(r"(?m)^[A-Za-z_.]*(?:Error|Exception)[^\n]{0,160}", log.stdout + log.stderr)[-4:])
+    done = subprocess.run(["bash", "-c", 'set -a; . "$1"; set +a; exec docker compose -p ' + PROJECT + ' -f docker-compose.prod.yml run --rm --no-deps -T --pull never control-plane python -B -', "x", env],
+                          cwd=REPO, input=WHY, capture_output=True, text=True, timeout=90)
+    note("WHY", done.returncode, *re.findall(r"(?m)^WHY .*", done.stdout), re.findall(r"(?m)^[A-Za-z_.]*(?:Error|Exception)[^\n]{0,160}", done.stderr)[-2:])
+
+
 NAME, WORDS, HOME_CA = "storage.sv.internal", "correct horse battery staple", Path("/etc/saintvision/storage-ca")
 BUCKET, BOX = "saintvision-objects", PRIVATE / "journey"
 
@@ -305,6 +340,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
             except OSError:
                 time.sleep(1)
         else:
+            why(store)
             raise AssertionError("the first server is not ready")
         assert not run("docker", "ps", "-aq", "--filter", "name=^/saintvision-worker$", "--filter", "name=^/saintvision-observer$")
         t.no("a server exists", "NB-232", {**made, "새로 만들 S4 설정 폴더의 절대 경로. 부모는 root 소유 0700": PRIVATE / "s4b"}, "이미 있는 볼륨입니다", 2)
