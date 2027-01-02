@@ -11,7 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
-import pc5_probe as probe
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"fieldtrial"))
+import pc5_trial as probe
 
 MANAGER, IMAGE = ("sha256:"+c*64 for c in "ab")
 CID, NET, TOKEN = (c*64 for c in "cde")
@@ -69,18 +70,11 @@ class Fixture:
             return json.dumps([dict(Id=NET,Name=NAME,Labels=self.labels,Internal=False,Driver="bridge",Containers={},
                                    Options={k:"false" for k in probe.BRIDGE})])
         if cmd[0]=="run":
-            assert "--rm" in cmd and MANAGER in cmd and not any("docker.sock" in v for v in cmd)
-            if "peer" in cmd:
-                assert "--network=container:"+CID in cmd
-                return json.dumps(dict(nodeId="node",tenantId="tenant",recoveryEpoch="epoch",
-                                       observedAt=datetime.now(timezone.utc).isoformat()))
-            assert "--network=none" in cmd
-            if "generate" in cmd:
-                if fault=="helper-timeout":
-                    self.helper="/"+cmd[cmd.index("--name")+1]
-                    raise subprocess.TimeoutExpired("fake",1)
-                return json.dumps(dict(token=TOKEN,pins=self.pins,args=[],node="node",tenant="tenant",
-                                       epoch="epoch",operator="pin",command=["--serve"]))
+            assert "--rm" in cmd and MANAGER in cmd and not any("docker.sock" in v for v in cmd[:cmd.index(MANAGER)])
+            assert "--network=none" in cmd and any(v.startswith("type=bind,") and v.endswith(",readonly") for v in cmd)
+            if fault=="helper-timeout":
+                self.helper="/"+cmd[cmd.index("--name")+1]
+                raise subprocess.TimeoutExpired("fake",1)
             if "rotate" in cmd and fault=="interrupted":
                 raise KeyboardInterrupt()
             return "verified"
@@ -134,6 +128,11 @@ class Fixture:
 @pytest.mark.parametrize("fault",["","collision","label","container-label","public","interrupted","old-leaf","cleanup","helper-timeout"])
 def test_isolated_probe(monkeypatch,fault):
     f=Fixture(fault)
+    monkeypatch.setattr(probe,"protect",lambda root:None)
+    monkeypatch.setattr(probe,"generate",lambda *args:dict(token=TOKEN,pins=f.pins,args=[],node="node",
+                        tenant="tenant",epoch="epoch",operator="pin",command=["--serve"]))
+    monkeypatch.setattr(probe,"heartbeat",lambda *args:dict(nodeId="node",tenantId="tenant",recoveryEpoch="epoch",
+                        observedAt=datetime.now(timezone.utc).isoformat()))
     def leaf(address,timeout):
         assert address==("127.0.0.1",42233)
         return ssl.DER_cert_to_PEM_cert(b"1" if f.started<3 or fault=="old-leaf" else b"2")

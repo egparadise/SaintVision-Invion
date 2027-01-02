@@ -17,14 +17,21 @@ jobs:
           persist-credentials: false
           path: baseline
           ref: 1efea494f026e932360c35ae811b6423d874a2e7
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: candidate
+          ref: 931deccec9daa42f78f0bfc7224127d14bf183c7
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: |
           set -euo pipefail
           python -m pip install cryptography pytest
-          python -m pytest --noconftest -q tests/test_pc5_ready.py tests/test_pc5_probe.py
-          python tools/package_normal_renewal.py --repository "$PWD/baseline" --output "$RUNNER_TEMP/n.tar"
+          cd candidate
+          test "$(git rev-parse HEAD)" = 931deccec9daa42f78f0bfc7224127d14bf183c7
+          PYTHONPATH="$PWD/tools" python -m pytest --noconftest -q tests/test_pc5_ready.py ../tests/test_pc5_probe.py
+          python tools/package_normal_renewal.py --repository "$GITHUB_WORKSPACE/baseline" --output "$RUNNER_TEMP/n.tar"
           mkdir "$RUNNER_TEMP/n"
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           go_image=$(python tools/ci_images.py --ref golang@sha256:60deed95d3888cc5e4d9ff8a10c54e5edc008c6ae3fba6187be6fb592e19e8c0)
@@ -33,9 +40,10 @@ jobs:
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t probe-manager:trial .
       - name: Run isolated management and heartbeat
         run: |
-          PYTHONPATH=tools python - <<'PY'
+          cd candidate
+          PYTHONPATH=tools:../fieldtrial python - <<'PY'
           import subprocess as sp, traceback, sys, re, os, json
-          from pc5_probe import prove
+          from pc5_trial import prove
           from pc5_ready import inventory
           def call(*args):
               p = sp.run(["docker",*args],capture_output=True,timeout=45)
