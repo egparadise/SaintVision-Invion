@@ -168,6 +168,14 @@ def a0(w, hosts, asks, last, phrase, owner_twice=False):
             answers.append((OWNER, phrase))
     out = w.line(literal("A0", **{"Test-NewLogin": r"C:\trial\repo\tests\owner_disk\pc5\Test-NewLogin.ps1", "승인 해시": sha(HERE / "pc5/Test-NewLogin.ps1"),
                                   "접속 목록": r"C:\bus\sites.json", "조회 열쇠": HOME + r"\.ssh\agent-read"}), answers)
+    if out.endswith("TIMEOUT"):   # say what hangs, on both sides. The trial still fails below
+        print("A0_HUNG windows", subprocess.run(["powershell", "-NoProfile", "-Command", "Get-CimInstance Win32_Process -Filter \"name='ssh.exe'\" | ForEach-Object { $_.ProcessId, $_.CreationDate.ToString('HH:mm:ss'), ($_.CommandLine -replace '.*-F none','') -join ' ' }"], capture_output=True, text=True).stdout[-1500:], flush=True)
+        for s in SLOTS:
+            print("A0_HUNG", s, at(s, "ps -eo pid,ppid,etimes,stat,args | grep -i '[s]sh\\|[s]v-' | tail -15")[-1500:], flush=True)
+        now = len(w.text())
+        w.send("")
+        time.sleep(20)
+        print("A0_HUNG after one Enter:", hide(w.text()[now:])[-600:], flush=True)
     check("PC5 A0 CONNECTION TABLES READY", "CONNECTION TABLES READY" in out and "ALL LOGIN CHECKS DONE" in out, out)
     if last == "":
         check("PC5 A0 네 대의 LOGIN CHECK OK", all(f"[{s}] LOGIN CHECK OK" in out for s in SLOTS), out)
@@ -222,7 +230,7 @@ def accounts():
 def custody(tenant, epoch):
     """Before the first renewal: the two sealed copies and the origin."""
     w, hosts = accounts()
-    outer = lambda n: [(r"Separate recovery passphrase: ", pw[n]), (r"Repeat recovery passphrase: ", pw[n])]
+    outer = lambda n: [(r"Separate recovery passphrase: ?", pw[n]), (r"Repeat recovery passphrase: ?", pw[n])]
     rc, out = linux("node2", (f"/usr/bin/python3 /opt/saintvision/owner_custody.py seal {tenant}; echo \"종료 코드 $?\"", outer("outer2")))
     check("PC2 봉인", rc == 0 and "Sealed pc2 " in out, out)
     box2 = re.search("Sealed pc2 ([0-9a-f]{64})", out)[1]
@@ -335,13 +343,13 @@ def lose_pc5(head, tenant, hosts):
     name = export(head)
     values, got = fetch(w, name, head, pw["owner-new"])
     check("두 화면의 해시가 같음", got and got[1] == name and got[3] == head["BOX5"], got)
-    outer = r"Separate recovery passphrase: "
+    outer = r"Separate recovery passphrase: ?"
     ps_refuse(w, "383", "STOP: owner recovery not confirmed", [(outer, pw["outer2"])], **dict(values, step="recover"))
     ps(w, "383", "RECOVERY_STEP_OK recover", [(outer, pw["outer5"])], **dict(values, step="recover"))
     ps_refuse(w, "383", "STOP: owner recovery not confirmed", **dict(values, step="recover"))
     roles = ("bootstrap", "transfer", "operator", "enable")
-    ps_refuse(w, "385b", "STOP bootstrap did not open", [(r"bootstrap inner passphrase: ", pw["enable"])], python=PY, list=name)
-    out = ps(w, "385b", "OWNER_KEYS_READY pc5 4", [(r + " inner passphrase: ", pw[r]) for r in roles], python=PY, list=name)
+    ps_refuse(w, "385b", "STOP bootstrap did not open", [(r"bootstrap inner passphrase: ?", pw["enable"])], python=PY, list=name)
+    out = ps(w, "385b", "OWNER_KEYS_READY pc5 4", [(r + " inner passphrase: ?", pw[r]) for r in roles], python=PY, list=name)
     check("PC5의 네 키가 서명함", all("KEY_SIGNS " + r in out for r in roles) and head["TIP"] in out, out)
     w.close()
 
