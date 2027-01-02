@@ -90,7 +90,7 @@ def main():
     def login():
         text = block("NB-200t")
         assert text.count("\ns2_checked login-read\n") == 1  # left out when only the login is needed, as its document says
-        code, out, _ = t.paste(text.replace("\ns2_checked login-read\n", "\n"), say=[*who(), ("영역 번호: ", "synthetic-realm\r"), ("소유자 번호: ", "0" * 8 + "-0000-0000-0000-" + "0" * 12 + "\r"), ("관리자 로그인 이름: ", ADMIN + "\r"), ("nter password: ", secret + "\r")])
+        code, out, _ = t.paste(text.replace("\ns2_checked login-read\n", "\n"), say=[*who(), ("영역 번호: ", "synthetic-realm\r"), ("소유자 번호: ", "0" * 8 + "-0000-0000-0000-" + "0" * 12 + "\r"), ("관리자 로그인 이름: ", ADMIN + "\r"), ("Enter password:", secret + "\r")])
         assert code == 0 and saved(), (code, out[-600:])
         note("OK", "NB-200t", "login only")
 

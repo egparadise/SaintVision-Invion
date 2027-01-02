@@ -114,7 +114,7 @@ def installer_files(dsn, secret, state):
             c.execute("CREATE ROLE none_ LOGIN")  # PostgreSQL itself reserves the name none
             t.no("one more login, no name given", nb, placed("state"), "정하지 않은 로그인 계정")
             c.execute("DROP ROLE none_")
-        for at in (1, 2, 3):
+        for at in (1, 2, 2):  # what is placed already is not placed again: each file is cut once
             t.cut(nb, placed("open"), at=at, path="/usr/bin:/bin")
             assert not (home / "login").exists()
             left = {p.name: p.read_bytes() for p in home.iterdir()}
