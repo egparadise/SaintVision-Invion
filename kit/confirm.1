@@ -1,0 +1,7 @@
+( start || exit
+set +x
+TOOL=/opt/saintvision/h2-transition.py
+files "$TOOL"
+test "$(sha256sum <"$TOOL")" = 'f5da116434ca888d89f181e06d4513f29cfd3af4d171e268d9cdf4cae97ef1da  -' || exit 2
+sure '검증한 서버 재시작 정책 확정' login-server 'S1 H2 26.8.4' python3 -IB "$TOOL" confirm
+)
