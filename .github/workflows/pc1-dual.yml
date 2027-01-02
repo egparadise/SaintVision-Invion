@@ -1,0 +1,41 @@
+name: PC1 programs on a disposable machine
+on:
+  push:
+    branches: [ci/codex/pc1-dual]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ['24.04', '26.04']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: baseline
+          persist-credentials: false
+      - name: A PC1 of its own
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          cat >Dockerfile <<END
+          FROM ubuntu:${{ matrix.release }}
+          ENV container=docker DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 openssh-server openssh-client sudo procps iproute2 git jq curl openssl ca-certificates tar gzip findutils util-linux python3 needrestart unattended-upgrades apt-utils && apt-get -yqq upgrade && useradd -m -s /bin/bash -G docker pc1user && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"bridge":"none"}' >/etc/docker/daemon.json && systemctl enable docker ssh && systemctl mask apt-daily.timer apt-daily-upgrade.timer sleep.target
+          END
+          docker build -q -t pc1 - <Dockerfile
+          docker run -d --name pc1 --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/docker pc1 /sbin/init
+          docker cp tests/pc1_dual pc1:/root/field
+          docker exec pc1 chown -R root:root /root/field
+          docker cp baseline pc1:/root/baseline
+          docker exec pc1 chown -R root:root /root/baseline
+      - name: Check both PC1 phases
+        run: |
+          docker exec -e PRODUCT=825de23c349467ee959921bf426ded0194bdb7a8 -e PRODUCT_TREE=74f674f16e04755f0efb6d9ed4965bee320fd149 -e GITHUB_REF_NAME=trial/next-final-19 -e RUNNER_ENVIRONMENT=github-hosted -e BASELINE=/root/baseline -e TRIAL=disposable -e PYTHONUTF8=1 pc1 python3 -B /root/field/trial.py
