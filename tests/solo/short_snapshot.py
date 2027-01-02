@@ -67,7 +67,7 @@ def frozen(c,log):
     def spawn(pc,script):
         require(pc=="pc4-user","frozen role")
         return pexpect.spawn("/usr/bin/unshare",["--mount","--propagation","private","bash","-ec",
-           'mount --bind /run/trial4/docker.sock /run/docker.sock; exec runuser -u trialrestore -- /bin/bash -c "$1"',
+           'mount --bind /run/trial4/docker.sock /run/docker.sock; exec /usr/sbin/runuser -u trialrestore -- /bin/bash -c "$1"',
            "job",script],cwd="/",encoding="utf8",timeout=450,echo=False,
            env={"PATH":"/usr/bin:/bin","LC_ALL":"C.UTF-8"})
     c["spawn"]=spawn
