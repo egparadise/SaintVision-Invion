@@ -5,6 +5,7 @@ The ten-minute approval wait is passed in the fixture's database, as the product
 plans last twelve minutes instead of four hours, set before anything is approved; that expiry then really passes.
 """
 from datetime import datetime, timedelta, timezone
+import gc
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,8 @@ import time
 
 from base64 import b64encode  # noqa: F401
 from cryptography import x509
+import psycopg
+from psycopg.conninfo import make_conninfo
 
 import field_nodes as fn
 import first_start as fs
@@ -31,6 +34,7 @@ CUT, WIN = Path("/root/cut"), Path("/root/windows")
 HAND, PLANS = Path("/etc/saintvision/handover"), Path("/etc/saintvision/founding-plans")
 TOGETHER = os.environ.get("RECOVERY_CASE") == "together"  # every running node, the database and the storage lose power at once
 LOSSES = (("node3", "killed"), ("node5", "empty")) if TOGETHER else (("node5", "killed"), ("node1", "empty"))
+REVIVED = []
 LIMITED = "control-plane-approval-only"
 BLANKS_B = ("승인한 plan47.py의 절대 경로", "관리 DSN 파일의 절대 경로")
 SLOTS = ("node1", "node2", "node3", "node4", "node5")
@@ -130,6 +134,8 @@ def power(self, doc, zero):
     """All that runs is killed at once, Docker starts again, and only the services that PC3 starts itself come back."""
     running = [s for s, v in states(self.field["cid"]).items() if v.startswith("running ")]
     others = ["annotator", "saintvision-postgres", "saintvision-minio"]
+    # The fixture's own long connections die with the database too; the test, not the product, joins them again.
+    open_ = [(c, make_conninfo(c.info.dsn, password=c.info.password), c.autocommit) for c in gc.get_objects() if isinstance(c, psycopg.Connection) and not c.closed]
     docker("kill", *[self.field["cid"][s] for s in running], *others)
     for slot, name in zero:
         path = (VOLUME if slot == "node5" else TOP / slot) / "config/state/journal" / name
@@ -141,6 +147,11 @@ def power(self, doc, zero):
         if not subprocess.run(["docker", "exec", "saintvision-postgres", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"], capture_output=True).returncode:
             break
         time.sleep(1)
+    for c, dsn, auto in open_:
+        fresh = psycopg.connect(dsn, autocommit=auto)
+        c.pgconn, c._prepared = fresh.pgconn, type(c._prepared)()
+        REVIVED.append(fresh)
+        assert c.execute("SELECT 1").fetchone() == (1,)
     self.untouched = {n: docker("inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.StartedAt}}", n) for n in others}
     now = states(self.field["cid"])
     assert len(running) > 1 and not any(v.startswith("running ") for v in now.values())
@@ -177,6 +188,17 @@ def fifth(self, pin):
 
     def no(wanted):
         pwsh("NB-151c", given, wanted, good=False)
+
+    def bad_records():
+        """Empty, cut, of another founding, longer, a folder, a link: none of them lets the block create or say it is done."""
+        mark, aside, were = stage / "imported", stage / "aside", docker("ps", "-aq", "--no-trunc")
+        mark.rename(aside)
+        for put in (lambda: mark.write_text(""), lambda: mark.write_text(sha[:63]), lambda: mark.write_text("0" * 64), lambda: mark.write_text(sha + "\n"), mark.mkdir, lambda: mark.symlink_to(aside)):
+            put()
+            out = pwsh("NB-151c", given, "이번 창설의 것이 아니거나 깨졌습니다", good=False)
+            assert "NODE_CREATED" not in out and docker("ps", "-aq", "--no-trunc") == were
+            mark.rmdir() if mark.is_dir() and not mark.is_symlink() else mark.unlink()
+        aside.rename(mark)
     containers, volumes = docker("ps", "-aq", "--no-trunc"), docker("volume", "ls", "-q").split()
     for label in ((), ("--label", "saintvision.founding=" + "0" * 64)):
         docker("volume", "create", "--driver", "local", *label, "sv-pc5-fixed")
@@ -211,6 +233,7 @@ def fifth(self, pin):
     lost("      $done = $imported")
     lost("    & $python -B tools/pc5_manager.py create-founding")
     assert docker("ps", "-aq", "--no-trunc") == containers and (stage / "imported").read_text() == sha
+    bad_records()
     node.rename(home / "node5-aside")
     no("넣었다는 기록이 있는데")
     (home / "node5-aside").rename(node)
@@ -224,6 +247,10 @@ def fifth(self, pin):
     assert docker("ps", "-aq", "--no-trunc") == containers
     lost("    $made = @(& $find)")
     cid, = set(docker("ps", "-aq", "--no-trunc").split()) - set(containers.split())
+    bad_records()
+    (stage / "imported").rename(stage / "aside")
+    no("자료를 넣었다는 기록이 없습니다")
+    (stage / "aside").rename(stage / "imported")
     docker("create", "--name", "foreign", "-v", "sv-pc5-fixed:/x", self.job_image)
     no("하나로 확인하지 못했습니다")
     docker("rm", "foreign")
@@ -254,9 +281,7 @@ def first(self, doc):
     docker("run", "-d", "--name", "annotator", "--network", "none", "-v", "annotations:/data", "--entrypoint", "sleep", "postgres:16", "7200")
     self.untouched = {n: docker("inspect", "--format", "{{.Id}} {{.State.Status}} {{.State.StartedAt}}", n) for n in ("annotator", "saintvision-postgres", "saintvision-minio")}
     start152(self, doc, self.values152, *LOSSES[0])
-    if TOGETHER:
-        power(self, doc, (("node2", "identity.json"),))
-    else:
+    if not TOGETHER:
         was = states(self.field["cid"])
         pwsh("NB-151c", self.values151, "이미 켜진 적이 있습니다", good=False)
         assert states(self.field["cid"]) == was
@@ -706,6 +731,8 @@ def node(self, slot, doc, nonce):
         began = time.monotonic()
         clean("before the blocks")
         fn.prepare(self, doc)
+        if TOGETHER:
+            power(self, doc, (("node2", "identity.json"),))
         clean("after the first start")
         for number, lost in ((1, LOSSES[1]), (2, ())):
             conditions(self, doc, number)
