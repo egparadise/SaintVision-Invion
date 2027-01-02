@@ -1,0 +1,65 @@
+name: Blocks for the archive account and the backup copy
+on:
+  push:
+    branches: [ci/claude/archive-account]
+permissions:
+  contents: read
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  LC_ALL: C.UTF-8
+jobs:
+  transfer:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ['24.04', '26.04']
+    runs-on: ubuntu-${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          sudo systemctl start ssh
+          docker build -q -f trial/Dockerfile.pc4 --build-arg BASE=ubuntu:${{ matrix.os }} -t pc4 trial
+          docker run -d --name pc4 pc4 >/dev/null
+          sleep 2
+          python3 -B trial/transfer_trial.py
+  archive:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ['24.04', '26.04']
+    runs-on: ubuntu-${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      PITR_DATA: /mnt/pitr-data
+      PITR_OFFSITE: /mnt/pitr-lab
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: suite
+          sparse-checkout: trial
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: b302e8f65ab484eda216987b1d66775515c946d6
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - working-directory: product
+        run: |
+          sudo apt-get -qq -o Acquire::Retries=3 update
+          sudo apt-get -qq -o Acquire::Retries=3 install -y --no-install-recommends age sshfs openssh-server >/dev/null
+          python -m pip install -q -r requirements-core.txt pytest
+          python tools/ci_images.py postgres:16-alpine
+          for row in /mnt/pitr-data:6G /mnt/pc4:3G; do
+            image="$RUNNER_TEMP/$(basename "${row%%:*}").img"; truncate -s "${row##*:}" "$image"; mkfs.ext4 -q "$image"
+            sudo mkdir -p "${row%%:*}"; sudo mount -o loop "$image" "${row%%:*}"; sudo rmdir "${row%%:*}/lost+found"
+          done
+          sudo install -d -o "$(id -u)" /mnt/pitr-lab; sudo chown "$(id -u):$(id -g)" /mnt/pitr-data
+          sudo systemctl start ssh
+      - working-directory: product
+        run: PYTHONPATH=../suite/trial python -B ../suite/trial/archive_trial.py

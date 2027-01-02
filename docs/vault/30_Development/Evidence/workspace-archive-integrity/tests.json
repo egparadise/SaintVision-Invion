@@ -1,6 +1,0 @@
-{
-  "command": "python -m pytest -q tests/test_workspace_package.py",
-  "exitCode": 0,
-  "passed": 21,
-  "scope": "offline; no Docker or remote installation"
-}

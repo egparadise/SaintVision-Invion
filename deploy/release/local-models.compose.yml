@@ -1,9 +1,0 @@
-services:
-  control-plane:
-    volumes:
-      - type: bind
-        source: /var/lib/saintvision/models
-        target: /var/lib/saintvision/models
-        read_only: true
-        bind:
-          create_host_path: false

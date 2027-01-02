@@ -1,0 +1,6 @@
+ARG BASE
+FROM ${BASE}
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -yqq openssh-server sudo adduser procps python3 >/dev/null
+RUN mkdir -p /run/sshd && adduser --quiet --disabled-password --gecos '' keeper && echo 'keeper ALL=(ALL) NOPASSWD: ALL' >/etc/sudoers.d/t && chmod 440 /etc/sudoers.d/t && ssh-keygen -A \
+ && printf '#!/bin/bash\ncat /tmp/docker-left 2>/dev/null\n' >/usr/local/bin/docker && chmod 755 /usr/local/bin/docker
+CMD ["/usr/sbin/sshd","-D","-e"]
