@@ -1,0 +1,19 @@
+( start || exit; umask 077
+STEP='<copy, finish 또는 recover>' STAGE='<S4 또는 S12>'
+ENV_FILE='<현재 PC3 환경 파일 절대 경로>' NB193='<release_receipt.py 절대 경로>'
+SERVICE='<NB-191 서비스명>' RECIPIENT='<PC4 공개 수신자>'
+D='<이번 폴더 또는 none>' SET='<이번 SET 해시 또는 none>' REMOTE='<PC4에서 확인한 암호문 해시 또는 none>'
+test "$(id -u)" = 0; cd "${REPO:?}"; test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
+files "$ENV_FILE" "$NB193"; filled "$STEP" "$STAGE" "$SERVICE" "$RECIPIENT" "$D" "$SET" "$REMOTE"
+for f in "$ENV_FILE" "$NB193"; do test "$(stat -c %u:%a "$f")" = 0:600; done
+printf '%s  %s\n' 948a7a9717aca235709793f5e173984dc45b428a0665c851bb32532ab2a07847 "$NB193" | sha256sum -c -
+readenv "$ENV_FILE" STEP STAGE NB193 SERVICE RECIPIENT D SET REMOTE PRIVATE PYTHON_BIN
+export NB_MC=docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629
+unset PGSERVICE PGSERVICEFILE PGPASSFILE PGHOST PGPORT PGUSER PGDATABASE PGPASSWORD PGOPTIONS
+case "$STEP" in
+  copy) out="$(mktemp -d "${PRIVATE:?}/release.XXXXXXXX")"; echo "D $out"; "$PYTHON_BIN" -I "$NB193" copy "$out" "$STAGE" "$SERVICE" "$RECIPIENT";;
+  finish) "$PYTHON_BIN" -I "$NB193" finish "$D" "$STAGE" "$SET" "$REMOTE";;
+  recover) "$PYTHON_BIN" -I "$NB193" recover "$D";;
+  *) exit 2;;
+esac
+)
