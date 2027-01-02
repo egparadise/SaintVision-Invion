@@ -15,21 +15,58 @@ def scan(raw):
     # Public package metadata and source examples may contain addresses. Never export local material.
     forbidden=rb"(?i)(?:-----BEGIN (?:OPENSSH |RSA |EC |ENCRYPTED )?PRIVATE KEY-----|[A-Z]:[\\/]Users[\\/]|/home/runner/|gh[pousr]_[A-Za-z0-9]{35,}|AKIA[A-Z0-9]{16})"
     need(not re.search(forbidden,raw),"private marker")
+def inspect_bytes(data):
+    # Collect categories only, including matches in overwritten or removed layers.
+    tests={
+        "key":rb"-----BEGIN (?:[A-Z0-9 ]*PRIVATE KEY|OPENSSH KEY)-----|gh[pousr]_[A-Za-z0-9]{35,}|AKIA[A-Z0-9]{16}",
+        "home":rb"[A-Z]:[\\/]Users[\\/]|/home[/][^/\s]+/",
+        "address":rb"(?<![\d.])(?:192\.168|10\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01]))\.[0-9]{1,3}\.[0-9]{1,3}(?![\d.])|\.lan\b",
+        "mail":rb"[A-Za-z0-9._+-]@[A-Za-z0-9.-]{1,128}\.[A-Za-z]{2,}",
+        "dsn":rb"(?:postgres(?:ql)?|redis|mysql|amqp|mongodb)(?:\+\w+)?://[^/\s]+|://[^/@\s]{1,128}:[^/@\s]{1,128}@",
+        "setting":rb"(?:password|secret|access_token|private_key)\s*[:=]\s*[\x22']?[a-z0-9_+/-]{6,}",
+    }
+    folded=data.lower()
+    for category,rx in tests.items():
+        if category=="key" and not any(s in folded for s in (b"-----begin",b"gh",b"akia")):continue
+        if category=="setting" and not any(s in folded for s in (b"password",b"secret",b"access_token",b"private_key")):continue
+        if category=="home" and b"/home"+b"/" not in folded and b"users" not in folded:continue
+        if category=="dsn" and b"://" not in folded:continue
+        if category=="mail" and b"@" not in data:continue
+        if category=="address" and not any(s in folded for s in (b"192.",b"10.",b"172.",b".lan")):continue
+        if re.search(rx,data,re.I):yield category
+
 def audit(path,ref):
     from hashlib import sha1
-    allow=json.loads(Path(__file__).with_name("allow.json").read_bytes())
+    from collections import Counter
+    from receive_images import parse
+    raw=Path(__file__).with_name("allow.json").read_bytes()
+    need(sha(raw)=="3a76ea86b7d0214475281050cd495a2f1dc425cda9b95c57f2ba1ef790d83517","allowlist changed")
+    allow=parse(raw)
+    members=0
+    def header(m):
+        return json.dumps([m.name,m.linkname,m.uname,m.gname,m.pax_headers],ensure_ascii=False).encode()
     exempt={}
-    scan(docker("image","inspect",ref).encode())
-    scan(docker("history","--no-trunc","--format","{{.CreatedBy}}",ref).encode())
+    counts=Counter()
+    def review(group,data):
+        for category in inspect_bytes(data):counts[group+"-"+category]+=1
+    review("metadata",docker("image","inspect",ref).encode())
+    review("history",docker("history","--no-trunc","--format","{{.CreatedBy}}",ref).encode())
     with tarfile.open(path) as t:
         entry,=json.load(t.extractfile("manifest.json"))
+        for member in t:
+            review("outer",header(member))
+            if member.isfile() and member.name not in entry["Layers"]:
+                review("archive",t.extractfile(member).read())
         for layer in entry["Layers"]:
             with tarfile.open(fileobj=t.extractfile(layer),mode="r|*") as content:
                 for m in content:
                     parts=Path(m.name).parts
-                    need(not {".git",".env",".work"}.intersection(parts),"unapproved path")
+                    need(not Path(m.name).is_absolute() and not {"..",".git",".env",".work"}.intersection(parts),"unapproved path")
+                    members+=1
+                    review("name",header(m))
+                    if "private" in Path(m.name).name.lower():counts["restricted-name"]+=1
                     if parts and parts[0]=="app":
-                        need("private" not in Path(m.name).name.lower() and not m.issym() and not m.islnk(),"nonpublic application path")
+                        need(not m.issym() and not m.islnk(),"nonpublic application path")
                         if m.isfile():
                             data=content.extractfile(m).read()
                             source=Path(*parts[1:])
@@ -37,9 +74,20 @@ def audit(path,ref):
                             blob=run("git","rev-parse","HEAD:"+source.as_posix()).decode()
                             need(sha1(b"blob "+str(len(data)).encode()+b"\0"+data).hexdigest()==blob,"source differs")
                             if allow.get(str(source))==sha(data):exempt[str(source)]=blob
-                            else:scan(data)
+                            else:review("application",data)
+                    elif m.isfile():
+                        data=content.extractfile(m).read()
+                        review("distribution",data)
+                        if data.startswith((b"\x1f\x8b",b"PK\x03\x04",b"BZh",b"\xfd7zXZ",b"\x28\xb5\x2f\xfd",b"7z\xbc\xaf")) or data[257:262]==b"ustar":
+                            counts["unreviewed-compressed"]+=1
     need(set(exempt)==set(allow),"public exceptions")
     record(path.parent/"public-blobs.json",exempt)
+    record(path.parent/"audit.json",dict(archive=filehash(path),allowlist=sha(raw),members=members,
+        layers=len(entry["Layers"]),findings=dict(counts),publicBlobs=filehash(path.parent/"public-blobs.json")))
+    print("LAYER_REVIEW",dict(sorted(counts.items())),flush=True)
+    if counts:
+        need(os.environ["PACKAGE_KIND"]=="rehearsal","publication blocked")
+        record(path.parent/"DO-NOT-PUBLISH",dict(counts))
 def build(out,revision):
     tree=identity(revision)
     compose=Path("docker-compose.prod.yml").read_text()
@@ -60,9 +108,13 @@ def build(out,revision):
     identity(revision)
     docker("image","save","-o",str(tar),tag)
     tar.chmod(0o600)
-    print("SAVED",flush=True)
+    with tarfile.open(tar) as stream:
+        names=stream.getnames()
+        fixed=("repositories","manifest.json","index.json","oci-layout")
+        print("SAVED",[x for x in fixed if x in names],len(names),sum(m.isfile() and m.name not in fixed
+              and not re.fullmatch(r"blobs/sha256/[a-f0-9]{64}",m.name) for m in stream),flush=True)
     result=archive(tar,tag,revision)
-    result.update(tree=tree,base=base,run=os.environ["GITHUB_RUN_ID"],attempt=1,
+    result.update(tree=tree,base=base,services=["control-plane","worker","observer"],buildSpecSha256=sha(buildspec.encode()),run=os.environ["GITHUB_RUN_ID"],attempt=1,
                   dockerImageId=check(inspect(tag),result),kind=os.environ["PACKAGE_KIND"])
     audit(tar,tag)
     record(out/"evidence.json",result)
@@ -89,8 +141,11 @@ def verify(out,revision):
     inventory=out/"packages.json"
     record(inventory,dict(archive=meta["archive"],python=packages,dpkg=sorted(deb)))
     scan(inventory.read_bytes())
+    need(not set(inspect_bytes(inventory.read_bytes())),"inventory content")
     record(out/"verified.json",dict(archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
         packages=filehash(inventory),evidence=filehash(out/"evidence.json"),run=meta["run"],attempt=1,kind=meta["kind"]))
+    if os.environ["PACKAGE_KIND"]!="rehearsal":
+        raise RuntimeError("release not yet enabled")
     print("BACKEND_RELOADED",meta["kind"],revision,meta["archive"],ident)
 if __name__=="__main__":
     try:
@@ -98,6 +153,6 @@ if __name__=="__main__":
         {"build":build,"verify":verify}[op](Path(out),rev)
     except Exception as err:
         import traceback
-        print("BUILD_STOP",type(err).__name__,str(err) if type(err)==ValueError else "-",
+        print("BUILD_STOP",type(err).__name__,"blocked",
               [x.lineno for x in traceback.extract_tb(err.__traceback__) if Path(x.filename).name in ("export_backend.py","receive_images.py")])
         sys.exit(1)
