@@ -1,0 +1,25 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+JOB='<방금 확인한 cold-job 절대 경로>'
+TO='<승인된 기존 전송 계정>'
+[[ $JOB =~ ^/var/backups/sv-idp-cold/cold-job-[a-zA-Z0-9_-]+$ && $TO =~ ^[a-z_][a-z0-9_-]*$ ]] || exit 2
+[ "$(realpath -e "$JOB")" = "$JOB" ] && [ "$(stat -c %u:%a "$JOB")" = 0:700 ] && [ "$(id -u "$TO")" -ne 0 ] || exit 2
+cd "$JOB"
+files "$JOB/data.tar.gpg" "$JOB/cipher.sha256" "$JOB/plain.sha256" "$JOB/stopped.utc"
+[[ $(cat cipher.sha256) =~ ^[a-f0-9]{64}\ \ data\.tar\.gpg$ ]] || exit 2
+sha256sum -c cipher.sha256
+sv_stage_copy() {
+ local d f
+ d=$(mktemp -d /var/tmp/sv-cipher.XXXXXXXX)
+ for f in data.tar.gpg cipher.sha256 plain.sha256 stopped.utc; do
+  [ "$(stat -c %u:%h "$f")" = 0:1 ] || return 2
+  install -m 0400 -o "$TO" -- "$f" "$d/$f" || return 2
+  cmp -s "$f" "$d/$f" || return 2
+ done
+ chown "$TO" "$d" || return 2
+ printf 'CIPHER_FROM %s\n' "$d"
+ sha256sum data.tar.gpg cipher.sha256 plain.sha256 stopped.utc
+ cat plain.sha256 stopped.utc; echo
+}
+sure '암호문 전달 사본' "$TO" "$JOB" sv_stage_copy
+)

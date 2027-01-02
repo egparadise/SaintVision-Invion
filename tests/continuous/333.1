@@ -1,0 +1,25 @@
+unset H2_R7_SHA H2_JOB H2_CIPHER H2_RESTORE_PLAIN H2_RESTORED H2_FROZEN H2_PLAN H2_LOGIN_VERIFIED H2_R8_SHA
+sv_h2_input() (
+  start || exit
+  trap - EXIT
+  T=/root/inputs.py
+  [ "$(id -u)" = 0 ] && files "$T" && [ "$(stat -c %u:%a:%h "$T")" = 0:600:1 ] || exit 2
+  [ "$(sha256sum <"$T")" = 'c8a7d27873bdf95b92426299109cfad0238462a3166104020de45c284a03f641  -' ] || exit 2
+  python3 -IB "$T" "$@"
+)
+sv_h2_initial() {
+  local job meta plain old proof frozen answer
+  local pin=1b3d91d81253c994d91fcc34b8accd80c4f7886b79914d1a3773e4ea230467a1
+  read -rs -p 'S1 JOB 절대 경로 ' job </dev/tty || return 2
+  read -rs -p 'NB-156c META ' meta </dev/tty || return 2
+  read -rs -p 'NB-332 PLAIN ' plain </dev/tty || return 2
+  read -rs -p 'LOGIN_BACKUP_OK 옛 번호 ' old </dev/tty || return 2
+  [ "$old" = "${IDP_ID-}" ] || return 2
+  read -r -p '격리 복원과 정리 완료 때만 ISOLATED_OK ' proof </dev/tty || return 2
+  read -r -p '변경 동결 확인 때만 YES ' frozen </dev/tty || return 2
+  answer="$(sv_h2_input initial "$job" "$pin" "$meta" "$plain" "$old" "$proof" "$frozen")" || return 2
+  [[ $answer =~ ^[0-9a-f]{64}$ ]] || return 2
+  export H2_R7_SHA="$pin" H2_JOB="$job" H2_CIPHER="$answer" H2_RESTORE_PLAIN="$plain" H2_RESTORED="$proof" H2_FROZEN="$frozen"
+  echo H2_INPUT_OK
+}
+sv_h2_initial || { echo 'STOP H2_INPUT' >&2; (exit 2); }

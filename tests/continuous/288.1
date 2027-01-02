@@ -1,0 +1,26 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+H=/etc/saintvision/handover
+D=$H/csr-full
+for p in /etc/saintvision "$H" "$D"; do
+  [[ -d $p && ! -L $p && $(realpath -e -- "$p") = "$p" && $(stat -c '%u:%g' -- "$p") = 0:0 ]] || exit 2
+  (( (8#$(stat -c '%a' -- "$p") & 022) == 0 )) || exit 2
+done
+check_csr() {
+  local f="$D/$1.csr"
+  files "$f"
+  [[ $2 =~ ^[a-f0-9]{64}$ && $(stat -c '%u:%g:%a:%h' -- "$f") = 0:0:600:1 ]] || exit 2
+  [ "$(sha256sum < "$f")" = "$2  -" ] || exit 2
+}
+CP_SHA='<CP_SHA>'
+check_csr CP "$CP_SHA"
+NODE1_SHA='<NODE1_SHA>'
+check_csr node1 "$NODE1_SHA"
+NODE3_SHA='<NODE3_SHA>'
+check_csr node3 "$NODE3_SHA"
+NODE4_SHA='<NODE4_SHA>'
+check_csr node4 "$NODE4_SHA"
+NODE5_SHA='<NODE5_SHA>'
+check_csr node5 "$NODE5_SHA"
+echo 'CSR_RECEIVED full 5'
+)

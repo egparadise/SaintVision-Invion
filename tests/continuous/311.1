@@ -1,0 +1,24 @@
+( start || exit; umask 022; export LC_ALL=C
+FROM='<평소 계정이 옮겨 온 휠 폴더의 절대 경로>'
+LIST_SHA='<승인 기록에 적힌 이 PC의 SHA256SUMS 해시 64자>'
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+[[ $FROM = /* && -d $FROM && ! -L $FROM && $LIST_SHA =~ ^[0-9a-f]{64}$ ]] || { echo '중단: 폴더와 해시를 확인하세요' >&2; exit 2; }
+R=/opt/saintvision; W=/root/sv-wheels
+owned() { [ -d "$1" ] && [ ! -L "$1" ] && [[ $(stat -c '%u %a' -- "$1") =~ ^0\ [0-7]?[0-7][0145][0145]$ ]] || { echo "중단: root만 바꿀 수 있는 폴더가 아닙니다. 고치지 말고 알립니다: $1" >&2; return 2; }; }
+same() {  # 이름, 종류, 소유자, 목록, 내용이 모두 승인한 그대로인지
+  local bad n; bad="$(find "$1" -mindepth 1 \( ! -type f -o ! -uid 0 -o ! -links 1 -o -perm /022 -o ! \( -name '[A-Za-z0-9]*.whl' -o -name SHA256SUMS \) \) -print -quit)" && [ -z "$bad" ] || { echo '중단: 휠 폴더에 링크나 모르는 파일이 있습니다' >&2; return 2; }
+  n="$(sha256sum <"$1/SHA256SUMS")" && [ "${n%% *}" = "$LIST_SHA" ] || { echo '중단: SHA256SUMS가 승인한 목록이 아닙니다' >&2; return 2; }
+  (cd -- "$1" && sha256sum -- *.whl | cmp -s - SHA256SUMS) || { echo '중단: 휠이 목록과 다릅니다. 빠졌거나 더 있거나 내용이 다릅니다' >&2; return 2; }
+}
+owned /; owned /root; owned /opt
+if [ -e "$R" ] || [ -L "$R" ]; then [ "$(stat -c %u:%g:%a -- "$R")" = 0:0:755 ] && owned "$R" || { echo "중단: $R 의 소유자나 권한이 다릅니다. 고치지 말고 알립니다" >&2; exit 2; }; fi
+if [ -e "$W" ] || [ -L "$W" ]; then owned "$W"; same "$W"; MADE=already
+else
+  T="$(mktemp -d /root/.sv-wheels.XXXXXX)"; trap 'rc=$?; rm -rf -- "$T"; echo "종료 코드 $rc"' EXIT  # 방금 만든 임시 폴더만 지움
+  cp --no-dereference --no-preserve=all -- "$FROM"/*.whl "$FROM/SHA256SUMS" "$T/"; chmod 0755 -- "$T"; same "$T"
+  sync -- "$T"/* "$T"; mv -T -n -- "$T" "$W"; [ ! -e "$T" ] || { echo '중단: 그사이 휠 폴더가 생겼습니다. 다시 붙입니다' >&2; exit 2; }
+  sync -- /root; owned "$W"; same "$W"; MADE=new
+fi
+[ -d "$R" ] || { mkdir -m 0755 -- "$R"; sync -- /opt; }; [ "$(stat -c %u:%g:%a -- "$R")" = 0:0:755 ]
+echo "WHEELS=$W LIST_SHA=$LIST_SHA"; echo "SITE_FOLDERS_READY $R $(find "$W" -name '*.whl' | wc -l) $MADE"
+)

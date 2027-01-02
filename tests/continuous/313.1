@@ -1,0 +1,98 @@
+( start || exit
+PC='<PC1, PC2, PC3, PC4 중 이 PC>'; STEP='<first, rest, cut 중 이번 차례>'
+FROM='<옮겨 온 도구 묶음 폴더의 절대 경로. cut이면 ->'
+LIST_SHA=48070898bc6bdadf96ba91f4d878511c1e7a2d2177e77bea6b47c6422a8f74ed
+[ "$(id -u)" = 0 ] || { echo '중단: 이 PC의 root 창에서 NB-T0부터 붙입니다' >&2; exit 2; }
+[[ $PC =~ ^PC[1-4]$ && $STEP =~ ^(first|rest|cut)$ ]] || { echo '중단: 이 PC와 차례를 확인하세요' >&2; exit 2; }
+if [ "$STEP" = cut ]; then [ "$FROM" = - ]; else [[ $FROM = /* && -d $FROM ]]; fi || { echo '중단: 묶음 폴더를 확인하세요. cut이면 - 하나만 적습니다' >&2; exit 2; }
+/usr/bin/python3 -I -B - "$PC" "$STEP" "$FROM" "$LIST_SHA" <<'PY'
+import hashlib, os, re, stat, sys
+pc, step, src, pin = sys.argv[1:]
+T, V = "/root/sv-tools/", "/opt/saintvision/"
+EXACT = (T + "s2-kit", V + "cold-backup-r7", V + "repo/fieldtrial")   # 다른 파일이 하나도 없어야 하는 폴더
+bad, old = [], {}
+sha = lambda raw: hashlib.sha256(raw).hexdigest()
+def stop(why): raise SystemExit("중단: " + why)
+def take(path):   # 한 번만 읽고, 그 바이트만 대조하고 씀
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as f:
+        s = os.fstat(f.fileno()); raw = f.read((4 << 20) + 1) if stat.S_ISREG(s.st_mode) else b""
+    if not raw or len(raw) > 4 << 20: raise OSError("not a usable file")
+    return raw, s
+def fetch(name, want):
+    try: raw = take(src + "/" + name)[0]
+    except OSError: return bad.append("묶음에 없거나 읽지 못함: " + name)
+    if sha(raw) != want: return bad.append("묶음의 내용이 승인본과 다름: " + name)
+    return raw
+def folder(path):   # 있으면 root만 바꿀 수 있는 진짜 폴더여야 함
+    if path in old: return old[path]
+    here = path == "/" or folder(os.path.dirname(path))
+    if here:
+        try: s = os.lstat(path)
+        except FileNotFoundError: here = False
+        else:
+            private = path.startswith("/root/") or path == V + "cold-backup-r7"
+            if not stat.S_ISDIR(s.st_mode) or s.st_uid or s.st_mode & (0o077 if private else 0o022): bad.append("root만 바꿀 수 있는 폴더가 아님: " + path)
+    old[path] = here
+    return here
+def here(path, mode, want, strict=True):   # 없으면 False, 있으면 True. 다르면 bad에 적음
+    if not folder(os.path.dirname(path)) or not os.path.lexists(path): return False
+    try: raw, s = take(path)
+    except OSError: bad.append("보통 파일이 아님: " + path); return True
+    if (s.st_uid, s.st_nlink) != (0, 1) or s.st_mode & 0o022 or (stat.S_IMODE(s.st_mode) != mode if strict else mode & 0o100 and not s.st_mode & 0o100): bad.append("소유자, 권한, 링크 수가 다름: " + path)
+    if sha(raw) != want: bad.append("이미 있는 내용이 승인본과 다름: " + path)
+    return True
+def sync(path):
+    d = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try: os.fsync(d)
+    finally: os.close(d)
+def put(path, raw, mode):   # 이름 없는 파일을 다 쓴 뒤 이름을 붙임. 끊겨도 반쪽 파일이 남지 않고, 있는 것을 덮지 못함
+    top = os.path.dirname(path); new = []
+    while not os.path.isdir(top): new.append(top); top = os.path.dirname(top)
+    for d in reversed(new): os.mkdir(d, 0o755 if d.startswith(V + "repo") else 0o700); sync(os.path.dirname(d))
+    top = os.path.dirname(path); d = os.open(top, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW); f = os.open(".", os.O_TMPFILE | os.O_WRONLY, 0o600, dir_fd=d)
+    try:
+        left = memoryview(raw)
+        while left: left = left[os.write(f, left):]
+        os.fchown(f, 0, 0); os.fchmod(f, mode); os.fsync(f)
+        os.link(f"/proc/self/fd/{f}", os.path.basename(path), dst_dir_fd=d, follow_symlinks=True); os.fsync(d)
+    finally: os.close(f); os.close(d)
+def main():
+    os.umask(0o022); listed = T + "sv-tools.list"; mine = T + "this-pc"; todo = {}
+    first = here(listed, 0o600, pin)
+    text = take(listed)[0] if first and not bad else fetch("sv-tools.list", pin) if step == "first" and not first else None
+    if bad: return
+    if text is None: stop("이 PC에서 first를 먼저 끝냅니다")
+    rows = [(listed, 0o600, pin, "sv-tools.list", True), (mine, 0o600, sha((pc + "\n").encode()), None, True)]
+    for line in text.decode().splitlines():
+        pcs, stage, mode, want, name, place = line.split(" ")
+        if pc[2] not in pcs or stage not in {"first": "FS", "rest": "R", "cut": "FSRK"}[step]: continue
+        rows.append((place, int(mode, 8), want, name, stage != "K"))
+        if stage != "S": continue
+        have = here(place, 0o600, want); body = take(place)[0] if have and not bad else None if have else fetch(name, want)   # 목록에 든 파일들
+        if body is None: continue
+        home = os.path.dirname(place) if place.endswith("/SHA256SUMS") else V + os.path.dirname(name)
+        for row in body.decode().replace("\r", "").splitlines():
+            want, n = re.fullmatch(r"([0-9a-f]{64})  ([A-Za-z0-9_.-]+)", row).groups()
+            rows.append((home + "/" + n, 0o600, want, os.path.dirname(name) + "/" + n, True))
+    if step == "first" and pc == "PC3" and not folder(V[:-1]): stop("PC3은 NB-311을 먼저 붙입니다")
+    if step == "rest" and not folder(V + "repo"): stop("제품 저장소가 아직 없습니다. NB-194 뒤에 붙입니다")
+    for path, mode, want, name, strict in rows:
+        if here(path, mode, want, strict): continue
+        if step == "cut" or step == "rest" and name in (None, "sv-tools.list"): bad.append("없음: " + path)
+        else: todo[path] = ((pc + "\n").encode() if name is None else text if name == "sv-tools.list" else fetch(name, want)), mode
+    known = {r[0] for r in rows}
+    for d in EXACT:
+        if any(os.path.dirname(k) == d for k in known) and folder(d): bad.extend("승인되지 않은 것이 있음: " + d + "/" + n for n in sorted(os.listdir(d)) if d + "/" + n not in known)
+    if bad: return
+    for path, (raw, mode) in todo.items(): put(path, raw, mode)
+    old.clear()
+    for path, mode, want, name, strict in rows:
+        if not here(path, mode, want, strict): bad.append("놓은 뒤에 보이지 않음: " + path)
+    if not bad: print(f"놓음 {len(todo)}, 이미 같음 {len(rows) - len(todo)}"); print("TOOLS_ALL_HERE" if step == "cut" else "TOOLS_PLACED", pc, step, len(rows))
+try: main()
+except (OSError, ValueError, AttributeError) as e: stop("읽거나 쓰지 못했습니다. 지우지 말고 알립니다 (" + type(e).__name__ + " " + str(getattr(e, "filename", "") or "")[:120] + ")")
+if bad:
+    for line in dict.fromkeys(bad): print("-", line.encode("utf-8", "replace").decode(), file=sys.stderr)
+    stop("접속을 나누지 않습니다. 위의 것을 알립니다" if step == "cut" else "위의 것을 고치거나 지우지 말고 알립니다")
+PY
+)

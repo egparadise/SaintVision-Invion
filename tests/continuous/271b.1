@@ -1,0 +1,28 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+if (($python + $repo) -match '[<>]') { throw '중단: 채우지 않은 값이 있습니다' }
+$code = @'
+import os, sys
+sys.path.insert(0, sys.argv[1])
+from node_bootstrap_windows import TRUST, secure
+def need(ok, why):
+    if not ok: raise SystemExit('STOP ' + why)
+def main():
+    home = secure(TRUST / 'issuance')
+    want = [home / name for name in ('exchange', 'sealed', 'rescue')]
+    def look(path):
+        need(secure(path).is_dir(), 'not a folder: ' + path.name)
+        need(not any(path.iterdir()), 'not empty, already in use. do not delete it: ' + path.name)
+    for path in want:
+        if os.path.lexists(path): look(path)
+    for path in want: path.mkdir(exist_ok=True)
+    for path in want: look(path)
+    print('ISSUANCE_FOLDERS_READY', 'node5', len(want))
+try: main()
+except Exception as error: raise SystemExit('STOP ' + type(error).__name__ + ' ' + str(error)[:120])
+'@
+& $python -B -c $code (Join-Path $repo 'tools')
+if ($LASTEXITCODE) { throw '중단: 폴더를 준비하지 못했습니다. 폴더를 지우지 말고 알립니다' }
+}

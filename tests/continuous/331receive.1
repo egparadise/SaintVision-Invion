@@ -1,0 +1,11 @@
+$From=Read-Host 'CIPHER_FROM'
+if($From -cnotmatch '^/var/tmp/sv-cipher\.[a-zA-Z0-9]{8}$' -or !$pc -or !$opt){throw 'Source'}
+foreach($Name in 'data.tar.gpg','cipher.sha256','plain.sha256','stopped.utc'){
+ $Target=Join-Path $Dst $Name
+ if(Test-Path -LiteralPath $Target){throw 'Exists'}
+ $Pin=Read-Host "$Name SHA-256"
+ if($Pin -cnotmatch '^[0-9a-f]{64}$'){throw 'Pin'}
+ scp.exe @opt "${pc}:$From/$Name" $Target
+ if($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $Target).Hash -ne $Pin){throw 'Copy'}
+}
+'COPY_OK'

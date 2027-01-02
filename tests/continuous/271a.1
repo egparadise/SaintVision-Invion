@@ -1,0 +1,26 @@
+( start || exit; umask 077
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+TENANT='<PC3이면 조직 UUID. PC2면 ->'
+T=/etc/saintvision/node-transition-approval; I="$T/issuance"; HERE=/etc/saintvision/sv-approval/slot
+files "$HERE"; SLOT="$(cat -- "$HERE")"
+for d in /etc /etc/saintvision "$T" "$I"; do
+  [ -d "$d" ] && [ ! -L "$d" ] && own="$(stat -c '%u %a' -- "$d")" && [[ $own =~ ^0\ [0-7]?[0-7][0145][0145]$ ]] || { echo "중단: root만 바꿀 수 있는 폴더가 아닙니다: $d" >&2; exit 2; }
+done
+case "$SLOT:$TENANT" in
+  node2:-) WANT=("$I/exchange" "$I/sealed" "$I/rescue") ;;
+  node3:*) [[ $TENANT =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || { echo '중단: 조직 UUID를 확인하세요' >&2; exit 2; }
+    [ -f "$I/bootstrap/$TENANT/installation.json" ] || { echo '중단: 이 조직의 설치 계획이 이 PC에 없습니다' >&2; exit 2; }
+    WANT=("$I/exchange" "$I/rescue" "$I/founding-plan" "$I/recovery" "$I/recovery/$TENANT") ;;
+  *) echo "중단: 이 PC의 자리($SLOT)와 적은 값이 맞지 않습니다" >&2; exit 2 ;;
+esac
+look() {  # 있으면 root만 여는 빈 폴더여야 함. recovery에는 이 조직의 폴더만 있을 수 있음
+  [ -d "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%g:%a -- "$1")" = 0:0:700 ] || { echo "중단: 폴더가 아니거나 소유자나 권한이 다릅니다. 고치거나 지우지 말고 알립니다: $1" >&2; exit 3; }
+  MORE=(); [ "$1" != "$I/recovery" ] || MORE=(! -name "$TENANT")
+  inside="$(find "$1" -mindepth 1 -maxdepth 1 "${MORE[@]}" -printf .)" || { echo "중단: 폴더를 읽지 못했습니다: $1" >&2; exit 2; }
+  [ -z "$inside" ] || { echo "중단: 비어 있지 않습니다. 이미 쓰기 시작한 폴더입니다. 지우지 말고 그대로 둡니다: $1" >&2; exit 3; }
+}
+for d in "${WANT[@]}"; do [ ! -e "$d" ] && [ ! -L "$d" ] || look "$d"; done
+for d in "${WANT[@]}"; do [ -d "$d" ] || { mkdir -m 0700 -- "$d" && sync -- "$d" "${d%/*}"; } || exit; done
+for d in "${WANT[@]}"; do look "$d"; done
+echo "ISSUANCE_FOLDERS_READY $SLOT ${#WANT[@]}"
+)
