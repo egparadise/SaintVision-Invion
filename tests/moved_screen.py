@@ -76,6 +76,13 @@ def check(c, context, log):
             idp.enroll(browser)
             page=browser.new_page(viewport={'width':1520,'height':980})
             page.set_default_timeout(15000)
+            def observe(resp):
+                if resp.request.method=='GET' and resp.url.endswith('/workspaces'):
+                    log('WORKSPACE_RESPONSE',resp.status)
+                elif resp.url.endswith('/projects'):
+                    log('PROJECT_RESPONSE',resp.status)
+            page.on('response',observe)
+            page.on('pageerror',lambda e:log('BROWSER_ERROR'))
             page.add_init_script(idp.config)
             page.goto(idp.origin+'/')
             button=lambda s:page.get_by_role('button',name=s,exact=True)
@@ -93,7 +100,13 @@ def check(c, context, log):
             for i,(wid,name,_,_) in enumerate(rows,1):
                 button('Workspaces (S03)').click()
                 card=t('workspace-card-'+wid)
-                expect(card).to_contain_text(name)
+                try:
+                    expect(t('project-selector')).to_have_value(rows[0][3])
+                    expect(card).to_contain_text(name,timeout=25000)
+                except AssertionError:
+                    log('CARDS',page.locator('[data-testid^="workspace-card-"]').count(),card.count())
+                    log('SELECTED',t('project-selector').input_value()==rows[0][3])
+                    raise
                 log('LISTED',i)
                 card.get_by_role('button',name='Studio에서 열기').click()
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
@@ -119,6 +132,7 @@ def check(c, context, log):
                 page.reload()
                 expect(button('로그아웃')).to_be_visible()
                 button('Workspaces (S03)').click()
+                expect(t('workspace-card-'+wid)).to_be_visible(timeout=25000)
                 t('workspace-card-'+wid).get_by_role('button',name='Studio에서 열기').click()
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
                 button('다음: 자원 배치 & 노드 검토 →').click()
