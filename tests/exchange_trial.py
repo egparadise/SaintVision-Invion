@@ -47,17 +47,31 @@ def stale():
     assert b.ACCESS.exists()
     refuse(lambda:b.temporary_access().__enter__())
     assert not b.ACCESS.exists()
+def clear(ok):
+    p=subprocess.run([sys.executable,"-IB",str(Path(b.__file__)),"--recover-access"],capture_output=True)
+    assert (p.returncode==0)==ok and (b"RESTORE_ACCESS_CLEAR" in p.stdout)==ok
 call("files",0)
-stale()
+clear(False)
+assert not b.ACCESS.exists()
+clear(True)
+b.ACCESS.mkdir(mode=0o700)
+(b.ACCESS/"pass").symlink_to(b.SOURCE)
+clear(False)
+assert (b.ACCESS/"pass").is_symlink() and b.SOURCE.exists()
+(b.ACCESS/"pass").unlink()
+clear(False)
+clear(True)
+print("recovery CLI and unsafe entry refusal passed",flush=True)
 with b.temporary_access() as fd:
+    clear(False)
     assert len((b.ACCESS/'pass').read_bytes().splitlines())==3
     with b.connect('postgres') as admin:
         assert admin.info.port==5432
         system=admin.execute('SELECT system_identifier::text FROM pg_control_system()').fetchone()[0]
         def oid(name):
             return admin.execute("select oid from pg_database where datname=%s",(name,)).fetchone()[0]
-        def names():
-            return dict(admin.execute("SELECT datname,oid FROM pg_database WHERE datname NOT IN ('postgres','template0','template1')"))
+        def names(db=None):
+            return dict((db or admin).execute("SELECT datname,oid FROM pg_database WHERE datname NOT IN ('postgres','template0','template1')"))
         def change(old,new):
             admin.execute(sql.SQL("ALTER DATABASE {} RENAME TO {}").format(sql.Identifier(old),sql.Identifier(new)))
         admin.execute("CREATE DATABASE pc3_verify")
@@ -92,9 +106,9 @@ assert not b.ACCESS.exists()
 def check(expected,allow_undo):
     with b.temporary_access():
         with b.connect('postgres') as admin:
-            assert names()==expected
+            assert names(admin)==expected
             if not allow_undo:refuse(lambda:b.undo(admin,manifest,args))
-            assert names()==expected
+            assert names(admin)==expected
 for point in range(1,7):
     call('swap',point)
     stale()

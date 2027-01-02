@@ -190,7 +190,7 @@ def exclusive(path, data):
 
 
 @contextmanager
-def temporary_access():
+def temporary_access(clean_only=False):
     require(os.geteuid() == 0, "root only")
     for p in (Path("/run"), Path("/root")):
         st = p.lstat()
@@ -201,6 +201,9 @@ def temporary_access():
         if os.path.lexists(ACCESS):
             clear_access()
             raise tool.Refused("stale access removed; inspect database identities before retry")
+        if clean_only:
+            yield None
+            return
         checked(SOURCE.parent, 0o40700)
         checked(SOURCE, 0o100600)
         data = SOURCE.read_bytes()
@@ -358,6 +361,15 @@ def work(args, lock):
 
 
 def main():
+    if sys.argv[1:] == ["--recover-access"]:
+        os.umask(0o077)
+        try:
+            with temporary_access(clean_only=True):
+                print("RESTORE_ACCESS_CLEAR")
+            return 0
+        except Exception:
+            print("Stopped: stale access or active process; check both databases before continuing", file=sys.stderr)
+            return 2
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("check", "restore", "swapback"))
     parser.add_argument("--directory", required=True, type=Path)
@@ -370,7 +382,7 @@ def main():
     os.umask(0o077)
     signal.signal(signal.SIGTERM, tool.terminate)
     try:
-        require(b" 16." in tool.run("pg_restore", "--version").stdout, "PG16 tools")
+        require(b" 16." in tool.run("/usr/bin/pg_restore", "--version").stdout, "PG16 tools")
         with temporary_access() as lock:
             result = work(args, lock)
         print(json.dumps(result))
