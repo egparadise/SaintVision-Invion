@@ -1,15 +1,15 @@
 """NB-306, NB-307 and NB-335 pasted into a real root terminal, on the stage of the server switch trial. Disposable GitHub machine only.
-Real: the product's configuration tool, its image and token code, NB-300 to NB-302, sv-screen with a real sshd. Stand-ins: the three servers only sleep,
+Real: the product's configuration tool, its image and token code, NB-300 to NB-302 and NB-304, sv-screen with a real sshd. Stand-ins: the three servers only sleep,
 the database has a few small tables, and nb154(), point() and up() do what NB-154, NB-197 and NB-155 do."""
 import base64, hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 from cryptography.hazmat.primitives import hashes as H
 from cryptography.hazmat.primitives.asymmetric import padding, rsa as R
 stage = Path(__file__).with_name("switch_trial.py").read_text("utf8").replace("https://login.example", "https://login.trial.test/realms/saintvision")
-exec(stage[:stage.index("S13 = dict(")]); exec(stage[stage.index("def nb154("):stage.index('nb154("founded-1", cut=True)')])
+exec(stage[:stage.index("S13 = dict(")]); exec(stage[stage.index("PAPER = put("):stage.index('bad("304 before NB-154"')] + stage[stage.index("def vol("):stage.index('nb154("founded-1", cut=True)')])
 PROJECT, WANT = "prj_" + "0" * 25 + "1", None
 sql(f"CREATE TABLE inv.projects(tenant_id uuid, project_id text); INSERT INTO inv.projects VALUES('{TENANT}','{PROJECT}')")
-good("300", 300, "CONFIG_COPY_READY founded-1", STEP="make", ENV_FILE=ENV, SOURCE=S4); nb154("founded-1"); point("founded-1"); good("301", 301, "SERVER_ENV_READY founded-1")
+good("300", 300, "CONFIG_COPY_READY founded-1", STEP="make", ENV_FILE=ENV, SOURCE=S4); nb154("founded-1"); space(HOME / "founded-1/config", ("sv-api-founded-1", "sv-worker-founded-1"), 5); point("founded-1"); good("301", 301, "SERVER_ENV_READY founded-1")
 good("302", 302, "SERVERS_STOPPED", GATE="closed", answers=["second %N"]); up(HOME / "founded-1/server.env", *WEB)
 
 # the project exists, nothing is open yet: a new configuration that differs only by the observer
@@ -46,7 +46,7 @@ bad("307 an earlier copy of NB-300", 307, "마지막은 founded-3", **BEFORE)
 out = good("307", 307, "OBSERVER_ACCEPTED[\\s\\S]*OBSERVER_CONFIG_READY", **V); WANT = dict(client_id="inv-node-observer", project_id=PROJECT)
 one, two = json.loads(had), json.loads((D / "api.json").read_bytes()); assert two["identity"].pop("node_observer") == WANT and one == two and {k for k, v in tree().items() if v[2] != before[k][2]} == {str(D / "api.json")} and (D / "api.json").stat().st_mode & 0o7777 == 0o600 and state() == [True] * 3
 passed.append("307 only one key added"); no("pasted again", "이미 있는 볼륨입니다")
-point("founded-3"); good("301 after 307", 301, "SERVER_ENV_READY founded-3"); good("302 after 307", 302, "SERVERS_STOPPED", GATE="closed", answers=["second %N"]); up(HOME / "founded-3/server.env", *WEB)
+shown("304 after 307", D, digest(POINT), 5); bad("301 before NB-197", 301, "중단: "); point("founded-3"); good("301 after 307", 301, "SERVER_ENV_READY founded-3"); good("302 after 307", 302, "SERVERS_STOPPED", GATE="closed", answers=["second %N"]); up(HOME / "founded-3/server.env", *WEB)
 ask = "import json; from inv.identity import AccessTokens as A; i=json.load(open('/run/saintvision/api.json'))['identity']; print('TAKEN', A(**i) is not None, i['node_observer'])"
 out = sh("docker", "exec", "saintvision-control-plane", "python", "-c", ask); assert "TAKEN True" in out and PROJECT in out, out; passed.append("the product takes the new configuration"); print("OK product", flush=True)
 V = values(good("300 once more", 300, "CONFIG_COPY_READY founded-4", **AGAIN)); no("nothing to do", "할 일이 없습니다")

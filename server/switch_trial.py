@@ -49,11 +49,11 @@ def bad(label, n, want, **kw):
     before, on = tree(), state(); code, out = paste(n, **kw)
     if not code or want not in out: print(out[-3000:]); raise SystemExit(f"NOT REFUSED {label} exit {code}")
     assert tree() == before and state() == on, label + " changed something"
-    passed.append(label); print("REFUSED", label, flush=True)
+    passed.append(label); print("REFUSED", label, flush=True); return out
 def value(out, key): return re.search(rf"(?m)^  {key}=(\S+)", out)[1]
 
 # the folder and the services as S1 to S4 leave them
-put(STATE / "control-cert.pem", (first := leaf("control"))[0]); put(STATE / "control-key.pem", first[1]); STATE.chmod(0o700)
+put(STATE / "control-cert.pem", (first := leaf("control"))[0]); put(STATE / "control-key.pem", first[1]); STATE.chmod(0o700); put(STATE / "ca.pem", CA)
 for p in (ETC, Path("/var/lib/saintvision")): p.mkdir(exist_ok=True); p.chmod(0o755)
 for n in ("working", "restore", "objects"): Path("/var/lib/saintvision/" + n).mkdir(exist_ok=True)
 rsa_key = rsa.generate_private_key(65537, 2048); num = rsa_key.public_key().public_numbers()
@@ -111,10 +111,35 @@ one = HOME / "founded-1"; assert {p.name for p in (one / "config").iterdir()} ==
 assert (one / "config/jwks.json").read_text() != (S4 / "jwks.json").read_text() and all((one / "config" / n).read_bytes() == (S4 / n).read_bytes() for n in ("api.json", "worker.json", "server-key.pem"))
 before = tree(); good("300 again pasted, same copy", 300, "그대로 씁니다[\\s\\S]*CONFIG_COPY_READY founded-1", **S13); assert tree() == before
 bad("301 before NB-154", 301, "볼륨 셋을 다 만들지")
+PAPER = put("/root/private/bindings.json", json.dumps(dict(tenant=TENANT, epoch=EPOCH, bindings={f"node{i}": dict(nodeId=f"n{i}", resourceId=f"r{i}") for i in range(1, 6)}))); SEE = dict(DIR="auto", BINDINGS=PAPER); digest = lambda p: hashlib.sha256(Path(p).read_bytes()).hexdigest()
+POINT = TRUST / "workspace-profiles" / TENANT / EPOCH / "source.path"; FOUR = TRUST / "remaining-four/workspace-profiles" / TENANT / EPOCH / "source.path"
+bad("304 before NB-154", 304, "새 볼륨 셋이 다", **SEE)
+def vol(name, script): sh("docker", "run", "--rm", "--user", "0", "-v", name + ":/c", "--entrypoint", "sh", "second-worker", "-c", script)
+def rebuild(folder, pair): sh("docker", "volume", "rm", *pair, pair[1] + "-observer"); product(folder, *pair)
+def space(folder, pair, count, old=()):   # STAND-IN for the places NB-154 fills in. The three volumes are made by the product's own command. old: places that keep the temporary certificate
+    was = {p.name: p.read_bytes() for p in folder.iterdir()}; at, data = "/run/saintvision/workspace-", "/var/lib/saintvision/"
+    shared = dict(policyVersion="p1", signingKeyFile=at + "signer.pem", tls=dict(ca_file=at + "ca.pem", certificate_file=at + "cert.pem", key_file=at + "key.pem")); nodes = [dict(shared, nodeId=f"n{i}", resourceId=f"r{i}") for i in range(1, count + 1)]
+    files = {"workspace-signer.pem": pem(Ed25519PrivateKey.generate()), "workspace-ca.pem": CA, "workspace-cert.pem": (STATE / "control-cert.pem").read_bytes(), "workspace-key.pem": (STATE / "control-key.pem").read_bytes()}
+    if "api" in old: files["workspace-cert.pem"], files["workspace-key.pem"] = temp
+    if "worker" in old: files["server-cert.pem"], files["server-key.pem"] = temp
+    files["api.json"] = json.dumps(dict(json.loads(was["api.json"]), workspace=dict(nodes[0], workingRoot=data + "working", snapshotObjectRoot=data + "objects", restoreRoot=data + "restore", destinations=nodes[1:])))
+    for n, raw in files.items(): put(folder / n, raw)
+    rebuild(folder, pair)
+    def undo():
+        for p in folder.iterdir(): p.unlink()
+        for n, raw in was.items(): put(folder / n, raw)
+        rebuild(folder, pair)
+    return undo
+def shown(label, folder, old, count, **kw):
+    before = tree(); out = good(label, 304, f"SOURCE_VALUES_SHOWN {count}", **{**SEE, **kw}); assert tree() == before, label
+    assert [value(out, k) for k in ("DIR", "API_SHA", "WORKER_SHA", "BINDINGS", "BINDINGS_SHA", "OLD")] == [str(folder), digest(folder / "api.json"), digest(folder / "worker.json"), str(PAPER), digest(PAPER), old] and "승인이 아닙니다" in out, out[-1500:]
+    assert "portal.example" not in out and "login.example" not in out, "a setting was shown"; return out
 
 def nb154(name, cut=False):   # STAND-IN: the same certificate step and the same product command as NB-154
     d = HOME / name / "config"
     for a, b in (("server-cert.pem", "control-cert.pem"), ("server-key.pem", "control-key.pem")): put(d / a, (STATE / b).read_bytes())
+    if (d / "workspace-cert.pem").exists():
+        for a, b in (("workspace-cert.pem", "control-cert.pem"), ("workspace-key.pem", "control-key.pem")): put(d / a, (STATE / b).read_bytes())
     put(d / "api.json", json.dumps(dict(json.loads((d / "api.json").read_bytes()), allowedOrigins=["https://portal.example", "https://" + name + ".example"])))
     if cut: sh("docker", "volume", "create", "sv-api-" + name)
     else: product(d, "sv-api-" + name, "sv-worker-" + name)
@@ -123,12 +148,36 @@ nb154("founded-1", cut=True)
 bad("300 after a cut NB-154", 300, "STEP=again으로", **S13); bad("301 after a cut NB-154", 301, "볼륨 셋을 다 만들지")
 good("300 again", 300, "CONFIG_COPY_READY founded-2", STEP="again", ENV_FILE=ENV, SOURCE=S4)
 nb154("founded-2"); bad("300 when NB-154 is done", 300, "NB-301로 이어", **S13); bad("301 before NB-197", 301, "NB-197부터")
-point("founded-2"); put(HOME / "founded-2/config/worker.json", (raw := (HOME / "founded-2/config/worker.json").read_bytes()) + b" "); bad("301 changed folder", 301, "설정 폴더와 다릅니다"); put(HOME / "founded-2/config/worker.json", raw)
+two = HOME / "founded-2/config"; bad("304 without a workspace", 304, "작업 공간 설정이 없습니다", **SEE); V2 = ("sv-api-founded-2", "sv-worker-founded-2"); undo = space(two, V2, 5)
+out = shown("304 first", two, "absent", 5); assert "workspace.destinations[3].nodeId" in out and "allowedOrigins[1]" in out and str(S4) in out
+bad("304 relative folder", 304, "auto나 절대 경로", DIR="config", BINDINGS=PAPER); raw = (two / "worker.json").read_bytes(); put(two / "worker.json", raw + b" "); bad("304 changed folder", 304, "설정 폴더와 다릅니다", **SEE); put(two / "worker.json", raw)
+for label, name, script, want in (("empty worker volume", V2[1], "rm -f /c/*", "sv-worker-founded-2 없음 ['server-ca.pem', 'server-cert.pem', 'server-key.pem', 'worker.json']"), ("worker volume without its key", V2[1], "rm /c/server-key.pem", "없음 ['server-key.pem']"),
+        ("API volume without a file it uses", V2[0], "rm /c/workspace-key.pem", "sv-api-founded-2 없음 ['workspace-key.pem']"), ("API volume without the login keys", V2[0], "rm /c/jwks.json", "없음 ['jwks.json']"), ("one file more", V2[1], "echo x > /c/more", "더 있음 1"),
+        ("another worker.json in the volume", V2[1], "echo x >> /c/worker.json", "설정 폴더와 다릅니다"), ("empty observer volume", V2[1] + "-observer", "rm -f /c/*", "founded-2-observer 없음"), ("observer with a blank login text", V2[1] + "-observer", "echo ' ' > /c/runtime.dsn", "설정 폴더와 다릅니다"), ("observer with another key", V2[1] + "-observer", "echo x >> /c/key.pem", "설정 폴더와 다릅니다"), ("observer without a login text", V2[1] + "-observer", ": > /c/runtime.dsn", "설정 폴더와 다릅니다")):
+    vol(name, script); bad("304 " + label, 304, want, **SEE); rebuild(two, V2)
+vol(V2[0], "echo ' ' >> /c/jwks.json"); shown("304 login keys fetched again by the server", two, "absent", 5); rebuild(two, V2)
+raw = (two / "workspace-key.pem").read_bytes(); (two / "workspace-key.pem").unlink(); bad("304 folder without a file it uses", 304, "읽지 못했습니다 (FileNotFoundError", **SEE); put(two / "workspace-key.pem", raw)
+undo(); undo = space(two, V2, 5, ["api"]); bad("304 current certificate only at the worker", 304, "지금 것이 아닙니다: control-cert.pem", **SEE); undo(); undo = space(two, V2, 5, ["worker"]); bad("304 current certificate only at the API", 304, "지금 것이 아닙니다: control-cert.pem", **SEE); undo(); undo = space(two, V2, 5)
+PAPER.chmod(0o640); bad("304 readable bindings", 304, "root만 읽는", **SEE); PAPER.chmod(0o600); raw = PAPER.read_bytes()
+put(PAPER, raw.replace(TENANT.encode(), b"f" * 8 + TENANT[8:].encode())); bad("304 bindings of another tenant", 304, "조직이 다릅니다", **SEE); put(PAPER, raw.replace(b'"n4"', b'"n9"')); bad("304 another node", 304, "설정의 노드가", **SEE); put(PAPER, raw)
+point("founded-1"); put(HOME / "founded-1/config/api.json", (kept := (HOME / "founded-1/config/api.json").read_bytes())); out = shown("304 with a source before", two, digest(POINT), 5); assert str(HOME / "founded-1/config") in out
+pend = POINT.with_name("source.path.pending"); put(pend, "x"); bad("304 unfinished NB-197", 304, "끝나지 않은 NB-197", **SEE); pend.unlink()
+point("founded-2"); out = shown("304 after NB-197", two, digest(POINT), 5); assert "이미 이 폴더를 가리킵니다" in out; point("founded-1")
+undo(); undo = space(two, V2, 4); shown("304 four nodes, first time", two, "absent", 4)
+put(FOUR, str(HOME / "founded-1/config/api.json")); shown("304 four nodes, later", two, digest(FOUR), 4); shutil.rmtree(TRUST / "remaining-four"); undo(); undo = space(two, V2, 3); bad("304 three nodes", 304, "설정의 노드가", **SEE); undo(); POINT.unlink()
+# NB-301 alone again after NB-197: a volume that changed since NB-304 is refused and no environment file is made
+point("founded-2"); bad("301 without a workspace", 301, "작업 공간 설정이 없습니다"); undo = space(two, V2, 5, ["api"]); bad("301 current certificate only at the worker", 301, "지금 것이 아닙니다: control-cert.pem"); undo(); undo = space(two, V2, 5, ["worker"]); bad("301 current certificate only at the API", 301, "지금 것이 아닙니다: control-cert.pem"); undo(); space(two, V2, 5)
+def spoiled(when):
+    for label, name, script, want in (("empty worker volume", V2[1], "rm -f /c/*", "sv-worker-founded-2 없음"), ("another worker.json in the volume", V2[1], "echo x >> /c/worker.json", "설정 폴더와 다릅니다"), ("API volume without a file it uses", V2[0], "rm /c/workspace-key.pem", "sv-api-founded-2 없음 ['workspace-key.pem']"),
+            ("observer with another key", V2[1] + "-observer", "echo x >> /c/key.pem", "설정 폴더와 다릅니다"), ("empty observer volume", V2[1] + "-observer", "rm -f /c/*", "founded-2-observer 없음"), ("observer with a blank login text", V2[1] + "-observer", "echo ' ' > /c/runtime.dsn", "설정 폴더와 다릅니다")):
+        vol(name, script); out = bad(f"301 {label}, {when}", 301, want); assert "SERVER_ENV_READY" not in out, label; rebuild(two, V2)
+spoiled("first time"); assert not (HOME / "founded-2/server.env").exists()
+put(HOME / "founded-2/config/worker.json", (raw := (HOME / "founded-2/config/worker.json").read_bytes()) + b" "); bad("301 changed folder", 301, "설정 폴더와 다릅니다"); put(HOME / "founded-2/config/worker.json", raw)
 was = ENV.read_bytes(); put(ENV, was + b"# later\n"); bad("301 environment changed after NB-300", 301, "NB-300이 본 뒤에"); put(ENV, was); os.link(ENV, "/root/second-name"); bad("301 environment with two names", 301, "root만 읽는"); os.unlink("/root/second-name")
 out = good("301", 301, "SERVER_ENV_READY founded-2"); new = HOME / "founded-2/server.env"; assert new.stat().st_nlink == 1 and value(out, "ENV_FILE") == str(new)
 a, b = ENV.read_text().split("\n"), new.read_text().split("\n"); diff = [(x, y) for x, y in zip(a, b, strict=True) if x != y]
 assert diff == [("INV_CONFIG_VOLUME=s4-api", "INV_CONFIG_VOLUME=sv-api-founded-2"), ("INV_WORKER_CONFIG_VOLUME='s4-worker'", "INV_WORKER_CONFIG_VOLUME='sv-worker-founded-2'")] and new.stat().st_mode & 0o777 == 0o600, diff
-before = tree(); good("301 pasted again", 301, "그대로 있습니다"); assert {k: v[2] for k, v in tree().items()} == {k: v[2] for k, v in before.items()}
+spoiled("file already there"); before = tree(); good("301 pasted again", 301, "그대로 있습니다"); assert {k: v[2] for k, v in tree().items()} == {k: v[2] for k, v in before.items()}
 keep = new.read_bytes(); put(new, keep + b"# other\n"); bad("301 another environment is there", 301, "내용이 다른 환경 파일"); put(new, keep)
 
 ask = ["second %N"]
@@ -181,7 +230,7 @@ second = leaf("control"); journal = dict(phase="staging", batchDigest="ab" * 32)
 bad("300 before NB-141", 300, "NB-141 앞", **AUTO)
 put(STATE / "control-cert.pem", second[0]); put(STATE / "control-key.pem", second[1]); put(STATE / "leaf-rotation-batch.json", json.dumps(dict(journal, phase="switched")))
 out = good("300 renewed", 300, "CONFIG_COPY_READY renewed-abababababab-1", **AUTO); assert value(out, "USE") == "renewed" and value(out, "DSN_FILE") == str(OUT / "runtime.dsn")
-name = "renewed-abababababab-1"; product(HOME / name / "config", "sv-api-" + name, "sv-worker-" + name); point(name); bad("301 old certificate", 301, "서버 인증서가 지금 것이 아닙니다")
+name = "renewed-abababababab-1"; product(HOME / name / "config", "sv-api-" + name, "sv-worker-" + name); point(name); bad("301 old certificate", 301, "지금 것이 아닙니다: control-cert.pem")
 good("300 renewed again", 300, "CONFIG_COPY_READY renewed-abababababab-2", STEP="again", ENV_FILE="auto", SOURCE="auto"); name = name[:-1] + "2"; nb154(name); point(name); good("301 renewed", 301, "SERVER_ENV_READY " + name)
 bad("302 drained without a renewal", 302, "NB-141 바로 뒤라는 것을", GATE="drained")
 later = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=2)).isoformat()
@@ -209,6 +258,7 @@ good("303 pasted again", 303, "UPLOAD_ENV_READY"); assert len(list((ETC / "uploa
 (ETC / "upload/current.env").unlink(); os.symlink("/root/other.env", ETC / "upload/current.env"); bad("303 linked current.env", 303, "root만 읽는")
 # after NB-185a: its folder and environment lie in the same place, current.env already is the new one, the servers still run the old one
 (ETC / "upload/current.env").unlink(); shutil.copytree(HOME / name / "config", HOME / "upload-1"); product(HOME / "upload-1", "up-api", "up-worker"); next_env = put(HOME / "upload-1.env", live.read_bytes().replace(b"sv-api-" + name.encode(), b"up-api").replace(b"sv-worker-" + name.encode(), b"up-worker")); put(ETC / "upload/current.env", next_env.read_bytes())
+undo = space(HOME / "upload-1", ("up-api", "up-worker"), 5); shown("304 after NB-185a", HOME / "upload-1", digest(POINT), 5, DIR=HOME / "upload-1"); undo()
 point_file = TRUST / "workspace-profiles" / TENANT / EPOCH / "source.path"; put(point_file, str(HOME / "upload-1/api.json"))
 good("302 after NB-185a", 302, "SERVERS_STOPPED", GATE="closed", answers=ask); up(next_env, *WEB); good("303 after NB-185a", 303, "UPLOAD_ENV_READY")
 third = leaf("control"); put(STATE / "control-cert.pem", third[0]); put(STATE / "control-key.pem", third[1]); put(STATE / "leaf-rotation-batch.json", json.dumps(dict(phase="switched", batchDigest="cd" * 32)))

@@ -1,7 +1,7 @@
 ( start || exit; umask 077
 [ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
-"${PYTHON_BIN:?}" -I -B - <<'PY'
-import ctypes, hashlib, io, json, os, re, stat, subprocess, tarfile
+"${PYTHON_BIN:?}" -I -B - "${REPO:?}" <<'PY'
+import ctypes, hashlib, io, json, os, re, stat, subprocess, sys, tarfile
 from pathlib import Path
 TRUST, STATE, HOME = Path("/etc/saintvision/node-transition-approval"), Path("/etc/saintvision/founding-server"), Path("/etc/saintvision/server-config")
 CURRENT, NAMES = Path("/etc/saintvision/upload/current.env"), ("INV_CONFIG_VOLUME", "INV_WORKER_CONFIG_VOLUME")
@@ -40,12 +40,22 @@ def volume(name):
     docker("volume", "inspect", name)  # a missing volume must not be made by the next command
     raw = docker("run", "--rm", "--log-driver=none", "--pull=never", "--network", "none", "--read-only", "--user", "65532:65532", "--entrypoint", "tar", "--mount", f"type=volume,source={name},target=/c,readonly,volume-nocopy", box("postgres")["Image"], "-C", "/c", "-cf", "-", ".")
     with tarfile.open(fileobj=io.BytesIO(raw)) as tar: return {m.name.removeprefix("./"): tar.extractfile(m).read() for m in tar if m.isfile()}
-def both(pair):
-    first, second = volume(pair[0]), volume(pair[1]); need(not set(first) & set(second), "두 볼륨에 같은 이름의 파일이 있습니다")
-    return {**first, **second}
 def keys(held): return json.loads(held["api.json"])["identity"]["jwks_file"].rsplit("/", 1)[1]  # refreshed inside the running server
-def same(folder, held):
-    return all((folder / n).is_file() and not (folder / n).is_symlink() and (folder / n).read_bytes() == raw for n, raw in held.items() if n != keys(held))
+def checked(repo, folder, pair, then):
+    """Each of the three volumes by itself, against the product's own list of what it holds, and the certificate at every place that is used."""
+    sys.path.insert(0, repo + "/tools"); from prepare_server_config import collect, strict_json
+    for p in private(folder, True).iterdir(): private(p)
+    wanted, _, mine, _ = collect(folder); need(mine, "설정 폴더에 worker.json이 없습니다"); api, worker = wanted["api.json"], mine["worker.json"]; config, work = strict_json(api), strict_json(worker)
+    need(config.get("workspace"), "작업 공간 설정이 없습니다. NB-154가 끝났는지 봅니다"); login = keys(wanted)
+    at = lambda files, tls, field: files[tls[field].rsplit("/", 1)[1]]
+    watch = {"observer.json": json.dumps(dict(tenantId=work["tenantId"])).encode(), **{n: at(mine, work["tls"], f) for f, n in (("ca_file", "ca.pem"), ("certificate_file", "client.pem"), ("key_file", "key.pem"))}, "runtime.dsn": None}
+    for name, files in zip((*pair, pair[1] + "-observer"), (wanted, mine, watch)):
+        held = volume(name); need(set(held) == set(files), f"볼륨의 파일 목록이 설정과 다릅니다. {then}: {name} 없음 {sorted(set(files) - set(held))} 더 있음 {len(set(held) - set(files))}")
+        need(all(held[n] == raw for n, raw in files.items() if raw is not None and not (files is wanted and n == login)) and all(raw.strip() for raw in held.values()), f"볼륨의 내용이 설정 폴더와 다릅니다. {then}: {name}")
+    places = [(mine, work["tls"]), *((wanted, t["tls"]) for t in (config["workspace"], *config["workspace"]["destinations"]))]
+    for field, now in (("certificate_file", "control-cert.pem"), ("key_file", "control-key.pem"), ("ca_file", "ca.pem")):
+        need(all(at(files, tls, field) == private(STATE / now) for files, tls in places), "설정이 쓰는 자리의 서버 인증서나 키, CA가 지금 것이 아닙니다: " + now)
+    return config, api, worker
 def exists(name): return name in docker("volume", "ls", "--format", "{{.Name}}").decode().split()
 def turn():
     path = STATE / "leaf-rotation-batch.json"
@@ -68,10 +78,9 @@ def main():
     use, tag = turn(); before = tries(tag); need(before, "이번 단계의 설정 사본이 없습니다. NB-300부터 합니다")
     private(HOME, True); new = before[-1][1]; a, w = made(new); target = new / "server.env"
     need(all(map(exists, (a, w, w + "-observer"))), "NB-154가 볼륨 셋을 다 만들지 않았습니다. 실패했으면 NB-300을 STEP=again으로 합니다: " + new.name)
-    held = both((a, w)); need(same(private(new / "config", True), held), "볼륨의 내용이 설정 폴더와 다릅니다. NB-300을 STEP=again으로 합니다")
-    need((STATE / "control-cert.pem").read_bytes() in held.values(), "볼륨의 서버 인증서가 지금 것이 아닙니다")
     pointers = [*TRUST.glob("workspace-profiles/*/*/source.path"), *TRUST.glob("remaining-four/workspace-profiles/*/*/source.path")]
     need(any(p.read_text().strip() == str(new / "config/api.json") for p in pointers), "NB-197의 source가 아직 이 폴더를 가리키지 않습니다. NB-197부터 합니다")
+    checked(sys.argv[1], new / "config", (a, w), "NB-300을 STEP=again으로 합니다")
     record = json.loads(private(new / "record.json"))
     def told(): print("\nNB-155에 적을 값"); [print("  " + k + "=" + v) for k, v in dict(ENV_FILE=str(target), API_VOLUME=a, WORKER_VOLUME=w).items()]; print("SERVER_ENV_READY", new.name)
     if os.path.lexists(target) and running()[:2] == (a, w):
