@@ -1,5 +1,5 @@
 """NB-250 as its own text, pasted into a real terminal. Disposable machine only; the package is built by the product's own tool."""
-import hashlib,io,json,os,pathlib,re,shlex,shutil,subprocess as sp,sys,tarfile,time
+import hashlib,io,json,os,pathlib,re,shlex,shutil,signal,subprocess as sp,sys,tarfile,time
 import pexpect
 HERE=pathlib.Path(__file__).resolve().parent
 assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_REF"]=="refs/heads/ci/claude/renewal-package" and os.geteuid()==0
@@ -46,14 +46,23 @@ no("link inside",*packed("link.tar",link),"놓을 수 없는 항목")
 no("way out",*packed("up.tar",lambda f,e:f.update({"../out":b"x"})),"놓을 수 없는 항목"); assert not (R/"out").exists()
 no("file not listed",*packed("more.tar",lambda f,e:f.update({"tools/more.py":b"x"})),"목록과 파일이 다릅니다")
 no("file changed",*packed("changed.tar",lambda f,e:f.update({"tools/lan_pilot.py":b"x"})),"목록과 파일이 다릅니다")
-# Killed at many points: there is either nothing or the whole package, and the same text finishes it.
+# Killed at many points, the block and everything it started: there is either nothing or the whole package, and the same text finishes it.
 script=(W/"run.sh"); script.write_text(T0+"\n"+text(good,pin)+"\n"); seen=[0,0]
-for i in range(40):
-    sp.run(["setsid","timeout","--foreground","-s","KILL",str(0.01+i*0.012),"bash",str(script)],capture_output=True)
-    sp.run(["pkill","-KILL","-f","/opt/saintvision/.normal."]); whole=N.exists(); seen[whole]+=1
+def go(wait=None):
+    p=sp.Popen(["bash",str(script)],stdin=sp.DEVNULL,stdout=sp.DEVNULL,stderr=sp.DEVNULL,start_new_session=True); at=time.monotonic()
+    if wait is None:assert p.wait(60)==0
+    else:
+        time.sleep(wait)
+        try:os.killpg(p.pid,signal.SIGKILL)
+        except ProcessLookupError:pass
+        p.wait(60)
+    return time.monotonic()-at
+full=go(); shutil.rmtree(N); assert not left()
+for i in range(60):
+    go(full*(i+1)/56); whole=N.exists(); seen[whole]+=1
     if whole:assert {str(p.relative_to(N)):p.read_bytes() for p in N.rglob("*") if p.is_file()}==GOOD; shutil.rmtree(N)
-parts=left(); assert seen[0]
-print("RESULT killed: nothing",seen[0],"whole",seen[1],"work folders left",len(parts),flush=True)
+parts=left(); assert all(seen) and any((R/n/"normal").exists() for n in parts),(seen,len(parts),full)
+print("RESULT killed: nothing",seen[0],"whole",seen[1],"work folders left",len(parts),"full",round(full,2),"s",flush=True)
 start=time.monotonic(); out=paste(good,pin)
 assert "RENEWAL_PACKAGE_PLACED %d"%len(GOOD) in out and "RENEWAL_PACKAGE_READY "+pin in out and "종료 코드 0" in out,out[-600:]
 assert left()==parts or sorted(left())==sorted(parts)          # only its own work folder is removed
