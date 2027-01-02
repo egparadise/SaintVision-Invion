@@ -22,6 +22,12 @@ jobs:
       - name: Build screen and prepare loopback-only trial
         run: |
           set -euo pipefail
+          cd tests/founding_blocks
+          for block in NB-{154,155,179}.bash; do
+            grep -Fq "$(sha256sum login_keys.py | cut -d' ' -f1)" "$block"
+          done
+          grep -Fq "$(sha256sum site_inputs.py | cut -d' ' -f1)" NB-197.bash
+          cd ../..
           (cd apps/web && npm ci --ignore-scripts && npm run build)
           sudo apt-get update -qq
           sudo apt-get install -y nginx openssh-server
