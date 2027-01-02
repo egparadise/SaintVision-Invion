@@ -522,7 +522,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         new = issued(t, four)
         FAULT.write_text("mismatch")
         for label in ("going back failed", "asked again, still apart"):
-            seen = parts(t.no(label, "NB-188c", gate("rotate", four, new), "맞지 않습니다", 4))
+            seen = parts(t.no(label, "NB-188c", gate("rotate", four, new), "앞의 것과도 새것과도 맞지 않거나", 4))
             assert seen["GATEWAY_DISK"] == seen["GATEWAY_BEFORE"] and seen["GATEWAY_SERVED"] == seen["GATEWAY_WANTED"] != seen["GATEWAY_DISK"]
         t.no("check says so", "NB-188c", gate("check", "/none"), "GAP 디스크의 인증서와 키, 실제로 내는 인증서가", 3)
         FAULT.unlink()
