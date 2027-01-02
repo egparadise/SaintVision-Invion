@@ -65,8 +65,18 @@ def step(env, monkeypatch, tmp_path):
     def use(client):
         monkeypatch.setattr(app, "renewal", lambda p, q: (r, client))
         monkeypatch.setattr(renewal_endpoint, "control", lambda p, q, what: {"status": r.status}[what]())
-    return SimpleNamespace(e=env, r=r, proof=proof, use=use, home=tmp_path, begin=lambda until=None: app.begin(
-        tmp_path, plan, {}, until or time.time() + 3600))
+    monkeypatch.setattr(app, "read", lambda p: Path(p).read_bytes())
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "leaf-rotation-batch.json").write_bytes(b"{}")
+    NodeObservation(env.db, proof[2]).poll(r.node)          # the observer has seen this node a moment ago
+    return SimpleNamespace(e=env, r=r, proof=proof, use=use, home=tmp_path, state=state, begin=lambda until=None: app.begin(
+        state, tmp_path, plan, {}, until or time.time() + 3600))
+
+
+def sql(e, text, *args):
+    with psycopg.connect(e.owner) as c:
+        c.execute(text, args)
 
 
 def test_begin_passes_after_one_overtaken_heartbeat(step, capsys):
@@ -128,7 +138,7 @@ def test_begin_stops_at_once_for_everything_else(step):
         wrapped = DomainError("NODE-0050", "Authenticated observation required.", 409)
         wrapped.__cause__ = DomainError(**value)
         assert not app.overtaken(wrapped)
-    assert not app.overtaken(ValueError("unexpected renewal floor")) and not app.overtaken(ValueError())
+    assert not app.overtaken(ValueError("fresh authenticated heartbeat required"))
 
 
 def test_begin_does_not_repeat_once_a_fence_exists(step):
@@ -164,7 +174,7 @@ def finish(step, monkeypatch, client, until=None):
     monkeypatch.setattr(app, "print", note, raising=False)
     monkeypatch.setattr(app.sys, "stdin", SimpleNamespace(buffer=Lines()))
     try:
-        app.finish("verify", "node1", "a" * 64, "finalize", step.r.node.node_id, None, step.home, dict(stagedNodeIds=[]),
+        app.finish("verify", "node1", "a" * 64, "finalize", step.r.node.node_id, step.state, step.home, dict(stagedNodeIds=[]),
                    step.home, {}, {}, None, until or time.time() + 3600)
     finally:
         assert len(given) == len(set(given))
@@ -175,6 +185,7 @@ def test_verify_repeats_only_the_observation(step, monkeypatch):
     step.use(step.proof[2])
     step.begin()
     stop_window(step.r, step.proof)
+    NodeObservation(step.e.db, step.proof[2]).poll(step.r.node)
     before = [rows(step.e, t) for t in TABLES]
     race = Race(step.e, step.r, step.proof[2], 99)
     with pytest.raises(DomainError) as seen:
@@ -196,36 +207,73 @@ def test_verify_repeats_only_the_observation(step, monkeypatch):
     assert race.calls == 2
 
 
-@pytest.mark.parametrize("kind", ["busy", "newer"])
-def test_verify_asks_again_when_the_observer_was_there(step, monkeypatch, kind):
+OLD = "UPDATE inv.nodes SET heartbeat_at=clock_timestamp()-interval '46 seconds' WHERE node_id=%s"
+CHANGES = dict(
+    silent=lambda s: sql(s.e, OLD, s.r.node.node_id),
+    offline=lambda s: sql(s.e, "UPDATE inv.nodes SET status='offline' WHERE node_id=%s", s.r.node.node_id),
+    quarantined=lambda s: sql(s.e, "UPDATE inv.nodes SET status='quarantined' WHERE node_id=%s", s.r.node.node_id),
+    journal=lambda s: (s.state / "leaf-rotation-batch.json").write_bytes(b"[]"),
+    receipt=lambda s: (s.home / "accepted.json").write_bytes(b"[]"))
+
+
+@pytest.mark.parametrize("when", ["before", "meanwhile"])
+@pytest.mark.parametrize("change", CHANGES)
+@pytest.mark.parametrize("stage", ["begin", "verify"])
+def test_the_words_alone_are_never_enough(step, monkeypatch, stage, change, when):
+    if when == "before" and change in ("journal", "receipt"):
+        pytest.skip("a record differs only from an earlier reading")
+    step.use(step.proof[2])
+    if stage == "verify":
+        step.begin()
+        stop_window(step.r, step.proof)
+        NodeObservation(step.e.db, step.proof[2]).poll(step.r.node)
+    busy = Busy(step.proof[2], 99)
+    ask = busy.probe
+    if when == "before":
+        CHANGES[change](step)
+    else:
+        busy.probe = lambda *a: (CHANGES[change](step), ask(*a))
+    step.use(busy)
+    phase = step.r.status()["phase"]
+    with pytest.raises(DomainError) as stopped:
+        step.begin() if stage == "begin" else finish(step, monkeypatch, busy)
+    assert busy.calls == 1 and app.overtaken(stopped.value) and step.r.status()["phase"] == phase
+
+
+def test_verify_asks_again_when_the_place_was_taken(step, monkeypatch):
     step.use(step.proof[2])
     step.begin()
     stop_window(step.r, step.proof)
+    NodeObservation(step.e.db, step.proof[2]).poll(step.r.node)
     before = [rows(step.e, t) for t in TABLES]
-    if kind == "busy":
-        make = lambda n: Busy(step.proof[2], n)
-    else:                                                   # the observer writes between the product's two transactions
-        accept = NodeObservation.accept
-        left = []
-
-        def late(self, node, *args, **more):
-            done = accept(self, node, *args, **more)
-            if left and left.pop():
-                monkeypatch.setattr(NodeObservation, "accept", accept)
-                NodeObservation(step.e.db, step.proof[2]).poll(node)
-                monkeypatch.setattr(NodeObservation, "accept", late)
-            return done
-        monkeypatch.setattr(NodeObservation, "accept", late)
-
-        def make(n):
-            left[:] = [True] * n
-            return Race(step.e, step.r, step.proof[2], 0)
-    client = make(99)
-    with pytest.raises((DomainError, ValueError)) as seen:
-        finish(step, monkeypatch, client)
-    assert client.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] == "restarting"
+    busy = Busy(step.proof[2], 99)
+    with pytest.raises(DomainError) as seen:
+        finish(step, monkeypatch, busy)
+    assert busy.calls == 3 and app.overtaken(seen.value) and step.r.status()["phase"] == "restarting"
     assert [rows(step.e, t) for t in TABLES] == before
-    client = make(1)
-    shown, given = finish(step, monkeypatch, client)
-    assert client.calls == 2 and len(given) == 2 and shown[-1] == "verified" and step.r.status()["phase"] == "verified"
+    monkeypatch.setattr(app, "AFTER_PERMIT", 0)             # the twenty seconds after a stop permit are over
+    busy = Busy(step.proof[2], 99)
+    with pytest.raises(DomainError):
+        finish(step, monkeypatch, busy)
+    assert busy.calls == 1
+    monkeypatch.setattr(app, "AFTER_PERMIT", 20)
+    poll = NodeObservation(step.e.db, step.proof[2]).poll
+    both = SimpleNamespace(calls=0)                         # one count for both reasons
+    both.probe = lambda c, q: mixed(both, poll, step, c, q)
+    with pytest.raises(DomainError):
+        finish(step, monkeypatch, both)
+    assert both.calls == 3 and step.r.status()["phase"] == "restarting"
+    busy = Busy(step.proof[2], 1)
+    shown, given = finish(step, monkeypatch, busy)
+    assert busy.calls == 2 and len(given) == 2 and shown[-1] == "verified" and step.r.status()["phase"] == "verified"
     assert [rows(step.e, t) for t in TABLES] == [before[0], before[1] + 1, before[2] + 1]
+
+
+def mixed(both, poll, step, channel, request):
+    """First the taken place, then twice a newer heartbeat."""
+    both.calls += 1
+    if both.calls == 1:
+        raise DomainError("NODE-0050", "Node observation capacity reached", 503, retryable=True)
+    answer = step.proof[2].probe(channel, request)
+    poll(step.r.node)
+    return answer
