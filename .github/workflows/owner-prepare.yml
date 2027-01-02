@@ -1,0 +1,22 @@
+name: Owner preparation
+on:
+  push:
+    branches: [ci/claude/owner-prepare]
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Real kit over real SSH
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0
+          mkdir "$RUNNER_TEMP/product"
+          cp -r tools deploy "$RUNNER_TEMP/product/"
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF PRODUCT_TREE="$RUNNER_TEMP/product" "$RUNNER_TEMP/tty/bin/python" -B tests/owner_prepare/trial.py
