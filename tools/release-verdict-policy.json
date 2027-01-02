@@ -10532,6 +10532,62 @@
    "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
   },
   {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[changed\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[closed\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[missing\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[prepared\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[staged\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[staging\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[switched\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_first_release_requires_exact_departure_and_survivor_stages\\[unstaged\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[active\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[already\\-isolated\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[bad\\-signature\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[changed\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[expired\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
+   "test": "tests\\.test_node_first_release_cli::test_only_expired_ordinary_permit_can_follow_departure\\[no\\-departure\\]",
+   "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
+  },
+  {
    "test": "tests\\.test_node_first_release_signing::test_signed_elsewhere_gives_the_same_permit_as_a_local_key",
    "reason": "첫 마감 허가의 측정과 서명, 전달이 서로 묶여야 합니다"
   },
@@ -11085,6 +11141,98 @@
   },
   {
    "test": "tests\\.test_departure_session::test_any_stale_generation_row_blocks_closure\\[record1\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[another\\-batch\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[changed\\-audit\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[enabled\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[extra\\-stage\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[live\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[missing\\-stage\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[missing\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[no\\-gate\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[old\\-epoch\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[two\\-open\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_approved_open_departure_is_exact\\[unapproved\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[authorize\\-renewal\\-departure\\-phases0\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[commit\\-leaf\\-rotation\\-batch\\-phases3\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[fleet\\-preflight\\-phases1\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[retire\\-leaf\\-rotation\\-batch\\-phases4\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_live_departure_scope_before_login\\[stage\\-leaf\\-rotation\\-batch\\-phases2\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[extra\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[invalid\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[named\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[other\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[oversize\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[regular\\]",
+   "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
+  },
+  {
+   "test": "tests\\.test_departure_session::test_local_pipe_is_bounded_and_anonymous\\[two\\]",
    "reason": "다섯 대 중 한 대의 정식 이탈은 멈춘 그 한 대에만 허용되어야 하고, 다른 명령, 단계, 출처, 세대는 DB를 열기 전이나 닫기 전에 거절해야 합니다."
   },
   {
