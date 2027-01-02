@@ -6,7 +6,11 @@ from unittest.mock import patch
 from uuid import uuid4
 assert os.geteuid()==0 and os.environ["RUNNER_ENVIRONMENT"]=="github-hosted" and os.environ["GITHUB_REF"] in ("refs/heads/ci/codex/s4-cut","refs/heads/ci/codex/s4-grants")
 base=Path(__file__).resolve().parent
-product=Path("product-source").resolve()
+import shutil
+product=Path("/root/s4-test-repo")
+shutil.copytree("product-source",product,ignore=shutil.ignore_patterns(".git"),copy_function=shutil.copyfile)
+for path in product.rglob("*"):path.chmod(0o700 if path.is_dir() else 0o600)
+product.chmod(0o700)
 os.chdir(product)
 os.umask(0o077)
 private=Path("/root/s4-cut-only")
