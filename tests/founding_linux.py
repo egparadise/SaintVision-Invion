@@ -695,7 +695,7 @@ class Linux:
     def backup(self, *, before_plan=False):
         r = self.r
         params = psycopg.conninfo.conninfo_to_dict(r.owner)
-        assert params["host"] == "127.0.0.1" and params["dbname"].startswith("inv_test_")
+        assert params["host"] == "127.0.0.1" and (params["dbname"].startswith("inv_test_") or (hasattr(r, "handover") and params["dbname"] == "saintvision"))
         operator = psycopg.conninfo.conninfo_to_dict(self.dsn.read_text())["user"]
         service = r.tmp / "service.conf"
         r.put(service, ("[trial]\n" + "".join(k+"="+params[k]+"\n" for k in ("dbname","host","port","user","password"))).encode())
@@ -711,6 +711,9 @@ class Linux:
         assert pin == digest((directory/"manifest.json").read_bytes())
         if hasattr(r, "handover"):
             r.handover.restore_check(directory, pin)
+            if not before_plan:
+                from founding_restore_trial import before_begin
+                before_begin(r.handover, directory, pin)
         if before_plan:
             assert self.count == 0
             return
