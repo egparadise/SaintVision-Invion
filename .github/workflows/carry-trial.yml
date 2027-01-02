@@ -1,16 +1,16 @@
-name: Carry trial
+name: Disposable node2 service timing
 on:
   push:
-    branches: [ci/codex/carry-public]
+    branches: [ci/codex/node2-timing]
 permissions:
   contents: read
 jobs:
-  round:
+  timing:
     strategy:
       fail-fast: false
       matrix:
-        base: ['ubuntu:24.04', 'ubuntu:26.04']
-    runs-on: ubuntu-24.04
+        sample: [1, 2, 3]
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -21,109 +21,31 @@ jobs:
           ref: 825de23c349467ee959921bf426ded0194bdb7a8
           path: product
           persist-credentials: false
-      - run: |
-          docker build -q -f Dockerfile.round --build-arg BASE=${{ matrix.base }} -t trial .
-          docker network create trial >/dev/null
-          for s in node1 node2 node3 node4; do docker run -d --name $s --network trial trial >/dev/null; done
-          sudo python3 -m venv /opt/saintvision/venv && sudo /opt/saintvision/venv/bin/pip -q install cryptography==46.0.3
-          sudo mkdir -p /opt/pc5/fieldtrial /etc/saintvision && sudo cp -r product/tools /opt/pc5/ && sudo mkdir -p /opt/pc5/deploy && sudo cp -r product/deploy/lan /opt/pc5/deploy/ && sudo cp pc5/*.py /opt/pc5/fieldtrial/
-          sudo chmod -R go-w /opt/pc5
-          sudo env PYTHONPATH=product/tools:product/deploy/lan:product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B round_fixture.py /root/fx
-          PYTHONPATH=product/tools:product/deploy/lan:pc5 /opt/saintvision/venv/bin/python -B public_trial.py
-          sudo env CARRY_ONLY=1 PYTHONPATH=product/services/control-plane/src:product/services/control-plane /opt/saintvision/venv/bin/python -B round_test.py /root/fx
-  windows:
-    runs-on: windows-2025
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [carry]
-    timeout-minutes: 40
-    env:
-      WSL_UTF8: '1'
-      PYTHONUTF8: '1'
-    steps:
-      - run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 825de23c349467ee959921bf426ded0194bdb7a8
-          path: product
-          persist-credentials: false
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Four disposable Linux hosts
-        if: matrix.part != 'confirm'
-        shell: powershell
+      - name: Same test through the last post-cut check
         run: |
-          curl.exe -sSLo u.tar.gz https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
-          wsl --import far C:\far u.tar.gz --version 2; if ($LASTEXITCODE) { exit 1 }
-          [IO.File]::WriteAllText("$pwd\wsl.conf", "[boot]`nsystemd=true`n[interop]`nappendWindowsPath=false`n")
-          wsl -d far -u root -- cp wsl.conf /etc/wsl.conf; wsl --terminate far
-          Start-Process -WindowStyle Hidden wsl -ArgumentList '-d far -u root -- sleep infinity'
-          wsl -d far -u root -- bash far.sh; if ($LASTEXITCODE) { exit 1 }
-          $far = (wsl -d far -u root -- hostname -I).Split(' ')[0]; "far $far"
-          route add 172.30.0.0 mask 255.255.255.0 $far
-      - name: The ordinary account and its door
-        shell: powershell
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("test.sh").read_bytes()
+          marker="has '되풀이 cut 거절'".encode()
+          assert s.count(marker)==1
+          Path("short-cut.sh").write_bytes(s[:s.index(marker)]+s.splitlines(keepends=True)[-1])
+          PY
+          bash -n short-cut.sh
+          bash short-cut.sh node2
+      - name: Aggregate service events without user or address information
+        if: always()
         run: |
-          python -m pip install -q pywinpty==2.0.15
-          $d = Split-Path (Get-Command python).Source
-          icacls $d /grant '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
-          python -m venv 'C:\Program Files\SV Python'; & 'C:\Program Files\SV Python\Scripts\python.exe' -m pip install -q cryptography==46.0.3
-          New-Item -ItemType Directory C:\trial, C:\trial\pub, C:\trial\out, C:\trial\copy, C:\trial\copy\fieldtrial, C:\trial\copy\deploy -Force | Out-Null
-          Copy-Item -Recurse product\tools C:\trial\copy\tools; Copy-Item -Recurse product\deploy\lan C:\trial\copy\deploy\lan
-          Copy-Item winstub\pc5_manager.py, stub\trial_sign.py C:\trial\copy\tools\ -Force; Copy-Item step\renewal_step.py C:\trial\copy\fieldtrial; Copy-Item pc5\* C:\trial\copy\fieldtrial; Copy-Item short.py C:\trial
-          python -m pip install -q cryptography==46.0.3
-          icacls C:\trial /grant '*S-1-5-32-545:(OI)(CI)M' | Out-Null
-          New-LocalUser pc5 -Password (ConvertTo-SecureString ('Aa1!' + [guid]::NewGuid()) -AsPlainText -Force) | Out-Null
-          Add-LocalGroupMember -Group Users -Member pc5 -ErrorAction SilentlyContinue
-          if (-not (Test-Path "$env:SystemRoot\System32\OpenSSH\sshd.exe")) { Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Out-Null }
-          New-Item -ItemType Directory "$env:ProgramData\ssh", C:\keys -Force | Out-Null
-          & "$env:SystemRoot\System32\OpenSSH\ssh-keygen.exe" -q -t ed25519 -N '""' -f C:\keys\door
-          Copy-Item C:\keys\door.pub C:\keys\pc5; icacls C:\keys\door /inheritance:r /grant:r "${env:USERNAME}:F" | Out-Null
-          New-Item -Path HKLM:\SOFTWARE\OpenSSH -Force | Out-Null
-          New-ItemProperty -Path HKLM:\SOFTWARE\OpenSSH -Name DefaultShell -Value "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Force | Out-Null
-          [IO.File]::WriteAllText("$env:ProgramData\ssh\sshd_config", "AuthorizedKeysFile C:/keys/%u`nStrictModes no`nPasswordAuthentication no`n")
-          Restart-Service sshd
-      - name: The owner's lines
-        shell: powershell
-        run: |
-          $me = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object InterfaceAlias -like '*WSL*').IPAddress
-          $env:PYTHONPATH="product/tools;product/deploy/lan;pc5"
-          python -B public_trial.py
-          if ($LASTEXITCODE) { exit 1 }
-          python win_round.py ${{ matrix.part }} $me; if ($LASTEXITCODE) { exit 1 }
-  ssh:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-26.04]
-        slot: [node1, node2, node3, node4]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: 825de23c349467ee959921bf426ded0194bdb7a8
-          path: product
-          persist-credentials: false
-      - run: bash test.sh ${{ matrix.slot }}
-  setup:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, ubuntu-26.04]
-        slot: [node1, node2, node3]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - run: python3 setup_test.py ${{ matrix.slot }}
+          sudo systemctl show ssh.service -p ActiveState -p NRestarts -p ActiveEnterTimestamp
+          sudo journalctl --sync
+          sudo journalctl -b -u ssh.service --no-pager -o short-iso | python3 -c '
+          import sys,collections
+          labels=("listening on","received sighup","maxstartups","persource","penalty","penalties","throttl","drop connection","refusing connection","exited","failed to start")
+          counts=collections.Counter()
+          for row in sys.stdin:
+              counts["rows"]+=1
+              for label in labels:
+                  if label in row.lower():
+                      counts[label]+=1
+                      if counts[label]<=4:print("SSH_EVENT",row.split()[0],label)
+          print("SSH_COUNTS",dict(counts))
+          '
