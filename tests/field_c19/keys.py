@@ -107,6 +107,15 @@ def record(revision):
             c.execute("INSERT INTO public.tenants(tenant_id,slug,display_name) VALUES(%s,'synthetic','synthetic')", (tenant,))
         out = t.ok("NB-157", {"조직 UUID": tenant}, "APPROVALS_OPEN 0")
         assert "실행 승인 | pending" in out and "지남" in out
+        # The question whether S4 is done fails: nobody may take that for "not yet".
+        fake = Path("/usr/local/bin/docker")
+        assert not fake.exists()
+        fake.write_text('#!/bin/sh\ncase "$*" in *to_regclass*) exit 1;; esac\nexec /usr/bin/docker "$@"\n')
+        fake.chmod(0o755)
+        try:
+            t.no("the S4 question unanswered", "NB-157", {"조직 UUID": tenant}, "DB에서 읽지 못했습니다", 2)
+        finally:
+            fake.unlink()
         t.no("unknown tenant", "NB-157", {"조직 UUID": str(uuid4())}, "그 조직이 없습니다", 2)
         out = t.ok("NB-158", {"조직 UUID": tenant}, "OLD_RUNS_SAVED")
         path = Path(re.search(r"(/\S+old-runs\.jsonl)", out)[1])

@@ -195,9 +195,18 @@ def stamp(seconds):
     return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def host(t, folder):
-    out = t.ok("NB-175a", {"새로 만들 보호 폴더의 절대 경로": folder}, "HOST_KEY_SHOWN")
-    return {"옮겨 온 pc3-host.pub의 절대 경로": folder / "pc3-host.pub", "PC3 화면을 보고 적은 지문. SHA256:으로 시작": re.search(r"SHA256:\S+", out)[0]}
+KEY_LINE = "PC4 화면의 KEY_LINE에 붙일 줄. ssh-ed25519로 시작하는 한 줄"
+HOST_LINE = "PC3 화면의 HOST_LINE에 붙일 줄. ssh-ed25519로 시작하는 한 줄"
+
+
+def shown(out):
+    """What a person copies from the other screen: the one line that starts with the key type."""
+    return re.search(r"(?m)^ssh-ed25519 \S+(?=\s*$)", out)[0]
+
+
+def host(t):
+    out = t.ok("NB-175a", (), "HOST_KEY_SHOWN")
+    return {HOST_LINE: shown(out), "PC3 화면을 보고 적은 지문. SHA256:으로 시작": re.search(r"SHA256:\S+", out)[0]}
 
 
 def access(state, bundle, commits, batch):
@@ -222,10 +231,12 @@ def access(state, bundle, commits, batch):
         put(stale / "key-pin", "SHA256:" + "B" * 43 + "\n")
         t.no("only another batch's record", "NB-175f", said, "이번 묶음의 등록을 지운 기록이 없습니다", 3)
         t.ok("NB-175d", (), "MEASURE_ACCESS_ABSENT")
-        make = {**host(t, PRIVATE / "host1"), BATCH: batch}
+        make = {**host(t), BATCH: batch}
         wrong = {**make, "PC3 화면을 보고 적은 지문. SHA256:으로 시작": "SHA256:" + "A" * 43}
         t.no("another fingerprint", "NB-175b", wrong, "아무것도 만들지 않았습니다", 2)
         assert not list(TRUST.glob("release-cp.*"))
+        t.no("a line cut in two", "NB-175b", {**make, HOST_LINE: make[HOST_LINE][:40]}, "지문과 다릅니다", 2)
+        t.no("more than the key", "NB-175b", {**make, HOST_LINE: make[HOST_LINE] + " x"}, "한 줄짜리", 2)
         out = t.ok("NB-175b", make, "RELEASE_KEY_READY")
         pin = re.search(r"SHA256:\S+", out)[0]
         hidden += (TRUST / "release-cp.identity").read_text().splitlines()[1:-1]
@@ -233,7 +244,7 @@ def access(state, bundle, commits, batch):
         t.no("an old key is there", "NB-175b", make, "앞의 키가 남아 있습니다", 2)
         refused("before registration", ssh(), "Permission denied")
         names = {"PC3에 이미 있는 중계 계정. 예: sv-relay": USER, "PC4의 고정 IPv4 주소": PC4,
-                 "옮겨 온 release-cp.identity.pub의 절대 경로": TRUST / "release-cp.identity.pub", "PC4 화면을 보고 적은 지문. SHA256:으로 시작": pin,
+                 KEY_LINE: shown(out), "PC4 화면을 보고 적은 지문. SHA256:으로 시작": pin,
                  BATCH: batch, "만료 시각. 예: 2027-01-31T05:00:00Z": stamp(3600), "창설 상태 폴더의 절대 경로": state,
                  "이번 묶음 폴더의 절대 경로": bundle, "root 소유의 배포 사본 폴더": TREE, "승인된 Python의 절대 경로": PY}
         account, address, key, expiry = list(names)[:3] + [list(names)[5]]
@@ -241,6 +252,7 @@ def access(state, bundle, commits, batch):
         t.no("no such account", "NB-175c", {**names, account: "nobody-here"}, "새로 만들지 않습니다", 2)
         t.no("root account", "NB-175c", {**names, account: "root"}, "고치세요", 2)
         t.no("another fingerprint", "NB-175c", {**names, list(names)[3]: "SHA256:" + "A" * 43}, "등록하지 않았습니다", 2)
+        t.no("options before the key", "NB-175c", {**names, KEY_LINE: 'command="x" ' + names[KEY_LINE]}, "한 줄짜리", 2)
         t.no("seven hours", "NB-175c", {**names, expiry: stamp(7 * 3600)}, "6시간 안", 2)
         t.no("already over", "NB-175c", {**names, expiry: stamp(-60)}, "6시간 안", 2)
         t.no("another batch", "NB-175c", {**names, BATCH: "0" * 64}, "묶음의 해시", 2)
@@ -358,8 +370,9 @@ def access(state, bundle, commits, batch):
         assert got in t.ok("NB-175e", (), "RELEASE_KEY_ABSENT")
         t.ok("NB-175f", {**said, line: got}, "NO_MEASURE_ACCESS " + batch)
 
-        make.update(host(t, PRIVATE / "host2"))
-        names[list(names)[3]] = re.search(r"SHA256:\S+", t.ok("NB-175b", make, "RELEASE_KEY_READY"))[0]
+        make.update(host(t))
+        out = t.ok("NB-175b", make, "RELEASE_KEY_READY")
+        names[KEY_LINE], names[list(names)[3]] = shown(out), re.search(r"SHA256:\S+", out)[0]
         names[expiry] = stamp(40)
         t.ok("NB-175c", names, "MEASURE_ACCESS_OPEN", **yes)
         p = session()

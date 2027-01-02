@@ -84,6 +84,56 @@ def gate():
     return source[first:source.index("export INV_RELEASE_EXECUTE=1")]
 
 
+def emergency(t, owner_engine, app_engine, kernel_dsn, tenant, project, epoch, env, box, image, ended, compose, call, actor):
+    """NB-203 while the login keys have ended: a copy of the database under the site's name, the real server and the real worker."""
+    import psycopg
+    from inv.db import Database
+    from inv.runs import RunStore
+    import single_operator_db as single
+    name = owner_engine.url.database
+    run("docker", "stop", "-t", "5", "saintvision-worker", "saintvision-control-plane")
+    for engine in (owner_engine, app_engine):
+        engine.dispose()
+    admin = os.environ["INV_TEST_ADMIN_DSN"]
+    with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=%s", (name,))
+        c.execute(f'CREATE DATABASE saintvision TEMPLATE "{name}"')
+    try:
+        file = put(box / "emergency.env", env.read_text().replace(name, "saintvision").encode())
+        put(ended / "jwks.json", dict(json.loads((ended / "jwks.json").read_bytes()), expiresAt=int(time.time()) + 75))
+        from login_keys import into
+        into("now-api", image, ended)
+        compose(file, "up", "-d", "--no-build", "--pull", "never", "control-plane", "worker")
+        store = RunStore(Database(make_conninfo(**{**conninfo_to_dict(kernel_dsn), "dbname": "saintvision"}), recovery_epoch=epoch))
+        first = store.create(tenant, project)["runId"]
+        time.sleep(80)
+        assert call("GET", f"/v1/projects/{project}/runs", actor)[0] == 401
+        ask = lambda word, who=tenant: {"close 또는 stop": word, "조직 UUID": who, "막는 까닭. 300자 안": "login ended"}
+        yes = lambda word: dict(answer=lambda number: f"{word} {number}")
+        with psycopg.connect(admin, dbname="saintvision", autocommit=True) as c:
+            gate = lambda: c.execute("SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id=%s", (tenant,)).fetchone()[0]
+            state = lambda run_id: c.execute("SELECT state FROM inv.runs WHERE run_id=%s", (run_id,)).fetchone()[0]
+            t.no("two people approve in this mode", "NB-203", ask("close"), "STEP=stop으로", 3, **yes("close"))
+            assert not gate() and state(first) == "draft"
+            single.enable_single(c, tenant, "emergency-owner", str(__import__("uuid").uuid4()))
+            t.no("another organisation", "NB-203", ask("close", str(__import__("uuid").uuid4())), "배정을 막지 못했습니다", 3, **yes("close"))
+            t.no("a wrong number", "NB-203", ask("close"), "실행하지 않았습니다", 2, answer=lambda number: "close 1")
+            assert not gate() and state(first) == "draft"
+            assert call("GET", f"/v1/projects/{project}/runs", actor)[0] == 401
+            t.ok("NB-203", ask("close"), "EMERGENCY_CLOSED", limit=180, **yes("close"))
+            assert gate() and state(first) == "cancelled"
+            t.ok("NB-203", ask("close"), "EMERGENCY_CLOSED", limit=180, **yes("close"))
+            assert call("GET", f"/v1/projects/{project}/runs", actor)[0] == 401
+            note("OK assignments closed and the open run cancelled while every login is refused")
+            t.ok("NB-203", ask("stop"), "EMERGENCY_STOPPED", **yes("stop"))
+            assert {run("docker", "inspect", "--format", "{{.State.Running}}", "saintvision-" + n) for n in ("worker", "control-plane")} == {"false"}
+            assert gate()
+    finally:
+        subprocess.run(["docker", "rm", "-f", "saintvision-worker", "saintvision-control-plane"], capture_output=True)
+        with psycopg.connect(admin, autocommit=True) as c:
+            c.execute("DROP DATABASE saintvision WITH (FORCE)")
+
+
 @pytest.mark.postgres
 def test_uploads(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_path, database_url, monkeypatch):  # noqa: F811
     try:
@@ -363,10 +413,26 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
         assert call("GET", at + "/uploads/limits", actors[0])[0] == 503
         t.no("only the file says on", "NB-186", check("on"), "UPLOADS_CONFIG_CHANGED", 3)
         held.write_bytes(kept)
+        # Changed in the very second the server started, after the start: refused for both words.
+        for _ in range(8):
+            run("docker", "restart", "-t", "5", "saintvision-control-plane")
+            held.write_bytes(kept)
+            began = run("docker", "inspect", "--format", "{{.State.StartedAt}}", "saintvision-control-plane")
+            changed = datetime.datetime.fromtimestamp(held.stat().st_mtime, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+            if changed == began[:19]:
+                break
+        else:
+            raise AssertionError("no change within the second of the start")
+        t.no("changed in the second of the start", "NB-186", check("off"), "UPLOADS_CONFIG_CHANGED", 3)
+        t.no("changed in the second of the start", "NB-186", check("on"), "UPLOADS_CONFIG_CHANGED", 3)
+        run("docker", "restart", "-t", "5", "saintvision-control-plane")
+        serve(box / "off.env")
+        t.ok("NB-186", check("off"), "UPLOADS_OFF_AS_DECIDED")
         status, closed = call("POST", at + "/uploads", actors[0], dict(name="after.bin", sizeBytes=3), "after")
         read, listed = call("GET", content, actors[0]), call("GET", at + "/files", actors[0])
         assert (status, read[0], listed[0]) == (503, 503, 503), (status, closed, read[0], listed[0])
         serve(on)
         assert call("GET", content, actors[0]) == (200, body)
         note("OFF", status, "ON_AGAIN 200")
+        emergency(t, owner_engine, app_engine, kernel_dsn, tenant, project, epoch, now, box, image, ended, compose, call, actors[0])
     note("uploads PASS")

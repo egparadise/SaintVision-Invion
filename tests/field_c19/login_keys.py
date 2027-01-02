@@ -104,9 +104,9 @@ def cut(holds, bundle, inside):
         server = tool.Server()
         old, real = server.read(server.file), server.put
 
-        def put_and_fail(raw):
+        def put_and_fail(raw, mark):
             if when != "before":
-                real(raw if when == "after" else (json.dumps(bundle(30)) + "\n").encode())
+                real(raw if when == "after" else (json.dumps(bundle(30)) + "\n").encode(), mark)
             raise late
         server.put = put_and_fail
         try:
@@ -117,6 +117,53 @@ def cut(holds, bundle, inside):
         assert (said is None) if wanted is None else wanted in said, (when, said)
         assert server.read(server.file) == (new if when == "after" else old) or when == "other"
     note("OK a cut before, after and besides the rename")
+    # A container that only has the same name, or the label of another call, is never removed.
+    hold = ("--network", "none", "--entrypoint", "sleep", server.image, "600")
+    others = [run("docker", "run", "-d", "--name", tool.WRITER, *hold), run("docker", "create", "--label", tool.WRITER + "=" + "0" * 32, *hold)]
+    alive = lambda cid: not subprocess.run(["docker", "inspect", cid], capture_output=True, stdin=subprocess.DEVNULL).returncode
+    plain, real = tool.subprocess, tool.Server.put
+    told = []
+
+    def stuck(self, raw, mark):
+        """The client gives up while the writer itself still runs and has written nothing."""
+        told.append(mark)
+        told.append(run("docker", "run", "-d", "--label", tool.WRITER + "=" + mark, *hold))
+        raise late
+
+    def publish(raw):
+        server = tool.Server()
+        try:
+            server.publish(server.read(server.file), raw)
+        except tool.Stop as error:
+            return str(error)
+    old = holds(20)
+    tool.Server.put = stuck
+    said = publish(new)
+    assert "앞의 묶음은 그대로입니다" in said and not alive(told[1]) and all(map(alive, others)), said
+    note("OK only this call's own writer was removed; the same name and another call's label stayed")
+
+    class Broken:
+        """docker rm fails, everything else is real."""
+        DEVNULL, TimeoutExpired = plain.DEVNULL, plain.TimeoutExpired
+
+        @staticmethod
+        def run(args, **kw):
+            return plain.CompletedProcess(args, 1, b"", b"") if args[:2] == ["docker", "rm"] else plain.run(args, **kw)
+    told.clear()
+    tool.subprocess = Broken
+    try:
+        said = publish(new)
+        assert "미확인입니다" in said and "그대로" not in said and alive(told[1]) and inside().encode().strip() == old.encode().strip(), said
+        # The writer of that call still runs: the next use waits for it instead of writing beside it.
+        tool.Server.put = real
+        said = publish(new)
+        assert "아직 돌고 있습니다" in said and alive(told[1]), said
+    finally:
+        tool.subprocess, tool.Server.put = plain, real
+    note("OK a writer that cannot be removed leaves the result unconfirmed, and nothing is written beside it")
+    run("docker", "rm", "-f", told[1])
+    assert publish(new) is None and all(map(alive, others))
+    run("docker", "rm", "-f", *others)
 
 
 def login_keys(image, issue, pem, text, _put, jwks):
