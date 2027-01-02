@@ -597,6 +597,10 @@ def revocations():
         file.chmod(0o644)
         turn("a list others can read", 2, "root 소유 0600")
         assert file.stat().st_mode & 0o777 == 0o644
+        file.chmod(0o600)
+        os.link(file, here / "second-name")
+        turn("a list with another name", 2, "다른 이름이 없는")
+        (here / "second-name").unlink()
         file.unlink()
         file.symlink_to("/etc/hostname")
         turn("a link in its place", 2, "root 소유 0600")
@@ -660,6 +664,11 @@ if __name__ == "__main__":
             sealed(dsn)
             archive(dsn)
             revoke(dsn)
-            old_runs()
-            login_tls()
-            revocations()
+            failed = []
+            for part in (old_runs, login_tls, revocations):  # none needs another: one that stops does not hide the next
+                try:
+                    with where():
+                        part()
+                except Exception:
+                    failed.append(part.__name__)
+            assert not failed, failed

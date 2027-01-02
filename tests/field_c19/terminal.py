@@ -73,7 +73,7 @@ class Terminal:
             keep = {k: os.environ[k] for k in ("PATH", "HOME") if k in os.environ}
             # The operator's PATH has no permanent Python; a block must name it or set it itself.
             keep["PATH"] = ":".join(p for p in keep["PATH"].split(":") if not p.startswith("/opt/saintvision"))
-            keep.update(TERM="xterm", LC_ALL="C.UTF-8", PS1="$ ", HISTFILE="/dev/null", PAGER="cat", **(env or {}))
+            keep.update(dict(TERM="xterm", LC_ALL="C.UTF-8", PS1="$ ", HISTFILE="/dev/null", PAGER="cat"), **(env or {}))
             os.chdir(cwd)
             os.execve("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], keep)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 50, 200, 0, 0))
