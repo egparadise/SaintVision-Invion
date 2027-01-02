@@ -34,9 +34,31 @@ def main():
     host = fp("/etc/ssh/ssh_host_ed25519_key.pub")
     known = d / "known"; known.write_text("127.0.0.1 " + Path("/etc/ssh/ssh_host_ed25519_key.pub").read_text())
     pub = W / "mine.pub"; pub.write_text((d / "mine.pub").read_text()); pub.chmod(0o644)
-    paste("NB-225a", 0, "PC1_KEY_READY", {"add 또는 remove": "add", "PC5 공개키 파일의 절대 경로": pub, "PC5 화면에서 적어 온 공개키 지문. SHA256:으로 시작": fp(pub),
-          "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC5의 내부망 IPv4 주소": "127.0.0.1"}, paper=lambda w: w)
-    say("OK NB-225a")
+    other = W / "other.pub"; other.write_text((d / "other.pub").read_text())
+    box = Path(f"/home/{USER}/.ssh"); listed = box / "authorized_keys"
+    def register(step, good, mark, key=None, **change):
+        v = {"add 또는 remove": step, "PC5 공개키 파일의 절대 경로": pub, "PC5 화면에서 적어 온 공개키 지문. SHA256:으로 시작": fp(pub),
+             "보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": host, "PC5의 내부망 IPv4 주소": "127.0.0.1"}
+        return paste("NB-225a", good, mark, v | (key or {}), **({"paper": lambda w: w} | change))
+    def enter(name):   # a real login; only the key decides
+        r = sp.run(["ssh", "-F", "none", "-i", str(d / name), "-l", USER, "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oStrictHostKeyChecking=yes",
+                    "-oHostKeyAlgorithms=ssh-ed25519", "-oUserKnownHostsFile=" + str(known), "-oGlobalKnownHostsFile=none", "127.0.0.1", "echo IN"], capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0 and r.stdout == "IN\n" or r.returncode == 255 and "Permission denied (publickey" in r.stderr, "login outcome"
+        return r.returncode == 0
+    # Somebody else's key is already there, without a final newline, as an editor may leave it.
+    root("install", "-d", "-o", USER, "-g", USER, "-m", "700", box)
+    before = other.read_text().rstrip("\n"); listed.write_text(before); listed.chmod(0o600); shutil.chown(listed, USER, USER)
+    assert enter("other") and not enter("mine")
+    for label, key in (("another key fingerprint", {"PC5 화면에서 적어 온 공개키 지문. SHA256:으로 시작": fp(other)}), ("another host fingerprint", {"보관해 둔 PC1 호스트 키 지문. SHA256:으로 시작": fp(other)})):
+        register("add", 2, "바꾸지 않았습니다", key); assert listed.read_text() == before; say("REFUSED NB-225a", label)
+    register("add", 2, "확인하지 않았습니다", paper=lambda w: "NO"); assert listed.read_text() == before; say("REFUSED NB-225a not confirmed")
+    register("add", 0, "PC1_KEY_READY"); added = listed.read_text()
+    lines = added.splitlines(); assert len(lines) == 2 and lines[0] == before and enter("mine") and enter("other"); say("OK NB-225a add")
+    register("add", 0, "이미 등록되어 있습니다"); assert listed.read_text() == added; say("OK NB-225a add again")
+    register("remove", 2, "확인하지 않았습니다", paper=lambda w: "NO"); assert listed.read_text() == added and enter("mine"); say("REFUSED NB-225a remove not confirmed")
+    register("remove", 0, "PC1_KEY_REMOVED"); assert listed.read_text() == before + "\n" and not enter("mine") and enter("other"); say("OK NB-225a remove, removed key refused, other key works")
+    register("remove", 0, "등록된 열쇠가 없습니다"); assert listed.read_text() == before + "\n" and not list(box.glob("ak.*")); say("OK NB-225a remove again")
+    register("add", 0, "PC1_KEY_READY"); assert listed.read_text() == added and enter("mine"); say("OK NB-225a")
     win = d / "windows"; (win / "System32/OpenSSH").mkdir(parents=True)
     for n in ("ssh", "ssh-keygen"): (win / "System32/OpenSSH" / (n + ".exe")).symlink_to(shutil.which(n))
     words = {"맞음": "OK", "다름": "DIFF", "읽지 못함": "UNREAD", "값만 적음": "VALUE", "설치한 뒤 NB-243으로 다시 확인": "INSTALL"}

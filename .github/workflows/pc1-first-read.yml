@@ -24,3 +24,34 @@ jobs:
           sudo systemctl start ssh
       - name: Paste the three blocks
         run: sudo --preserve-env=RUNNER_ENVIRONMENT python3 -B tests/pc1_first_read/trial.py
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: A disposable Ubuntu as PC1
+        shell: powershell
+        working-directory: tests/pc1_first_read
+        run: |
+          $ErrorActionPreference='Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'hosted only' }
+          $env:WSL_UTF8='1'
+          curl.exe -fsSLo "$env:RUNNER_TEMP\u.tar.gz" https://cloud-images.ubuntu.com/wsl/releases/24.04/current/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz
+          if ($LASTEXITCODE) { throw 'image' }
+          wsl.exe --import pc1 C:\pc1 "$env:RUNNER_TEMP\u.tar.gz" --version 2
+          if ($LASTEXITCODE) { throw 'import' }
+          [IO.File]::WriteAllText("$pwd\wsl.conf", "[boot]`nsystemd=true`n[interop]`nappendWindowsPath=false`n")
+          wsl.exe -d pc1 -u root -- cp wsl.conf /etc/wsl.conf
+          wsl.exe --terminate pc1
+          wsl.exe -d pc1 -u root -- bash windows-pc1.sh packages
+          if ($LASTEXITCODE) { throw 'packages' }
+      - name: The first read from Windows
+        shell: powershell
+        working-directory: tests/pc1_first_read
+        run: |
+          $env:WSL_UTF8='1'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File windows.ps1
+          exit $LASTEXITCODE
