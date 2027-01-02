@@ -48,8 +48,9 @@ def paste(name, values, answers=()):
 
 def engine():
     """docker.exe stand-in: a list of running containers, one description, and a log of what was asked."""
-    root = TEMP / "programs"
-    (root / "Docker/Docker/resources/bin").mkdir(parents=True)
+    root = Path(os.environ["ProgramFiles"])  # Windows sets this for every program, so the stand-in goes to the real place
+    assert not (root / "Docker/Docker/resources/bin/docker.exe").exists()
+    (root / "Docker/Docker/resources/bin").mkdir(parents=True, exist_ok=True)
     exe, here = root / "Docker/Docker/resources/bin/docker.exe", TEMP / "engine"
     here.mkdir()
     source = """using System; using System.IO; class P { static int Main(string[] a) { string h = @"HERE"; string w = a[1];
@@ -61,9 +62,36 @@ else if (w == "stop") File.WriteAllText(Path.Combine(h,"on"), ""); else return 2
     code = TEMP / "engine.cs"
     code.write_text(source, encoding="utf-8")
     subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"Add-Type -TypeDefinition (Get-Content -Raw '{code}') -OutputAssembly '{exe}' -OutputType ConsoleApplication"], check=True)
-    os.environ["ProgramFiles"] = str(root)
     (here / "on").write_text("")
     return here
+
+
+def clocks():
+    """NB-239b with ssh.exe exchanged for a program that answers like the read-only account: one answer a call."""
+    here = TEMP / "clock"
+    here.mkdir()
+    source = """using System; using System.IO; class P { static int Main(string[] a) { string h = @"HERE"; string at = a[a.Length-2].Split('@')[1];
+if (a[a.Length-1] != "host" || !a[a.Length-2].StartsWith("sv-read@")) return 2; string f = Path.Combine(h, at); if (!File.Exists(f)) return 255;
+string[] w = File.ReadAllText(f).Split(' '); Console.Write(DateTime.UtcNow.AddSeconds(double.Parse(w[0])).ToString("yyyy-MM-ddTHH:mm:ssZ") + "\\nhost\\nNTPSynchronized=" + w[1] + "\\n"); return 0; } }""".replace("HERE", str(here)).replace("\\\\", "\\")
+    exe, code = here / "ssh.exe", here / "ssh.cs"
+    code.write_text(source, encoding="utf-8")
+    subprocess.run(["powershell.exe", "-NoProfile", "-Command", f"Add-Type -TypeDefinition (Get-Content -Raw '{code}') -OutputAssembly '{exe}' -OutputType ConsoleApplication"], check=True)
+    (TRUST / "relay.json").write_text(json.dumps(dict(hosts={f"node{n}": dict(host=f"10.0.0.{n}") for n in range(1, 5)})), encoding="utf-8")
+    real, BLOCKS["NB-239b"] = BLOCKS["NB-239b"], dict(BLOCKS["NB-239b"])
+    path = '"$env:SystemRoot\\System32\\OpenSSH\\ssh.exe"'
+    assert real["text"].count(path) == 1
+    BLOCKS["NB-239b"]["text"] = real["text"].replace(path, f"'{exe}'")
+    put = lambda n, text: (here / f"10.0.0.{n}").write_text(text)
+    values = {"켤 자리. 여러 대면 한 칸 띄움. 예: node1 node2": "node1 node2", "조회 전용 열쇠 파일의 절대 경로": here / "key"}
+    for n in (1, 2, 3):
+        put(n, "0 yes")
+    code, out = paste("NB-239b", values)
+    assert code == 0 and "CLOCK_OK node1" in out and "CLOCK_OK node2" in out, out[-800:]
+    for label, text, said in (("ahead", "8 yes", "시각이 PC3과 다릅니다"), ("behind", "-8 yes", "시각이 PC3과 다릅니다"), ("not synchronized", "0 no", "읽지 못했거나"), ("no answer", None, "읽지 못했거나")):
+        (here / "10.0.0.2").unlink() if text is None else put(2, text)
+        code, out = paste("NB-239b", values)
+        assert code and said in out.replace("\r\n", "") and "CLOCK_OK node2" not in out, (label, out[-800:])
+        print("REFUSED clock", label, flush=True)
 
 
 def main():
@@ -154,6 +182,7 @@ def main():
     public.verify(made.read_bytes(), PURPOSE.encode() + b"\0" + raw)
     code, out = paste("NB-235c", step("start"))
     assert code == 0 and "PC5_NODE_ON" in out, out[-600:]
+    clocks()
     print("boot windows PASS")
 
 

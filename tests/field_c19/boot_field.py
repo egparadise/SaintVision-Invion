@@ -10,6 +10,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
+from common import Site
 from founding_linux import docker
 from inv.db import Database
 from inv.observer_worker import ObservationWorker
@@ -34,7 +35,8 @@ def leaf(linux, slot):
 def again(linux, slot, action, **other):
     """The field tool on one node PC."""
     import node_return
-    given = {**dict(node=linux.ids[slot], container=linux.live[slot][0]), **other}
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    given = {**dict(node=linux.ids[slot], tenant=linux.r.tenant, epoch=linux.r.epoch, container=linux.live[slot][0], checked=now), **other}
     given.setdefault("certificate", leaf(linux, slot))
     done = subprocess.run([sys.executable, "-I", node_return.__file__, action, "--lan", str(linux.r.tmp / "normal/deploy/lan"), "--worker-root", str(linux.workers[slot]),
                            *(w for k, v in given.items() for w in ("--" + k, v))], capture_output=True, stdin=subprocess.DEVNULL, timeout=150)
@@ -71,6 +73,30 @@ def cut(linux, number, where):
     time.sleep(3)
     assert observed(linux) == 5
     say(number, "FOUR_RETURNED", where, "SECONDS", round(time.monotonic() - begin, 1))
+
+
+def helper(linux, site, slot):
+    from common import PRIVATE
+    site.helper("NB-T4", {"이 PC의 노드 ID": linux.ids[slot], "노드 영구 python": sys.executable, "노드 영구 LAN 폴더": linux.r.tmp / "normal/deploy/lan", "노드 worker-root": linux.workers[slot],
+                          "정기갱신 패키지 폴더": linux.r.tmp / "normal", "비공개 작업 폴더": PRIVATE})
+
+
+def check_line(linux, step, **other):
+    from psycopg.conninfo import conninfo_to_dict
+    return {"before 또는 after": step, "DB 컨테이너의 전체 번호 또는 이름": "saintvision-postgres", "DB 이름": conninfo_to_dict(linux.r.owner)["dbname"], "DB 관리자 이름": "postgres", "조직 UUID": linux.r.tenant,
+            "꺼진 노드의 번호. 여러 대면 한 칸 띄움": " ".join(linux.ids[s] for s in FOUR), **other}
+
+
+def allowed(linux, pc3):
+    pc3.no("a node nobody registered", "NB-239a", check_line(linux, "before", **{"꺼진 노드의 번호. 여러 대면 한 칸 띄움": "nod_" + "0" * 26}), "켜지 않습니다", 3)
+    pc3.no("assignments are not known to be closed", "NB-239a", check_line(linux, "before", **{"조직 UUID": "12345678-1234-4234-8234-123456789099"}), "배정이 막혀 있지 않습니다", 3)
+    out = pc3.ok("NB-239a", check_line(linux, "before"), "RETURN_ALLOWED")
+    lines = {line.split()[1]: line.strip() for line in out.splitlines() if line.startswith("RETURN_ALLOWED ")}
+    return {slot: lines[linux.ids[slot]] for slot in FOUR}
+
+
+def returned(linux, pc3):
+    assert pc3.ok("NB-239a", check_line(linux, "after"), "NODE_BACK").count("NODE_BACK nod_") == 4
 
 
 def before_first_renewal(linux):
@@ -113,6 +139,8 @@ def before_first_renewal(linux):
     lost("node1")
     no("node1", "another node", node=linux.ids["node2"])
     no("node1", "another container", container=linux.live["node2"][0])
+    no("node1", "another generation", epoch=r.tenant)
+    no("node1", "the control host looked eleven minutes ago", checked=(datetime.now(timezone.utc) - timedelta(minutes=11)).strftime("%Y-%m-%dT%H:%M:%SZ"))
     no("node1", "another certificate", certificate="0" * 64)
     root = linux.workers["node1"]
     binding = json.loads((root / "fixed-host.json").read_bytes())
@@ -172,6 +200,24 @@ def before_first_renewal(linux):
     time.sleep(3)
     assert observe() == 5
     say(0, "FOUR_RETURNED_AFTER_SUPERVISION_WAS_TURNED_OFF")
+    lost(*FOUR)
+    with Site(pc3=True) as pc3:
+        lines = allowed(linux, pc3)
+        for slot in FOUR:
+            with Site() as node:
+                helper(linux, node, slot)
+                given = {"승인된 node_return.py의 절대 경로": Path(__file__).with_name("node_return.py").resolve(), "창설 때 적은 이 노드의 컨테이너 ID 64자": linux.live[slot][0]}
+                step = lambda s, line: {"look 또는 start": s, "PC3 화면의 RETURN_ALLOWED 줄 전체. look이면 none": line, **given}
+                out = node.ok("NB-239c", step("look", "none"), "CONTAINER exited")
+                assert "FIRST_START done" in out and "LAST none" in out, out
+                other = next(s for s in FOUR if s != slot)
+                node.no("another node's line", "NB-239c", step("start", lines[other]), "이 노드의 RETURN_ALLOWED", 2)
+                assert status(slot) == "exited"
+                node.ok("NB-239c", step("start", lines[slot]), "NODE_RETURN started")
+        time.sleep(3)
+        assert observe() == 5
+        returned(linux, pc3)
+    say(0, "FOUR_RETURNED_BY_BLOCKS")
     say(0, "DONE")
 
 
@@ -324,7 +370,7 @@ def blocks(linux, root, tools, cid, seen):
     import argparse
     from types import SimpleNamespace
     import boot_sign
-    from common import PRIVATE, Site
+    from common import PRIVATE
     from node_transition_approval import digest
     from terminal import STEPS
     r, node = linux.r, linux.ids[SLOT]
@@ -347,8 +393,7 @@ def blocks(linux, root, tools, cid, seen):
 
     try:
         with Site() as on_node, Site(pc3=True) as pc3:
-            on_node.helper("NB-T4", {"이 PC의 노드 ID": node, "노드 영구 python": sys.executable, "노드 영구 LAN 폴더": tools, "노드 worker-root": root,
-                                     "정기갱신 패키지 폴더": r.tmp / "normal", "비공개 작업 폴더": PRIVATE})
+            helper(linux, on_node, SLOT)
             on_node.no("not registered", "NB-235b", step("pause"), "멈추지 않았습니다", 3)
             on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
             out = on_node.ok("NB-10a", first, "BOOT_REQUEST_SHA")
@@ -375,6 +420,25 @@ def blocks(linux, root, tools, cid, seen):
             on_node.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
             on_node.ok("NB-235b", step("clear"), "BOOT_MARK_CLEARED")
             assert seen() == 5
+            # The power goes before the node is registered again: the mark is gone, nothing supervises it.
+            docker("kill", *(linux.live[s][0] for s in FOUR))
+            lines = allowed(linux, pc3)
+            bundle = LAST[0]
+            for slot in FOUR:
+                with Site() as one:
+                    helper(linux, one, slot)
+                    place = lambda s: {"가장 최근에 마감한 묶음에서 이 노드의 폴더. 절대 경로": bundle.bundle / "nodes" / linux.ids[s], "그 묶음에서 이 노드의 전환 확인서. 절대 경로": bundle.output / "commits" / (linux.ids[s] + ".json")}
+                    line = lambda s: {"PC3 화면의 RETURN_ALLOWED 줄 전체": lines[s]}
+                    if slot == SLOT:
+                        one.no("the mark is gone", "NB-239d", {**line(slot), **place(slot)})
+                        one.ok("NB-235b", step("alone"), "NODE_UNSUPERVISED")
+                    other = next(s for s in FOUR if s != slot)
+                    one.no("another node's line", "NB-239d", {**line(other), **place(slot)}, "이 노드의 RETURN_ALLOWED", 2)
+                    one.no("another bundle", "NB-239d", {**line(slot), **place(other)}, "마지막에 마감한 묶음이 아닙니다")
+                    one.ok("NB-239d", {**line(slot), **place(slot)}, "NODE_RESUMED_FROM_BUNDLE")
+            time.sleep(3)
+            assert seen() == 5
+            returned(linux, pc3)
     finally:
         print(STEPS.read_text(encoding="utf-8") if STEPS.exists() else "no steps", flush=True)
     say("BLOCKS_DONE")

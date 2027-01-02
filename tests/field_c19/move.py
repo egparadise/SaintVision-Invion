@@ -23,7 +23,7 @@ def docker(*args):
 
 
 def up(name, image, *args, command=("sleep", "infinity"), policy="unless-stopped"):
-    return docker("run", "-d", "--pull=never", "--name", name, "--restart", policy, *args, image, *command)
+    return docker("run", "-d", "--pull=never", "--stop-signal", "SIGINT" if "db" in name else "SIGKILL", "--name", name, "--restart", policy, *args, image, *command)
 
 
 def q(container, user, db, sql):
