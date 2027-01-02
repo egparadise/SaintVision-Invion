@@ -1,0 +1,23 @@
+name: PG16 workspace record
+on:
+  push:
+    branches: [ci/codex/record-366]
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          sudo mkdir /opt/saintvision
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install --no-cache-dir -q 'psycopg[binary]==3.2.13' pexpect==4.9.0
+          cd tests/record366
+          sha256sum *.1 *.py
+          sudo --preserve-env=RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -IB pg366.py
