@@ -1,0 +1,131 @@
+( start || exit
+[ "$(id -u)" = 0 ] && [ -z "${SSH_CONNECTION-}" ] || { echo '중단: PC1 앞의 root 창에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+STEP='<make 또는 준비일 기록에 적힌 TOOLS_SHA256 64자>'
+SHA='{{C19_COMMIT}}'; PIN='{{C19_RENEWAL_BUNDLE_SHA256}}'
+WHEELS='<make: NB-194에 쓴 wheel 폴더의 절대 경로. 재점검: none>'; LIST_SHA='<make: NB-194에 쓴 LIST_SHA. 재점검: none>'
+TAR='<make: NB-250에 쓴 묶음 tar의 절대 경로. 재점검: none>'
+filled "$STEP" "$SHA" "$PIN" "$WHEELS" "$LIST_SHA" "$TAR"
+[[ $STEP =~ ^(make|[0-9a-f]{64})$ && $SHA =~ ^[0-9a-f]{40}$ && $PIN =~ ^[0-9a-f]{64}$ ]] || { echo '중단: 빈칸을 확인하세요' >&2; exit 2; }
+if [ "$STEP" = make ]; then [[ $LIST_SHA =~ ^[0-9a-f]{64}$ ]] || { echo '중단: make에는 LIST_SHA가 필요합니다' >&2; exit 2; }; files "$TAR" "$WHEELS/SHA256SUMS"
+else [ "$WHEELS$LIST_SHA$TAR" = nonenonenone ] || { echo '중단: 재점검에서는 나머지 빈칸이 none입니다' >&2; exit 2; }; fi
+unset "${!GIT_@}"; export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_OPTIONAL_LOCKS=0; umask 077
+/usr/bin/python3 -ISB - "$STEP" "$SHA" "$PIN" "$WHEELS" "$LIST_SHA" "$TAR" <<'PY'
+import configparser, hashlib, io, os, re, stat, subprocess, sys, tarfile, tomllib, zipfile
+from pathlib import Path
+step, commit, pin, wheels, list_sha, bundle = sys.argv[1:]
+ROOT, KEEP = Path("/opt/saintvision"), Path("/root/saintvision-pc1-tools.list")
+FIELD = {"s12.py": "f9605991db1ce5bd6f73d5794fe2d11612fdef64467911cc1ec61a1a632c627b", "s14.py": "e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf",
+         "renewal_step.py": "e9ccef758b504c90dfe06f03edb25e9894a9c90b8645426d4044738f3121c3fe", "cut_stop.py": "f5bf98ecd4ca65419cd7c243ef32660a9493c52f597b9ef811df5b5f1e9ca455",
+         "node_record_trial.py": "1781b51dbe73c7b412c4586a3bc8997a62498366ad6bf6fce6fe1e11fe389f01"}
+LINKS = {"venv/lib64": "lib", "venv/bin/python": "python3.12", "venv/bin/python3": "python3.12", "venv/bin/python3.12": "/usr/bin/python3.12"}
+GIT = r"HEAD|FETCH_HEAD|config|description|index|packed-refs|info/exclude|hooks/[a-z-]+\.sample|objects/[0-9a-f]{2}/[0-9a-f]{38}|objects/pack/pack-[0-9a-f]{40}\.(pack|idx|rev)|objects/info/(packs|commit-graph|commit-graphs/(commit-graph-chain|graph-[0-9a-f]{40}\.graph))|logs/HEAD|(logs/)?refs/(heads|remotes/origin|tags)/[A-Za-z0-9._/-]+"
+sha = lambda raw: hashlib.sha256(raw).hexdigest()
+show = lambda names: ", ".join(ascii(str(n)) for n in sorted(names)[:20])
+def need(ok, why):
+    if not ok: raise SystemExit("중단: " + why + ". 지우거나 고치지 말고 알립니다")
+def git(repo, *words): return subprocess.run(["/usr/bin/git", "-c", "core.commitGraph=false", "-C", str(ROOT / repo), *words], check=True, stdout=subprocess.PIPE).stdout
+def tree(repo): return {n.decode(): (m.split()[0].decode(), m.split()[2].decode()) for m, n in (r.split(b"\t", 1) for r in git(repo, "ls-tree", "-rz", "--full-tree", commit).split(b"\0") if r)}
+# 1. 있어도 되는 자리
+for p in (Path("/"), Path("/opt"), Path("/srv"), Path("/etc"), ROOT):
+    s = p.lstat(); need(stat.S_ISDIR(s.st_mode) and s.st_uid == 0 and not s.st_mode & 0o022, f"root만 바꿀 수 있는 폴더가 아닙니다: {p}")
+need(stat.S_IMODE(ROOT.lstat().st_mode) == 0o755 and ROOT.lstat().st_gid == 0, "/opt/saintvision의 소유자나 권한이 다릅니다")
+need(not any(os.path.lexists(p) for p in ("/srv/saintvision-node", "/etc/saintvision")), "아직 없어야 하는 폴더가 있습니다")
+top = {p.name for p in ROOT.iterdir()}; build = [n for n in top if re.fullmatch(r"build\.[A-Za-z0-9]{8}", n)]
+want = {"repo", "current", "tools", "deploy", "venv", "normal", *build}
+need(len(build) == 1 and top == want, "있어야 할 것이 없거나 모르는 것이 있습니다: " + show(top ^ want))
+# 2. 모든 파일의 종류, 소유자, 권한, 이름 수, 해시
+rows, data, links, folders = [], {}, {}, set()
+def walk(folder):
+    for e in sorted(os.scandir(folder), key=lambda e: os.fsencode(e.name)):
+        name, s = str(Path(e.path).relative_to(ROOT)), e.stat(follow_symlinks=False); mode = stat.S_IMODE(s.st_mode)
+        need((s.st_uid, s.st_gid) == (0, 0), "root의 것이 아닙니다: " + ascii(name))
+        if stat.S_ISLNK(s.st_mode): kind, what = "l", os.readlink(e.path); links[name] = what
+        else:
+            need(not mode & 0o7022, "root 말고도 바꿀 수 있거나 특별한 권한입니다: " + ascii(name))
+            if stat.S_ISDIR(s.st_mode): kind, what = "d", "-"; folders.add(name)
+            else:
+                need(stat.S_ISREG(s.st_mode) and s.st_nlink == 1, "보통 파일이 아닙니다: " + ascii(name)); raw = Path(e.path).read_bytes(); kind, what = "f", sha(raw)
+                data[name] = (what, hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest(), mode)
+                if name in ("repo/.git/index", "current/.git/index"): what = "git"   # 읽기만 해도 시각이 바뀌는 파일. 내용은 아래에서 본다
+        rows.append(f"{kind} {s.st_uid} {s.st_gid} {mode:04o} {what} {ascii(name)}")
+        if kind == "d": walk(e.path)
+walk(ROOT)
+need(links == LINKS, "연결이 빠졌거나 모르는 것입니다: " + show(n for n in set(links) | set(LINKS) if links.get(n) != LINKS.get(n)))
+inside = lambda top: {n[len(top) + 1:]: v for n, v in data.items() if n.startswith(top + "/")}
+# 3. 저장소 둘과 사본 둘은 승인 커밋 그대로
+def same(seen, listed, where):
+    need(set(seen) == set(listed), where + "에 빠지거나 더해진 파일이 있습니다: " + show(set(seen) ^ set(listed)))
+    bad = [n for n, (mode, blob) in listed.items() if mode not in ("100644", "100755") or seen[n][1] != blob or bool(seen[n][2] & 0o100) != (mode == "100755")]
+    need(not bad, where + "의 내용이나 실행 권한이 승인 커밋과 다릅니다: " + show(bad))
+for repo in ("repo", "current"):
+    settings = {w.split("\n", 1)[0] for w in git(repo, "config", "--local", "--no-includes", "--list", "-z").decode().split("\0") if w}
+    odd = {k for k in settings if not re.fullmatch(r"core\.(repositoryformatversion|filemode|bare|logallrefupdates)|remote\.origin\.(url|fetch)", k)}; need(not odd, repo + "의 git 설정에 모르는 것이 있습니다: " + show(odd))
+    odd = {n for n in inside(repo + "/.git") if not re.fullmatch(GIT, n)}; need(not odd, repo + "의 .git에 모르는 파일이 있습니다: " + show(odd))
+    hide = [l for l in (ROOT / repo / ".git/info/exclude").read_text("utf-8").splitlines() if l and not l.startswith("#")]; need(hide == (["/fieldtrial/"] if repo == "repo" else []), repo + "의 제외 목록이 다릅니다")
+    need(not any(os.path.lexists(ROOT / repo / ".git" / n) for n in ("objects/info/alternates", "info/grafts", "shallow", "commondir")), repo + "가 다른 저장소에 기댑니다")
+    need(git(repo, "rev-parse", "HEAD").decode().strip() == commit, repo + "가 승인한 커밋이 아닙니다"); need(not git(repo, "for-each-ref", "refs/replace"), repo + "에 바꿔치기 기록이 있습니다")
+    if step == "make": need(subprocess.run(["/usr/bin/git", "-C", str(ROOT / repo), "fsck", "--full", "--no-dangling", "--no-progress"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0, repo + "의 git 자료가 깨졌습니다")
+    listed = tree(repo); seen = {n: v for n, v in inside(repo).items() if not n.startswith(".git/")}
+    if repo == "repo":
+        field = {n[len("fieldtrial/"):]: seen.pop(n) for n in list(seen) if n.startswith("fieldtrial/")}
+        need({n: v[0] for n, v in field.items()} == FIELD, "fieldtrial이 승인한 다섯 파일과 다릅니다: " + show(field))
+    same(seen, listed, repo)
+    index = {n.decode(): tuple(m.decode().split()) for m, n in (r.split(b"\t", 1) for r in git(repo, "ls-files", "-vsz").split(b"\0") if r)}
+    need(index == {n: ("H", m, b, "0") for n, (m, b) in listed.items()}, repo + "의 git 목록이 승인 커밋과 다릅니다")
+for copy, part in (("tools", "tools/"), ("deploy", "deploy/lan/")):
+    same(inside(copy), {n[len(copy) + 1:]: v for n, v in tree("repo").items() if n.startswith(part)}, copy)
+# 4. 준비일: 정기 갱신 묶음, 가상환경, 만들 때 쓴 사본을 승인한 원본과 대조
+if step == "make":
+    raw = Path(bundle).read_bytes(); need(sha(raw) == pin, "정기 갱신 묶음이 승인한 것이 아닙니다")
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as t: packed = {m.name: sha(t.extractfile(m).read()) for m in t}
+    need({n: v[0] for n, v in inside("normal").items()} == packed, "normal이 승인한 묶음과 다릅니다")
+    source = {n[len("services/control-plane/"):]: v for n, v in tree("repo").items() if n.startswith("services/control-plane/")}
+    product = {n[len("src/"):]: v for n, v in source.items() if n.startswith("src/inv/")}; project = tomllib.loads((ROOT / "repo/services/control-plane/pyproject.toml").read_text("utf-8"))["project"]
+    ours = re.sub(r"[-_.]+", "_", project["name"]); made = inside(build[0] + "/control-plane"); egg = {f"src/{ours}.egg-info/{n}" for n in ("PKG-INFO", "SOURCES.txt", "dependency_links.txt", "entry_points.txt", "requires.txt", "top_level.txt")}
+    need({n for n in data if n.startswith(build[0] + "/")} == {build[0] + "/control-plane/" + n for n in made} and egg <= set(made), "build 폴더에 빠지거나 더해진 것이 있습니다: " + show(egg - set(made)))
+    same({n: v for n, v in made.items() if n not in egg}, {**source, **{"build/lib/" + n: v for n, v in product.items()}}, "build")
+    folder = Path(wheels); text = (folder / "SHA256SUMS").read_bytes(); need(sha(text) == list_sha, "wheel 목록이 승인한 것이 아닙니다")
+    listed = dict(reversed(l.split("  ", 1)) for l in text.decode().splitlines()); need({p.name for p in folder.iterdir()} == {*listed, "SHA256SUMS"}, "wheel 폴더가 목록과 다릅니다")
+    venv, site, known, tops, skipped = inside("venv"), "lib/python3.12/site-packages/", set(), {}, set()
+    programs = {"activate", "activate.csh", "activate.fish", "Activate.ps1", "pip3.12", *project["scripts"]}
+    boot = list(Path("/usr/share/python-wheels").glob("pip-*.whl")) + list(Path("/usr/lib/python3.12/ensurepip/_bundled").glob("pip-*.whl"))
+    for p in [folder / n for n in sorted(listed)] + boot:
+        raw = p.read_bytes(); need(p in boot or sha(raw) == listed[p.name], "wheel이 목록과 다릅니다: " + ascii(p.name))
+        with zipfile.ZipFile(io.BytesIO(raw)) as z: inner = {i.filename: z.read(i) for i in z.infolist() if not i.is_dir()}
+        info, = {n.split("/", 1)[0] for n in inner if re.match(r"[^/]+\.dist-info/", n)}
+        if not any(n.startswith(site + info + "/") for n in venv): skipped.add(info.split("-")[0].lower()); continue
+        need(info not in tops, "같은 꾸러미의 wheel이 둘입니다: " + ascii(info)); tops[info] = p.name
+        points = configparser.ConfigParser(delimiters=("=",), interpolation=None); points.optionxform = str; points.read_string(inner.get(info + "/entry_points.txt", b"").decode())
+        programs |= {n for part in ("console_scripts", "gui_scripts") if points.has_section(part) for n in points[part]}
+        for n, b in inner.items():
+            if n == info + "/RECORD": continue
+            part, at = n.split("/", 2), site + n
+            if part[0].endswith(".data"):
+                if part[1] == "scripts": programs.add(part[2]); continue   # 설치할 때 첫 줄이 바뀐다
+                name = re.search(rb"(?m)^Name: (\S+)", inner[info + "/METADATA"])[1].decode(); at = {"purelib": site, "platlib": site, "headers": f"include/site/python3.12/{name}/", "data": ""}[part[1]] + part[2]
+            need(at in venv and venv[at][0] == sha(b), "가상환경이 wheel과 다릅니다: " + ascii(n)); known.add(at)
+    need(skipped <= {"setuptools", "wheel", "packaging"}, "설치되지 않은 꾸러미가 있습니다: " + show(skipped - {"setuptools", "wheel", "packaging"}))
+    same({n[len(site):]: v for n, v in venv.items() if n.startswith(site + "inv/") and not n.endswith(".pyc")}, product, "설치된 제품"); known |= {site + n for n in product}
+    need({n[4:] for n in venv if n.startswith("bin/")} == programs, "가상환경의 실행 파일이 빠졌거나 모르는 것입니다: " + show({n[4:] for n in venv if n.startswith("bin/")} ^ programs))
+    mine = f"{ours}-{project['version']}.dist-info"; infos = {n[len(site):].split("/", 1)[0] for n in venv if re.match(re.escape(site) + r"[^/]+\.dist-info/", n)}; need(infos == {*tops, mine}, "꾸러미가 빠졌거나 모르는 것입니다: " + show(infos ^ {*tops, mine}))
+    must = {"pyvenv.cfg", *("bin/" + n for n in programs), *(f"{site}{i}/{n}" for i in infos for n in ("RECORD", "INSTALLER")), *(f"{site}{mine}/{n}" for n in ("METADATA", "WHEEL", "entry_points.txt", "top_level.txt", "direct_url.json"))}
+    need(must <= set(venv), "가상환경에 빠진 파일이 있습니다: " + show(must - set(venv))); known |= must | {f"{site}{i}/REQUESTED" for i in infos}
+    left = [n for n in set(venv) - known if not ((c := re.fullmatch(r"(.*/)__pycache__/([^/]+)\.cpython-312\.pyc", n)) and c[1] + c[2] + ".py" in known)]
+    need(not left, "가상환경에 모르는 파일이 있습니다: " + show(left))
+    full = {str(q) for n in [*data, *links, *folders] for q in Path(n).parents}; empty = {n for n in folders - full if not re.fullmatch(r"(repo|current)/\.git/(branches|refs/(heads|tags)|objects/(info|pack))", n)}
+    empty -= {"venv/include/python3.12", build[0] + "/control-plane/build/bdist.linux-x86_64"}; need(not empty, "모르는 빈 폴더가 있습니다: " + show(empty))
+body = ("\n".join(rows) + "\n").encode(); got = sha(body)
+if step == "make":
+    if os.path.lexists(KEEP): need(KEEP.is_file() and not KEEP.is_symlink() and KEEP.read_bytes() == body, "전에 만든 목록과 다릅니다")
+    else:
+        with KEEP.open("xb") as f: f.write(body); f.flush(); os.fsync(f.fileno())
+    print("TOOLS_FILES", len(rows)); print("TOOLS_SHA256", got); raise SystemExit
+if got != step:
+    try: old = KEEP.read_bytes()
+    except OSError: old = b""
+    if sha(old) == step:
+        for line in sorted(set(old.decode().splitlines()) ^ set(body.decode().splitlines()), key=lambda l: l.split(" ", 5)[5])[:20]: print("다름:", line.split(" ", 5)[3], line.split(" ", 5)[5], file=sys.stderr)
+    need(False, "준비일에 승인한 목록과 다릅니다")
+print("PC1_PLACED_OK", got)
+PY
+)

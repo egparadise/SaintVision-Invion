@@ -1,0 +1,30 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<후보 저장소 폴더의 절대 경로>'
+$tool = '<승인된 boot_sign.py의 절대 경로>'
+$slot = '<node1부터 node4 가운데 이번 한 자리>'
+$tenant = '<조직 UUID>'
+$epoch = '<복구 세대 UUID>'
+$node = '<따로 적어 둔 그 자리의 노드 ID>'
+$container = '<노드 화면에서 적은 컨테이너 ID 64자>'
+$grant = '<PC3 화면의 BOOT_GRANT 뒤의 글자 전체. 파일로 나르면 relay>'
+$sha = '<PC3 화면의 BOOT_GRANT_SHA 64자>'
+if (($python + $repo + $tool + $tenant + $epoch + $node) -match '[<>]' -or $slot -cnotmatch '^node[1-4]$' -or $container -cnotmatch '^[0-9a-f]{64}$' -or $sha -cnotmatch '^[0-9a-f]{64}$' -or $grant -cnotmatch '^[A-Za-z0-9+/=]+$') { throw '중단: 빈칸을 확인하세요' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash -ne '8a4e33962ebdf5bde7bff60dc683cbcfd13e57bff0e2927635fb7fefd7a7d2e6') { throw '중단: boot_sign.py가 승인된 파일과 다릅니다' }
+$docker = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
+$running = @(& $docker '--host=npipe:////./pipe/dockerDesktopLinuxEngine' ps -q --no-trunc)
+if ($LASTEXITCODE -or $running.Count) { throw '중단: 켜진 컨테이너가 있거나 읽지 못했습니다. NB-235c의 stop부터 합니다' }
+$work = Join-Path $HOME ('SaintVisionIssuance\handover\boot-' + $sha)
+if ($grant -ceq 'relay') { if (-not (Test-Path -LiteralPath (Join-Path $work 'grant.json') -PathType Leaf)) { throw '중단: PC3 화면의 해시로 온 확인이 없습니다. NB-174 창의 서명할 폴더를 보세요' } }
+else {
+  try { $bytes = [Convert]::FromBase64String($grant) } catch { throw '중단: BOOT_GRANT의 글자가 온전하지 않습니다' }
+  $got = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+  if ($got -cne $sha) { throw '중단: 붙여 넣은 확인이 적은 해시와 다릅니다' }
+  $file = Join-Path $work 'grant.json'
+  if (Test-Path -LiteralPath $file) { if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -cne [Convert]::ToBase64String($bytes)) { throw '중단: 그 폴더에 다른 확인이 이미 있습니다. 지우지 말고 NB-10a부터 다시 합니다' } }
+  else { if (-not (Test-Path -LiteralPath $work -PathType Container)) { New-Item -ItemType Directory -Path $work | Out-Null }; [IO.File]::WriteAllBytes($file, $bytes) }
+}
+& $python -I -B $tool --release $repo --folder $work --pc3-sha256 $sha --slot $slot --tenant $tenant --epoch $epoch --node $node --container $container
+if ($LASTEXITCODE) { throw '중단: 서명하지 않았습니다. 위의 까닭을 보고 그 PC의 NB-10a부터 다시 합니다' }
+}
