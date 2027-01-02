@@ -119,8 +119,8 @@ if ((Get-WindowsCapability -Online -Name 'OpenSSH.Server*').State -ne 'Installed
 $b=New-Object byte[] 24; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($b); $s=ConvertTo-SecureString ('aA1!'+[Convert]::ToBase64String($b)) -AsPlainText -Force
 New-LocalUser sv-read -Password $s | Out-Null; Add-LocalGroupMember Users sv-read
 Start-Service sshd; Stop-Service sshd
-Copy-Item "$args" (Join-Path $d 'sv-read.keys'); icacls (Join-Path $d 'sv-read.keys') /inheritance:r /grant '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
-Set-Content (Join-Path $d 'sshd_config') -Encoding ascii -Value @('Port 22','HostKey __PROGRAMDATA__/ssh/ssh_host_ed25519_key','PasswordAuthentication no','AllowUsers sv-read','AuthorizedKeysFile __PROGRAMDATA__/ssh/%u.keys','ForceCommand C:/sv-clock/answer.exe')
+Copy-Item "$args" (Join-Path $d 'sv-read.keys'); icacls (Join-Path $d 'sv-read.keys') /setowner '*S-1-5-32-544' | Out-Null; icacls (Join-Path $d 'sv-read.keys') /inheritance:r /grant '*S-1-5-18:F' '*S-1-5-32-544:F' | Out-Null
+Set-Content (Join-Path $d 'sshd_config') -Encoding ascii -Value @('Port 22','HostKey __PROGRAMDATA__/ssh/ssh_host_ed25519_key','PasswordAuthentication no','AllowUsers sv-read','AuthorizedKeysFile __PROGRAMDATA__/ssh/sv-read.keys','SyslogFacility LOCAL0','LogLevel DEBUG1','ForceCommand C:/sv-clock/answer.exe')
 Start-Service sshd
 """.replace("\\\\", "\\"), encoding="utf-8")
     subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), str(key) + ".pub"], check=True, timeout=900)
@@ -132,6 +132,12 @@ Start-Service sshd
     put = lambda n, text: (here / f"127.0.0.{n}").write_text(text)
     for n in (1, 2, 3):
         put(n, "0 yes")
+    first = subprocess.run([str(Path(os.environ["SystemRoot"]) / "System32/OpenSSH/ssh.exe"), "-F", "none", "-i", str(key), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+                            "-o", f"UserKnownHostsFile={home / 'SvSsh/known_hosts'}", "sv-read@127.0.0.3", "host"], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+    if first.returncode:  # the test's own server is not ready: say why, the block is not judged by this
+        log = Path(os.environ["ProgramData"]) / "ssh/logs/sshd.log"
+        print("TEST SERVER", first.returncode, first.stderr[-300:], *(log.read_text("utf-8", "replace").splitlines()[-60:] if log.exists() else ["no log"]), sep="\n", flush=True)
+        raise AssertionError("the test's own sshd refuses its account")
     code, out = paste("NB-239b", values)
     assert code == 0 and "CLOCK_OK node1" in out and "CLOCK_OK node2" in out, out[-900:]
     print("REAL_SSH_CLOCK_OK", flush=True)

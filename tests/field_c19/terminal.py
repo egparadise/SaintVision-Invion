@@ -114,7 +114,7 @@ class Terminal:
             tail = got[asked:].decode("utf-8", "replace")
             told = next((reply for words, reply in say if words in tail), None)
             if told is not None:  # a screen or a word this test answers by itself
-                data, asked, questions = told.encode(), len(got), questions + 1
+                data, asked, questions = (told() if callable(told) else told).encode(), len(got), questions + 1
                 continue
             if m := NUMBER.search(tail):
                 assert target is not None or answer is not None, "unexpected question: " + self._clean(tail.encode())

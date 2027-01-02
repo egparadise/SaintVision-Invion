@@ -400,7 +400,8 @@ def old_runs():
         note("OK" if code == 0 else "REFUSED", "NB-158", label, got)
         return out
     def reads(answer):
-        return [("다 보셨으면 q", "q"), ("HOLD 를 적으세요: ", answer + "\r")]
+        keys = iter([" ", "q"])  # four runs do not fit on one screen: a page down, then the end
+        return [("다 보셨으면 q", lambda: next(keys)), ("HOLD 를 적으세요: ", answer + "\r")]
     def change(words, *args):
         with psycopg.connect(dsn) as c:
             c.execute("SET session_replication_role=replica")
