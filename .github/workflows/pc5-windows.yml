@@ -16,6 +16,7 @@ jobs:
       PYTHONUTF8: '1'
     steps:
       - run: git config --global core.autocrlf false
+      - run: git config --global --add safe.directory '*'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false

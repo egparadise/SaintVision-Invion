@@ -75,11 +75,33 @@ def tools():
     bad("NB-194.2", "already installed", "입력 또는 기존 설치", v)
 OLD = json.loads((HERE / "before.json").read_text("utf-8"))
 SID = lambda: ps("[Security.Principal.WindowsIdentity]::GetCurrent().User.Value")
-def unmarked(path):
-    """Permissions as on a real profile: handed down, but without the mark (AI) that says so. Only the old call leaves the mark out."""
+def setacl(path, aces):
+    """Exactly these permissions, by the old call, which does not add the mark (AI) that they are handed down. ME stands for this account."""
     api, sd = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.c_void_p()
-    assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;" + SID() + ")"), 1, ctypes.byref(sd), None)
-    assert api.SetFileSecurityW(ctypes.c_wchar_p(str(path)), 4, sd); text = seen(path); assert "D:P(" in text, text
+    assert api.ConvertStringSecurityDescriptorToSecurityDescriptorW(ctypes.c_wchar_p("D:P" + aces.replace("ME", SID())), 1, ctypes.byref(sd), None) and api.SetFileSecurityW(ctypes.c_wchar_p(str(path)), 4, sd)
+def unmarked(path): setacl(path, "(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;ME)"); assert "D:P(" in seen(path)
+def administrator(): return ps("(New-Object Security.Principal.WindowsPrincipal ([Security.Principal.WindowsIdentity]::GetCurrent())).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)") == "True"
+def ordinary():
+    """Run the folder blocks as PC5's owner does: the same account with its administrator rights taken out, as an ordinary window has it."""
+    assert administrator(); kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit)
+    for owner in (True, False): own_files(owner); bad("NB-199a", "an administrator window, new files owned by " + ("Administrators" if owner else "the account"), "일반 창에서", {"$Src": kit}); assert not SCREEN.exists()
+    import msvcrt
+    api, kernel = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32", use_last_error=True); H = wintypes.HANDLE
+    class Start(ctypes.Structure): _fields_ = [("cb", wintypes.DWORD), ("r", wintypes.LPWSTR), ("desktop", wintypes.LPWSTR), ("title", wintypes.LPWSTR), *((n, wintypes.DWORD) for n in ("x", "y", "w", "h", "cw", "ch", "fill", "flags")), ("show", wintypes.WORD), ("r2", wintypes.WORD), ("r3", ctypes.c_void_p), ("i", H), ("o", H), ("e", H)]
+    class Made(ctypes.Structure): _fields_ = [("process", H), ("thread", H), ("pid", wintypes.DWORD), ("tid", wintypes.DWORD)]
+    kernel.GetCurrentProcess.restype = H; api.OpenProcessToken.argtypes = [H, wintypes.DWORD, ctypes.POINTER(H)]; kernel.WaitForSingleObject.argtypes = [H, wintypes.DWORD]; kernel.GetExitCodeProcess.argtypes = [H, ctypes.POINTER(wintypes.DWORD)]
+    api.CreateRestrictedToken.argtypes = [H, wintypes.DWORD, *[wintypes.DWORD, ctypes.c_void_p] * 3, ctypes.POINTER(H)]
+    api.CreateProcessAsUserW.argtypes = [H, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.c_void_p, ctypes.c_void_p, wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p, wintypes.LPCWSTR, ctypes.POINTER(Start), ctypes.POINTER(Made)]
+    token, less, made, code = H(), H(), Made(), wintypes.DWORD(); start = Start(cb=ctypes.sizeof(Start), flags=0x100)
+    log = open(TEMP / "ordinary.log", "wb"); os.set_handle_inheritable(msvcrt.get_osfhandle(log.fileno()), True); none = open(os.devnull, "rb"); os.set_handle_inheritable(msvcrt.get_osfhandle(none.fileno()), True)
+    start.i = msvcrt.get_osfhandle(none.fileno()); start.o = start.e = msvcrt.get_osfhandle(log.fileno())
+    assert api.OpenProcessToken(kernel.GetCurrentProcess(), 0x00AB, ctypes.byref(token)) and api.CreateRestrictedToken(token, 4, 0, None, 0, None, 0, None, ctypes.byref(less)), ctypes.get_last_error()
+    line = ctypes.create_unicode_buffer(sp.list2cmdline([sys.executable, "-u", "-B", str(Path(__file__).resolve()), "ordinary"]))
+    assert api.CreateProcessAsUserW(less, None, line, None, None, True, 0, None, None, ctypes.byref(start), ctypes.byref(made)), ctypes.get_last_error()
+    shown = 0; done = False
+    while not done:
+        done = kernel.WaitForSingleObject(made.process, 2000) == 0; text = (TEMP / "ordinary.log").read_bytes(); print(text[shown:].decode("utf-8", "replace"), end="", flush=True); shown = len(text)
+    assert kernel.GetExitCodeProcess(made.process, ctypes.byref(code)) and code.value == 0, "the ordinary window's part failed"
 def shared(path): return "(A;OICI;FA;;;SY)" in seen(path)
 def mine(path): text = seen(path); return text.startswith("O:LA") and text[text.index("D:"):] in ("D:P(A;OICI;FA;;;LA)", "D:PAI(A;OICI;FA;;;LA)")
 def stops(name, label, mark, values=()):
@@ -100,10 +122,12 @@ def keys():
         if mode.exists(): shutil.rmtree(mode)
         ps(f"$a=New-Object Security.AccessControl.DirectorySecurity; $a.SetSecurityDescriptorSddlForm('D:P(A;OICI;FA;;;{SID()})','Access'); [IO.Directory]::SetAccessControl('{ROOT}',$a)"); assert mine(ROOT), seen(ROOT)
 def screen():
-    say("SEEN local", seen(LOCAL)[seen(LOCAL).index("D:"):][:120]); kit = TEMP / "portal kit"; shutil.copytree(HERE / "portal", kit); changed = TEMP / "changed"; shutil.copytree(kit, changed); (changed / "portal_pc5.py").write_bytes(b"#\n")
+    say("SEEN local", seen(LOCAL)[seen(LOCAL).index("D:"):][:120]); kit = TEMP / "portal kit"; changed = TEMP / "changed"; shutil.copytree(kit, changed); (changed / "portal_pc5.py").write_bytes(b"#\n")
     code, out = old_text("NB-199a", {"$Src": kit}); assert code and "보호 폴더 확인" in out and not any(SCREEN.iterdir()) and shared(SCREEN), hide(out)[-900:]; say("BEFORE NB-199a", OLD["NB-199a"]["sha256"][:8], "stops at the folder check and leaves an empty folder")
     stops("NB-199a", "an empty folder with other permissions", "보호 폴더 확인", {"$Src": kit}); shutil.rmtree(SCREEN)
-    own_files(True); bad("NB-199a", "an administrator window", "일반 창에서", {"$Src": kit}); own_files(); assert not SCREEN.exists()
+    for label, aces in (("the same account, not handed down to files", "(A;;FA;;;ME)"), ("the same account, folders only", "(A;CI;FA;;;ME)"), ("the same account, one level only", "(A;OICINP;FA;;;ME)"), ("the same account, for what is inside only", "(A;OICIIO;FA;;;ME)"),
+                        ("the same account, reading only", "(A;OICI;FR;;;ME)"), ("the same account, refused", "(D;OICI;FA;;;ME)")):
+        SCREEN.mkdir(); setacl(SCREEN, aces); was = seen(SCREEN); bad("NB-199a", "an empty folder: " + label, "보호 폴더 확인", {"$Src": kit}); assert seen(SCREEN) == was; setacl(SCREEN, "(A;OICI;FA;;;ME)"); assert not any(SCREEN.iterdir()); SCREEN.rmdir()
     other = TEMP / "elsewhere"; other.mkdir(); sp.run(["cmd", "/c", "mklink", "/J", str(SCREEN), str(other)], check=True, capture_output=True); bad("NB-199a", "a link to an empty folder", "보호 폴더 확인", {"$Src": kit}); assert not any(other.iterdir()); os.rmdir(SCREEN)
     bad("NB-199a", "a folder without the files", "screen_setup.py|screen.py|portal_|Cannot find", {"$Src": other}); assert mine(SCREEN) and not any(SCREEN.iterdir()); say("OK NB-199a stopped before the first file: an empty folder of this account alone stays")
     good("NB-199a", "pasted again over the empty folder", "LOCAL LEAF [0-9a-f]{64}", {"$Src": kit}); assert mine(SCREEN); shutil.rmtree(SCREEN)
@@ -208,8 +232,9 @@ def blanks():
         say("BLANK" if ok else "WRONG", name, B[name]["sha256"][:8], "code", code, hide(line)[:110]); FAILED.extend([] if ok else [name])
 def main():
     own_files(); os.environ.pop("PSModulePath", None)   # the job shell is PowerShell 7; its module path hides 5.1's own
+    if sys.argv[1] == "ordinary": assert not administrator(); say("ORDINARY WINDOW, no administrator rights")
     say("WINDOWS", ps("$PSVersionTable.PSVersion.ToString()"), sp.run(["py", "-0"], capture_output=True, text=True).stdout.replace("\n", " ")[:300])
-    for f in dict(folders=(tools, screen, keys, unused), others=(tools, names, before_install, memory, renewal, blanks))[sys.argv[1]]: t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
+    for f in dict(folders=(ordinary,), ordinary=(tools, screen, keys, unused), others=(tools, names, before_install, memory, renewal, blanks))[sys.argv[1]]: t = time.monotonic(); part(f); say("DONE", f.__name__, round(time.monotonic() - t, 1))
     assert not FAILED, FAILED
     say("PC5_WINDOWS_PASS", sys.argv[1])
 if __name__ == "__main__": main()
