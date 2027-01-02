@@ -1,0 +1,57 @@
+name: Keep the accepted PC5 manager image for 14 days
+on:
+  push:
+    branches: [ci/claude/c19-rehearsal-48]
+permissions:
+  contents: read
+  actions: read
+env:
+  TAR: 113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6
+  EVIDENCE: d4315a0b53bee5262a55e4e3eb9081726ec341d7a0507205ce155c11247b86ac
+jobs:
+  keep:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: First run of a new branch only
+        env:
+          CREATED: ${{ github.event.created }}
+          FORCED: ${{ github.event.forced }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_NUMBER/$GITHUB_RUN_ATTEMPT/$CREATED/$FORCED" = 1/1/true/false
+          test "$GITHUB_REF" = refs/heads/ci/claude/c19-rehearsal-48
+          test "$GITHUB_SHA" != 825de23c349467ee959921bf426ded0194bdb7a8
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18469037617'
+          run-id: '53306850968'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: kept
+      - name: The accepted bytes and nothing else
+        run: &check |
+          set -euo pipefail
+          test "$(find kept -type f -printf '%P\n' | sort | tr '\n' ' ')" = 'evidence.json pc5-manager.tar '
+          printf '%s  kept/%s\n' "$TAR" pc5-manager.tar "$EVIDENCE" evidence.json | sha256sum --check --strict -
+          echo "KEPT_BYTES_MATCH $(sha256sum < kept/pc5-manager.tar)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pc5-manager-825de23c
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+          path: |
+            kept/pc5-manager.tar
+            kept/evidence.json
+  read-back:
+    needs: keep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pc5-manager-825de23c
+          path: kept
+      - name: The new artifact holds the same bytes
+        run: *check
