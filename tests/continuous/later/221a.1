@@ -1,0 +1,79 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0부터 다시 붙입니다' >&2; exit 2; }
+SLOT='<node3 또는 node2>'
+OPERATION='<앞 계획의 작업 번호>'
+PLAN_SHA='<앞 plan.json의 SHA-256 64자>'
+BEFORE='<node3이면 none, node2면 PC3에서 나온 PLAN_ARCHIVED 줄 전체>'
+[[ $OPERATION =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ && $PLAN_SHA =~ ^[0-9a-f]{64}$ ]] || { echo '중단: 작업 번호나 해시의 형식이 다릅니다' >&2; exit 2; }
+case "$SLOT:$BEFORE" in node3:none|"node2:PLAN_ARCHIVED $OPERATION $PLAN_SHA node3") ;; *) echo '중단: PC3부터 합니다. SLOT이나 BEFORE가 다릅니다' >&2; exit 2;; esac
+exec 9>>/run/sv-round.lock; flock -n 9 || { echo '중단: 나르는 명령이 돌고 있습니다. 끝난 뒤 다시 붙입니다' >&2; exit 2; }
+/opt/saintvision/venv/bin/python -I -B - "$SLOT" "$OPERATION" "$PLAN_SHA" <<'PY'
+import hashlib, json, os, stat, subprocess, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import UUID
+slot, operation, pin = sys.argv[1:]
+root = Path("/etc/saintvision"); source = root / "handover"; home = root / "founding-plans" / operation; kept = home / "handover"; listing = home / "handover.sha256"
+PUBLIC = "founding-public-full"
+NAMES = (PUBLIC, "history-full", "plan-full") if slot == "node3" else ("history-full", "plan-full")
+os.umask(0o077)
+def need(ok, why):
+    if not ok: raise SystemExit("중단: " + why)
+def own(path, folder=False):
+    info = path.lstat()
+    need(info.st_uid == 0 and (stat.S_ISDIR if folder else stat.S_ISREG)(info.st_mode) and not info.st_mode & (0o077 if folder else 0o022) and (folder or info.st_nlink == 1), "root만 쓰는 폴더나 파일이 아닙니다: " + str(path))
+    return path
+def sync(*folders):
+    for folder in folders: subprocess.run(["sync", "--", str(folder)], check=True)
+def place(old, new):
+    """The name is taken once, never over another."""
+    subprocess.run(["mv", "-T", "-n", "--", str(old), str(new)], check=True)
+    need(not os.path.lexists(old) and os.path.lexists(new), "이름을 바꾸지 못했습니다. 두 폴더를 그대로 두고 알립니다: " + str(old))
+    sync(old.parent, new.parent)
+def first(name):
+    return (root if name == PUBLIC else source) / name
+def where(name):
+    both = [p for p in (first(name), kept / name) if os.path.lexists(p)]
+    need(len(both) < 2, "보관한 폴더와 새 폴더가 함께 있습니다. 새 계획을 이미 만들었으면 이 블록을 쓰지 않습니다: " + name)
+    return both[0] if both else None
+def sums():
+    rows = []
+    for name in NAMES:
+        folder = where(name)
+        if folder:
+            for path in sorted(own(folder, True).iterdir()): rows.append(hashlib.sha256(own(path).read_bytes()).hexdigest() + "  " + name + "/" + path.name)
+    return ("\n".join(rows) + "\n").encode()
+own(root / "handover", True)
+need(not os.path.lexists(root / "sv-approval/scope.json"), "이미 갱신 전용으로 봉인했습니다. 이 블록의 경우가 아닙니다")
+need(not os.path.lexists(source / "bundles"), "노드 묶음이 있습니다. enroll 뒤의 자료이므로 이 블록을 쓰지 않습니다")
+need(where("plan-full"), "이 작업의 plan-full이 없습니다")
+raw = own(own(where("plan-full"), True) / "plan.json").read_bytes(); plan = json.loads(raw)
+need(hashlib.sha256(raw).hexdigest() == pin and plan["operation"] == operation, "적은 작업 번호나 해시가 이 PC의 앞 계획과 다릅니다")
+open_plan = where(PUBLIC) / "plan.json" if slot == "node3" and where(PUBLIC) else None
+need(not open_plan or not os.path.lexists(open_plan) or own(open_plan).read_bytes() == raw, "founding-public-full에 다른 계획이 있습니다. 그대로 두고 알립니다")
+end = datetime.fromisoformat(plan["expires"].replace("Z", "+00:00")); need(end.tzinfo == timezone.utc, "계획의 기한을 읽지 못했습니다")
+need(datetime.now(timezone.utc) > end, "아직 쓸 수 있는 계획입니다. 기한이 지난 뒤에 합니다: " + plan["expires"])
+if slot == "node3":
+    tenant = str(UUID(plan["tenant"]))
+    said = subprocess.run(["docker", "exec", "-e", "PGOPTIONS=-c default_transaction_read_only=on", "saintvision-postgres", "psql", "-U", "postgres", "-d", "saintvision", "-X", "-v", "ON_ERROR_STOP=1", "-Atc",
+        "SELECT (SELECT count(*) FROM sv_transition.operations WHERE split_part(scope,'/',1)='" + tenant + "') || ' ' || (clock_timestamp() > '" + end.isoformat() + "'::timestamptz)::text"], capture_output=True, text=True)
+    need(not said.returncode, "DB의 창설 상태를 읽지 못했습니다")
+    count, late = said.stdout.split(); need(count == "0", "DB에 창설 기록이 있습니다. prepared면 NB-137b, switched면 NB-207과 NB-208을 봅니다")
+    need(late == "true", "DB의 시각으로는 아직 쓸 수 있는 계획입니다")
+for folder in (home.parent, home, kept):
+    if not os.path.lexists(folder): folder.mkdir(0o700); sync(folder.parent)
+    own(folder, True)
+if not os.path.lexists(listing):
+    need(not any(os.path.lexists(kept / name) for name in NAMES), "해시 목록 없이 옮긴 폴더가 있습니다. 그대로 두고 알립니다")
+    part = home / ("handover.sha256.part-" + os.urandom(6).hex()); text = sums()
+    with part.open("xb") as out: out.write(text); out.flush(); os.fsync(out.fileno())
+    place(part, listing); need(own(listing).read_bytes() == text, "해시 목록을 다시 읽은 값이 다릅니다")
+text = own(listing).read_bytes()
+need(sums() == text, "옮기기 전의 내용이 적어 둔 해시와 다릅니다. 그대로 두고 알립니다")
+for name in NAMES:
+    if os.path.lexists(first(name)): place(first(name), kept / name)
+need(not any(os.path.lexists(first(name)) for name in NAMES) and sums() == text, "옮긴 뒤의 내용이 다릅니다. 그대로 두고 알립니다")
+print("보관:", kept); print("목록:", listing, hashlib.sha256(text).hexdigest(), "파일", text.count(b"\n"))
+print("PLAN_ARCHIVED", operation, pin, slot)
+PY
+)

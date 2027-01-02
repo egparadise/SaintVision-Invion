@@ -1,0 +1,12 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+T=/root/pin364.py
+files "$T" /etc/saintvision/founding-server/admin.dsn
+[ "$(stat -c %u:%a:%h "$T")" = 0:600:1 ] || exit 2
+[ "$(sha256sum <"$T")" = '62b907296656d78b3dc02d4bbbe5277cd6c1146e61dbdf09dfd916925c7f632c  -' ] || exit 2
+[ "$(git -C "$REPO" rev-parse HEAD)" = "${APPROVED_SHA:?}" ] || exit 2
+test -z "$(git -C "$REPO" status --porcelain --untracked-files=all --ignored -- tools deploy/lan contracts/proposed/fleet5-node-ca-r3 src services/control-plane/src || echo STOP)" || exit 2
+OP='<최종 마감한 창설 작업 UUID 전체>'
+PIN='<NB-149에서 보관한 최종 founding.json의 독립 승인 SHA-256>'
+sure '마감한 본 발급 계획 고정' PC3 '첫 갱신 전 복구 기준' "$PYTHON_BIN" -IB "$T" "$REPO" "$OP" "$PIN"
+)

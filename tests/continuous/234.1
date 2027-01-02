@@ -1,0 +1,18 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+P="${REPO:?}/deploy/release/prepare-workspace-data.sh"; B=/var/lib/saintvision; W=/var/lib/sv-old-stack; files "$P" "$W/folders-empty"
+cd "$REPO"; [ "$(git rev-parse HEAD)" = "${APPROVED_SHA:?}" ] && git diff --quiet HEAD -- deploy/release/prepare-workspace-data.sh || { echo '중단: 승인된 배포 파일이 아닙니다' >&2; exit 2; }
+none() { local l; l="$(find "$@" -printf x -quit)" && [ -z "$l" ]; } # 읽지 못한 것은 비어 있는 것이 아님
+keep() { local t; t="$(mktemp "$W/.$1.XXXXXX")"; cat >"$t"
+  if [ -e "$W/$1" ]; then cmp -s -- "$t" "$W/$1" || { rm -f -- "$t"; echo "중단: 앞서 남긴 $W/$1과 다릅니다. 지우지 말고 알립니다" >&2; return 3; }; rm -f -- "$t"
+  else sync -- "$t"; mv -nT -- "$t" "$W/$1"; [ ! -e "$t" ] || return 2; sync -- "$W"; fi; echo "$2 $(sha256sum <"$W/$1" | cut -c1-64)"; }
+OLD3="$(sed -n 's/^FOLDER|//p' "$W/folders-empty")"; for k in 1 2; do [ "$(grep -c . <<<"$OLD3")" = 3 ] && [ "$(cut -d'|' -f$k <<<"$OLD3" | sort -u | grep -c .)" = 3 ] || { echo '중단: NB-230의 기록에 서로 다른 옛 폴더 셋이 없습니다' >&2; exit 3; }; done
+while IFS='|' read -r d at; do
+  [ -d "$d" ] && [ ! -L "$d" ] && [ "$(stat -c %d:%i -- "$d")" = "$at" ] && none "$d" -mindepth 1 || { echo "중단: 옛 API의 폴더가 바뀌었거나 비어 있지 않습니다: $d. 지우지 말고 알립니다" >&2; exit 3; }; done <<<"$OLD3"
+[ ! -L "$B" ] && { [ ! -d "$B" ] || none "$B" -mindepth 1 ! -type d; } || { echo "중단: $B에 이미 자료가 있습니다. 지우지 말고 알립니다" >&2; exit 3; }
+bash "$P"
+for d in working objects restore; do [ "$(stat -c %u:%g:%a -- "$B/$d")" = 65532:65532:700 ] && none "$B/$d" -mindepth 1 || { echo "중단: 폴더가 다릅니다: $B/$d" >&2; exit 3; }; done
+[ "$(stat -c %u:%g:%a -- "$B")" = 0:0:711 ] || { echo "중단: $B의 권한이 다릅니다" >&2; exit 3; }
+{ echo 'NEW_FOLDERS_EMPTY|1'; echo "OLD|$(sha256sum <"$W/folders-empty" | cut -c1-64)"; echo "RELEASE|${APPROVED_SHA:?}"; echo "SCRIPT|$(sha256sum <"$P" | cut -c1-64)"; for d in working objects restore; do echo "FOLDER|$B/$d|$(stat -c '%u:%g:%a|%d:%i' -- "$B/$d")"; done; } | keep new-folders NEW_FOLDERS_SHA
+echo 'WORKSPACE_FOLDERS_READY'
+)

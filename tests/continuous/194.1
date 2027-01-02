@@ -1,0 +1,87 @@
+( start || exit
+PC='<PC1, PC2, PC3, PC4 중 설치 대장의 자리>'
+SHA=''; TREE=''; WHEELS=''; LIST_SHA=''
+filled "$SHA" "$TREE" "$WHEELS" "$LIST_SHA"
+[[ $EUID == 0 && $SHA =~ ^[a-f0-9]{40}$ && $TREE =~ ^[a-f0-9]{40}$ && $LIST_SHA =~ ^[a-f0-9]{64}$ && $WHEELS = /* ]]
+export LC_ALL=C
+umask 022
+R=/opt/saintvision; cd "$R"
+for t in git ssh ssh-keygen jq openssl curl tar gzip ip find flock sha256sum docker; do command -v "$t"; done
+[[ $(uname -m) == x86_64 ]]
+case "$PC" in
+  PC1)
+    compose_version=$(docker compose version --short) || exit 2
+    [[ $compose_version =~ ^v?2\. ]] || exit 2 ;;
+  PC2|PC4) : ;;
+  PC3)
+    compose_version=$(docker compose version --short) || exit 2
+    [[ ${compose_version#v} == 5.7.0 ]] || { echo '중단: PC3의 Compose 판이 다릅니다' >&2; exit 2; }
+    ;;
+  *) echo '중단: 설치 대장의 PC 번호를 확인하세요' >&2; exit 2 ;;
+esac
+docker version --format '{{.Server.Version}}'
+case "$PC" in
+  PC4) BASE_PY=/usr/bin/python3
+    "$BASE_PY" -IB -c 'import sys,venv,platform; o=platform.freedesktop_os_release(); assert (o["ID"],o["VERSION_ID"])==("ubuntu","24.04") and sys.version_info[:2]==(3,12)'
+    pip_wheels=(/usr/share/python-wheels/pip-*.whl)
+    [[ ${#pip_wheels[@]} == 1 ]] || exit 2
+    wheel=${pip_wheels[0]}
+    [[ -f $wheel && ! -L $wheel && $(realpath -e "$wheel") == "$wheel" ]] || exit 2
+    for item in /usr /usr/share /usr/share/python-wheels "$wheel"; do
+      meta=$(stat -c %u:%a "$item") || exit 2
+      [[ $meta =~ ^0:[0-7]?[0-7][0145][0145]$ ]] || exit 2
+    done
+    owner=$(dpkg-query -S "$wheel") || exit 2
+    [[ $owner == "python3-pip-whl: $wheel" ]] || exit 2 ;;
+  PC1) py=$(/usr/bin/python3 -ISB -c 'import platform,sys; o=platform.freedesktop_os_release(); assert (o.get("ID"),o.get("VERSION_ID"),o.get("VERSION_CODENAME"),sys.version_info[:2]) in {("ubuntu","24.04","noble",(3,12)),("ubuntu","26.04","resolute",(3,14))}; print("python%d.%d"%sys.version_info[:2])') || { echo '중단: PC1 배포판과 Python을 확인하세요' >&2; exit 2; }
+    BASE_PY=/usr/bin/$py
+    [[ $(realpath -e /usr/bin/python3) == "$BASE_PY" ]] || exit 2
+    "$BASE_PY" -IB -c 'import venv,ensurepip' ;;
+  PC2|PC3) BASE_PY=/usr/bin/python3
+    "$BASE_PY" -IB -c 'import sys,venv,ensurepip,platform; o=platform.freedesktop_os_release(); assert (o["ID"],o["VERSION_ID"])==("ubuntu","26.04") and sys.version_info[:3]==(3,14,4)' ;;
+esac
+for p in /opt "$R" "$R/repo" "$WHEELS"; do
+  [[ $(realpath -e "$p") = "$p" && $(stat -c %u "$p") == 0 ]]
+done
+for p in repo "$WHEELS"; do
+  bad=$(find "$p" \( ! -uid 0 -o -type l -o -perm /022 \) -print -quit); [[ -z $bad ]]
+done
+for p in current venv tools deploy/lan; do [[ ! -e $p && ! -L $p ]]; done
+[[ ! -L deploy && ! -e deploy || ! -L deploy && -d deploy && $(stat -c %u:%a deploy) = 0:755 ]]
+[[ $(git -C repo rev-parse HEAD) = "$SHA" && $(git -C repo rev-parse 'HEAD^{tree}') = "$TREE" ]]
+clean=$(git -C repo status --porcelain --ignored --untracked-files=all); [[ -z $clean ]]
+( cd "$WHEELS"; printf '%s  SHA256SUMS\n' "$LIST_SHA" | sha256sum -c -
+  sha256sum -- *.whl | cmp - SHA256SUMS )
+git clone --no-local --no-checkout repo current
+git -C current checkout -q --detach "$SHA"
+[[ $(git -C current rev-parse 'HEAD^{tree}') = "$TREE" ]]
+mkdir -p deploy
+cp -R repo/tools tools
+cp -R repo/deploy/lan deploy/lan
+diff -qr repo/tools tools
+diff -qr repo/deploy/lan deploy/lan
+P=$R/venv/bin/python
+if [[ $PC == PC4 ]]; then
+  "$BASE_PY" -IB -m venv --without-pip "$R/venv"
+  "$P" -IB - "$wheel" <<'PY'
+import runpy, sys
+wheel = sys.argv[1]
+sys.path.insert(0, wheel)
+sys.argv = ["pip", "--isolated", "install", "--no-index", "--no-deps", wheel]
+runpy.run_module("pip", run_name="__main__")
+PY
+  "$P" -IB -c 'import pip; assert pip.__version__ == "24.0"'
+  "$P" -IB -m pip --isolated check
+else
+  "$BASE_PY" -IB -m venv "$R/venv"
+fi
+build=$(mktemp -d "$R/build.XXXXXXXX")
+cp -R repo/services/control-plane "$build/"
+"$P" -I -m pip --isolated install --no-index --find-links "$WHEELS" --only-binary=:all: -r repo/requirements-backend.txt
+"$P" -I -m pip --isolated install --no-index --find-links "$WHEELS" --no-deps "$build/control-plane"
+"$P" -I -m pip check
+"$P" -IB -c 'import inv,cryptography,psycopg,sqlalchemy,alembic; print(inv.__file__)'
+"$P" -B repo/tools/founding_prepare.py --help >/dev/null
+"$P" -B repo/tools/founding_execution.py --help >/dev/null
+echo SITE_TOOLS_READY
+)

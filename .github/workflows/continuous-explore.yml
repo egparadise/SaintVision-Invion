@@ -1,0 +1,180 @@
+name: Continuous exploration
+on:
+  push:
+    branches: [ci/codex/field-linkage]
+permissions:
+  contents: read
+  actions: read
+env:
+  PACKAGE_KIND: rehearsal
+  REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
+jobs:
+  explore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Record host before any preparation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -n "$RUNNER_TEMP"
+          for entry in TMPDIR=. npm_config_cache=npm NODE_COMPILE_CACHE=node-compile PIP_CACHE_DIR=pip GOPATH=go GOCACHE=go-build XDG_CACHE_HOME=cache XDG_CONFIG_HOME=config DOCKER_CONFIG=docker; do
+            name=${entry%%=*}
+            value="$RUNNER_TEMP/${entry#*=}"
+            export "$name=$value"
+            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
+          done
+          cd tests/continuous
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" python3 -B footprint.py origin "$RUNNER_TEMP/rehearsal-origin.json" rehearsal-allow.json
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: normal-base
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          ref: 0409e2537187c3a7557dcfa56606cc3a4744bf14
+          path: producer
+          sparse-checkout: tests/backend_archive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.14'
+      - working-directory: product-source
+        run: |
+          set -euo pipefail
+          ref="localhost/saintvision-backend:$REVISION"
+          before=$(docker image ls -aq --no-trunc --filter "reference=$ref")
+          test -z "$before"
+          python -B ../producer/tests/backend_archive/export_backend.py build "$RUNNER_TEMP/package" "$REVISION"
+          built=$(docker image inspect --format '{{.Id}}' "$ref")
+          [[ "$built" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker image rm "$ref"
+          remaining=$(docker image ls -aq --no-trunc)
+          if grep -Fxq "$built" <<< "$remaining"; then exit 1; fi
+          after=$(docker image ls -aq --no-trunc --filter "reference=$ref")
+          test -z "$after"
+          echo TRIAL_BACKEND_ABSENT
+      - name: Verify on a second isolated Docker engine without publication
+        working-directory: product-source
+        run: |
+          set -euo pipefail
+          D="$RUNNER_TEMP/engine2"
+          mkdir -m 700 "$D"
+          echo '{"features":{"containerd-snapshotter":false}}' >"$D/daemon.json"
+          sudo unshare --mount --net --propagation private bash -ec '
+            ip link set lo up
+            for path in /run/docker /run/containerd; do
+              if test -d "$path"; then mount -t tmpfs -o mode=0700 tmpfs "$path"; fi
+            done
+            exec dockerd "$@"
+          ' isolated --config-file "$D/daemon.json" --data-root "$D/data" --exec-root "$D/run" --pidfile "$D/docker.pid" --host "unix://$D/docker.sock" --bridge=none --iptables=false --ip6tables=false --ip-masq=false --ip-forward=false --storage-driver=vfs >"$D/log" 2>&1 &
+          export DOCKER_HOST="unix://$D/docker.sock"
+          for i in {1..60}; do if docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          test "$(docker info -f '{{.DockerRootDir}}')" = "$D/data"
+          python -B ../producer/tests/backend_archive/export_backend.py verify "$RUNNER_TEMP/package" "$REVISION"
+          pid=$(sudo cat "$D/docker.pid")
+          test "$(sudo cat /proc/$pid/comm)" = dockerd
+          test "$(docker info -f '{{.DockerRootDir}}')" = "$D/data"
+          test "$(sudo readlink /proc/$pid/ns/net)" != "$(readlink /proc/self/ns/net)"
+          sudo kill -TERM "$pid"
+          wait "$!"
+          for i in {1..30}; do if ! docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          sudo mv "$RUNNER_TEMP/package" /root/trial-backend
+      - name: Build the trial portal from the pinned product
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/trial-source"
+          git -C product-source archive HEAD | tar -x -C "$RUNNER_TEMP/trial-source"
+          cd "$RUNNER_TEMP/trial-source/apps/web"
+          npm ci
+          npm run build
+          test -s dist/index.html
+          sudo test ! -e /root/trial-web
+          sudo cp -a dist /root/trial-web
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18466226239'
+          run-id: '53294722340'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/approved/node
+      - name: Verify reviewed node input
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/approved/node"
+          test -f node-image.tar && test ! -L node-image.tar || exit 1
+          test -f evidence.json && test ! -L evidence.json || exit 1
+          echo '519abae540669fec059a707c9c8777c157b38ee14f60ea33806451bc0f43c0f9  node-image.tar' | sha256sum -c -
+          echo '83fadbf98be82b01677a89559ac4b84c9375adad5f406454bdb928c677504378  evidence.json' | sha256sum -c -
+          sudo install -D -m600 evidence.json /root/approved-images/reviewed-node-linux-amd64/evidence.json
+          sudo install -D -m600 node-image.tar /root/approved-images/node/node-image.tar
+          echo '519abae540669fec059a707c9c8777c157b38ee14f60ea33806451bc0f43c0f9  /root/approved-images/node/node-image.tar' | sudo sha256sum -c -
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18464879936'
+          run-id: '53296404540'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/approved/workload
+      - name: Verify reviewed workload input
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/approved/workload"
+          test -f workload-image.tar && test ! -L workload-image.tar || exit 1
+          test -f evidence.json && test ! -L evidence.json || exit 1
+          echo 'addd4ad798f79ec2a81171b91943d2b773ef6f5cb5e16f36b27d813305e2ffa9  workload-image.tar' | sha256sum -c -
+          echo '966e224da38afefcbc8f6778f48fd2ca2769e96c7ed0d9db9bf9f210687781f8  evidence.json' | sha256sum -c -
+          sudo install -D -m600 evidence.json /root/approved-images/reviewed-workload-linux-amd64/evidence.json
+          sudo install -D -m600 workload-image.tar /root/approved-images/workload/workload-image.tar
+          echo 'addd4ad798f79ec2a81171b91943d2b773ef6f5cb5e16f36b27d813305e2ffa9  /root/approved-images/workload/workload-image.tar' | sudo sha256sum -c -
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18469378161'
+          run-id: '53307381366'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/approved/manager
+      - name: Verify reviewed manager input
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/approved/manager"
+          test -f pc5-manager.tar && test ! -L pc5-manager.tar || exit 1
+          test -f evidence.json && test ! -L evidence.json || exit 1
+          echo '113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6  pc5-manager.tar' | sha256sum -c -
+          echo 'd4315a0b53bee5262a55e4e3eb9081726ec341d7a0507205ce155c11247b86ac  evidence.json' | sha256sum -c -
+          sudo install -D -m600 evidence.json /root/approved-images/reviewed-manager-linux-amd64/evidence.json
+          sudo install -D -m600 pc5-manager.tar /root/approved-images/pc5-manager.tar
+          echo '113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6  /root/approved-images/pc5-manager.tar' | sudo sha256sum -c -
+      - name: Run until first unmet condition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/ci/codex/field-linkage
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0 playwright
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/tty/bin/python" -m playwright install --with-deps chromium
+          cd tests/continuous
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash sparse_wal.sh
+          "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
+          sudo --preserve-env="$(compgen -e | paste -sd,)" env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py
