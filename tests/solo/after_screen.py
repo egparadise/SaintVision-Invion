@@ -208,7 +208,7 @@ def roles(c):
 def stage_source(c,pc):
     m=c['machines']
     m.sh(pc,'set -C; umask 077; mkdir /opt/saintvision/repo; install -d -m700 /etc/saintvision/sv-approval /root/continuous/s3')
-    with sp.Popen(['git','-c','tar.umask=0022','archive',mid.BASE,'tools','deploy/lan','contracts/proposed/fleet5-node-ca-founding','contracts/proposed/fleet5-node-ca-r3'],
+    with sp.Popen(['git','-c','tar.umask=0022','archive',mid.BASE,'tools','deploy/lan','contracts/proposed/fleet5-node-ca-founding','contracts/proposed/fleet5-node-ca-r3','services/control-plane/src'],
                   cwd=c['repo'],stdout=sp.PIPE,stderr=sp.DEVNULL) as proc:
         sp.run(['docker','exec','-i',m.ids[pc],'tar','-xf','-','-C',REPO],stdin=proc.stdout,check=True,timeout=180)
         assert proc.wait(timeout=30)==0
