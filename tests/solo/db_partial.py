@@ -176,10 +176,11 @@ def main():
             events=db.execute("select run_id,event_type,payload->>'reason' from inv.outbox").fetchall()
             run=db.execute('select r.run_id,r.state,r.attempt,r.version from inv.runs r join inv.workspace_starts w using(tenant_id,project_id,run_id)').fetchall()
             assert len(run)==1
-            return rows,run[0],snaps,events,columns,runs,reasons
+            ordered=db.execute("select run_id,sequence,event_type,payload->>'reason' from inv.outbox").fetchall()
+            return rows,run[0],snaps,events,columns,runs,reasons,ordered
     before=record()
     from api_probe import probe
-    before=probe(c,record,log)
+    before=probe(c,record,log,receipt)
     if before is False:return
     after=record()
     live=job.check_live(c)
@@ -204,7 +205,11 @@ def main():
     for rid,r in before[5].items():
         cur=after[5][rid]
         assert cur['state']=='cancelled' and cur['version']==r['version']+1 and cur['attempt']==r['attempt']==0
-        assert set(k for k in r if r[k]!=cur[k])=={'state','version','updated_at'}
+        assert set(k for k in r if r[k]!=cur[k])=={'state','version','updated_at','event_sequence'}
+        seq=r['event_sequence']
+        assert cur['event_sequence']==seq+2 and cur['updated_at']>r['updated_at']
+        assert (rid,seq+1,'inv.run.state_changed',None) in after[7]
+        assert (rid,seq+2,'inv.containment.run_cancelled','kill_switch') in after[7]
         assert rid in after[6]-before[6]
         for ev in [(rid,'inv.containment.run_cancelled','kill_switch'),(rid,'inv.run.state_changed',None)]:
             assert after[3].count(ev)-before[3].count(ev)==1
@@ -212,6 +217,12 @@ def main():
         assert before[2][table]==after[2][table]
     for service in ('control-plane','worker'):
         assert docker('inspect','-f','{{.State.Running}} {{.RestartCount}}','saintvision-'+service)=='true 0'
+    assert after[6]-before[6]==set(before[5])
+    assert set(after[2])==set(before[2])
+    for table,old in before[2].items():
+        if table=='inv.runs':continue
+        new=after[2][table]
+        assert not (old-new) and sum((new-old).values())=={'inv.evidence':4,'inv.outbox':8}.get(table,0)
     log('FOUR_EXACT_CANCELLATIONS')
 if __name__=='__main__':
     try:main()

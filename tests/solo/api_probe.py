@@ -3,7 +3,7 @@ import os,time,uuid,psycopg
 from db_stages import block,job,docker,safe
 import single_operator_db as lab
 
-def probe(c,record,log):
+def probe(c,record,log,receipt):
     safe(c)
     cfg=dict(c['config_inputs'],OLD_API=c['old_api'],ENV=c['env_file'],ORIGIN=c['origin'],CERT=c['cp_cert'],CP_PIN=c['fields']['CP_PIN'],DIR=c['config_dir'])
     block(c,'232',cfg,'S4_CONFIG_READY')
@@ -17,6 +17,11 @@ def probe(c,record,log):
             assert not db.execute('select 1 from public.workspace_edit_locks where released_at is null').fetchone()
     quiet()
     compose=['compose','--project-name',c['data_inputs']['PROJECT'],'-f','docker-compose.prod.yml','up','--no-deps','-d','--no-build','--pull','never']
+    receipt(c)
+    from db_stages import cmd
+    import sys,subprocess
+    approval=[sys.executable,'tools/recover_pc3_data.py','--approve','up']
+    cmd(*approval)
     before=record()
     docker(*compose,'control-plane')
     for _ in range(75):
@@ -45,6 +50,28 @@ def probe(c,record,log):
             return False
     assert os.environ['CASE']=='normal'
     quiet()
+    api=docker('inspect','-f','{{.Id}}','saintvision-control-plane')
+    docker('stop','saintvision-control-plane')
+    docker('restart','saintvision-minio')
+    try:cmd(*approval)
+    except subprocess.CalledProcessError:
+        log('STALE_RECEIPT_REFUSED')
+    else:raise AssertionError('stale receipt')
+    quiet()
+    assert record()[5]==before[5]
+    renewed=c['private']/'renewed';renewed.mkdir()
+    os.environ['PRIVATE']=str(renewed)
+    c['receipt']=renewed/'receipt.json'
+    os.environ['INV_RELEASE_BACKUP_RECEIPT']=str(c['receipt'])
+    receipt(c)
+    cmd(*approval)
+    docker('start',api)
+    for _ in range(75):
+        if docker('inspect','-f','{{.State.Health.Status}}',api)=='healthy':break
+        time.sleep(1)
+    else:raise AssertionError('resume')
+    quiet()
+    log('LAB_SAME_API_RESUMED')
     with c['connect']['new']() as db:
         lab.tenant_scope(db,t)
         v=db.execute('select version from inv.tenant_controls').fetchone()[0]

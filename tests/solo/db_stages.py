@@ -6,7 +6,7 @@ import psycopg
 import continuity as link
 import continuous_job as job
 from continuity import require
-REV='2402cb031e076f8f1cdc21ba8532cfa478646402'
+REV='80fd561f9e2d33ee4403a7ddead01c40c2893c9c'
 REF='35160443cf81072b9483ce6b2ea507a95165ba7d8f9ee68c1dbb7bd88a173b88'
 def pin(p):return hashlib.sha256(Path(p).read_bytes()).hexdigest()
 def write(p,s):
