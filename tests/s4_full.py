@@ -95,6 +95,97 @@ def readapi():
         return hd
 readapi()
 log('old-session')
+# Separate read-only negative case against the untouched historical fixture, before S0.
+def pending_case():
+    private=root/'negative-only'
+    private.mkdir(mode=0o700)
+    def users():
+        return json.loads(realm._kc('get','users','-r','saintvision','-q','briefRepresentation=false','--fields','id,requiredActions'))
+    def state():
+        return sorted((r['id'],sorted(r.get('requiredActions',[]))) for r in users()),json.loads(realm._kc('get','authentication/required-actions/CONFIGURE_TOTP','-r','saintvision'))
+    owner=realm.subject('requester')
+    before=state()
+    count=sum(i!=owner and 'CONFIGURE_TOTP' in a for i,a in before[0])
+    assert count>0
+    cmd=Path('deploy/intranet/idp-approval-client.sh')
+    cid=run('docker','inspect','--format','{{.Id}}','sv-idp').strip()
+    rid=json.loads(realm._kc('get','realms/saintvision','--fields','id'))['id']
+    de=dict(env,REALM='saintvision',ORIGIN='https://127.0.0.1:18443',OWNER_ID=owner,PRIVATE=str(private),REALM_ID=rid,IDP_ID=cid,IMPACT_ACCEPTED='yes')
+    raw=realm._kc('get','users/count','-r','saintvision')
+    assert json.loads(raw)==len(before[0])
+    log('S0-count-and-actions',len(before[0]),count)
+    output=run('python3','-I','-B',driver/'login-kit/s0_login.py',env=de,reject=True)
+    assert output.splitlines()==[f'PORTAL_MATCH 0 OTHER_OTP_PENDING {count}', 'STOP S0_LOGIN']
+    log('S0-origin-and-pending-refused')
+    status=run('bash',cmd,'inspect',env=de)
+    assert 'others_pending True' in status and 'OK inspect' in status
+    code=cmd.read_text().split("<<'PY'\n")[1].split('\nPY\n')[0].splitlines()
+    line=code.index('        require(not pending())')+1
+    assert run('bash',cmd,'open',env=de,reject=True).strip()=='STOP '+str(line)
+    assert state()==before and [p.name for p in private.iterdir()]==['before']
+    log('S2-negative-unchanged',count)
+# Dedicated legacy environment, before S0. Host is a disposable hosted runner.
+def gateway_fixture():
+    import ssl
+    from cryptography import x509
+    import types
+    gw=types.ModuleType('legacy_tls')
+    source=Path('tests/integration/test_role_gateway_live.py').read_text()
+    exec(source[:source.index('import psycopg')]+source[source.index('def write_certificate'):source.index('def request')]+source[source.index('def render'):source.index('def portal_candidate')],gw.__dict__)
+    folder=root/'gateway'
+    folder.mkdir()
+    tls=folder/'certs'
+    gw.certificates(tls)
+    live=folder/'live'
+    live.mkdir()
+    main=folder/'nginx.conf'
+    nginx=Path('deploy/release/nginx')
+    shutil.copyfile(nginx/'nginx.conf',main)
+    gw.render(nginx/'default-gateway.conf.template',live/'default-gateway.conf',8080,8443)
+    put(live/'cp-gateway.conf',b"""server {
+ listen 8443 ssl;
+ server_name cp.sv.lan;
+ ssl_certificate /etc/nginx/certs/cp.crt;
+ ssl_certificate_key /etc/nginx/certs/cp.key;
+ access_log off;
+ location / { proxy_pass http://saintvision-control-plane:8080; }
+}
+""")
+    with open('/etc/hosts','a') as out:
+        out.write('\n127.0.0.1 portal.sv.lan cp.sv.lan\n')
+    run('docker','run','--restart','unless-stopped','--name','previous-edge','--network',env['INV_RELEASE_COMPOSE_PROJECT']+'_saintvision-net','-d','-p','127.0.0.1:443:8443',
+        '-v',f'{main}:/etc/nginx/nginx.conf:ro','-v',f'{live}:/etc/nginx/conf.d:ro',
+        '-v',f'{tls}:/etc/nginx/certs:ro','-v',f'{live}:/usr/share/nginx:ro','nginx:1.27-alpine')
+    for _ in range(30):
+        try:
+            response=httpx.get('https://cp.sv.lan/readyz',verify=ssl.create_default_context(cafile=str(tls/'ca.crt')),trust_env=False)
+            if response.status_code==200: break
+        except httpx.TransportError:pass
+        time.sleep(1)
+    else:raise RuntimeError('legacy gateway')
+    leaf=hashlib.sha256(ssl.PEM_cert_to_DER_cert((tls/'cp.crt').read_text())).hexdigest()
+    kit=folder/'kit'
+    kit.mkdir()
+    for tool in ('s0_portal.py','s2_loopback.py','s0_login.py'):
+        shutil.copyfile(driver/'login-kit'/tool,kit/tool)
+    return dict(LIVE=live,INV_GATEWAY_MANAGER='container:previous-edge',INV_GATEWAY_IPV4='127.0.0.1',
+                REPO=Path.cwd(),PYTHON_BIN=sys.executable,S2_KIT=kit,S0_CA=tls/'ca.crt',S0_CA_SHA256=h.sha(tls/'ca.crt'),S0_LEAF_SHA256=leaf)
+
+def gateway_case():
+    values=gateway_fixture()
+    script=(driver/'founding_blocks/NB-T0.bash').read_text()+'\n'+(driver/'founding_blocks/NB-200s.bash').read_text()
+    script=re.sub(r"([A-Z_0-9]+)='<[^'>]+>'",lambda m:m[1]+'='+shlex.quote(str(values[m[1]])),script)
+    result=run('bash','-c',script,env=dict(env,**{k:str(v) for k,v in values.items()}))
+    assert 'PORTAL_PRESENT 0' in result and 'DEFAULT_444_KEEP' in result and re.search('REVIEW_REQUIRED [a-f0-9]{64}',result)
+    log('NB-200s-gateway')
+
+independent_failures=[]
+for probe_case in [pending_case,gateway_case]:
+    try:probe_case()
+    except Exception as error:
+        independent_failures.append(probe_case.__name__)
+        log('independent-failure',probe_case.__name__,type(error).__name__,[(Path(x.filename).name,x.lineno) for x in traceback.extract_tb(error.__traceback__)[-4:]])
+
 with psycopg.connect(owner_dsn) as con:
     proj=new_id('prj')
     con.execute('insert into inv.projects values(%s,%s)',(tenant_id,proj))
@@ -321,4 +412,5 @@ if env['CASE']!='rollback':
         log('limits',status.status_code)
         assert status.status_code==503
     log('candidate-session-and-project')
+    assert not independent_failures
     sys.exit(0)
