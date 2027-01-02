@@ -1,0 +1,5 @@
+( start || exit
+TOP='<NB-259b의 TOP>'
+filled "$TOP"; W="$TOP/wal/wal"; [[ $TOP =~ ^/[A-Za-z0-9._/-]+$ && -d $W && ! -L $W && $(stat -c %U:%a -- "$W") = sv-archive:2750 && -r $W && ! -w $W ]] || { echo '중단: 보관 폴더가 NB-259b가 만든 것과 다르거나 이 계정이 읽지 못합니다' >&2; exit 2; }
+df -h -- "$W"; echo "FAR_WAL_OK sv-archive $TOP/wal"
+)

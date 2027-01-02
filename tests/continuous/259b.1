@@ -1,0 +1,94 @@
+( start || exit; umask 022
+STEP='<look, make, read, undo 중 하나>' TOP='<보관 디스크의 아직 없는 새 폴더. 예: /srv/sv-archive>'
+FROM='<PC3의 주소>' PUB='<NB-259a의 ARCHIVE_KEY 뒤의 글자. ssh-ed25519로 시작>' READER='<PC4의 평소 계정>'
+filled "$STEP" "$TOP" "$FROM" "$PUB" "$READER"
+[[ $EUID = 0 && -z ${SSH_CONNECTION-} && $STEP =~ ^(look|make|read|undo)$ && $TOP =~ ^(/[A-Za-z0-9_-][A-Za-z0-9._-]*){2,}$ && $FROM =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ && $PUB =~ ^ssh-ed25519\ AAAA[A-Za-z0-9+/]{60,80}={0,2}$ && $READER =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo '중단: PC4 본체의 root 창에서, 다섯 값을 바로 적으세요' >&2; exit 2; }
+A=sv-archive H=/var/lib/sv-archive-login G=/usr/local/libexec/sv-archive-gate R=/root/sv-archive
+GROUP="$(id -gn "$READER")"; [ "$(id -u "$READER")" -ge 1000 ] && [[ $GROUP =~ ^[a-z_][a-z0-9_-]*$ && $GROUP != "$A" ]] || { echo '중단: READER는 PC4의 평소 계정이어야 합니다' >&2; exit 2; }
+LINE="restrict,from=\"$FROM\",command=\"$G $TOP $GROUP\" $PUB $A"; NOTE="$(printf '%s\n' "$TOP" "$FROM" "$READER" "$LINE")"
+GATE="$(cat <<'PY'
+#!/usr/bin/python3 -IB
+"""The only thing PC3's archive key can start here: SFTP that can write nothing but the archive, and two reports."""
+import ctypes, grp, os, pwd, re, stat, struct, sys
+SFTP, TOP, READERS, PARTS = "/usr/lib/openssh/sftp-server", sys.argv[1], sys.argv[2], ("wal", "wal/wal", "base", "release")
+me, said = pwd.getpwuid(os.getuid()), os.environ.get("SSH_ORIGINAL_COMMAND")
+def need(ok, why):
+    if not ok: print("ARCHIVE_REFUSED", why, file=sys.stderr); sys.exit(126)
+def checked():
+    need({os.getgid(), *os.getgroups()} == {me.pw_gid} and grp.getgrgid(me.pw_gid).gr_name == me.pw_name and not any(me.pw_name in g.gr_mem for g in grp.getgrall()), "groups")
+    path = me.pw_dir + "/.ssh/authorized_keys"
+    for p in (path, me.pw_dir + "/.ssh", me.pw_dir, sys.argv[0], TOP): need(not os.path.islink(p) and os.stat(p).st_uid == 0 and not os.stat(p).st_mode & 0o022, "owner of " + p)
+    with open(path) as f: key = re.fullmatch(r'restrict,from="([0-9.]+)",command="([^"]+)" ssh-ed25519 \S+ sv-archive\n', f.read())
+    need(key and key[2] == f"{sys.argv[0]} {TOP} {READERS}" and os.environ.get("SSH_CONNECTION", key[1]).split()[0] == key[1], "key line")
+    for p in PARTS:
+        info = os.lstat(f"{TOP}/{p}"); need(stat.S_ISDIR(info.st_mode) and info.st_uid == me.pw_uid and info.st_gid == grp.getgrnam(READERS).gr_gid and stat.S_IMODE(info.st_mode) == 0o2750, "folder " + p)
+    for p in ("/run/docker.sock", "/root", "/etc/shadow", "/etc/saintvision/founding-node", "/srv/saintvision-node/node4/config", "/srv/saintvision-node/node4/record"):
+        need(not os.access(p, os.R_OK) and not os.access(p, os.W_OK), "can reach " + p)
+def each(part):
+    d = os.open(f"{TOP}/{part}", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    for name in sorted(os.listdir(d)):
+        info = os.stat(name, dir_fd=d, follow_symlinks=False)
+        if stat.S_ISREG(info.st_mode) and not name.startswith("."): yield d, name, info
+    os.fsync(d); os.close(d)
+def readable():
+    """PC4's everyday account reads finished files through the folder's group. The files arrive closed to it."""
+    for part in PARTS[1:]:
+        for d, name, info in each(part):
+            if stat.S_IMODE(info.st_mode) != 0o640 and not name.endswith((".tmp", ".partial")): os.chmod(name, 0o640, dir_fd=d)
+def enclosed():
+    libc = ctypes.CDLL(None, use_errno=True)
+    def call(*a):
+        got = libc.syscall(*a); need(got >= 0, "landlock " + os.strerror(ctypes.get_errno())); return got
+    need(call(444, None, ctypes.c_size_t(0), 1) >= 3, "landlock version")
+    rules = call(444, struct.pack("Q", (1 << 15) - 1), ctypes.c_size_t(8), 0)
+    def allow(path, *bits):
+        if not os.path.exists(path): return
+        fd = os.open(path, os.O_PATH | os.O_CLOEXEC); call(445, rules, 1, struct.pack("=Qi", sum(1 << b for b in bits), fd), 0); os.close(fd)
+    allow("/usr", 0, 2, 3); allow("/dev/null", 1, 2); allow(TOP, 3)
+    for f in ("ld.so.cache", "passwd", "group", "nsswitch.conf", "localtime"): allow("/etc/" + f, 2)
+    for p in PARTS[1:]: allow(f"{TOP}/{p}", 1, 2, 3, 5, 8, 14)   # write, read, list, remove a file, make a file, truncate
+    need(libc.prctl(38, 1, 0, 0, 0) == 0, "no new privileges"); call(446, rules, 0)
+task = (said or "").rstrip(" ") if "SSH_CONNECTION" in os.environ else sys.argv[3] if len(sys.argv) == 4 else None
+need(task in (SFTP, "check", "list", "read"), "this account only keeps records")
+checked()  # every use, not only the ones that ask
+if task == SFTP:
+    enclosed(); os.execve(SFTP, [SFTP, "-P", "symlink,hardlink"], {"PATH": "/usr/bin:/bin", "HOME": "/"})
+if task == "check": readable(); print("ARCHIVE_ACCOUNT_OK", me.pw_name, TOP)
+elif task == "read": readable(); print("ARCHIVE_READABLE", TOP)
+else:
+    for part in PARTS[2:]:
+        for _, name, info in each(part): print(part, info.st_size, name)
+    print("ARCHIVE_LIST_END")
+PY
+)"
+gate() { runuser -u "$A" -- env -i PATH=/usr/bin:/bin "$G" "$TOP" "$GROUP" "$1"; }
+ours() { files "$R/made"; [ "$(cat "$R/made")" = "$NOTE" ] || { echo '중단: 이 블록이 만든 기록과 적은 값이 다릅니다. 바꾸지 않았습니다' >&2; exit 2; }; }
+if [ "$STEP" = make ]; then
+  ! getent passwd "$A" >/dev/null && ! getent group "$A" >/dev/null || { echo '중단: sv-archive 계정이나 그룹이 이미 있습니다. look으로 보세요' >&2; exit 2; }
+  for f in "$H" "$G" "$R/made" "$TOP"; do [ ! -e "$f" ] && [ ! -L "$f" ] || { echo "중단: 이미 있습니다: $f" >&2; exit 2; }; done
+  P="$(dirname -- "$TOP")"; while :; do [ "$(stat -c %u -- "$P")" = 0 ] && [ ! -L "$P" ] && [ $(( 8#$(stat -c %a -- "$P") & 8#023 )) = 1 ] || { echo "중단: $P는 root만 바꾸고 누구나 지나갈 수 있는 폴더여야 합니다" >&2; exit 2; }; [ "$P" != / ] || break; P="$(dirname -- "$P")"; done
+  CONF="$(sshd -T -C "user=$A,host=$FROM,addr=$FROM")"
+  for w in 'authorizedkeysfile \.ssh/authorized_keys( \.ssh/authorized_keys2)?' 'authorizedkeyscommand none' 'trustedusercakeys none' 'pubkeyauthentication yes' 'strictmodes yes' 'permituserenvironment no' 'usepam yes' 'forcecommand none' 'chrootdirectory none' 'subsystem sftp /usr/lib/openssh/sftp-server *'; do grep -Eqx "$w" <<<"$CONF" || { echo "중단: PC4의 SSH 설정이 예상과 다릅니다: $w" >&2; exit 2; }; done
+  ! grep -Eq '^(allow|deny)(users|groups) ' <<<"$CONF" || { echo '중단: 접속할 수 있는 계정이 따로 정해져 있습니다' >&2; exit 2; }
+  df -h -- "$(dirname -- "$TOP")"; echo "새 계정 $A, 폴더 $TOP, 읽는 계정 $READER, 접속하는 주소 $FROM, 열쇠 $(ssh-keygen -lf - <<<"$PUB" | cut -d' ' -f2)"
+  sure 'PC4에 기록 보관만 하는 계정 하나를 만듭니다. 있던 계정, 그룹, 열쇠는 바꾸지 않습니다.' "$A" '기록 보관' true
+  [ -d "$R" ] || install -d -m 0700 -- "$R"; (umask 077; printf '%s\n' "$NOTE" >"$R/made"); sync -- "$R/made"
+  useradd --system --user-group --home-dir "$H" --no-create-home --shell /bin/sh -- "$A"
+  install -d -m 0755 -- "$H" "$H/.ssh" /usr/local/libexec "$TOP"; printf '%s\n' "$GATE" >"$G.new"; chmod 0755 "$G.new"; mv -- "$G.new" "$G"
+  for d in wal wal/wal base release; do install -d -o "$A" -g "$GROUP" -- "$TOP/$d"; chmod 2750 -- "$TOP/$d"; done
+  printf '%s\n' "$LINE" >"$H/.ssh/ak.new"; chmod 0644 "$H/.ssh/ak.new"; sync -- "$H/.ssh/ak.new" "$G"; mv -- "$H/.ssh/ak.new" "$H/.ssh/authorized_keys"; sync -- "$H/.ssh"  # 맨 마지막. 그 전에는 들어올 수 없다
+fi
+ours
+if [ "$STEP" = undo ]; then
+  sure "기록 보관 계정을 없앱니다. $TOP의 기록은 지우지 않고 root 소유로 남깁니다. PC3에서 기록 보관을 먼저 꺼야 합니다." "$A" '기록 보관 계정 되돌리기' true
+  rm -f -- "$H/.ssh/authorized_keys" "$H/.ssh/ak.new"
+  if getent passwd "$A" >/dev/null; then for _ in 1 2 3 4 5; do pkill -KILL -u "$A" || break; sleep 1; done; userdel -- "$A"; fi
+  [ ! -e "$TOP" ] || { chown -hR root -- "$TOP"; }
+  rm -f -- "$G" "$G.new"; for d in "$H/.ssh" "$H"; do [ ! -d "$d" ] || rmdir -- "$d"; done
+  ! getent passwd "$A" >/dev/null && ! getent group "$A" >/dev/null; mv -- "$R/made" "$R/undone-$(date -u +%Y%m%dT%H%M%SZ)"; echo "ARCHIVE_ACCOUNT_REMOVED 기록은 $TOP에 남음"; exit 0
+fi
+if [ "$STEP" = read ]; then gate read; exit 0; fi
+[ "$(passwd -S "$A" | cut -d' ' -f2)" = L ] && [ "$(id -nG "$A")" = "$A" ] && [ "$(cat "$H/.ssh/authorized_keys")" = "$LINE" ] && [ "$(cat "$G")" = "$GATE" ] && [ "$(ls -A "$H") $(ls -A "$H/.ssh")" = '.ssh authorized_keys' ] || { echo '중단: 계정이나 파일이 이 블록이 만든 것과 다릅니다. 만들다 끊겼으면 undo를 붙이고 다시 만드세요' >&2; exit 3; }
+! runuser -u "$A" -- sudo -n true 2>/dev/null && ! LC_ALL=C sudo -l -U "$A" 2>/dev/null | grep -q 'may run' || { echo '중단: 이 계정이 sudo를 쓸 수 있습니다' >&2; exit 3; }
+gate check; echo ARCHIVE_ACCOUNT_READY
+)

@@ -1,0 +1,26 @@
+( start || exit
+STEP='<look 또는 clear>' WORK='<정리할 WORK. NB-178이나 copy_backup.py가 낸 폴더>'
+filled "$STEP" "$WORK"; [[ $EUID != 0 && $STEP =~ ^(look|clear)$ && $WORK == "$HOME/saintvision-share/pc4-check."???????? && -d $WORK && ! -L $WORK && -O $WORK && $(cd -P -- "$WORK" && pwd) = "$WORK" ]] || { echo '중단: PC4의 평소 계정으로, pc4-check로 시작하는 폴더를 적으세요' >&2; exit 2; }
+COPY="$WORK/copy"
+state() { local a b left names n  # 지울 것과 지워도 되는지를 본다. 하나라도 읽지 못하면 멈춘다
+  [ -d "$WORK" ] && [ ! -L "$WORK" ] && [ -O "$WORK" ] || { echo '중단: WORK가 이 계정의 폴더가 아닙니다' >&2; return 2; }
+  [ ! -e "$WORK/pc4-restore.json" ] && [ ! -L "$WORK/pc4-restore.json" ] || { echo '중단: 복원 결과가 있습니다. 결과를 PC3로 옮긴 뒤 NB-165로 정리합니다' >&2; return 2; }
+  a="$(docker ps -a --format '{{.Names}}')" && b="$(docker volume ls -q)" || { echo '중단: Docker를 읽지 못했습니다. 지우지 않았습니다' >&2; return 3; }
+  left="$(grep -E '^(pc4-verify-|pc3-restore-)' <<<"$a"$'\n'"$b")" || [ $? = 1 ] || { echo '중단: 도는 복원이 있는지 가려내지 못했습니다. 지우지 않았습니다' >&2; return 3; }
+  [ -z "$left" ] || { echo "$left" >&2; echo '중단: 복원이 도는 중이거나 그 흔적이 남아 있습니다. NB-178의 멈췄을 때 안내를 따르세요' >&2; return 3; }
+  stat -c '%d:%i:%u:%a' -- "$WORK" || return 2
+  if [ ! -e "$COPY" ] && [ ! -L "$COPY" ]; then echo ABSENT; return 0; fi
+  [ -d "$COPY" ] && [ ! -L "$COPY" ] && [ -O "$COPY" ] || { echo '중단: copy가 이 계정의 폴더가 아닙니다' >&2; return 2; }
+  names="$(find "$COPY" -mindepth 1 -maxdepth 1 -printf '%f\n')" || { echo '중단: copy의 파일 목록을 읽지 못했습니다' >&2; return 2; }
+  stat -c '%d:%i:%u:%a' -- "$COPY" || return 2
+  while IFS= read -r n; do [ -n "$n" ] || continue
+    case "$n" in manifest.json|snapshot.dump) ;; *) echo "중단: 모르는 파일이 있습니다: $n" >&2; return 2;; esac
+    [ -f "$COPY/$n" ] && [ ! -L "$COPY/$n" ] && [ "$(stat -c %u:%h -- "$COPY/$n")" = "$EUID:1" ] || { echo "중단: 이 계정의 보통 파일이 아닙니다: $n" >&2; return 2; }
+    stat -c '%d:%i:%a:%s:%Y %n' -- "$COPY/$n" || return 2; done <<<"$names"; }
+SEEN="$(state)" || exit $?
+[[ $SEEN != *ABSENT ]] || { echo 'PC4_COPY_ABSENT 지울 사본이 없습니다'; exit 0; }
+ls -ln -- "$COPY"; [ "$STEP" = clear ] || { echo PC4_COPY_PRESENT; exit 0; }
+drop() { local now; now="$(state)" || return $?; [ "$now" = "$SEEN" ] || { echo '중단: 답하는 사이에 폴더가 바뀌었습니다. 지우지 않았습니다' >&2; return 3; }
+  rm -f -- "$COPY/snapshot.dump" "$COPY/manifest.json"; rmdir -- "$COPY"; sync -- "$WORK"; [ ! -e "$COPY" ]; }
+sure '복원 확인을 하지 않은 PC4의 DB 사본을 지웁니다. PC3의 원본은 그대로입니다.' "${WORK##*.}" '끊긴 백업 전송 정리' drop; echo PC4_COPY_REMOVED
+)

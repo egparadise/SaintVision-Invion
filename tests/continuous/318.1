@@ -1,0 +1,14 @@
+( start || exit
+[ "$(id -u)" = 0 ] || exit 2
+T=/root/identity315.py
+files "$T"
+[ "$(stat -c %u:%a:%h "$T")" = 0:600:1 ] && [ "$(sha256sum <"$T")" = "95334f1c74ca42d0b388f4470e24365c69df879e3488ef1f37c1d0d890285945  -" ] || exit 2
+read -rs -p '조직 UUID ' TENANT </dev/tty; echo
+read -rs -p '승인된 issuer ' ISSUER </dev/tty; echo
+read -rs -p '운영자 OWNER_ID ' OWNER </dev/tty; echo
+PIN='<ADMIN_DSN_PLACED의 해시>'
+DBFILE='<NB-222 USE=new 승인한 0074 결과 JSON 절대 경로>'
+DBPIN='<그 FILE_SHA256>'
+files "$DBFILE"
+sure "요청자 고정" PC3 "이관된 운영자 확인" "$PYTHON_BIN" -IB "$T" bind "$TENANT" "$ISSUER" "$OWNER" "$PIN" "$DBFILE" "$DBPIN"
+)

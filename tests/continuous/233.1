@@ -1,0 +1,30 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+ENV='<NB-231이 만든 server.env의 절대 경로>'
+readenv "$ENV" ENV
+pw() { [[ $1 =~ ://$2:([0-9a-f]{64})@postgres:5432/saintvision$ ]] || { echo '중단: 환경 파일의 접속 문자열이 다릅니다' >&2; return 2; }; printf %s "${BASH_REMATCH[1]}"; }
+RUNTIME_PW="$(pw "$INV_RUNTIME_DSN" sv_runtime)"; BUSINESS_PW="$(pw "$INV_BUSINESS_DSN" sv_business)"; export RUNTIME_PW BUSINESS_PW
+q() { docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "$1"; }
+[ "$(q "SELECT count(*) FROM inv.control_epoch WHERE singleton AND epoch='$INV_RECOVERY_EPOCH'")" = 1 ] || { echo '중단: 새 DB의 복구 세대가 다릅니다. NB-229c부터 봅니다' >&2; exit 3; }
+OTHER="$(q "SELECT count(*) FROM pg_roles WHERE rolcanlogin AND rolname NOT IN ('postgres','sv_runtime','sv_business')")"; [ "$OTHER" = 0 ] || { echo "중단: 옛 로그인 계정이 $OTHER개 넘어왔습니다" >&2; exit 3; }
+[ "$(q "SELECT count(*) FROM pg_roles WHERE rolname IN ('inv_kernel','inv_app') AND NOT (rolcanlogin OR rolsuper OR rolbypassrls OR rolcreaterole OR rolcreatedb OR rolreplication)")" = 2 ] || { echo '중단: 권한 묶음 두 개가 없거나 다릅니다' >&2; exit 3; }
+HAVE="$(q "SELECT count(*) FROM pg_roles WHERE rolname IN ('sv_runtime','sv_business')")"
+if [ "$HAVE" = 0 ]; then
+  docker exec -i -e RUNTIME_PW -e BUSINESS_PW saintvision-postgres psql -q -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -1 >/dev/null 2>&1 <<'SQL' || { echo '중단: 계정을 만들지 못했습니다. 아무것도 남지 않았습니다' >&2; exit 3; }
+SET log_statement='none'; SET log_min_error_statement='panic'; SET log_min_duration_statement=-1; SET password_encryption='scram-sha-256';
+\getenv a RUNTIME_PW
+\getenv b BUSINESS_PW
+CREATE ROLE sv_runtime LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'a';
+CREATE ROLE sv_business LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION PASSWORD :'b';
+GRANT inv_kernel TO sv_runtime; GRANT inv_app TO sv_business;
+SQL
+elif [ "$HAVE" != 2 ]; then echo '중단: 계정이 하나만 있습니다. 손으로 고치지 말고 알립니다' >&2; exit 3; fi
+JOINED="$(q "SELECT string_agg(m.member::regrole||'>'||m.roleid::regrole||CASE WHEN m.admin_option THEN '(admin)' ELSE '' END, ' ' ORDER BY m.member::regrole::text, m.roleid::regrole::text) FROM pg_auth_members m WHERE m.member IN (SELECT oid FROM pg_roles WHERE rolname IN ('sv_runtime','sv_business','inv_kernel','inv_app')) OR m.roleid IN (SELECT oid FROM pg_roles WHERE rolname IN ('sv_runtime','sv_business'))")"
+[ "$JOINED" = 'sv_business>inv_app sv_runtime>inv_kernel' ] || { echo "중단: 두 계정이나 권한 묶음의 소속이 정한 것과 다릅니다: $JOINED. 고치지 말고 알립니다" >&2; exit 3; }
+IP="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' saintvision-postgres)"; [[ $IP =~ ^[0-9.]+$ ]] || { echo '중단: DB의 안쪽 주소를 읽지 못했습니다' >&2; exit 2; }
+as() { PGPASSWORD="$2" docker exec -e PGPASSWORD saintvision-postgres psql -w -h "$IP" -U "$1" -d saintvision -X -v ON_ERROR_STOP=1 -Atc "$3"; }
+SELF="SELECT concat_ws(' ', rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolreplication, pg_has_role(current_user,'inv_kernel','MEMBER'), pg_has_role(current_user,'inv_app','MEMBER')) FROM pg_roles WHERE rolname=current_user"
+[ "$(as sv_runtime "$RUNTIME_PW" "$SELF")" = 'f f f f f t f' ] && [ "$(as sv_business "$BUSINESS_PW" "$SELF")" = 'f f f f f f t' ] || { echo '중단: 접속이나 권한이 정한 것과 다릅니다' >&2; exit 3; }
+if as sv_runtime "$BUSINESS_PW" 'SELECT 1' >/dev/null 2>&1; then echo '중단: 틀린 암호로도 접속됩니다' >&2; exit 3; fi
+echo 'NEW_LOGINS_READY sv_runtime sv_business'
+)
