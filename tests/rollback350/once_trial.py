@@ -27,7 +27,7 @@ K = Path("/home/plain/sv-recovery"); K.mkdir()
 def give(name, raw):
     (K / name).write_bytes(raw)
     for p in (K, K / name): shutil.chown(p, "plain", "plain")
-give(f"pc2-{pc2}.box", raw2); expect("PC4 done", run("node4", pc2, "plain"), 0, "^STORED_DONE pc2 " + pc2); expect("PC1 not yet", run("node1", "none", "plain"), 0, "^STORED_NOT_YET pc5")
+give(f"pc2-{pc2}.box", raw2); print(subprocess.run("id plain; stat -c '%a %u %g %F %n' /home/plain /home/plain/sv-recovery /home/plain/sv-recovery/*", shell=True, capture_output=True, text=True), flush=True); expect("PC4 done", run("node4", pc2, "plain"), 0, "^STORED_DONE pc2 " + pc2); expect("PC1 not yet", run("node1", "none", "plain"), 0, "^STORED_NOT_YET pc5")
 give(f"pc5-{pc5}.box", raw5); expect("PC1 done", run("node1", pc5, "plain"), 0, "^STORED_DONE pc5 " + pc5)
 (K / f"pc5-{pc5}.box").unlink(); give(f"pc5-{pc2}.box", raw2); expect("PC1 wrong kind", run("node1", "none", "plain"), 1, "^중단: 다른 키의 보관본")
 shutil.chown(K / f"pc5-{pc2}.box", "root", "root"); expect("PC1 wrong owner", run("node1", "none", "plain"), 1, "^중단: 소유자나 권한")

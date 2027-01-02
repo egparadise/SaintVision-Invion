@@ -44,7 +44,7 @@ class Term:
             m = self.until(done, limit)
         lines = self.clean().decode("utf8", "replace").split("\n")
         said = [x for x in lines if re.match(r"(중단: |  아직 안 됨|[A-Z0-9]+_[A-Z0-9_]+\b|  (pc2|pc5|saintvision|/etc))", x)]
-        return int(m[2]), "\n".join(said)
+        return int(m[m.lastindex]), "\n".join(said)
 def expect(what, result, code, *words):
     rc, text = result
     assert rc == code and all(re.search(w, text, re.M) for w in words), (what, rc, text)
