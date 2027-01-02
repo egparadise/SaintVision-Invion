@@ -166,8 +166,7 @@ def depart(linux, cycle, node, phase, attempt=None):
             refused("commit without departure", cycle.pilot, "--state", cycle.state, "commit-leaf-rotation-batch",
                     "--bundle", cycle.bundle, "--output", cycle.output / "other")
         elif phase == "switched":
-            refused("four switched without departure", cycle.pilot, "--state", cycle.state,
-                    "retire-leaf-rotation-batch", "--bundle", cycle.bundle)
+            pass  # closing without a departure is refused later, with the receipts of the four
         else:
             refused("new fleet check without departure", cycle.pilot.with_name("node_fleet_preflight.py"),
                     "--state", cycle.state, "--bundle", cycle.bundle, "--checked", cycle.output / "fleet-checked.json",

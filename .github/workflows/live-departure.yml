@@ -12,8 +12,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        expect: [refused]
-        case: [prepared, stopped, switched, regular-install, regular-switched]
+        expect: [done]
+        case: [prepared, recorded, placed, stopped, started, staged, switched, regular-install, regular-switched]
     steps:
       - uses: actions/checkout@v4
         with:
