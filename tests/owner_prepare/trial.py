@@ -27,10 +27,10 @@ def access(c,m,seen):
     def call(pc,script,data=None):
         rc,text=c["channels"][pc](script,data or ""); assert rc==0,(pc,rc); return text
     call("pc5","umask 077; mkdir /root/SvSsh; for n in issue owner; do ssh-keygen -q -t ed25519 -N '' -C synthetic -f /root/SvSsh/$n; done")
-    key={n:call("pc5","cut -d' ' -f2 /root/SvSsh/"+n+".pub").strip() for n in ("issue","owner")}; sites={}
+    key={n:call("pc5","cut -d' ' -f2 /root/SvSsh/"+n+".pub").strip() for n in ("issue","owner")}; sites={}; c["relay_public"]={n+".pub":"ssh-ed25519 "+v+"\n" for n,v in key.items()}
     for i in range(1,5):
         pc,slot="pc%d"%i,"node%d"%i; issue=i in (2,3)
-        host=re.search("(?m)^(ssh-ed25519 \\S+)$",call(pc,SERVER))[1]
+        host=re.search("(?m)^(ssh-ed25519 \\S+)$",call(pc,SERVER))[1]; c.setdefault("relay_pins",{})[slot]=host
         call("pc5","umask 077; cat >"+str(FIVE/(slot+".known")),slot+" "+host+"\n")
         user="sv-issue" if issue else c["relay_users"][pc]
         sites[slot]=dict(host=c["address"][pc],user=user,port=22,alias=slot,knownHosts=str(FIVE/(slot+".known")),identity="/root/SvSsh/"+("issue" if issue else "owner"))
@@ -135,12 +135,18 @@ def main():
         rc,text=c["channels"]["pc2"](entry.replace(blank,"node2"),""); assert rc==1 and "READY" not in text
         m.sh("pc2","cp -a /root/was /opt/saintvision/issuance-transfer-node2; test -z \"$(ls -A /opt/saintvision | grep '^.entry')\"")
         assert shown()==kit; print("RESULT entry: again the same, other slot and other content refused",flush=True)
-        try:o.run(c)
-        except RuntimeError as e:assert str(e)=="pc5 command",str(e)
-        else:raise AssertionError("went on without the tables")
         access(c,m,{p:m.address("pc5") for p in ("pc1","pc2","pc3","pc4")})
         check=shown(); assert check!=kit        # and after A1 on PC2
         print("RESULT the code list changes with A1 on PC2",flush=True)
+        refused=0
+        for path,change in [(str(FIVE/n),e) for n in ("issuance-transfer.json","recovery-owners.json") for e in ("s/\"host\":\"[^\"]*\",//","s/\"port\":22,//","s/\"port\":22/\"port\":2222/","s/\"host\":\"/&1/")]+[(str(FIVE/"node4.known"),"d"),(str(FIVE/"node2.known"),"s/node2 ssh-ed25519 AAAA/&B/"),("/root/SvSsh/owner","d"),("/root/SvSsh/issue","d")]:
+            m.sh("pc5","cp -p "+path+" /root/was; sed -i '"+change+"' "+path+"; ! cmp -s "+path+" /root/was")
+            try:o.run(c)
+            except RuntimeError as e:assert str(e)=="pc5 command",str(e); refused+=1
+            else:raise AssertionError("went on with "+path)
+            m.sh("pc5","cp -p /root/was "+path+"; rm /root/was")
+        m.sh("pc2","test ! -e /var/lib/sv-keytime/held && test ! -e "+str(TRUST/"issuance")); m.sh("pc5","test ! -e "+str(FIVE/"issuance"))
+        assert refused==12; print("RESULT tables, pins and keys: 12 changes refused before the lock and the seal",flush=True)
         folder=c["owner_sources"]["folder"]
         rc,_=c["channels"]["pc1"](folder,""); assert rc==2
         rc,_=c["channels"]["pc4"]("runuser -l trialsetup -c 'mkdir -m 755 sv-recovery'",""); assert rc==0
@@ -192,5 +198,5 @@ def main():
     print("RESULT login-limited",flush=True)
     log=sp.run(["bash","-c","cat /etc/saintvision/node-transition-approval/issuance/recovery/*/origin.json"],capture_output=True,text=True).stdout
     assert json.loads(log)==dict(tenant=TENANT,epoch=EPOCH,pc2=made["pc2"],pc5=made["pc5"])
-    print("RESULT origin; OWNER_TRIAL_DONE 12",round(time.monotonic()-start),flush=True)
+    print("RESULT origin; OWNER_TRIAL_DONE 13",round(time.monotonic()-start),flush=True)
 main()

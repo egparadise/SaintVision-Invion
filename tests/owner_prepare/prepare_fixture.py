@@ -159,7 +159,7 @@ def transfer(m):
     m.sh("pc4",f"umask 077; cat >/home/{u4}/.ssh/authorized_keys; chown {u4}:{u4} /home/{u4}/.ssh/authorized_keys",data=Path(home+"/.ssh/copy.pub").read_text())
     return dict(P4="trial-pc4",OUT=home+"/out",DEST=f"/home/{u4}/saintvision-share",KNOWN=home+"/known",KEY=home+"/.ssh/copy")
 
-def preparation_inputs(m,repo,tree,branch):
+def preparation_inputs(m,repo,tree,branch,*,standalone_admin=True):
     """Everything preparation.run reads except the key registration, the firewall review and the names of the channels."""
     tool="/root/field/check_field_additions.py"
     raw=HERE/"check_field_additions.py"
@@ -168,7 +168,7 @@ def preparation_inputs(m,repo,tree,branch):
     for pc in ("pc1","pc2","pc4"): m.sh(pc,"install -d -o root -g root -m 0755 /opt/saintvision; chmod 755 /opt /srv")
     Path("/opt/saintvision").mkdir(mode=0o755); os.chmod("/opt/saintvision",0o755)
     # The person at PC1 is an administrator. Typing the password at the prompt is not rehearsed.
-    m.sh("pc1","echo '"+USERS["pc1"]+" ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/trialadmin; chmod 440 /etc/sudoers.d/trialadmin; visudo -c >/dev/null")
+    if standalone_admin:m.sh("pc1","echo '"+USERS["pc1"]+" ALL=(ALL:ALL) NOPASSWD: ALL' >/etc/sudoers.d/trialadmin; chmod 440 /etc/sudoers.d/trialadmin; visudo -c >/dev/null")
     return dict(sha=PRODUCT,tree=tree,branch=branch,tool={pc:tool for pc in ("pc1","pc2","pc3","pc4")},wheels=wheels(m,repo),transfer=transfer(m),
                 pc5=dict(repo="/root/issuance/product",python="/root/issuance/venv/bin/python",tool="/root/issuance/product/tools/founding_prepare.py"))
 

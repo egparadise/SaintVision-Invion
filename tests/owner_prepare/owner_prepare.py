@@ -74,20 +74,29 @@ for d in tools deploy/lan; do test -d "$TOOL/$d" && test ! -L "$TOOL/$d" || exit
 "$SYSTEM" -EsB -c 'import sys;sys.path[:0]=sys.argv[1:];import node_offline_renewal' "$TOOL/tools" "$TOOL/deploy/lan"
 echo TREES_READY
 """
-# What A0 leaves on PC5. Only names, places and accounts are read; no key is opened.
-TABLES="""import json,sys
-from pathlib import Path
-five,keys,users=Path(sys.argv[1]),Path.home()/'SvSsh',dict(node1=sys.argv[2],node4=sys.argv[3])
-for name,slots,key in (('issuance-transfer.json',('node2','node3'),'issue'),('recovery-owners.json',('node1','node4'),'owner')):
-    raw=(five/name).read_bytes()
-    table=json.loads(raw)
-    assert json.dumps(table,sort_keys=True,separators=(',',':'),ensure_ascii=False).encode()==raw        # the vault takes no other form
-    assert tuple(sorted(table))==slots
-    for slot,site in table.items():
-        assert site['alias']==slot and site['knownHosts']==str(five/(slot+'.known')) and site['identity']==str(keys/key)
-        assert site['user']==users.get(slot,'sv-issue') and Path(site['knownHosts']).is_file() and Path(site['identity']).is_file()
+# What A0 left on PC5, compared byte by byte with what S3 confirmed. A key must open and be the one whose public half was handed out.
+TABLES="""import hashlib,json,subprocess,sys
+want=json.loads(sys.argv[1])
+for name,digest in want['files'].items():
+    assert hashlib.sha256(open(name,'rb').read()).hexdigest()==digest,name
+for name,public in want['keys'].items():
+    made=subprocess.run(['ssh-keygen','-y','-P','','-f',name],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=20)
+    assert made.returncode==0 and made.stdout.split()[:2]==public.split()[:2] and len(public.split())>=2,name
 print('TABLES_READY')
 """
+
+def confirmed(c,five):
+    """Every field of the two tables, the four pins and the two public keys, from the record of S3 and not from PC5."""
+    slots={"node"+str(i):"pc"+str(i) for i in range(1,5)}
+    need(set(c["relay_pins"])==set(slots) and all(re.fullmatch("ssh-ed25519 [A-Za-z0-9+/]{60,}={0,2}",v) for v in c["relay_pins"].values())
+         and len(set(c["relay_pins"].values()))==4,"confirmed host keys")
+    keys="/root/SvSsh/"
+    site=lambda slot,user,key:dict(alias=slot,host=str(c["address"][slots[slot]]),identity=keys+key,knownHosts=str(five/(slot+".known")),port=22,user=user)
+    tables={"issuance-transfer.json":{n:site(n,"sv-issue","issue") for n in ("node2","node3")},
+            "recovery-owners.json":{n:site(n,c["relay_users"][slots[n]],"owner") for n in ("node1","node4")}}
+    files={str(five/n):json.dumps(t,sort_keys=True,separators=(",",":"),ensure_ascii=False).encode() for n,t in tables.items()}
+    files.update({str(five/(n+".known")):(n+" "+v+"\n").encode() for n,v in c["relay_pins"].items()})
+    return dict(files={n:digest(v) for n,v in files.items()},keys={keys+n:c["relay_public"][n+".pub"] for n in ("issue","owner")})
 
 def collect(kit,access):
     """Local builder. The approved files and the install text, by hash."""
@@ -189,7 +198,7 @@ class Owner(KeyUse,Later):
         need("owner_custody" not in c,"recovery already prepared")
         need(c.get("owner_kit")==self.five,"the kit was not placed in the preparation")
         keepers=c["relay_users"]        # the owner accounts set up in A1, not the restore account of PC4
-        self.call("pc5",cmd(PY,"-I","-c",TABLES,self.five,keepers["pc1"],keepers["pc4"]),"TABLES_READY")
+        self.call("pc5",cmd(PY,"-I","-c",TABLES,json.dumps(confirmed(c,self.five))),"TABLES_READY")
         for pc in ("pc1","pc4"):
             self.call(pc,cmd("runuser","-l",keepers[pc],"-c",self.folder),"RECOVERY_FOLDER_READY")
         tenant,epoch=c["tenant"],c["epoch"]

@@ -14,7 +14,7 @@ ORDER = {
     "S5": "@confirm-S4 167:hold 227 @seal @witness 167:release @carry @close-bootstrap",
     "S6": "199b 199c 157 @idp-enable 166 199d @measure 199e @prepare-enable @sign-enable 157 @enable",
     "S7": "158:stop @kill 158:worker 229d:worker 158:after 229d:observer 229d:verify 190c:table 190c:make",
-    "S8": "51a 163a 178 @inventory 169a 169b 151a",
+    "S8": "51a 163a 178 191 @inventory 169a 169b 151a",
 }
 
 def need(ok, label):
@@ -37,7 +37,7 @@ def collect(route, sources):
     def take(n, part, shell, digest):
         name, lang, raw = sources[n][part-1]
         need(lang == shell and sha256(raw.encode()).hexdigest() == digest, "source drift "+n)
-        out[n, lang] = raw
+        if n!="191":out[n, lang] = raw
     for n in ("T0","T1"):
         take(n, 1, "bash", route["support"][n])
     for stage, expected in ORDER.items():
@@ -45,6 +45,7 @@ def collect(route, sources):
         need([r["action"] for r in rows] == expected.split(), stage+" route")
         for r in rows:
             n = r["action"].split(":")[0]
+            if n=="191":need([p["part"] for p in r["parts"]]==[1,2],"both transfer blocks")
             if n=="229d":continue  # Bound by db_stages.
             need(bool(r["parts"]) == (not n.startswith("@")), "route parts")
             for p in r["parts"]:
@@ -437,6 +438,11 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
     def backup(self):
         need(self.c["backup_check"](self.c) is True,"S8 backup binding")
         c,f=self.c,self.f
+        from s1_s4 import restore_identity,transfer
+        from snapshot_gate import credentials
+        need(c["backup_credentials"]==credentials(),"S8 service")
+        f.update(backup=c["private"]/"s8-backup",export=c["private"]/"s8-export",
+                 restore_repo=c["restore_repo"],restore_python=c["python"],owner=c["founding_owner"],**credentials())
         self.folder=f["backup"]
         need(not self.folder.exists() and self.stopped(),"new backup required")
         output=self.block("51a","pc3","transferSha256")
@@ -453,36 +459,30 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
         tar=one("^("+HEX+r")  verify\.tar$",tools)
         launcher=one("^("+HEX+r")  pc4_restore\.py$",tools)
         need(pin(c["repo"]/"tools/pc4_restore.py")==launcher,"launcher")
-        program=self.script("178","pc4",PROFILE="extended",OWNER=f["owner"],TOOLS=image,
-            POSTGRES=f["postgres"],DIGEST=f["pg_digest"],TAR_SHA=tar,LAUNCHER_SHA=launcher,PIN=digest)
+        files={"verify.tar":tar,"pc4_restore.py":launcher}
+        need(all(pin(export/n)==v for n,v in files.items()),"S8 approved kit")
+        trial=dict(c,restore_tools=restore_identity(c,export,files,image))
+        program=self.blocks["T0","bash"]+"\n"+render(self.blocks["178","bash"],PROFILE="extended",OWNER=f["owner"],
+            TOOLS=trial["restore_tools"]["image"],POSTGRES=c["pg_ids"]["pc4"],DIGEST=c["pg_digest"],
+            TAR_SHA=tar,LAUNCHER_SHA=launcher,PIN=digest)
         with c["spawn"]("pc4-user",program) as pc4:
             pc4.expect(r"WORK (/\S+/saintvision-share/pc4-check\.\w{8})\r?\n")
             work=Path(pc4.match[1])
             pc4.expect(r"번호 ([0-9]{4}): ")
             code=pc4.match[1]
-            for name,key in (("verify.tar",tar),("pc4_restore.py",launcher)):
-                c["copy"]("pc3",export/name,"pc4-user",work/name,key)
-            with c["spawn"]("pc5",cmd(PY,f["copy_backup"],f["sites"],self.folder)) as pc5:
-                for site in ("pc4","pc3"):
-                    pc5.expect(r"(?i)passphrase for key [^\r\n]*: ")
-                    pc5.sendline(c["answer"]("ssh-"+site))
-                pc5.expect_exact("COPIED "+str(work))
-                pc5.expect_exact("transferSha256 "+digest)
-                pc4.sendline("COPIED "+code)
-                pc4.expect(r"("+HEX+r")  pc4-restore.json\r?\nPC4_RESTORE_OK")
-                result_pin=pc4.match[1]
-                returned=self.folder.with_name(self.folder.name+".pc4-restore.json")
-                pc5.expect_exact("RESULT RETURNED "+str(returned))
-                pc5.expect_exact("다시 계산한 해시 "+result_pin)
-                terminal_end(pc5)
-                pc4.expect_exact("PC3 화면에 나온 해시를 적으세요: ")
-                need(pin(returned)==result_pin and pin(self.folder/"manifest.json")==digest,"PC3 return")
-                receipt=json.loads(returned.read_bytes())
-                need(receipt["manifestSha256"]==digest and receipt["archiveSha256"]==pin(self.folder/"snapshot.dump")
-                     and receipt["network"]=="none" and receipt["removed"] is True,"restore receipt")
-                pc4.sendline(result_pin)
-                pc4.expect_exact("PC4_COPY_REMOVED")
-                terminal_end(pc4)
+            transfer(trial,work,"S8",self.folder)
+            pc4.sendline("COPIED "+code)
+            pc4.expect(r"("+HEX+r")  pc4-restore.json\r?\nPC4_RESTORE_OK")
+            result_pin=pc4.match[1]
+            pc4.expect_exact("PC3 화면에 나온 해시를 적으세요: ")
+            returned=transfer(trial,work,"S8",seen={"pc4-restore.json":result_pin})/"pc4-restore.json"
+            need(pin(returned)==result_pin and pin(self.folder/"manifest.json")==digest,"PC3 return")
+            receipt=json.loads(returned.read_bytes())
+            need(receipt["manifestSha256"]==digest and receipt["archiveSha256"]==manifest["archiveSha256"]==pin(self.folder/"snapshot.dump")
+                 and receipt["pinConfirmed"] is True and receipt["network"]=="none" and receipt["removed"] is True,"restore receipt")
+            pc4.sendline(result_pin)
+            pc4.expect_exact("PC4_COPY_REMOVED")
+            terminal_end(pc4)
         self.call("pc4-user",'set -eu\nids=$(docker ps -aq --filter name=pc3-restore-)\nvol=$(docker volume ls -q --filter name=pc3-restore-)\ntest -z "$ids$vol"\n'+cmd("test","!","-e",work/"copy"))
         c.update(backup_pin=digest,restore_pin=result_pin,archive_pin=receipt["archiveSha256"],restore_result=returned)
 
