@@ -114,8 +114,15 @@ def roster(cycle, action, gone=None):
         if not path.exists():
             path.write_text(str(value))
             path.chmod(0o600)
-    done = sp.run([sys.executable, str(Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py"), "roster",
-                   digest(batch), action], stdin=sp.DEVNULL, capture_output=True, timeout=90)
+    script = str(Path(__file__).resolve().parents[1] / "tools/renewal_endpoint.py")
+    start = [script]
+    if gone and os.environ.get("INV_DIAG_OWNER"):
+        start = ["-c", "import sys,runpy,departure_probe;sys.argv.pop(0);sys.path.insert(0,sys.argv[0].rsplit('/',1)[0]);"
+                       "runpy.run_path(sys.argv[0],run_name='__main__')", script]
+    done = sp.run([sys.executable, *start, "roster", digest(batch), action], stdin=sp.DEVNULL, capture_output=True,
+                  timeout=90)
+    if gone and done.returncode:
+        say("ROSTER_REFUSED", done.stderr.decode(errors="replace").strip()[-60:] if done.stderr.startswith(b"refused ") else "other")
     if done.returncode:
         return None
     doc = json.loads(done.stdout)
@@ -424,6 +431,19 @@ def comes_back(linux, cycle, node):
 
 def run(linux, doc, csrs, secret, normal):
     r = linux.r
+    if os.environ.get("INV_DIAG"):
+        os.environ["INV_DIAG_OWNER"], os.environ["INV_DIAG_LOG"] = r.owner, str(r.tmp / "probe.log")
+        try:
+            return steps(linux, doc, csrs, secret, normal)
+        finally:
+            path = r.tmp / "probe.log"
+            for line in dict.fromkeys(path.read_text().splitlines()) if path.exists() else ["none"]:
+                print("PROBE", line, flush=True)
+    return steps(linux, doc, csrs, secret, normal)
+
+
+def steps(linux, doc, csrs, secret, normal):
+    r = linux.r
     number, action, point = CASES[os.environ["INV_STUCK"]]
     req = dict(command="five-rerenew", scenario="founding", tenant=r.tenant, epoch=r.epoch, database=dict(dsn=r.owner))
     if number == 2:
@@ -438,4 +458,4 @@ def run(linux, doc, csrs, secret, normal):
     comes_back(linux, cycle, node)
     del csrs[node]
     renew(linux, doc, req, csrs, secret, normal, number + 1)
-    say("DONE", os.environ["INV_STUCK"])
+    say("DIAGNOSED" if os.environ.get("INV_DIAG") else "DONE", os.environ["INV_STUCK"])
