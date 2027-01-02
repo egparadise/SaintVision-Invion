@@ -109,6 +109,8 @@ $o = Run Stop; Check 'Stop' (-not $code -and $o -match 'LINK STOPPED' -and -not 
 $o = Run Stop; Check '다시 Stop' (-not $code -and $o -match 'LINK STOPPED') $o
 $text = (Get-ChildItem "$root\state" | ForEach-Object { Get-Content $_.FullName }) -join ' '; Check '기록에 토큰과 주소가 없음' ($text -and $text -notmatch 'GOODTOKEN|Bearer|prj_' -and -not $text.Contains($me))
 $o = Run Remove; Check 'Remove' (-not $code -and -not (Test-Path "$root\gate.key") -and -not (Test-Path "$root\link.identity") -and -not (Test-Path $secret) -and -not (Test-Path $paper) -and (Get-ChildItem "$root\state") -and -not (Get-ScheduledTask | Where-Object TaskName -eq SaintVisionObserverLink)) $o
+$stray = "$root\gate.key.unused-0123", "$root\identity-4567"; $stray | ForEach-Object { [IO.File]::WriteAllText($_, 'kept') }; $o = Run Remove; Check '남은 열쇠가 있으면 지우지 않고 다 지웠다고도 하지 않음' ($code -and $o -notmatch 'LINK REMOVED' -and $o -match '남음 .*gate\.key\.unused-0123' -and $o -match '남음 .*identity-4567' -and [IO.File]::ReadAllText($stray[0]) -ceq 'kept' -and [IO.File]::ReadAllText($stray[1]) -ceq 'kept') $o
+Remove-Item $stray; $o = Run Remove; Check '치운 뒤에는 Remove' (-not $code -and $o -match 'LINK REMOVED') $o
 $o = Run Prepare; Check '다시 준비하면 새 열쇠' (-not $code -and $o -match 'LINK PREPARED' -and -not $o.Contains($pub)) $o
 # 같은 일을 문서의 블록 그대로 PowerShell 5.1 창에 붙여서 한다
 $pub = [regex]::Match($o, 'ssh-ed25519 [A-Za-z0-9+/=]+').Value; [IO.File]::WriteAllText('C:\keys\kept', "$pub`n"); Set-Way $true

@@ -390,4 +390,7 @@ if ($Action -eq 'Stop') { $log = Get-Latest; if ($log) { Show-Log $log.FullName 
 if ($task) { Unregister-ScheduledTask -TaskName $name -TaskPath '\' -Confirm:$false }
 foreach ($one in 'link.identity', 'link.identity.pub', 'gate.key', 'gate.pem', 'login.json') { $path = Join-Path $root $one; if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path } }
 if (Test-Path -LiteralPath $secret) { Remove-Item -LiteralPath $secret }
+# 만들다 끊기면 다른 이름의 개인 열쇠가 남을 수 있다. 무엇인지 모르는 것은 지우지 않고, 다 지웠다고도 하지 않는다
+$left = @(Get-ChildItem -LiteralPath $root -Force | Where-Object { $_.Name -cnotin 'observer_link.py', 'pc3', 'known_hosts', 'state' }); if (Test-Path -LiteralPath $secretFolder) { $left += @(Get-ChildItem -LiteralPath $secretFolder -Force) }
+if ($left) { $left | ForEach-Object { "  남음 $($_.FullName)" }; Stop-Here '예약 작업과 쓰던 열쇠, 비밀값은 지웠지만 위의 것이 남았습니다. 개인 열쇠일 수 있어 지우지 않았습니다. 알려 주세요' }
 "LINK REMOVED. 기록은 남겼습니다: $state"
