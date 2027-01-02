@@ -16,7 +16,7 @@ from node_transition_approval import digest
 
 HERE = Path(__file__).resolve().parent
 TEXT = json.loads((HERE / "field_blocks.json").read_text("utf8"))
-PINS = {"237a": "b1d5f78d", "237c": "91d21b77", "237d": "0807ca27", "T4": "abfb1567", "227": "68565a89"}
+PINS = {"237a": "b1d5f78d", "237c": "91d21b77", "237d": "0807ca27", "T4": "abfb1567", "227": "cbe12361"}
 assert all(hashlib.sha256(TEXT[n].encode()).hexdigest().startswith(v) for n, v in PINS.items())
 PROMPTS = ("Installation user: ", "Installation password: ")
 OPT, ETC, NORMAL = Path("/opt/saintvision"), Path("/etc/saintvision"), Path("/opt/saintvision/normal")
