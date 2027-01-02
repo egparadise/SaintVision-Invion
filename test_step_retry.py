@@ -268,12 +268,12 @@ def test_verify_asks_again_when_the_place_was_taken(step, monkeypatch):
         finish(step, monkeypatch, busy)
     assert busy.calls == 3 and app.overtaken(seen.value, False) and step.r.status()["phase"] == "restarting"
     assert [rows(step.e, t) for t in TABLES] == before
-    monkeypatch.setattr(app, "AFTER_PERMIT", 0)             # the twenty seconds after a stop permit are over
+    monkeypatch.setattr(app, "VERIFY_FOR", 0)             # the twenty seconds from the first question of verify are over
     busy = Busy(step.proof[2], 99)
     with pytest.raises(DomainError):
         finish(step, monkeypatch, busy)
     assert busy.calls == 1
-    monkeypatch.setattr(app, "AFTER_PERMIT", 20)
+    monkeypatch.setattr(app, "VERIFY_FOR", 20)
     poll = NodeObservation(step.e.db, step.proof[2]).poll
     both = SimpleNamespace(calls=0)                         # one count for both reasons
     both.probe = lambda c, q: mixed(both, poll, step, c, q)

@@ -87,7 +87,7 @@ BUSY=("NODE-0050","Node observation capacity reached",503,True)    # only after 
 HELD=("NODE-0050","Authenticated observation required. If offline, use node recovery instead of regular renewal.",409,False)
 TRIES=3
 PAUSE=.5    # the observer holds the place for some 0.2 seconds
-AFTER_PERMIT=20
+VERIFY_FOR=20      # seconds in which verify may be asked again, counted from right before its first question, not from the stop permit
 
 
 def overtaken(error,holding):
@@ -423,7 +423,7 @@ def finish(role,slot,h,step,node,state,bundle,j,d,p,q,fewer,until):
         cert=read(part/"node-cert.pem")
         # Every try has a new nonce and a new signed floor. The stop permit and the restart are never repeated.
         require(again(lambda:r.verify(observe,cert,client),lambda:seen(r,state,d),
-                      min(until,time.time()+AFTER_PERMIT),False)=="verified","verification failed")
+                      min(until,time.time()+VERIFY_FOR),False)=="verified","verification failed")
         print("verified",flush=True)
 
 
