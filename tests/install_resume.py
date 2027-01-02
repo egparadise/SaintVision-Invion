@@ -53,9 +53,13 @@ def run(linux, doc, csrs, secret, normal):
             say("LOST the member runs but cannot be recorded any more")
             say("DONE resume-late")
             return
-        checked_json(cycle.worker, "resume-publication", *base(node))
-        assert running(slot)
-        again = permit(cycle, node)     # from the same whole-fleet check, inside its ten minutes
+        if point.startswith("write"):   # it still runs as before: a new whole-fleet check is possible at any time
+            assert running(slot)
+            check_fleet(cycle)
+        else:                           # changed: only the check from before the cut can still give a permit
+            checked_json(cycle.worker, "resume-publication", *base(node))
+            assert running(slot)
+        again = permit(cycle, node)
         value = checked_json(cycle.worker, "install", *base(node), "--fleet-check", again)
         assert checked_json(cycle.worker, "install", *base(node), "--fleet-check", again) == value
         stage(node, value)
