@@ -1,4 +1,4 @@
-"""NB-259 with NB-235c on Windows PowerShell: the owner stops the other containers, signs, and starts them again. docker.exe is a stand-in."""
+"""NB-261 with NB-235c on Windows PowerShell: the owner stops the other containers, signs, and starts them again. docker.exe is a stand-in."""
 import json
 import os
 from pathlib import Path
@@ -27,7 +27,7 @@ def main():
         (here / ("inspect-" + id)).write_text(json.dumps([dict(Id=id, Name=name, Path=path, Args=list(args), State=state, Config=dict(Image="tool:1", Env=["SECRET=never-shown"]), HostConfig=dict(RestartPolicy=dict(Name="no" if id == OWN else "always")))]))
 
     def others(step, line="none", node=NODE5):
-        code, out = paste("NB-259", {"look 또는 back": step, "따로 적어 둔 node5의 노드 ID": node, "back이면 look의 마지막 줄 전체. look이면 none": line})
+        code, out = paste("NB-261", {"look 또는 back": step, "따로 적어 둔 node5의 노드 ID": node, "back이면 look의 마지막 줄 전체. look이면 none": line})
         assert "never-shown" not in out
         return code, out.replace("\r", "")
 
