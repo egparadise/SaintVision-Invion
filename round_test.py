@@ -172,7 +172,8 @@ for slot, words in (("node1", ("handover-store", "plan-full", "plan.json")), ("n
 # before the seal
 (TRUST / "relay.json").write_text(json.dumps(cfg))
 check("닫기 전에는 갱신 명령이 안 됨", all("refused" in raw("node3", *w, data={}) or "거절" in raw("node3", *w, data={}) for w in (("observe", "source", "a" * 64), ("place", B), ("export", B))))
-check("닫기 전에는 부팅 파일도 나르지 않음", "refused" in raw("node1", "boot-send", "request", "node1") and "refused" in raw("node3", "boot-store", "request", "node1", data=dict(file="e30=")))
+early = [raw("node1", "boot-send", "request", "node1"), raw("node3", "boot-store", "request", "node1", data=dict(file="e30="))]
+check("닫기 전에는 부팅 파일도 나르지 않음", all("refused" in x or "거절" in x for x in early) and "1" == at("node3", "test -e /etc/saintvision/boot-relay; echo $?").strip(), early)
 key = lambda name="encrypted.key": load_pem_private_key((FX / "pc5/bootstrap" / name).read_bytes(), b"trial passphrase")
 ca = (FX / f"pc5/issuance/regular/{ids['tenant']}/ca.pem").read_bytes()
 scope = {k: ids[k] for k in ("tenant", "epoch", "nodes")}
@@ -288,7 +289,7 @@ code, out, made = registered("node2", wanted("node2"), timeout=12)
 check("요청이 없으면 놓지 않고 기다림", code and "요청을 놓음" not in out and "TIMEOUT" in out, out)
 keep("node2", "request", "node2", line(wanted("node2")))
 code, out, made = registered("node2", wanted("node2"), sign_with=other)
-check("잘못 서명하면 놓이지 않음", code and "BOOT FILES DONE" not in out and not re.search("[.]sig", at("node2", "ls /etc/saintvision/boot-relay/node2")), out)
+check("잘못 서명하면 놓이지 않음", code and "wrong signature" in out and "BOOT FILES DONE node2" not in out and not re.search("[.]sig", at("node2", "ls /etc/saintvision/boot-relay/node2")), out)
 check("이 요청에 대한 것이 아닌 확인은 간직하지 않음", "no such request here" in keep("node3", "grant", "node2", line(admitted(wanted("node2", container="8" * 64)))))
 gate = lambda slot, words: run(*client.relay.ssh(hosts[slot])[:-3], words, stdin=subprocess.DEVNULL).returncode
 for s, words in (("node1", "boot-keep request node1"), ("node1", "boot-store request node1"), ("node1", "boot-send grant node1"), ("node1", "boot-send request node2"), ("node1", "boot-store grant node2"), ("node3", "boot-send request node1"),
