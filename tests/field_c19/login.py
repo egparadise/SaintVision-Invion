@@ -55,11 +55,19 @@ def installer_files(dsn, secret, state):
     live = state / "admin.dsn"
 
     def nothing():
-        assert not state.exists() and not home.exists()
+        assert not live.exists() and not home.exists()
     state.parent.mkdir(mode=0o755, exist_ok=True)
     with Site(pc3=True, hide=[secret]) as t:
         for label, values in (("an unknown step", placed("drop")), ("an account for the folder", placed("state", OWNER)), ("not a name", placed("open", "A b")), ("a list when closing", placed("close", **{FILES[1]: DATA}))):
             t.no(label, nb, values, "STEP에 맞는 칸만", 2)
+        t.no("the server's keys are not there yet", nb, placed("state"), "파일이나 Docker를 읽지 못했습니다")
+        assert not state.exists()
+        address = run("hostname", "-I").split()[0]
+        made = subprocess.run([PY, "-B", str(REPO / "tools/founding_prepare.py"), "server", "--ip", address, "--executable", str(DATA / "server.env"), "--out", str(state)], capture_output=True, stdin=subprocess.DEVNULL)
+        assert made.returncode == 0, "the product did not make the server folder"
+        product = {"control-key.pem", "signer-key.pem", "signer.pub", "public"}
+        keys = {n: digest(state / n) for n in product - {"public"}}
+        assert {p.name for p in state.iterdir()} == product
         for step in ("state", "open"):
             t.no("a login nobody decided on, " + step, nb, placed(step), "정하지 않은 로그인 계정")
         t.no("another account than the named one", nb, placed("open", OWNER), "정하지 않은 로그인 계정")
@@ -88,15 +96,19 @@ def installer_files(dsn, secret, state):
         nothing()
         state.parent.chmod(0o777)
         t.no("others can change the folder above", nb, placed("state"), "위의 폴더가 링크이거나")
-        nothing()
         state.parent.chmod(0o755)
-        state.mkdir(mode=0o700)
+        (state / "signer.pub").rename(state.parent / "aside")
+        t.no("one of the keys is missing", nb, placed("state"), "모두 있지 않습니다")
+        (state.parent / "aside").rename(state / "signer.pub")
         for name, words in (("notes", "모르는 파일"), (".admin.dsn.part", "이 블록의 것이 아닙니다")):
             put(state / name, "x")
             t.no("something else is in the folder: " + name, nb, placed("state"), words)
-            assert [(p.name, p.read_text()) for p in state.iterdir()] == [(name, "x")]
+            assert (state / name).read_text() == "x" and not live.exists()
             (state / name).unlink()
-        state.rmdir()
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute("CREATE ROLE none_ LOGIN")  # PostgreSQL itself reserves the name none
+            t.no("one more login, no name given", nb, placed("state"), "정하지 않은 로그인 계정")
+            c.execute("DROP ROLE none_")
         for at in (1, 2):
             t.cut(nb, placed("open"), at=at, path="/usr/bin:/bin")
             assert not (home / "service.conf").exists()
@@ -119,7 +131,7 @@ def installer_files(dsn, secret, state):
         t.cut(nb, placed("state", "none"), path="/usr/bin:/bin")
         assert not live.exists()
         out = t.ok(nb, placed("state", "none"), "ADMIN_DSN_PLACED")
-        assert digest(live) in out and state.stat().st_mode & 0o777 == 0o700 and live.stat().st_mode & 0o777 == 0o600 and [p.name for p in state.iterdir()] == ["admin.dsn"]
+        assert digest(live) in out and state.stat().st_mode & 0o777 == 0o700 and live.stat().st_mode & 0o777 == 0o600 and {p.name for p in state.iterdir()} == product | {"admin.dsn"} and keys == {n: digest(state / n) for n in keys}
         t.ok(nb, placed("state", "none"), digest(live))
         t.ok(nb, placed("open"), "INSTALL_DB_OPEN")
         # The read-only files of the backup cannot do this work, which is why the block exists.
@@ -393,7 +405,7 @@ def main():
         c.execute(sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(sql.Identifier(READER), sql.Literal(reader_secret)))
         c.execute(f"GRANT USAGE ON SCHEMA inv TO {READER}")
         c.execute(f"GRANT SELECT ON inv.nodes,inv.control_epoch TO {READER}")
-    service, passwords, state = PRIVATE / "service", PRIVATE / "password", Path("/etc/saintvision/founding-state")
+    service, passwords, state = PRIVATE / "service", PRIVATE / "password", Path("/etc/saintvision/founding-server")
     put(service, "[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n")
     put(passwords, f"127.0.0.1:5432:*:postgres:{secret}\n")
     live, new, old = (state / n for n in ("admin.dsn", "admin.dsn.new", "admin.dsn.before-founding"))
