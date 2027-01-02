@@ -15,7 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 NODES = ["nod_" + "0" * 25 + str(n) for n in (1, 2)]
 DB, USER, PROJECT = "olddb", "oldadmin", "sv-new"
-LONG = 45  # seconds a left-over query goes on; longer than the block waits
+LONG = 70  # seconds a left-over query goes on; longer than the block waits
 STEP_A, PIN_A = "look, stop, back 가운데 하나", "look이 낸 OLD_NODE_PIN의 64자. look과 back에서는 none"
 
 
@@ -179,7 +179,12 @@ def stack(t, old):
     docker("exec", "-d", "old-api", "psql", "-h", "old-db", "-U", USER, "-d", DB, "-c", f"SELECT pg_sleep({LONG})")
     began = time.monotonic()
     out = t.no("a query outlived its program", "NB-230", at("stop", pin), "아직 DB에 붙은 프로그램이 1개", 3, target=me, limit=LONG)
-    assert "남은 접속: psql, active" in out, out
+    assert "남은 접속: psql, active" in out and "30분까지 기다렸다가" in out, out
+    since = Path("/var/lib/sv-old-stack/stopped-at")
+    kept = since.read_text()
+    since.write_text(str(int(kept) - 1900))
+    t.no("the wait is over", "NB-230", at("stop", pin), "30분이 지났습니다", 3, limit=LONG)
+    since.write_text(kept)
     time.sleep(max(0, LONG + 5 - (time.monotonic() - began)))
     t.ok("NB-230", at("stop", pin), "OLD_STACK_STOPPED", limit=300)
     return at, names, first
