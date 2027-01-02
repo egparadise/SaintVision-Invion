@@ -1,0 +1,1 @@
+if (Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object { $_.LocalPort -in 18081,18443 }) {throw '연결이 남았습니다'} else {'SCREEN LOCAL CLOSED'}

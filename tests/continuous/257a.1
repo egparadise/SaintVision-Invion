@@ -1,0 +1,146 @@
+( start || exit; umask 077
+STEP='<make, look, done, clear 중 하나>' STAGE='<S4 또는 S8>'
+SRC='<PC3 root가 만든 백업 폴더의 절대 경로>' PIN='<그 백업이 낸 transferSha256>' OWNER='<PC5의 접속 목록에 적힌 PC3의 사용자 계정>'
+filled "$STEP" "$STAGE" "$SRC" "$PIN" "$OWNER"
+[[ $EUID = 0 && $STEP =~ ^(make|look|done|clear)$ && $STAGE =~ ^S[48]$ && $SRC =~ ^/[A-Za-z0-9._/-]+$ && $PIN =~ ^[0-9a-f]{64}$ && $OWNER =~ ^[a-z_][a-z0-9_-]*$ ]] || { echo '중단: root 창인지, 다섯 값을 바로 적었는지 보세요' >&2; exit 2; }
+CODE="$(cat <<'PY'
+import fcntl, hashlib, json, os, pwd, re, stat, sys, time
+from pathlib import Path
+step, stage, src, pin, owner = sys.argv[1:]
+NAMES, GIB, CHUNK = ("manifest.json", "snapshot.dump"), 1 << 30, 1 << 20
+DIR, READ = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC
+class Stop(Exception): pass
+def need(ok, why):
+    if not ok: raise Stop(why)
+def sha(fd):
+    done = hashlib.sha256(); os.lseek(fd, 0, 0)
+    while part := os.read(fd, CHUNK): done.update(part)
+    return done.hexdigest()
+def put(path, raw):
+    part = path.with_name(path.name + ".new")
+    with open(part, "wb") as out: out.write(raw); out.flush(); os.fsync(out.fileno())
+    os.replace(part, path); flush(path.parent)
+def flush(path):
+    fd = os.open(path, DIR)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+def plain(fd, uid, what):
+    info = os.fstat(fd)
+    need(stat.S_ISREG(info.st_mode) and info.st_uid == uid and info.st_nlink == 1 and not info.st_mode & 0o077, what + ": 이 계정만 쓰는 보통 파일이 아닙니다")
+    return info.st_size
+def original():
+    top = Path(src); need(top.resolve() == top, "백업 폴더의 경로에 링크가 있습니다")
+    for p in (top, *top.parents): need(p.lstat().st_uid == 0 and not p.lstat().st_mode & 0o022, "백업 폴더까지의 경로를 root 아닌 계정이 바꿀 수 있습니다")
+    d = os.open(top, DIR); need(stat.S_IMODE(os.fstat(d).st_mode) == 0o700 and sorted(os.listdir(d)) == sorted(NAMES), "백업 폴더가 아닙니다")
+    fds = {n: os.open(n, READ, dir_fd=d) for n in NAMES}; sizes = {n: plain(f, 0, n) for n, f in fds.items()}
+    need(sizes["manifest.json"] <= CHUNK, "목록 파일이 너무 큽니다"); hashes = {n: sha(f) for n, f in fds.items()}
+    need(hashes["manifest.json"] == pin, "백업의 해시가 적은 값과 다릅니다")
+    doc = json.loads(os.pread(fds["manifest.json"], CHUNK, 0))
+    need(doc["archiveSha256"] == hashes["snapshot.dump"] and doc["archiveBytes"] == sizes["snapshot.dump"], "덤프가 목록과 다릅니다")
+    return fds, sizes, hashes
+who = pwd.getpwnam(owner); home = Path(who.pw_dir); name = f"{stage}-{pin[:16]}"
+top, kept = home / "sv-pc4-copy", Path("/root/sv-pc4-copy"); copy, result = top / name, top / (name + ".pc4-restore.json")
+record, answer = kept / (name + ".json"), kept / (name + ".pc4-restore.json")
+def as_user(work):
+    """The user's folder is touched only with the user's own rights. What the user could plant there then gains nothing."""
+    r, w = os.pipe(); child = os.fork()
+    if not child:
+        code = 1
+        try:
+            os.close(r); os.setgroups([]); os.setresgid(*(who.pw_gid,) * 3); os.setresuid(*(who.pw_uid,) * 3); os.umask(0o077)
+            said, code = work(), 0
+        except Stop as error: said = str(error)
+        except BaseException as error: said = "사용자 폴더에서 멈췄습니다: " + type(error).__name__
+        try:
+            with os.fdopen(w, "w") as out: json.dump(said, out)
+        finally: os._exit(code)
+    os.close(w)
+    with os.fdopen(r) as got: raw = got.read()
+    need(os.waitpid(child, 0)[1] == 0, json.loads(raw) if raw else "사용자 폴더에서 멈췄습니다"); return json.loads(raw)
+def own(path):
+    d = os.open(path, DIR); info = os.fstat(d)
+    need(info.st_uid == who.pw_uid and not info.st_mode & 0o077, f"{path}: 이 계정만 쓰는 폴더가 아닙니다"); return d
+def write(fds):
+    def work():
+        try: os.mkdir(top, 0o700)
+        except FileExistsError: pass
+        d = own(top); need(not os.path.lexists(result), "이 백업의 결과가 이미 있습니다"); os.mkdir(name, 0o700, dir_fd=d); c = os.open(name, DIR, dir_fd=d)
+        for n in NAMES:
+            out, at = os.open(n, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=c), 0
+            while part := os.pread(fds[n], CHUNK, at):
+                at += len(part); view = memoryview(part)
+                while view: view = view[os.write(out, view):]
+            os.fsync(out); os.close(out)
+        os.fsync(c); os.fsync(d)
+        return {n: sha(os.open(n, READ, dir_fd=c)) for n in NAMES}
+    return as_user(work)
+def remove(fds, sizes, whole):
+    def work():
+        if not os.path.lexists(top): return True  # an earlier try took everything and was cut before its record
+        d, there, back = own(top), [], whole and os.path.lexists(result)
+        if back:  # everything is looked at before anything goes
+            f = os.open(result.name, READ, dir_fd=d); plain(f, who.pw_uid, "결과"); need(sha(f) == whole, "결과가 보관한 것과 다릅니다. 지우지 않았습니다")
+        held = os.path.lexists(copy)
+        if held:
+            c = os.open(name, DIR, dir_fd=d); own(copy); there = os.listdir(c); need(set(there) <= set(NAMES), "사본 폴더에 모르는 파일이 있습니다. 지우지 않았습니다")
+            for n in there:
+                f = os.open(n, READ, dir_fd=c); size, at = plain(f, who.pw_uid, n), 0
+                need(size == sizes[n] if whole else size <= sizes[n], n + ": 이번에 만든 사본이 아닙니다. 지우지 않았습니다")
+                while part := os.pread(f, CHUNK, at):
+                    need(os.pread(fds[n], len(part), at) == part, n + ": 이번에 만든 사본이 아닙니다. 지우지 않았습니다"); at += len(part)
+        for n in there: os.unlink(n, dir_fd=c)
+        if held: os.rmdir(name, dir_fd=d)
+        if back: os.unlink(result.name, dir_fd=d)
+        os.fsync(d)
+        if not os.listdir(d): os.rmdir(top); flush(home)
+        return True
+    return as_user(work)
+def take():
+    def work():
+        f = os.open(result.name, READ, dir_fd=own(top)); need(0 < plain(f, who.pw_uid, "결과") <= CHUNK, "결과의 크기가 다릅니다")
+        return os.read(f, CHUNK + 1).decode()
+    return as_user(work).encode()
+def judged(raw, hashes):
+    r = json.loads(raw)
+    need(r["manifestSha256"] == pin and r["archiveSha256"] == hashes["snapshot.dump"] and r["network"] == "none"
+         and [r["revision"], r["rebind"]] == {"S4": ["0074_device_withdrawal", False], "S8": ["0091_single_operator_approval", True]}[stage]
+         and all(r[k] is True for k in ("pinConfirmed", "contentMatched", "databasePropertiesMatched", "rowCountsMatched", "ownerAclMatched", "sequencesMatched", "removed")), "이 백업의 복원 결과가 아니거나 통과가 아닙니다")
+def main():
+    need(who.pw_uid >= 1000 and home.resolve() == home and home.stat().st_uid == who.pw_uid, "사용자 계정이 아닙니다")
+    kept.mkdir(mode=0o700, exist_ok=True); info = kept.lstat(); need(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o077, "기록 폴더가 다릅니다")
+    lock = os.open(kept / "lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try: fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError: raise Stop("다른 창에서 이 블록이 돌고 있습니다") from None
+    fds, sizes, hashes = original(); doc = dict(stage=stage, source=src, pin=pin, owner=owner, copy=str(copy), sizes=sizes, hashes=hashes)
+    old = json.loads(record.read_bytes()) if record.exists() else None; phase = old and old["phase"]
+    need(old is None or {k: old[k] for k in doc} == doc, "같은 이름의 기록이 다른 백업의 것입니다")
+    def mark(phase): put(record, json.dumps({**doc, "phase": phase, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, indent=1).encode())
+    if step == "look":
+        print("기록", phase or "없음", "사본", "있음" if os.path.lexists(copy) else "없음", "돌아온 결과", "있음" if os.path.lexists(result) else "없음", "보관한 결과", "있음" if answer.exists() else "없음")
+        print({None: "NEXT make", "copying": "NEXT clear 뒤 make", "copied": "NEXT done" if os.path.lexists(result) else "NEXT copy_backup.py", "removing": "NEXT done" if answer.exists() else "NEXT clear", "removed": "NEXT 없음"}[phase]); return
+    if step == "make":
+        need(phase is None, {"copying": "앞의 복사가 끊겼습니다. clear로 치운 뒤 다시 하세요", "removed": "이 백업의 사본은 이미 쓰고 지웠습니다"}.get(phase, "사본이 이미 있습니다. look으로 보세요"))
+        need(not os.path.lexists(copy), "같은 이름의 폴더가 이미 있습니다. 쓰지 않았습니다")
+        room, want = os.statvfs(home), sum(sizes.values()) + GIB
+        need(room.f_bavail * room.f_frsize >= want, f"디스크가 모자랍니다. {want / GIB:.1f}GiB가 비어 있어야 합니다. 시작하지 않았습니다")
+        mark("copying"); need(write(fds) == hashes, "사본이 원본과 다릅니다. clear로 치우세요"); mark("copied")
+        print("PC4_COPY_READY", copy); return
+    need(phase is not None, "이 백업의 기록이 없습니다")
+    if step == "done":
+        need(phase != "copying", "복사가 끝나지 않았습니다")
+        if not answer.exists():
+            need(phase == "copied", "지우던 기록입니다. clear로 이어 가세요"); raw = take(); judged(raw, hashes); put(answer, raw)
+        raw = answer.read_bytes(); judged(raw, hashes); got = hashlib.sha256(raw).hexdigest()
+        if phase != "removed": mark("removing"); remove(fds, sizes, got); mark("removed")
+        need(not os.path.lexists(copy), "사본 폴더가 남아 있습니다"); print("PC4_RESULT_KEPT", answer, got); print("PC3_COPY_REMOVED"); return
+    need(not answer.exists() and not os.path.lexists(result), "돌아온 결과가 있습니다. clear가 아니라 done을 하세요")
+    mark("removing"); remove(fds, sizes, None); record.rename(kept / f"{name}.cleared-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}.json"); flush(kept); print("PC3_COPY_REMOVED 결과 없이 치움")
+try: main()
+except Stop as error: sys.exit("중단: " + str(error))
+except Exception as error: sys.exit("중단: " + type(error).__name__ + ". 바꾸지 말고 알려 주세요")
+PY
+)"
+go=(/usr/bin/python3 -I -B -c "$CODE" "$STEP" "$STAGE" "$SRC" "$PIN" "$OWNER")
+[ "$STEP" != clear ] || sure '복원 확인을 하지 않은 채 PC3의 사본만 지웁니다. root 원본은 그대로입니다.' "$STAGE-${PIN:0:16}" '끊긴 백업 전송 정리' true
+"${go[@]}"
+)
