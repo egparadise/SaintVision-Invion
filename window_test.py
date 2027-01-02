@@ -701,6 +701,8 @@ if __name__ == "__main__":
                 w.expect(pexpect.EOF, timeout=2)
             except Exception:
                 pass
+        for p in (d.NORMAL / "tools/lan_pilot.py", d.PLANS / BATCH / "checked.json", d.PROOFS):
+            subprocess.run(["namei", "-l", str(p)])
         if (T / "stub-errors").exists():
             print((T / "stub-errors").read_text())
         raise
