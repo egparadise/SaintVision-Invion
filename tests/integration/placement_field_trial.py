@@ -117,6 +117,39 @@ def production_app(a, cohort, config, tmp_path, monkeypatch):
     return create_configured_app()
 
 
+def observe_room(a, cohort, size, limit=60):
+    """Observe until the measured Nodes have room for every request of the wave.
+
+    All four Nodes measure the same runner. A busy moment leaves less than they
+    offer, and the product then refuses what does not fit. This runs before the
+    first request. It repeats no request and changes no measured value.
+    """
+    deadline = time.monotonic() + limit
+    while True:
+        for target in cohort:
+            NodeObservation(a.e.db, a.client).poll_resources(target.node)
+        with psycopg.connect(a.e.owner) as conn:
+            rows = conn.execute(
+                """SELECT (s.snapshot->>'cpuCapacityMillis')::bigint - (s.snapshot->>'cpuBusyMillis')::bigint,
+                          (s.snapshot->>'memoryAvailableBytes')::bigint, c.offered, m.offered
+                   FROM inv.node_resource_snapshots s
+                   JOIN inv.resources c ON c.tenant_id=s.tenant_id AND c.node_id=s.node_id AND c.kind='cpu'
+                   JOIN inv.resources m ON m.tenant_id=s.tenant_id AND m.node_id=s.node_id AND m.kind='memory'
+                   WHERE s.tenant_id=%s AND s.node_id=ANY(%s) ORDER BY s.node_id""",
+                (a.e.tenant, [target.e.node for target in cohort])).fetchall()
+        assert len(rows) == len(cohort)
+        room = [int(min(min(cpu, cpu_offer) // load.RESOURCES["cpuMillis"],
+                        min(memory, memory_offer) // load.RESOURCES["memoryBytes"]))
+                for cpu, memory, cpu_offer, memory_offer in rows]
+        print("measured free CPU millis", [int(r[0]) for r in rows], "room by worker", room,
+              "needed", size, flush=True)
+        if sum(room) >= size:
+            return
+        if time.monotonic() >= deadline:
+            pytest.fail(f"The runner stayed too busy to hold {size} reservations: room {room}")
+        time.sleep(1)
+
+
 def trace_reservations(monkeypatch, cohort):
     """Measure real calls. No synthetic proof, transaction, or reply is substituted."""
     from collections import Counter, defaultdict
@@ -202,8 +235,7 @@ def test_signed_reservation_integrity_report_latency(business, first, tmp_path, 
     live.start()
     request.addfinalizer(live.stop)
     client = connector(a, live, tmp_path)
-    for target in cohort:
-        NodeObservation(a.e.db, a.client).poll_resources(target.node)
+    observe_room(a, cohort, size)
 
     class TrialProbe(load.FieldProbe):
         def __init__(self):
