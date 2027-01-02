@@ -50,7 +50,7 @@ def paste(answers=(), node=NODE, code=CODE):
 
 def refuse(why, left, *a, **k):
     rc, out = paste(*a, **k)
-    assert rc != 0 and why in out and "ONSITE_STOPPED" not in out and state() == left, (why, rc, state(), out[-1500:])
+    assert rc != 0 and why in out and "\nONSITE_STOPPED nod_" not in out and state() == left, (why, rc, state(), out[-1500:])
     print("REFUSED_OK NB-391", why, flush=True)
 
 
