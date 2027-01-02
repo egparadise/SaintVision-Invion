@@ -20,6 +20,7 @@ $host1 = ([IO.File]::ReadAllText("$env:ProgramData\ssh\ssh_host_ed25519_key.pub"
 [IO.File]::WriteAllText("$screen\known_hosts", "sv-screen-pc3 $host1`n")
 $site = { param($ip) [IO.File]::WriteAllText("$screen\screen.json", (@{ pc3 = $ip; pins = @{ known_hosts = (Get-FileHash "$screen\known_hosts").Hash.ToLower() } } | ConvertTo-Json)) }
 & $site $me
+Copy-Item $tool "$copy\fieldtrial\"
 Copy-Item "$PSScriptRoot\observer_link.py" "$copy\fieldtrial\"
 $o = Run Start; Check '준비 전 Start 거절' ($code -and $o -match '준비되지 않았습니다') $o
 Add-Content "$copy\fieldtrial\observer_link.py" '#'; $o = Run Prepare; Check '바뀐 프로그램 거절' ($code -and $o -match '검토된 파일과 다릅니다' -and -not (Test-Path $root)) $o
@@ -109,6 +110,19 @@ $o = Run Stop; Check '다시 Stop' (-not $code -and $o -match 'LINK STOPPED') $o
 $text = (Get-ChildItem "$root\state" | ForEach-Object { Get-Content $_.FullName }) -join ' '; Check '기록에 토큰과 주소가 없음' ($text -and $text -notmatch 'GOODTOKEN|Bearer|prj_' -and -not $text.Contains($me))
 $o = Run Remove; Check 'Remove' (-not $code -and -not (Test-Path "$root\gate.key") -and -not (Test-Path "$root\link.identity") -and -not (Test-Path $secret) -and -not (Test-Path $paper) -and (Get-ChildItem "$root\state") -and -not (Get-ScheduledTask | Where-Object TaskName -eq SaintVisionObserverLink)) $o
 $o = Run Prepare; Check '다시 준비하면 새 열쇠' (-not $code -and $o -match 'LINK PREPARED' -and -not $o.Contains($pub)) $o
+# 같은 일을 문서의 블록 그대로 PowerShell 5.1 창에 붙여서 한다
+$pub = [regex]::Match($o, 'ssh-ed25519 [A-Za-z0-9+/=]+').Value; [IO.File]::WriteAllText('C:\keys\kept', "$pub`n"); Set-Way $true
+Copy-Item $screen "$env:LOCALAPPDATA\SaintVisionScreen" -Recurse; Copy-Item $issue "$env:USERPROFILE\SaintVisionIssuance" -Recurse; Remove-Item "$copy\fieldtrial\observer-*.json", "$copy\fieldtrial\observer-ca.pem"
+& $python -m pip install -q pywinpty
+function Paste($Block, $Do, $More) { $was = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; $o = & $python -B "$PSScriptRoot\win_paste.py" $Block $copy $Do $More 2>&1 | Out-String; $ErrorActionPreference = $was; $script:code = $LASTEXITCODE; $o }
+$o = Paste nb336 -; Check '창에 붙임: NB-336은 같은 열쇠를 다시 보여 줌' (-not $code -and $o -match 'LINK PREPARED' -and $o.Contains($pub)) $o
+$o = Paste nb308 -; Check '창에 붙임: NB-308은 비밀값 전에는 거절' ($code -and -not (Test-Path "$copy\fieldtrial\observer-reader.json")) $o
+$o = Paste nb306pc5 - seal; Check '창에 붙임: NB-306' (-not $code -and $o -match 'SECRET PLACED' -and -not $o.Contains($word) -and [IO.File]::ReadAllText($secret) -ceq $word) $o
+$o = Paste nb308 -; Check '창에 붙임: NB-308' (-not $code -and $o -match 'OBSERVER FILES READY') $o
+foreach ($one in 'targets.json', 'reader.json', 'ca.pem') { Copy-Item "$copy\fieldtrial\observer-$one" "$obs\$one" -Force }
+foreach ($step in @(('Start', 'LINK READY'), ('Check', 'LINK ON'), ('Stop', 'LINK STOPPED'), ('Remove', 'LINK REMOVED'))) { $o = Paste nb337 $step[0]; Check "창에 붙임: NB-337 $($step[0])" (-not $code -and $o -match $step[1]) $o }
+Add-Content "$copy\fieldtrial\Initialize-ObserverLink.ps1" '#'; $o = Paste nb337 Check; Check '창에 붙임: 바뀐 도구는 부르지 않음' ($code -and $o -notmatch 'LINK O') $o
+Copy-Item $tool "$copy\fieldtrial\" -Force; $null = Run Prepare
 $null = Register-ScheduledTask -TaskName SaintVisionObserverLink -TaskPath '\' -Action $act; $o = Run Start; Check '남의 예약 작업은 건드리지 않음' ($code -and $o -match '만들지 않은 예약 작업') $o
 Stop-Process $api.Id, $idp.Id
 "RESULT $(if ($bad) { 'FAIL' } else { 'PASS' }) $bad"; exit [int][bool]$bad

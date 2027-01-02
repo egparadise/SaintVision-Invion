@@ -64,10 +64,14 @@ def secret(how, *tool):  # the window of PC5, with what a person would paste
     p.stdin.close(); seen += p.stdout.read(); sys.stdout.buffer.write(seen); sys.exit(p.wait())
 
 
-what, rest = sys.argv[1], sys.argv[2:]
-if what == "certs": certs(Path(rest[0]))
-elif what == "api": http.server.ThreadingHTTPServer(("127.0.0.1", 8080), H).serve_forever()
-elif what == "login":
-    c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(rest[0] + "/login.pem"); s = http.server.ThreadingHTTPServer((rest[1], 443), H); s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False); s.serve_forever()
-elif what == "secret": secret(*rest)
-elif what == "values": print(HOST, TOKEN, SECRET, ISSUER, PROJECT, *NODES)
+def main():
+    what, rest = sys.argv[1], sys.argv[2:]
+    if what == "certs": certs(Path(rest[0]))
+    elif what == "api": http.server.ThreadingHTTPServer(("127.0.0.1", 8080), H).serve_forever()
+    elif what == "login":
+        c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); c.load_cert_chain(rest[0] + "/login.pem"); s = http.server.ThreadingHTTPServer((rest[1], 443), H); s.socket = c.wrap_socket(s.socket, server_side=True, do_handshake_on_connect=False); s.serve_forever()
+    elif what == "secret": secret(*rest)
+    elif what == "values": print(HOST, TOKEN, SECRET, ISSUER, PROJECT, *NODES)
+
+
+if __name__ == "__main__": main()
