@@ -3,7 +3,8 @@
 Its closing was cut after the final policy was placed and before the product stopped the container. The product's closing and its
 resume-publication are both refused while the container runs. The stop is what the closing itself would have done next.
 
-cut_stop.py server BATCH SLOT        PC3, root. Reads only. Prints one line when the server agrees
+cut_stop.py server BATCH SLOT        PC3, root. The owner types the installation login. Reads only.
+                                     Prints one line when the server agrees
 cut_stop.py node SLOT LINE ...       the node's own host, root, within two minutes of that line. Stops that one container or nothing
 cut_stop.py pc5 REPO BATCH LINE      the same for node5, inside the product's own manager
 
@@ -42,6 +43,7 @@ def server(batch, slot):
     sys.path[:0] = [str(base / p) for p in ("tools", "deploy/lan", "services/control-plane/src", "src", "contracts/proposed/fleet5-node-ca-r3", "fieldtrial")]
     import psycopg
     from departure_note import SCOPE, loads, now, read
+    from node_departure_session import local_input
     from node_work_preflight import check_pending_work
     require(re.fullmatch("[0-9a-f]{64}", batch) and re.fullmatch("node[1-5]", slot), "batch and slot required")
     state, bundle, journal, members, gone = now()
@@ -50,9 +52,13 @@ def server(batch, slot):
     require(node in members and node not in gone and node in journal["stagedNodeIds"], "this node is not a recorded member of this renewal")
     proposal = loads(read(bundle / "nodes" / node / "rotation.json"))
     saved = json.loads(read(state / "private-state.json"))
-    with psycopg.connect(saved["adminDSN"], connect_timeout=5) as conn:
+    # The owner types the login here. Of the saved settings only the trusted address is used.
+    user, password = local_input()
+    with psycopg.connect(saved["adminDSN"], user=user, password=password, connect_timeout=5, options="-csearch_path=pg_catalog,pg_temp") as conn:
         conn.execute("SET TRANSACTION READ ONLY")
         conn.execute("SET LOCAL statement_timeout='5s'")
+        require(conn.execute("SELECT pg_get_userbyid(nspowner)=current_user FROM pg_namespace WHERE nspname='sv_transition'").fetchone() == (True,),
+                "the installation login required")
         conn.execute("SELECT set_config('inv.tenant_id',%s,true)", (saved["tenantId"],))
         who = (saved["tenantId"], node)
         row = conn.execute("SELECT version,certificate_sha256,enabled,recovery_epoch::text FROM inv.node_channels WHERE tenant_id=%s AND node_id=%s", who).fetchone()

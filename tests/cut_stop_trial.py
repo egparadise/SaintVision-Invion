@@ -30,18 +30,28 @@ def place(linux, cycle):
         path.chmod(0o600)
 
 
-def tool(*args):
-    done = sp.run([sys.executable, "-B", str(TOOL), *map(str, args)], stdin=sp.DEVNULL, capture_output=True, text=True, cwd="/", env=ENV, timeout=150)
+def login(dsn):
+    from psycopg.conninfo import conninfo_to_dict
+    at = conninfo_to_dict(dsn)
+    return at["user"] + "\n" + (at.get("password") or "none") + "\n"
+
+
+def tool(*args, typed=""):
+    done = sp.run([sys.executable, "-B", str(TOOL), *map(str, args)], input=typed, capture_output=True, text=True, cwd="/", env=ENV, timeout=150)
     return done.returncode, (done.stdout + done.stderr).strip().splitlines()[-1:]
 
 
 def allowed(linux, cycle, slot):
     place(linux, cycle)
     batch = digest((cycle.bundle / "batch.json").read_bytes())
-    for name, args in (("another renewal", ("0" * 64, slot)), ("no slot", (batch, "node9"))):
-        code, out = tool("server", *args)
+    owner, own = login(linux.r.owner), login(json.loads((cycle.state / "private-state.json").read_text())["adminDSN"])
+    assert owner != own
+    for name, args, typed in (("another renewal", ("0" * 64, slot), owner), ("no slot", (batch, "node9"), owner),
+                              ("no login", (batch, slot), ""), ("the server's own login", (batch, slot), own)):
+        code, out = tool("server", *args, typed=typed)
         assert code and "CUT_STOP_ALLOWED" not in str(out), name
-    code, out = tool("server", batch, slot)
+    code, out = tool("server", batch, slot, typed=owner)
+    assert owner.split()[1] not in str(out) or owner.split()[1] == "none"
     assert code == 0 and out[0].startswith("CUT_STOP_ALLOWED " + slot), out
     say("CUT_STOP server agrees", slot)
     return out[0]
