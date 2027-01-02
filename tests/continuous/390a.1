@@ -1,0 +1,63 @@
+( start || exit
+umask 077
+stop() { echo "중단: $*" >&2; exit 2; }
+[[ $EUID == 0 ]] || stop 'root 창을 확인하세요'
+filled "$REPO" "$PYTHON_BIN" "$APPROVED_SHA"
+[[ $APPROVED_SHA = 825de23c349467ee959921bf426ded0194bdb7a8 && $PYTHON_BIN = /opt/saintvision/venv/bin/python && -x $PYTHON_BIN ]] || stop 'NB-T1의 제품과 Python을 확인하세요'
+tooldir "$REPO"
+check() {
+  files "$1"
+  [[ $(realpath -e -- "$1") = "$1" && $(stat -c %u:%h -- "$1") = 0:1 && $2 =~ ^[0-9a-f]{64}$ && $(sha256sum <"$1") = "$2  -" ]] || stop "$1 소유자, 링크, 지문을 확인하세요"
+}
+folder() { [[ -d $1 && $(realpath -e -- "$1") = "$1" && $(stat -c %u:%a -- "$1") = 0:700 ]] || stop "$1 보호 폴더를 확인하세요"; }
+fresh() { local parent; parent=$(dirname -- "$1"); if [[ $parent = /etc/saintvision ]]; then [[ -d $parent && $(realpath -e -- "$parent") = "$parent" && $(stat -c %u -- "$parent") = 0 && $((8#$(stat -c %a -- "$parent") & 022)) = 0 ]] || stop "신뢰 폴더의 상위 권한을 확인하세요"; else folder "$parent"; fi; [[ ! -e $1 && ! -L $1 ]] || stop "$1 이미 있습니다. 그대로 보존하세요"; }
+TOOL="$REPO/tools/founding_prepare.py"
+check "$TOOL" 95ba70e877f0e1b4111f14713291fb47cbd035d078b989f9681ce840b64ea871
+B=/etc/saintvision
+H=$B/handover
+SLOT='<node1, node2, node3, node4 중 이 PC의 자리>'
+IP='<이 PC의 승인된 IPv4>'
+PORT='<승인한 노드 포트>'
+SRC='<NB-148a의 OUT>'
+ARGV_SHA='<NB-148a의 argv.json 지문>'
+ROOT_PIN='<node2는 생성 때 적은 root SPKI, 나머지는 none>'
+ISSUER_PIN='<node2는 생성 때 적은 issuer SPKI, 나머지는 none>'
+[[ $SLOT == node2 || $ROOT_PIN:$ISSUER_PIN == none:none ]] || stop '발급 지문 칸을 확인하세요'
+CP_PIN='<node3은 NB-195 server의 Review CP 지문, 나머지는 none>'
+[[ $SLOT == node3 || $CP_PIN == none ]] || stop 'CP_PIN을 확인하세요'
+[[ $SLOT =~ ^node[1-4]$ && $PORT =~ ^[1-9][0-9]{0,4}$ && $PORT -le 65535 ]] || stop '자리와 포트를 확인하세요'
+filled "$IP"
+folder "$SRC"
+check "$SRC/inv-node" 59a1876f4354bfef90db04dca40f4144b922e84088027b56ffa83975a87c4872
+check "$SRC/argv.json" "$ARGV_SHA"
+OUT=$B/founding-node
+fresh "$OUT"
+extra=()
+case "$SLOT" in
+  node2) extra=(--local /var/lib/saintvision-issuance)
+    for r in root issuer; do
+      d=/var/lib/saintvision-issuance/$r
+      files "$d/$r.pub" "$d/$r.spki-sha256"
+      expected=$ROOT_PIN
+      if [[ $r = issuer ]]; then expected=$ISSUER_PIN; fi
+      [[ $expected =~ ^[0-9a-f]{64}$ && $(cat "$d/$r.spki-sha256") = "$expected" ]] || stop "$r 생성 때의 지문과 다릅니다"
+      [[ $(openssl pkey -pubin -in "$d/$r.pub" -outform DER | sha256sum) = "$(cat "$d/$r.spki-sha256")  -" ]] || stop "$r 공개키 지문을 확인하세요"
+    done;;
+  node3) extra=(--local "$B/founding-server/public")
+    files "$B/founding-server/public/"{CP.csr,CP.json,signer.pub}
+    [[ $CP_PIN =~ ^[a-f0-9]{64}$ ]] || stop "CP 지문 형식을 확인하세요"
+    "$PYTHON_BIN" -IB - "$REPO" "$B/founding-server/public" "$CP_PIN" <<'PY'
+from pathlib import Path
+import sys
+sys.path[:0]=[sys.argv[1]+'/tools',sys.argv[1]+'/deploy/lan']
+from founding_prepare import bundle
+if bundle(Path(sys.argv[2]),'CP')!=sys.argv[3]: raise SystemExit('서버 공개 파일을 확인하세요')
+PY
+    ;;
+esac
+node_once() { printf '\n'; "$@"; }
+sure '노드 키를 한 번 만듭니다' "PC${SLOT#node}" "$IP 포트 $PORT" node_once "$PYTHON_BIN" -B "$TOOL" node --slot "$SLOT" --ip "$IP" --port "$PORT" --executable "$SRC/inv-node" --layout "$SRC/argv.json" --out "$OUT" "${extra[@]}"
+sha256sum -- "$OUT/public/$SLOT.csr"
+if [[ $SLOT == node3 ]]; then sha256sum -- "$OUT/public/CP.csr"; fi
+echo "NODE_PUBLIC_READY $SLOT"
+)

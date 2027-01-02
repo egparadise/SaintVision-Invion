@@ -1,0 +1,117 @@
+& {
+$ErrorActionPreference = 'Stop'
+$step = '<place 또는 check>'
+$python = '<승인된 Python의 절대 경로>'
+$repo = '<PC5의 후보 Git 저장소 폴더의 절대 경로>'
+$sha = '<최종 승인 SHA 40자>'
+$from = '<도구 묶음 폴더의 절대 경로. check이면 ->'
+$list = '48070898bc6bdadf96ba91f4d878511c1e7a2d2177e77bea6b47c6422a8f74ed'
+if (($step + $python + $repo + $from) -match '[<>"]') { throw '중단: 채우지 않은 값이 있습니다' }
+if ($step -cnotmatch '^(place|check)$' -or $sha -cnotmatch '^[0-9a-f]{40}$' -or (($step -ceq 'check') -ne ($from -ceq '-'))) { throw '중단: 차례, 커밋, 묶음 폴더를 확인하세요' }
+$images = Join-Path $HOME 'SaintVisionIssuance\sv-images'
+if ($step -ceq 'place' -and !(Test-Path -LiteralPath $images)) {
+  if (!(Test-Path -LiteralPath (Split-Path $images) -PathType Container)) { throw '중단: SaintVisionIssuance 폴더가 없습니다' }
+  $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+  $acl = New-Object Security.AccessControl.DirectorySecurity; $acl.SetSecurityDescriptorSddlForm("O:${me}D:P(A;OICI;FA;;;$me)")
+  [void][IO.Directory]::CreateDirectory($images, $acl)
+}
+$code = @'
+import hashlib, os, re, subprocess, sys, time
+from pathlib import Path
+step, repo, commit, src, pin = sys.argv[1:]
+sys.path.insert(0, str(Path(repo) / 'tools'))
+from node_bootstrap_windows import TRUST, secure
+bad, sha = [], lambda raw: hashlib.sha256(raw).hexdigest()
+def need(ok, why):
+    if not ok: raise SystemExit('STOP ' + why)
+def git(*words, data=None):
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
+    done = subprocess.run(['git', '-C', repo, *words], input=data, capture_output=True, env=env, timeout=600)
+    need(done.returncode == 0, 'git could not read the approved commit')
+    return done.stdout
+def product():
+    rows = [r.split(b'\t', 1) for r in git('ls-tree', '-r', '-z', '--full-tree', commit).split(b'\0') if r]
+    rows = [(*m.split(), n.decode()) for m, n in rows if not n.startswith(b'docs/')]
+    need(rows and all(m in (b'100644', b'100755') for m, _, _, _ in rows), 'the commit holds something other than plain files')
+    data, at, out = git('cat-file', '--batch', data=b''.join(i + b'\n' for _, _, i, _ in rows)), 0, {}
+    for _, _, ident, name in rows:
+        end = data.index(b'\n', at); size = int(data[at:end].split()[2]); raw = data[end + 1:end + 1 + size]; at = end + size + 2
+        need(hashlib.sha1(b'blob %d\0' % size + raw).hexdigest().encode() == ident, 'git gave another content')
+        need(not set(name) & set('\\:') and '..' not in name.split('/'), 'unsafe name'); out[name] = raw
+    return out
+RULES = '''
+$ErrorActionPreference = 'Stop'; $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $allowed = @($me, 'S-1-5-18', 'S-1-5-32-544')
+foreach ($root in ($env:SV_TREES -split [regex]::Escape('|'))) { foreach ($item in @(Get-Item -LiteralPath $root -Force) + @(if (Test-Path -LiteralPath $root -PathType Container) { Get-ChildItem -LiteralPath $root -Recurse -Force })) {
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'link' }
+  $acl = $item.GetAccessControl(); if ($acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $me) { throw 'owner' }
+  $dacl = [Security.AccessControl.RawSecurityDescriptor]::new($acl.Sddl).DiscretionaryAcl; if ($null -eq $dacl) { throw 'no list' }
+  foreach ($rule in $dacl) { if (([int]$rule.AceFlags) -band 8 -or $rule.AceType -eq 'AccessDenied') { continue }; if ($rule.AceType -ne 'AccessAllowed' -or $rule.SecurityIdentifier.Value -notin $allowed) { throw 'others' } } } }
+'''
+def guard(paths):   # every file and folder below: mine, no link, one name, nobody else
+    paths = [p for p in paths if os.path.lexists(p)]
+    for p in paths: secure(p.parent)
+    if not paths: return
+    shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    done = subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-Command', RULES], env=dict(os.environ, SV_TREES='|'.join(map(str, paths))), capture_output=True, timeout=300)
+    need(done.returncode == 0, 'Windows owner, ACL or link check failed')
+    need(all(f.stat().st_nlink == 1 for p in paths for f in ([p] if p.is_file() else p.rglob('*')) if f.is_file()), 'a file has a second name')
+def fetch(name, want):
+    raw = (Path(src) / name).read_bytes() if (Path(src) / name).is_file() else None
+    if raw is None: bad.append('not in the kit: ' + name)
+    elif sha(raw) != want: bad.append('not the approved file in the kit: ' + name)
+    else: return raw
+def same(path, want):
+    if not os.path.lexists(path): return False
+    if path.is_symlink() or not path.is_file() or sha(path.read_bytes()) != want: bad.append('another file is already there: ' + str(path.relative_to(TRUST)))
+    return True
+def write(path, raw):
+    with path.open('xb') as f: f.write(raw); f.flush(); os.fsync(f.fileno())
+def main():
+    secure(TRUST); tools, field, work, images = TRUST / 'sv-tools', TRUST / 'field', TRUST / 'sv-tools-work', TRUST / 'sv-images'; listed = tools / 'sv-tools.list'
+    guard([tools, field, work, images])
+    text = listed.read_bytes() if listed.is_file() else fetch('sv-tools.list', pin) if step == 'place' else None
+    need(text is not None and sha(text) == pin, 'the approved list is not here' if text is None else 'another list is already there')
+    rows = [(listed, pin, 'sv-tools.list')]
+    for line in text.decode().splitlines():
+        pcs, stage, mode, want, name, place = line.split(' ')
+        if pcs == '5': rows.append((TRUST / place, want, name))
+    guard([p for p, _, _ in rows if p.parent == TRUST]); secure(images, owner_only=True) if images.exists() else None
+    files = product(); fresh = step == 'place' and not os.path.lexists(field); todo = []
+    for path, want, name in rows:
+        if same(path, want): continue
+        if step == 'check' or name == '-': bad.append('missing: ' + str(path.relative_to(TRUST)))
+        else: todo.append((path, fetch(name, want)))
+    if not fresh:
+        for name, raw in files.items():
+            if not same(field / name, sha(raw)): bad.append('missing: field/' + name)
+        known = {field / n for n in files} | {p for p, _, _ in rows}
+        bad.extend('not approved: ' + str(p.relative_to(TRUST)) for p in field.rglob('*') if not p.is_dir() and p not in known)
+    if bad: return
+    if fresh:
+        new = TRUST / ('field.new-' + os.urandom(4).hex()); inside = {field / n: raw for n, raw in files.items()}
+        inside.update((p, raw) for p, raw in todo if p.is_relative_to(field)); todo = [(p, raw) for p, raw in todo if not p.is_relative_to(field)]
+        for d in sorted({p.parent for p in inside}): (new / d.relative_to(field)).mkdir(parents=True, exist_ok=True)
+        for p, raw in inside.items(): (new / p.relative_to(field)).write_bytes(raw)
+        for turn in range(20):   # the virus scanner may still hold a new file
+            try: os.rename(new, field); break
+            except PermissionError:
+                if turn == 19: raise
+                time.sleep(1)
+    for path, raw in todo:
+        path.parent.mkdir(parents=True, exist_ok=True); home = path.parent if path.parent == images else work; home.mkdir(exist_ok=True)   # sv-images has its own list of owners
+        part = home / ('part-' + os.urandom(6).hex()); write(part, raw); os.rename(part, path)
+    for name, raw in files.items():
+        if fresh and not same(field / name, sha(raw)): bad.append('missing: field/' + name)
+    guard([tools, field, work, images, *(p for p, _, _ in rows if p.parent == TRUST)]); secure(images, owner_only=True)
+    for p in [*(work.iterdir() if work.exists() else ()), *images.glob('part-*'), *TRUST.glob('field.new-*')]: print('LEFT FROM AN EARLIER STOP, KEEP IT:', p.relative_to(TRUST))
+    for path, want, name in rows:
+        if not same(path, want): bad.append('missing: ' + str(path.relative_to(TRUST)))
+    if not bad: print('COPY', field); print('PC5_TOOLS_READY', step, len(rows), len(files))
+try: main()
+except Exception as error: raise SystemExit('STOP ' + type(error).__name__ + ' ' + str(error)[:160])
+for line in dict.fromkeys(bad): print('-', line.encode('ascii', 'replace').decode())
+if bad: raise SystemExit('STOP do not fix or delete the files above')
+'@
+& $python -B -c $code $step $repo $sha $from $list
+if ($LASTEXITCODE) { throw '중단: PC5의 도구가 다 갖춰지지 않았습니다. 지우거나 고치지 말고 위의 줄을 알립니다' }
+}
