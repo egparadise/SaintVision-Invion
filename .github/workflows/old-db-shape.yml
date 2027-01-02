@@ -39,3 +39,15 @@ jobs:
           for f in before/*.bash after/*.bash; do bash -n "$f"; done
           sha256sum after/*.bash old_db_shape.py
           sudo GITHUB_ACTIONS=true python3 trial.py "$SHAPE"
+  admin:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo GITHUB_ACTIONS=true python3 tests/old_db_shape/trial365.py
