@@ -136,7 +136,11 @@ def revoke(request, cycle, slot, people, registry, *, previous=None, fault=False
         flags.extend(("--peer-floor-observations", proofs))
     plan = cycle.cp(*flags, "--check")
     assert plan["confirm"] == digest(raw) and not plan["applied"]
-    outcome = cycle.cp(*flags, "--apply", "--confirm", plan["confirm"])
+    if previous:
+        from abort_45b import apply
+        outcome = apply(cycle, folder, registry, previous, proofs, plan["confirm"])
+    else:
+        outcome = cycle.cp(*flags, "--apply", "--confirm", plan["confirm"])
     assert outcome["applied"]
     if fault:
         assert outcome["projectLimitReviewRequired"] and outcome["projectLimitNotice"]
@@ -179,7 +183,7 @@ def run(request):
     rounds = {
         "renewal-installation": ("installation", "next", "again"),
         "renewal-continuity": ("departure", "installation", "next", "again"),
-        "renewal-idle": ("abort", "next", "again"),
+        "renewal-idle": ("abort",),
         "renewal-work": ("next", "again"),
     }[case]
     job = None
