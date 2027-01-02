@@ -1,6 +1,6 @@
 """The runner itself is PC1: real systemd, Docker, SSH server, sudo and firewall. PC5's part runs in Linux PowerShell 7.
 Runs as root to change conditions; every block is pasted by an ordinary account. Only marks are printed."""
-import os, pwd, re, secrets, shutil, subprocess as sp, sys, time, traceback
+import difflib, os, pwd, re, secrets, shutil, subprocess as sp, sys, time, traceback
 from pathlib import Path
 assert os.environ["RUNNER_ENVIRONMENT"] == "github-hosted" and os.geteuid() == 0
 import terminal
@@ -63,7 +63,8 @@ def main():
         p.stdout.readline(); read("udp port in use", n16="DIFF"); p.kill()
     ss = Path(shutil.which("ss")).resolve(); mode = ss.stat().st_mode & 0o777
     ss.chmod(0); read("ss cannot run", n16="UNREAD"); ss.chmod(mode)
-    os.chmod("/srv", 0o750); read("closed parent folder", n19="UNREAD"); os.chmod("/srv", 0o755)
+    for top in ("/srv", "/opt"):
+        os.chmod(top, 0o750); read("closed parent folder " + top, n19="UNREAD"); os.chmod(top, 0o755)
     os.chmod("/srv", 0o777); read("open parent folder", n19="DIFF"); os.chmod("/srv", 0o755)
     sock = Path("/var/run/docker.sock"); m = sock.stat().st_mode & 0o777
     sock.chmod(0o600); read("docker refuses", n12="UNREAD", n13="UNREAD", n18="UNREAD"); sock.chmod(m)
@@ -74,14 +75,20 @@ def main():
     root("systemctl", "unmask", "sleep.target"); read("sleep allowed", n20="DIFF"); root("systemctl", "mask", "sleep.target")
     # The firewall block
     wall = lambda pin, **k: {"PC3의 내부망 IPv4 주소": "192.0.2.3", "NB-225b에 적은 포트. 쉼표로 나눔": PORTS, "read 또는 관리자가 승인한 64자": pin} | k
-    out = paste("NB-242", 3, "RULES_SHA256 ", wall("read")); assert "PC1_FIREWALL_OK" not in out
+    # Adding and removing a rule can leave an empty chain behind. Show exactly what differs, then start from the settled state.
+    rule = ["INPUT", "-p", "tcp", "--dport", "34501", "-j", "DROP"]
+    rules = lambda text: text.split("PORTS " + PORTS, 1)[1].split("RULES_SHA256", 1)[0].splitlines()
+    first = rules(paste("NB-242", 3, "RULES_SHA256 ", wall("read")))
+    root("iptables", "-I", *rule); root("iptables", "-D", *rule)
+    out = paste("NB-242", 3, "RULES_SHA256 ", wall("read"))
+    say("OK NB-242 left behind by add and remove", [x for x in difflib.ndiff(first, rules(out)) if x[0] in "+-"])
+    assert "PC1_FIREWALL_OK" not in out
     pin, = re.findall(r"(?m)^RULES_SHA256 ([0-9a-f]{64})$", out)
     say("OK NB-242 read", [x for x in re.findall(r"(?m)^== (\S+)", out)])
     paste("NB-242", 0, "PC1_FIREWALL_OK " + pin, wall(pin)); say("OK NB-242 approved")
     paste("NB-242", 2, "승인한 값과 다릅니다", wall("0" * 64)); say("REFUSED NB-242 another hash")
     paste("NB-242", 2, "승인한 값과 다릅니다", wall(pin, **{"NB-225b에 적은 포트. 쉼표로 나눔": "34501"})); say("REFUSED NB-242 other ports")
     paste("NB-242", 2, "SSH 창입니다", wall("read"), export="export SSH_CONNECTION=synthetic"); say("REFUSED NB-242 SSH window")
-    rule = ["INPUT", "-p", "tcp", "--dport", "34501", "-j", "DROP"]
     root("iptables", "-I", *rule); paste("NB-242", 2, "승인한 값과 다릅니다", wall(pin)); say("REFUSED NB-242 changed rule")
     assert "34501" in paste("NB-242", 3, "RULES_SHA256 ", wall("read")).split("PORTS " + PORTS, 1)[1]; say("OK NB-242 shows the blocking rule")
     root("iptables", "-D", *rule); paste("NB-242", 0, "PC1_FIREWALL_OK " + pin, wall(pin)); say("OK NB-242 same rules again")
