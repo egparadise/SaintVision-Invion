@@ -1,0 +1,37 @@
+name: NB320 read-only clock trial
+on:
+  push:
+    branches: [ci/codex/clock320-825de23c]
+permissions:
+  contents: read
+jobs:
+  clock:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cd tests/clock320
+          sha256sum NB-320.ps1 NB-320.bash
+          bash -n NB-320.bash
+          python3 trial.py
+          echo 'bba43ba14727d957e171a8729828a573bf866c8fbaf36ba6aa5b86d218ebd30d  sv-read-gate' | sha256sum -c -
+          bash -n sv-read-gate
+          pwsh -NoProfile -File ./trial.ps1
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          Set-Location tests/clock320
+          if ($PSVersionTable.PSVersion.Major -ne 5) { throw 'Windows PowerShell required' }
+          Get-FileHash NB-320.ps1,NB-320.bash
+          python -X utf8 trial.py
+          if ($LASTEXITCODE -ne 0) { throw "ledger trial failed" }
+          .\trial.ps1
