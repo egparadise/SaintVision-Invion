@@ -92,7 +92,7 @@ except BaseException as error:
 """
 
 
-def why(env):
+def explain(env):
     """The product hides the cause of a refused configuration; say here where it stopped. Synthetic values only."""
     note("SERVER", run("docker", "inspect", "--format", "{{.State.Status}} {{.RestartCount}} {{.State.ExitCode}}", "saintvision-control-plane"))
     try:
@@ -340,7 +340,7 @@ def journey(owner_engine, app_engine, kernel_dsn, two_tenants, frozen_now, tmp_p
             except OSError:
                 time.sleep(1)
         else:
-            why(store)
+            explain(store)
             raise AssertionError("the first server is not ready")
         assert not run("docker", "ps", "-aq", "--filter", "name=^/saintvision-worker$", "--filter", "name=^/saintvision-observer$")
         t.no("a server exists", "NB-232", {**made, "새로 만들 S4 설정 폴더의 절대 경로. 부모는 root 소유 0700": PRIVATE / "s4b"}, "이미 있는 볼륨입니다", 2)
