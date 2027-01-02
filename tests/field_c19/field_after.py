@@ -208,9 +208,9 @@ def assign(self, home):
                 c.execute("SET session_replication_role=replica")
                 assert c.execute(change[2], change[1]).rowcount == 1, label
         node = self.ids["node4"]
-        changed("four assigned", "프로젝트 배정이 창설 노드 다섯과 다름", "UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (node,),
+        changed("four assigned", "프로젝트 배정이 쓰는 노드와 다름", "UPDATE inv.project_nodes SET enabled=false WHERE node_id=%s", (node,),
                 "UPDATE inv.project_nodes SET enabled=true WHERE node_id=%s")
-        changed("four channels", "켜진 노드 등록이 창설 노드 다섯과 다름", "UPDATE inv.node_channels SET enabled=false WHERE node_id=%s", (node,),
+        changed("four channels", "서명된 이탈 마감도 확인하지 못했습니다", "UPDATE inv.node_channels SET enabled=false WHERE node_id=%s", (node,),
                 "UPDATE inv.node_channels SET enabled=true WHERE node_id=%s")
         changed("no long-run limit", "장기 실행 한도가 없음", "UPDATE inv.node_execution_limits SET protocol_max=1 WHERE node_id=%s", (node,),
                 "UPDATE inv.node_execution_limits SET protocol_max=2 WHERE node_id=%s")

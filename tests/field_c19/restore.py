@@ -77,7 +77,7 @@ def pc4():
         out = t.ok("NB-163a", {**build, "최종 승인 SHA 40자": SHA}, "TOOLS sha256:", limit=900)
         tools = [x.split()[1] for x in out.splitlines() if x.startswith("TOOLS sha256:")][-1]
         common = {"승인 기록의 도구 이미지 sha256: ID": tools,
-                  "승인 기록의 postgres:16 이미지 sha256: ID": run("docker", "image", "inspect", "-f", "{{.Id}}", "postgres:16"),
+                  "승인 기록의 postgres:16-alpine 이미지 sha256: ID": run("docker", "image", "inspect", "-f", "{{.Id}}", "postgres:16-alpine"),
                   "승인 기록의 verify.tar 해시": digest(export / "verify.tar"), "승인 기록의 pc4_restore.py 해시": digest(export / "pc4_restore.py")}
         values = {**common, "0074 또는 extended": "0074", "백업 때 적은 역할. S1에서 비웠으면 비움": "", "PC3 백업이 낸 transferSha256": pins["s1"]}
 
@@ -101,7 +101,7 @@ def pc4():
 
         # One block for the whole of it.
         t.no("an unknown profile", "NB-178", {**values, "0074 또는 extended": "0091"}, "0074 또는 extended만", 2)
-        t.no("another database image", "NB-178", {**values, "승인 기록의 postgres:16 이미지 sha256: ID": "sha256:" + "0" * 64}, "승인 기록과 다릅니다", 2)
+        t.no("another database image", "NB-178", {**values, "승인 기록의 postgres:16-alpine 이미지 sha256: ID": "sha256:" + "0" * 64}, "승인 기록과 다릅니다", 2)
         assert not list(share.iterdir())
         t.no("nothing copied yet", "NB-178", values, answer=lambda n: "no " + n, wanted="실행하지 않았습니다", code=2)
         t.no("said copied but it was not", "NB-178", values, answer=lambda n: "COPIED " + n)

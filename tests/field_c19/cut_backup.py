@@ -223,14 +223,14 @@ def cut_backup(self, doc):
             path.unlink()  # only this test does this, to go on
         killed("store:old:backup.sig:write", again, sig)
         stuck(third / "backup.sig", "before the fix: the cut signature")
-        for at in ("write", "before"):
-            killed("store:backup.sig:" + at, again, listed)
+        for place in ("write", "before"):
+            killed("store:backup.sig:" + place, again, listed)
         killed("store:backup.sig:after", again, sig)
         signed = (third / "backup.sig").stat().st_ino
         killed("store:old:pin:write", again, sig, True)
         stuck(pinned, "before the fix: the cut pin")
-        for at in ("write", "before"):
-            killed("store:pin:" + at, again, sig)
+        for place in ("write", "before"):
+            killed("store:pin:" + place, again, sig)
         killed("store:pin:after", again, sig, True)
         assert (third / "backup.sig").stat().st_ino == signed
         # 4. Signed and pinned on PC4, the answer lost.
