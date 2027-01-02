@@ -158,6 +158,9 @@ def depart(linux, cycle):
             # The live worker reconciles an unclaimed lease under the active kill switch.
             # Require durable evidence, not just a terminal state.
             assert state=="cancelled"
+            assert db.execute("""SELECT count(*) FROM inv.outbox WHERE tenant_id=%s AND run_id=%s
+                AND event_type='inv.containment.run_cancelled' AND payload->>'reason'='kill_switch'
+                AND payload->'reclaimedUnclaimed'='true'::jsonb""",(r.tenant,run)).fetchone()==(1,)
             assert db.execute("""SELECT count(*) FROM inv.resource_leases l
                 JOIN inv.reservation_aborts a ON (a.tenant_id,a.run_id,a.abort_id)=(l.tenant_id,l.run_id,l.reservation_abort)
                 WHERE l.tenant_id=%s AND l.run_id=%s AND l.released_at IS NOT NULL

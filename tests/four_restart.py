@@ -152,13 +152,25 @@ def restart(linux, cycle, previous=False):
         trial=new_id("run")
         with psycopg.connect(r.owner) as db:
             db.execute("INSERT INTO inv.runs(tenant_id,project_id,run_id) VALUES(%s,%s,%s)",(r.tenant,linux.project,trial))
+            for state in ("validated","planned"):
+                assert db.execute("UPDATE inv.runs SET state=%s,version=version+1 WHERE tenant_id=%s AND run_id=%s",
+                                  (state,r.tenant,trial)).rowcount==1
         paste("155",values,"busy")
         docker("start",*WRITERS)
         heartbeat_check(linux,initial=True)
         print("RESTART_OLD_SERVERS_RECOVERED",flush=True)
+        import time
+        with psycopg.connect(r.owner,autocommit=True) as db:
+            until=time.monotonic()+60
+            while db.execute("SELECT state FROM inv.runs WHERE tenant_id=%s AND run_id=%s",
+                             (r.tenant,trial)).fetchone()!=("cancelled",):
+                assert time.monotonic()<until,"old worker did not settle pending work"
+                time.sleep(1)
+            assert db.execute("""SELECT count(*) FROM inv.outbox WHERE tenant_id=%s AND run_id=%s
+                AND event_type='inv.containment.run_cancelled' AND payload->>'reason'='kill_switch'""",
+                (r.tenant,trial)).fetchone()==(1,)
+        print("RESTART_OLD_WORKER_CANCELLED",flush=True)
         docker("stop",*WRITERS)
-        with psycopg.connect(r.owner) as db:
-            assert db.execute("DELETE FROM inv.runs WHERE tenant_id=%s AND run_id=%s",(r.tenant,trial)).rowcount==1
     else:
         docker("rm",*WRITERS)
     paste("155",values,False)

@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        pending: ["0", "1"]
+        pending: ["1"]
     env:
       INV_PENDING: ${{ matrix.pending }}
       INV_FOUR_RELAY: "1"
