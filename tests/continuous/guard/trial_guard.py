@@ -100,6 +100,8 @@ expect("official blocks", ("value", "pc2", "901:OUT", "made"), ("value", "pc3", 
 if mode == "clean":
     inside("pc2", "echo key >/srv/trial-key")     # on the trial's list
     expect("an allowed change")
+    Path("/opt/hca/logs").mkdir(parents=True, exist_ok=True)
+    Path("/opt/hca/logs/trial-note").write_text("x")     # the hosted machine's own log folder
     raise SystemExit(0 if guard.finish() and not expect.bad else 1)
 
 if mode == "late":
@@ -117,10 +119,14 @@ if mode == "late":
     tool.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
     os.utime(tool, ns=(st.st_atime_ns, st.st_mtime_ns))
     Path("/usr/share/trial-note").write_text("x")
+    Path("/opt/hca").mkdir(exist_ok=True)
+    Path("/opt/hca/trial-note").write_text("x")     # beside the log folder, not in it
+    Path("/var/lib/snapd").mkdir(exist_ok=True)
+    Path("/var/lib/snapd/trial-note").write_text("x")
     before = len(guard.found)
     good = guard.finish()
     late = {(k, m, w) for k, m, w, _ in guard.found[before:]}
-    for want in (("file", "pc3", str(tool)), ("file", "pc3", "/usr/share/trial-note"), ("file", "pc2", "unused entry key")):
+    for want in (("file", "pc3", str(tool)), ("file", "pc3", "/usr/share/trial-note"), ("file", "pc3", "/opt/hca/trial-note"), ("file", "pc3", "/var/lib/snapd/trial-note"), ("file", "pc2", "unused entry key")):
         print("TRIAL_CAUGHT" if want in late else "TRIAL_MISS", want, flush=True)
         expect.bad += want not in late
     raise SystemExit(bool(expect.bad or good))

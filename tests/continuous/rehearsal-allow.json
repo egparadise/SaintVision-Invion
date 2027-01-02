@@ -72,6 +72,14 @@
   {
    "path": "/run/runc",
    "reason": "the engine's own state of running containers"
+  },
+  {
+   "path": "/opt/hca/logs",
+   "reason": "the hosted machine's agent writes its own log here. no field PC has it"
+  },
+  {
+   "path": "/var/lib/snapd/state.json",
+   "reason": "the hosted image's snapd rewrites this one file by itself. nothing here uses snap"
   }
  ],
  "services": [],

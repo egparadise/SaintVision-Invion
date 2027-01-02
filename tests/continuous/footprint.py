@@ -259,10 +259,11 @@ class Machine:
             jobs += [("find", os.path.join(p, name), "-printf", FORMAT) for p in SLOW if os.path.isdir(p) for name in sorted(os.listdir(p))]
         with ThreadPoolExecutor(8) as pool:
             raw = b"".join(pool.map(lambda job: self.run(*job, ok=(0, 1), limit=900 if whole else 120), jobs))
+        late = [p for p in self.noise if p.startswith(tuple(s + "/" for s in SLOW))]   # not cut by the walk of the large folders
         out = {}
         for row in raw.split(b"\0")[:-1]:
             *info, path = row.decode("utf8", "backslashreplace").split("\t", 10)
-            if ENGINE.fullmatch(path):
+            if ENGINE.fullmatch(path) or any(inside(path, p) for p in late):
                 continue
             out[path] = tuple(info)
         need("/etc" in out and "/root" in out, self.name + " file list is incomplete")
