@@ -48,6 +48,9 @@ def complete(linux,cycle,doc,authorize):
             out=linux.svc.block(140,**args,BATCH=batch,SLOT=slot)
             assert sha(receipt) in out and re.search(r'"staged":\s*true',out)
             print("FIRST_STAGED",slot,flush=True)
+            if slot=="node1":
+                from loss_window import restart_during_install
+                restart_during_install(linux, cycle)
         retain_control_certificate(linux.state,linux.r.tmp/"retired-control")
         out=linux.svc.block(141,**args,COMMITS=commits)
         assert re.search(r'"committed":\s*true',out)

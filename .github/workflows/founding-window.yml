@@ -134,7 +134,7 @@ jobs:
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done
           test "$(grep -Fc NB199_LINUX_GATEWAY_OK "$RUNNER_TEMP/founding.log")" = 3
-          for mark in NB197_FOUR_RECHECK_OK API_WINDOW_TIMEOUT_CLOSED EARLY_APPROVAL_CLOSED DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
+          for mark in STAGING_API_ONLY_CLOSED_OK STAGING_OLD_VOLUME_FIVE_FRESH_OK NB197_FOUR_RECHECK_OK API_WINDOW_TIMEOUT_CLOSED EARLY_APPROVAL_CLOSED DEPARTURE_FRESH_APPROVAL_OK FOUR_AFTER_API_STOP_OK; do
             test "$(grep -Fc "$mark" "$RUNNER_TEMP/founding.log")" = 1
           done
       - name: Close disposable screen

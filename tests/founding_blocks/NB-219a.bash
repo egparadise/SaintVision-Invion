@@ -13,33 +13,62 @@ API=saintvision-control-plane
 on() { docker ps -q --filter "name=^/$1\$"; }
 off() { local c n; for c in "$@"; do n="$(on "$c")" || { echo '중단: 컨테이너 상태를 읽지 못했습니다' >&2; return 2; }; [ -z "$n" ] || { echo "중단: $c가 켜져 있습니다" >&2; return 2; }; done; }
 quiet() { # 비상 정지, 임대, 보내는 중, 열린 작업 창
-  local n; n="$(timeout 20 docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "SELECT concat_ws(' ', (SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id='$TENANT'), (SELECT count(*) FROM inv.resource_leases WHERE tenant_id='$TENANT' AND released_at IS NULL), (SELECT count(*) FROM inv.execution_deliveries WHERE tenant_id='$TENANT' AND phase IN ('queued','uncertain')), (SELECT count(*) FROM inv.execution_sessions WHERE tenant_id='$TENANT' AND node_state<>'stopped'))")" || { echo '중단: DB에서 상태를 읽지 못했습니다' >&2; return 2; }
+  local n; n="$(timeout 20 docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "SELECT concat_ws(' ', (SELECT kill_switch FROM inv.tenant_controls WHERE tenant_id='$TENANT'), (SELECT count(*) FROM inv.resource_leases l JOIN inv.resources x USING(tenant_id,resource_id) WHERE l.tenant_id='$TENANT' AND l.released_at IS NULL AND NOT EXISTS(SELECT FROM inv.node_channels c WHERE (c.tenant_id,c.node_id)=(x.tenant_id,x.node_id) AND NOT c.enabled)), (SELECT count(*) FROM inv.execution_deliveries x WHERE x.tenant_id='$TENANT' AND x.phase IN ('queued','uncertain') AND NOT EXISTS(SELECT FROM inv.node_channels c WHERE (c.tenant_id,c.node_id)=(x.tenant_id,x.node_id) AND NOT c.enabled)), (SELECT count(*) FROM inv.execution_sessions x WHERE x.tenant_id='$TENANT' AND x.node_state<>'stopped' AND NOT EXISTS(SELECT FROM inv.node_channels c WHERE (c.tenant_id,c.node_id)=(x.tenant_id,x.node_id) AND NOT c.enabled)))")" || { echo '중단: DB에서 상태를 읽지 못했습니다' >&2; return 2; }
   [ "$n" = 't 0 0 0' ] || { echo "중단: 배정 차단과 새 작업 0이 아닙니다(차단, 임대, 보내는 중, 열린 작업 창 순서): $n" >&2; return 3; }; }
 off "$API" saintvision-worker saintvision-observer saintvision-control-plane-approval-only; quiet
 inside() { docker run --rm --log-driver=none --pull=never --network none --read-only --user 65532:65532 --entrypoint /bin/cat --mount "type=volume,source=$API_VOLUME,target=/c,readonly,volume-nocopy" "$(docker inspect --type container --format '{{.Image}}' saintvision-postgres)" "/c/$1"; }
 docker volume inspect "$API_VOLUME" "$WORKER_VOLUME" >/dev/null
+CHANNELS="$(timeout 20 docker exec -e PGOPTIONS='-c default_transaction_read_only=on' saintvision-postgres psql -U postgres -d saintvision -X -v ON_ERROR_STOP=1 -Atc "SELECT coalesce(json_agg(json_build_array(c.node_id,c.enabled,c.version,c.certificate_sha256,(SELECT json_build_array(a.version,a.action,a.certificate_sha256) FROM inv.node_channel_audit a WHERE (a.tenant_id,a.node_id)=(c.tenant_id,c.node_id) ORDER BY a.version DESC LIMIT 1))),'[]') FROM inv.node_channels c WHERE c.tenant_id='$TENANT'")" || { echo '중단: DB에서 노드 등록을 읽지 못했습니다' >&2; exit 2; }
 NAMES="$(inside api.json | "$PYTHON_BIN" -I -c 'import json,re,sys
 c=json.load(sys.stdin); w=c["workspace"]; names=[c["identity"]["jwks_file"].rsplit("/",1)[1], w["tls"]["certificate_file"].rsplit("/",1)[1]]
 if c["identity"]["tenant_id"]!=sys.argv[1] or any(not re.fullmatch("[A-Za-z0-9][A-Za-z0-9._-]{0,80}",n) for n in names): sys.exit(1)
 print(*names)' "$TENANT")" || { echo '중단: 지금 설정을 읽지 못했습니다. API를 켜지 않았습니다' >&2; exit 3; }
 KEYS="$(inside "${NAMES% *}" | base64 -w0)"; CERT="$(inside "${NAMES#* }" | base64 -w0)"
-"$PYTHON_BIN" -B - "$REPO/tools" "$KEYS" "$CERT" "$MINUTES" <<'PY' || { echo '중단: 설정의 인증서나 로그인 공개키를 쓸 수 없습니다. NB-154부터 봅니다. API를 켜지 않았습니다' >&2; exit 3; }
+CURRENT="$("$PYTHON_BIN" -B - "$REPO/tools" "$KEYS" "$CERT" "$MINUTES" "$CHANNELS" <<'PY'
 import json, sys, time
 from base64 import b64decode
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
 from cryptography import x509
-from node_transition_approval import TRUST, secure
-keys, cert = b64decode(sys.argv[2]), b64decode(sys.argv[3]); need = int(sys.argv[4]) * 60 + 600
+from build_normal_renewal_pilot import RESULT
+from node_transition_approval import TRUST, digest, secure
+def need(ok, why):
+    if not ok: raise SystemExit(why)
+keys, cert = b64decode(sys.argv[2]), b64decode(sys.argv[3]); span = int(sys.argv[4]) * 60 + 600
+channels = {row[0]: row[1:] for row in json.loads(sys.argv[5])}
 state = secure(Path(secure(TRUST / "layout-state").read_text("utf8").strip()))
-if json.loads(secure(state / "leaf-rotation-batch.json").read_bytes())["phase"] != "finalized": raise SystemExit("갱신의 마감이 끝나지 않았습니다")
-if cert != secure(state / "control-cert.pem").read_bytes(): raise SystemExit("설정의 서버 인증서가 지금 것이 아닙니다")
-until = x509.load_pem_x509_certificates(cert)[0].not_valid_after_utc
-if until < datetime.now(timezone.utc) + timedelta(seconds=need): raise SystemExit("서버 인증서가 먼저 끝납니다")
-if json.loads(keys)["expiresAt"] < time.time() + need: raise SystemExit("로그인 공개키가 먼저 끝납니다")
-print("API_CONFIG_CURRENT", until.strftime("%Y-%m-%dT%H:%M:%SZ"))
+raw = secure(state / "leaf-rotation-batch.json").read_bytes(); journal = json.loads(raw); phase = journal["phase"]
+need(phase in ("prepared", "staging", "staged", "switched", "finalized"), "갱신 단계를 알 수 없습니다")
+need(cert == secure(state / "control-cert.pem").read_bytes(), "설정의 서버 인증서가 지금 것이 아닙니다")
+leaf = x509.load_pem_x509_certificates(cert)[0]; until = leaf.not_valid_after_utc
+if phase != "finalized":
+    root = secure(Path(secure(TRUST / "renewal-package").read_text("utf8").strip())); script = secure(root / "tools/lan_pilot.py")
+    need(digest(script.read_bytes()) == RESULT, "갱신 꾸러미가 승인된 것이 아닙니다")
+    sys.path.insert(0, str(script.parent))
+    import lan_pilot as pilot
+    manifest, batch, members = pilot._batch_material(secure(Path(journal["bundlePath"])))
+    need(digest(manifest) == journal["batchDigest"], "갱신 묶음과 진행 기록이 다릅니다")
+    need(pilot.fingerprint(leaf) == batch["nextControlCertificateSHA256" if phase == "switched" else "currentControlCertificateSHA256"], "서버 인증서가 이 갱신 단계의 것이 아닙니다")
+    until = min(until, datetime.fromisoformat(batch["overlapExpiresAt"].replace("Z", "+00:00")))
+    staged, revoked = set(journal["stagedNodeIds"]), []
+    need(staged <= set(members) and {n for n, row in channels.items() if row[0]} <= set(members) <= set(channels), "켜진 등록이 이 갱신 묶음과 다릅니다")
+    for name, (_, spec, _) in members.items():
+        moved = name in staged
+        version, pin = (spec["targetChannelVersion"], spec["nextNodeCertificateSHA256"]) if moved else (spec["currentChannelVersion"], spec["currentNodeCertificateSHA256"])
+        enabled, *now = channels[name]
+        if enabled: need(now[:2] == [version, pin], "노드 등록이 진행 기록과 다릅니다: " + name)
+        else:
+            need(now == [version + 1, pin, [version + 1, "revoke", pin]], "꺼진 등록의 회수 근거가 없습니다: " + name); revoked.append(name)
+    need(len(revoked) <= 1, "이번 갱신에서 회수한 자리가 둘 이상입니다")
+    need(phase != "switched" or set(members) - set(revoked) <= staged, "전환 뒤인데 설치가 끝나지 않은 노드가 있습니다")
+need(until >= datetime.now(timezone.utc) + timedelta(seconds=span), "서버 인증서나 겹침이 먼저 끝납니다")
+need(json.loads(keys)["expiresAt"] >= time.time() + span, "로그인 공개키가 먼저 끝납니다")
+print("API_CONFIG_CURRENT", phase, until.strftime("%Y-%m-%dT%H:%M:%SZ"), file=sys.stderr)
+print(state / "leaf-rotation-batch.json", digest(raw))
 PY
+)" || { echo '중단: 설정의 인증서나 로그인 공개키를 쓸 수 없습니다. NB-154부터 봅니다. API를 켜지 않았습니다' >&2; exit 3; }
+same() { [ "$(sha256sum <"${CURRENT% *}")" = "${CURRENT##* }  -" ] || { echo '중단: 켜 둔 동안 갱신이 진행되었습니다' >&2; return 4; }; }
 COMPOSE=(docker compose --project-name "${INV_RELEASE_COMPOSE_PROJECT:?}" -f docker-compose.prod.yml)
 case "${INV_LOCAL_MODELS:-0}" in 0) ;; 1) COMPOSE+=(-f deploy/release/local-models.compose.yml);; *) echo '중단: INV_LOCAL_MODELS가 0이나 1이 아닙니다' >&2; exit 2;; esac
 case "${INV_UPLOAD_TLS:-0}" in 0) ;; 1) COMPOSE+=(-f deploy/release/pc3-upload-client.compose.yml);; *) echo '중단: INV_UPLOAD_TLS가 0이나 1이 아닙니다' >&2; exit 2;; esac
@@ -62,7 +91,7 @@ while (( SECONDS < LIMIT )); do
 done
 [ "$OK" = 1 ] || { echo '중단: 90초 안에 준비되지 않았습니다' >&2; exit 1; }
 [ "$DATA" = "$(docker inspect --format '{{.Id}} {{.State.StartedAt}}' saintvision-postgres saintvision-minio)" ] || { echo '중단: 켜는 동안 데이터 서비스가 바뀌었습니다' >&2; exit 3; }
-off saintvision-worker saintvision-observer; quiet
+off saintvision-worker saintvision-observer; quiet; same
 echo "API_ONLY_READY $UNTIL"
 echo '승인을 마쳤거나 그만두려면 STOP을 적고 Enter를 누릅니다. 이 창을 닫으면 API가 멈춥니다.'
 while (( SECONDS < END )); do
@@ -70,7 +99,7 @@ while (( SECONDS < END )); do
   if [ "$LINE" = STOP ]; then exit 0; fi
   [ "$RC" = 0 ] || [ "$RC" -gt 128 ] || { echo '중단: 이 창의 입력이 끊겼습니다' >&2; exit 4; }
   [ -n "$(on "$API")" ] || { echo '중단: API가 스스로 꺼졌습니다' >&2; exit 4; }
-  off saintvision-worker saintvision-observer; quiet
+  off saintvision-worker saintvision-observer; quiet; same
 done
 echo '중단: 정한 시간이 지났습니다. 승인이 남았으면 다시 붙입니다' >&2; exit 4
 )

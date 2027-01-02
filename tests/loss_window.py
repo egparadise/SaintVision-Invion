@@ -186,6 +186,52 @@ def approval_api(svc, *, expire=False):
         assert "API_ONLY_STOPPED" in svc.block("219b")
 
 
+def restart_during_install(linux, cycle):
+    """API process outage, intact data services. Use the previous configuration unchanged."""
+    assert os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
+    svc = linux.svc
+    journal = json.loads((linux.state/"leaf-rotation-batch.json").read_bytes())
+    batch_raw = (cycle.bundle/"batch.json").read_bytes()
+    batch = json.loads(batch_raw)
+    assert journal["batchDigest"] == digest(batch_raw) and journal["phase"] == "staging"
+    assert journal["stagedNodeIds"] == [linux.ids["node1"]]
+    cert = (linux.state/"control-cert.pem").read_bytes()
+    assert x509.load_pem_x509_certificate(cert).fingerprint(hashes.SHA256()).hex() == batch["currentControlCertificateSHA256"]
+    assert datetime.now(timezone.utc) < datetime.fromisoformat(batch["overlapExpiresAt"])
+    volumes = [next(m["Name"] for m in info(n)["Mounts"] if m["Destination"].startswith("/run/saintvision"))
+               for n in WRITERS]
+    assert all(info(n)["State"]["Running"] for n in WRITERS)
+    run("docker", "stop", WRITERS[0])
+    assert not info(WRITERS[0])["State"]["Running"]
+    assert all(info(n)["State"]["Running"] for n in WRITERS[1:])
+    run("docker", "stop", *WRITERS[1:])
+    stopped(linux.r, False, 5)
+    pointer = TRUST/"renewal-package"
+    if not pointer.exists():
+        linux.r.put(pointer, str(cycle.pilot.parents[1]).encode())
+    assert pointer.read_text().strip() == str(cycle.pilot.parents[1])
+    with approval_api(svc):
+        stopped(linux.r, True, 5)
+    stopped(linux.r, False, 5)
+    print("STAGING_API_ONLY_CLOSED_OK", flush=True)
+    assert "FOUNDED_SERVER_READY" in svc.block(155, GATE="closed", confirm=True)
+    for n, volume in zip(WRITERS, volumes):
+        spec = info(n)
+        mount = next(m for m in spec["Mounts"] if m["Destination"].startswith("/run/saintvision"))
+        assert spec["State"]["Running"] and mount["Name"] == volume
+        assert cert in [p.read_bytes() for p in Path(mount["Source"]).glob("*.pem")]
+    with psycopg.connect(linux.r.owner, autocommit=True) as db:
+        start = db.execute("SELECT clock_timestamp()").fetchone()[0]
+        for _ in range(60):
+            rows = svc.sample(db)
+            if all(s=="online" and ts>start and v==(2 if node==linux.ids["node1"] else 1) and ok
+                   for node,s,ts,v,ok,_ in rows):
+                print("STAGING_OLD_VOLUME_FIVE_FRESH_OK", flush=True)
+                return
+            time.sleep(1)
+    raise RuntimeError("mixed channel probes missing")
+
+
 def after_close(linux, cycle):
     assert os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
     assert os.geteuid() == 0 and os.getenv("INV_FOUNDING_REAL_WAIT") == "1"
@@ -203,10 +249,6 @@ def after_close(linux, cycle):
     assert 1198 < time.monotonic() - start < 1450
     stopped(r, False, 5)
     print("API_WINDOW_TIMEOUT_CLOSED", flush=True)
-    pointer = TRUST/"renewal-package"
-    if not pointer.exists():
-        r.put(pointer, str(cycle.pilot.parents[1]).encode())
-    assert pointer.read_text().strip() == str(cycle.pilot.parents[1])
     login = r.tmp/"departure-login"
     access = psycopg.conninfo.conninfo_to_dict(r.owner)
     r.put(login, (access["user"]+"\n"+access["password"]+"\n").encode())
