@@ -290,6 +290,11 @@ def split(linux, cycle, csrs, number, secret):
             *[v for file in csrs.values() for v in ("--csr", file)],
         ]
 
+    if os.getenv("INV_STUCK"):      # the product accepts a request only when this is at most the safety window
+        from datetime import datetime, timezone
+        until = min(pilot.x509.load_pem_x509_certificate(pilot.node_certificate_path(cycle.state, state, n).read_bytes()).not_valid_after_utc for n in active)
+        print("DEPART RENEWAL", number, "hours left", round((until - datetime.now(timezone.utc)).total_seconds() / 3600, 1),
+              "safety window", args.safety_window_hours, flush=True)
     cycle.cp("request-leaf-renewal", *inputs())
     raw = request.read_bytes()
     if os.getenv("INV_FOUR_RELAY") == "1" and number == 2:
