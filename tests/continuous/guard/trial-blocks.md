@@ -51,3 +51,15 @@ echo made >/usr/share/trial-block/made
 test -d /etc
 )
 ```
+
+### NB-906 (puts one file on another machine, then asks a person)
+
+```bash
+( start || exit; umask 077
+FAR='<PC4의 폴더>'
+NAME='<파일 이름>'
+echo kept | docker exec -i pc4 sh -c 'cat >"$1"' sh "$FAR/$NAME"
+read -r -p '이어서 하려면 GO 를 적으세요: ' WORD </dev/tty
+[ "$WORD" = GO ]
+)
+```

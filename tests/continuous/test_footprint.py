@@ -1,7 +1,7 @@
 """Parts that need no machine: what counts as an official block, and what the allow list may say."""
 import copy, json, unittest
 import footprint
-from footprint import Blocks, Refused, absent, blocks_in, carry, check_allow, compare, empties, excuses, managed, place, plain_hosts, read_all, settings, sha, shown
+from footprint import Blocks, Refused, Window, absent, blocks_in, carry, check_allow, compare, empties, excuses, managed, place, places, plain_hosts, read_all, settings, sha, shown
 
 DOC = """### NB-1
 ```bash
@@ -105,10 +105,35 @@ class Allow(unittest.TestCase):
             self.refuse("noise", path=bad, reason="long enough reason")
         self.refuse("services", machine="pc3", kind="file", what="/etc/saintvision/x/y", running="container:api", reason="long enough reason")
         self.refuse("services", machine="pc3", kind="file", what="/var/*", running="container:api", reason="long enough reason")
-        self.refuse("reaches", block="1.1", machines=["pc9"], reason="long enough reason")
+        at = dict(kind="file", what="{FAR}/{NAME}", change=["made"])
+        check_allow(dict(self.base, reaches=[dict(block="1.1", machine="pc4", places=[at], reason="long enough reason")]))
+        for machine, places in (("pc9", [at]), ("pc4", []), ("pc4", [dict(at, what="/srv/*")]), ("pc4", [dict(at, what="*")]), ("pc4", [dict(at, what="{FAR}/**")]), ("pc4", [dict(at, what="{FAR}/../x")]),
+                                ("pc4", [dict(at, change=["mode"])]), ("pc4", [dict(at, kind="process", what="*")])):
+            self.refuse("reaches", block="1.1", machine=machine, places=places, reason="long enough reason")
+        box = dict(kind="container", machine="pc3", what="old", runs=dict(image="i", command=["sleep"], network="none"))
+        check_allow(dict(self.base, allow=[dict(self.row, **box)]))
+        for bad in (dict(what="old*"), dict(machine="pc2"), dict(change=["made", "started"]), dict(runs=dict(image="i", command=[], network="none"))):
+            self.refuse("allow", **(box | bad))
+        self.refuse("allow", kind="container", machine="pc3", what="old")
+        self.refuse("allow", change=["mode"])
+        self.refuse("allow", change=["made"], final=dict(mode="755"))
+        check_allow(dict(self.base, allow=[dict(self.row, change=["mode"], final=dict(mode="755"))]))
         self.refuse("joined", blocks=["1.1"], reason="long enough reason")
         doc = dict(self.base, allow=[self.row, self.row])
         self.assertRaises(Refused, check_allow, doc)
+
+
+class Reach(unittest.TestCase):
+    def test_places(self):
+        rows = [dict(block="1.1", machine="pc4", places=[dict(kind="file", what="{<PC4의 폴더>}/base/{NAME}.part*", change=["made"])], reason="")]
+        found = lambda top, name: [("1.1", [(("blank", "<PC4의 폴더>"), top), (("NAME", "NAME='<이름>'"), name)])]
+        w = Window("pc3", places(rows, found("/srv/a", "'b.tar'")), "1.1")
+        for name, what, change, good in (("pc3", "/anything", "mode", True), ("pc4", "/srv/a/base/b.tar.partial", "made", True), ("pc4", "/srv/a/base/b.tar.partial", "mode", False), ("pc4", "/srv/a/base/bxtar.partial", "made", False),
+                                         ("pc4", "/srv/a/base/b.tar.part/x", "made", False), ("pc4", "/srv/a/base/other", "made", False), ("pc5", "/srv/a/base/b.tar.partial", "made", False)):
+            self.assertEqual(w.owns(name, "file", what, (change,)), good, (name, what, change))
+        # A star a person typed is a letter, and an empty blank names nothing.
+        self.assertFalse(Window("pc3", places(rows, found("/srv/*", "b")), "1.1").owns("pc4", "file", "/srv/a/base/b.part", ("made",)))
+        self.assertEqual([places(rows, found(*v)) for v in (("", "b"), ("/srv/..", "b"))], [[], []])
 
 
 class Differences(unittest.TestCase):

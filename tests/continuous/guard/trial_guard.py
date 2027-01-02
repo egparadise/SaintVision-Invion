@@ -12,7 +12,7 @@ faulthandler.dump_traceback_later(240, repeat=True)
 mode = sys.argv[1]
 WORK = Path(os.environ["RUNNER_TEMP"])
 DOC = here / "trial-blocks.md"
-T0, MAKE, ASK, DATA, LARGE, LOOK = fp.blocks_in(DOC.read_text("utf8"))
+T0, MAKE, ASK, DATA, LARGE, LOOK, FAR = fp.blocks_in(DOC.read_text("utf8"))
 
 def sh(*args, data=None):
     return subprocess.run(args, input=data, check=True, capture_output=True, text=True, timeout=300).stdout.strip()
@@ -47,7 +47,7 @@ ctx = dict(users={}, middle={})
 job_channels.attach(ctx, ids)
 guard.attach(ctx)
 guard.blocks.add("T0.1", T0)
-for label, body in (("901", MAKE), ("902", ASK), ("903", DATA), ("904", LOOK), ("905", LARGE)):
+for label, body in (("901", MAKE), ("902", ASK), ("903", DATA), ("904", LOOK), ("905", LARGE), ("906", FAR)):
     guard.blocks.add(label, body)
 guard.seal(ids, {pc: "trial-plain" for pc in ids})
 if ("db-role", "trial-postgres/unreadable") in guard.state["pc3"]["rest"]:
@@ -74,7 +74,15 @@ def expect(name, *wanted):
     else:
         print("TRIAL_CAUGHT" if wanted else "TRIAL_QUIET", name, flush=True)
 expect.seen, expect.bad = len(guard.found), 0
+if mode == "system":
+    # What building the machines may do ends with the seal, not with the next stage.
+    sh("iptables", "-I", "INPUT", "-p", "tcp", "--dport", "4", "-j", "ACCEPT")
 guard.stage("trial")
+if mode == "system":
+    got = guard.found[expect.seen:]
+    print("TRIAL_CAUGHT" if got == [("network", "pc3", "firewall rules", "changed")] else "TRIAL_MISS", "allowed only while the machines are built", got, flush=True)
+    expect.bad += got != [("network", "pc3", "firewall rules", "changed")]
+    expect.seen = len(guard.found)
 
 if mode == "closed":
     found = set(guard.found)
@@ -319,6 +327,43 @@ def waiting():
     rc, _ = ctx["prompt"]("pc2", ask, [("GO 를 적으세요: ", "NO")])
     expect("an answer nobody showed", ("value", "pc2", "902:answer1", "made"))
 
+def reach():
+    """On another machine only the named file is the block's. And nothing is a block's while a program the trial left there is alive."""
+    mark = re.compile("이어서 하려면 GO 를 적으세요: ")
+    def far(name, work=lambda: None):
+        def answer(_):
+            work()
+            return "GO"
+        block("pc3", FAR, [(mark, answer)], FAR="/srv/far", NAME=name)
+    given = [("value", "pc3", "906:" + n, "made") for n in ("FAR", "NAME")]
+    inside("pc4", "mkdir /srv/far")
+    expect("the far folder", ("file", "pc4", "/srv/far", "made"))
+    far("first")
+    expect("only the named file is the block's", *given)
+    later = "nohup sh -c 'sleep 30; echo x >%s' >/dev/null 2>&1 &"
+    inside("pc4", later % "/srv/far/aside")
+    includes("a program left on the other machine", "pc4", ("process", "sh"))
+    far("second", lambda: time.sleep(40))
+    expect("another file beside it", *given, ("file", "pc4", "/srv/far/aside", "made"), ("file", "pc4", "/srv/far/second", "made+shared"))
+    far("third")
+    expect("the left program has ended", *given)
+    inside("pc2", later % "/srv/aside")
+    includes("a program left on the block's own machine", "pc2", ("process", "sh"))
+    block("pc2", ASK, [(mark, lambda _: (time.sleep(40), "GO")[1])], OUT="/srv/one")
+    includes("its file is not the block's", "pc2", ("file", "/srv/aside"))
+    block("pc2", MAKE, OUT="/srv/after")
+    expect("the block's own machine is quiet again", ("value", "pc2", "901:OUT", "made"))
+    sh("docker", "run", "-d", "--name", "trial-box", "--network", "none", "trial-plain", "sleep", "901")
+    expect("the right name with another command", ("container", "pc3", "trial-box", "made"))
+    sh("docker", "rm", "-f", "trial-box")
+    expect("taken away", ("container", "pc3", "trial-box", "removed"))
+    sh("docker", "run", "-d", "--name", "trial-box", "--network", "none", "trial-plain", "sleep", "900")
+    expect("the container the entry describes")
+    os.chmod("/srv/host-one/made", 0o666)
+    expect("an allowed change to another right", ("file", "pc3", "/srv/host-one/made", "mode"))
+    os.chmod("/srv/host-one/made", 0o640)
+    expect("the right the entry names")
+
 def system():
     """Settings of the machine that leave no file, access lists, and the parts of a database beside its rows."""
     sh("setfacl", "-d", "-m", "u:1:rwx", "/srv/host-one")
@@ -374,7 +419,7 @@ def large():
     print("TRIAL_MISS" if extra else "TRIAL_QUIET", "the block's own and the package's own", *extra, flush=True)
     expect.bad += bool(extra)
 
-MIXED = {"files": files, "machines": machines, "blocks": blocks, "volumes": volumes, "waiting": waiting, "system": system, "large": large}
+MIXED = {"files": files, "machines": machines, "blocks": blocks, "volumes": volumes, "waiting": waiting, "system": system, "reach": reach, "large": large}
 MIXED[mode]()
 if not guard.done and guard.finish():
     print("TRIAL_MISS pass in spite of violations", flush=True)

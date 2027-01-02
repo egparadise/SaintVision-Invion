@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [clean, files, machines, blocks, volumes, waiting, system, large, late, closed]
+        mode: [clean, files, machines, blocks, volumes, waiting, system, large, late, closed, reach]
     steps:
       - uses: actions/checkout@v4
         with:
