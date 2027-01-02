@@ -1,0 +1,1 @@
+[[ $DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] && test "$(docker image inspect -f '{{.Id}}' "$POSTGRES")" = "$POSTGRES" && docker image inspect -f '{{json .RepoDigests}}' "$POSTGRES" | grep -qF "@$DIGEST\"" || { echo '중단: PC3의 DB와 같은 이미지가 아닙니다. NB-223부터 다시 합니다' >&2; exit 2; }

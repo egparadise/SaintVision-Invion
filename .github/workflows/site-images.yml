@@ -1,0 +1,44 @@
+name: Field input rehearsal
+on:
+  push:
+    branches: [ci/codex/site-images]
+permissions:
+  contents: read
+env:
+  REVISION: 6d33bc7117cb51c2d1932ff6a769c3e3c17df3dc
+  PACKAGE_KIND: rehearsal
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: trial
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: product
+          ref: ${{ env.REVISION }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test evidence and archive input on a disposable runner
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo mkdir -p /opt/saintvision
+          sudo cp -r product /opt/saintvision/repo
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install -q -r product/requirements-backend.txt
+          T=trial/tests/backend_archive/trial_inputs.py
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" "$RUNNER_TEMP/venv/bin/python" -B "$T" evidence
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" "$RUNNER_TEMP/venv/bin/python" -B "$T" images
+          D=$(mktemp -d)
+          echo '{"features":{"containerd-snapshotter":false}}' >"$D/daemon.json"
+          sudo dockerd --config-file "$D/daemon.json" --data-root "$D/data" --exec-root "$D/run" --pidfile "$D/docker.pid" --host "unix://$D/docker.sock" --bridge=none --iptables=false --ip6tables=false --ip-masq=false --ip-forward=false --storage-driver=vfs >"$D/log" 2>&1 &
+          export DOCKER_HOST="unix://$D/docker.sock"
+          for i in {1..60}; do if docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          test "$(docker info -f '{{.DockerRootDir}}')" = "$D/data"
+          sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" DOCKER_HOST="$DOCKER_HOST" "$RUNNER_TEMP/venv/bin/python" -B "$T" digest

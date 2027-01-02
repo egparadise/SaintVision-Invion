@@ -1,0 +1,158 @@
+"""Read a separately approved list. No compose up, image removal or build."""
+from pathlib import Path
+import hashlib,json,os,re,shutil,stat,subprocess,sys,tarfile
+
+PG="postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"
+PG_TOOL="postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084"
+STORAGE="coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629"
+PROXY="nginx@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce"
+LOGIN="quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165"
+EXTERNAL={PG:"postgres:16-alpine",PG_TOOL:"postgres:16",STORAGE:None,PROXY:None,LOGIN:None}
+ROLES=("control-plane","worker","observer")
+def need(ok,msg):
+    if not ok:raise ValueError(msg)
+def unique(items):
+    d=dict(items)
+    need(len(d)==len(items),"duplicate key")
+    return d
+def parse(data):return json.loads(data,object_pairs_hook=unique)
+def sha(data):return hashlib.sha256(data).hexdigest()
+def filehash(path):
+    with path.open("rb") as stream:return hashlib.file_digest(stream,"sha256").hexdigest()
+def regular(path):
+    s=path.lstat()
+    need(path.resolve(strict=True)==path and stat.S_ISREG(s.st_mode) and s.st_nlink==1,"file type")
+    if os.name!="nt":need(s.st_uid==os.geteuid() and not s.st_mode&0o022,"file owner")
+def docker(*args):
+    return subprocess.run(["docker",*args],capture_output=True,timeout=1800,check=True).stdout.decode().strip()
+def inspect(ref):
+    row,=parse(docker("image","inspect",ref))
+    need(row["Os"]=="linux" and row["Architecture"]=="amd64","platform")
+    return row
+def tags():
+    result={}
+    for row in docker("image","ls","--no-trunc","--format","{{.Repository}}:{{.Tag}} {{.ID}}").splitlines():
+        name,ident=row.split()
+        if "<none>" not in name:
+            need(result.setdefault(name,ident)==ident,"duplicate tag")
+    return result
+
+def archive(path,tag,revision):
+    regular(path)
+    with tarfile.open(path,"r:") as t:
+        files={}
+        for m in t:
+            if m.isdir():continue
+            need(m.isfile() and m.name not in files and re.fullmatch(r"manifest.json|index.json|oci-layout|blobs/sha256/[a-f0-9]{64}",m.name),"tar layout")
+            files[m.name]=m
+        def raw(name):
+            need(files[name].size<16*1024*1024,"metadata size")
+            return t.extractfile(files[name]).read()
+        def blob(desc):
+            digest=desc["digest"]
+            need(re.fullmatch("sha256:[a-f0-9]{64}",digest),"blob name")
+            name="blobs/sha256/"+digest[7:]
+            need(files[name].size==desc["size"],"blob size")
+            with t.extractfile(files[name]) as stream:
+                need(hashlib.file_digest(stream,"sha256").hexdigest()==digest[7:],"blob hash")
+            return name
+        item,=parse(raw("manifest.json"))
+        need(item["RepoTags"]==[tag],"archive tag")
+        top,=parse(raw("index.json"))["manifests"]
+        ann=top.get("annotations",{})
+        need(ann.get("io.containerd.image.name")==tag and ann.get("org.opencontainers.image.ref.name") in (tag,revision),"OCI tag")
+        manifest=parse(raw(blob(top)))
+        config=blob(manifest["config"])
+        layers=[blob(layer) for layer in manifest["layers"]]
+        need(config==item["Config"] and layers==item["Layers"] and layers,"archive mismatch")
+        cfg=parse(raw(config))
+        need((cfg["os"],cfg["architecture"])==("linux","amd64") and
+             cfg["config"]["Labels"]["org.opencontainers.image.revision"]==revision,"image revision")
+        return dict(revision=revision,tag=tag,platform="linux/amd64",archive=filehash(path),
+                    imageId=manifest["config"]["digest"],manifest=top["digest"])
+
+def check(row,entry):
+    need(row["Id"] in (entry["imageId"],entry["manifest"]) and
+         row["Config"]["Labels"]["org.opencontainers.image.revision"]==entry["revision"],"unapproved ID or revision")
+    return row["Id"]
+def available():
+    if os.name=="nt":
+        result=docker("system","df","--format","json")
+        need(result,"Docker Desktop disk check")
+        return shutil.disk_usage(Path.cwd()).free
+    root=Path(docker("info","--format","{{.DockerRootDir}}"))
+    return min(shutil.disk_usage(p).free for p in (root,Path("/var/lib/containerd")) if p.is_dir())
+def unused(project):
+    for args in (("ps","-aq"),("volume","ls","-q"),("network","ls","-q")):
+        need(not docker(*args,"--filter","label=com.docker.compose.project="+project),"project in use")
+def link(ref,tag):
+    ident=inspect(ref)["Id"]
+    current=tags()
+    if tag not in current:docker("image","tag",ident,tag)
+    need(inspect(tag)["Id"]==ident,"tag conflict")
+def external(ref):
+    row=inspect(ref)
+    names={s.removeprefix("docker.io/").removeprefix("library/") for s in row["RepoDigests"] or []}
+    need(ref in names,"repository digest")
+    if ref==PG:need("PG_VERSION=16.16" in row["Config"]["Env"] or any(x.startswith("PG_VERSION=16.16-") for x in row["Config"]["Env"]),"Postgres package")
+    return row["Id"]
+def receive(pc,root,pin,revision,tree):
+    need(re.fullmatch("PC[1-5]",pc) and re.fullmatch("[a-f0-9]{40}",revision) and re.fullmatch("[a-f0-9]{40}",tree),"inputs")
+    need(root.is_absolute() and root.resolve(strict=True)==root and root.is_dir(),"folder")
+    if os.name!="nt":need(os.geteuid()==0 and root.stat().st_uid==0 and not root.stat().st_mode&0o022,"folder owner")
+    path=root/"approval.json"
+    regular(path)
+    raw=path.read_bytes()
+    need(sha(raw)==pin,"approval hash")
+    data=parse(raw)
+    server=pc=="PC3"
+    need(set(data)==({"revision","tree","node","backend","project"} if server else {"revision","tree","node"}) and
+         data["revision"]==revision and data["tree"]==tree,"source approval")
+    entries=[("node",root/"node-image.tar","localhost/sv-node-candidate:"+revision)]
+    aliases=[]
+    if server:
+        project=data["project"]
+        need(re.fullmatch("[a-z0-9][a-z0-9_-]{2,60}",project),"project")
+        unused(project)
+        aliases=[project+"-"+r+":latest" for r in ROLES]
+        entries.append(("backend",root/"backend.tar","localhost/saintvision-backend:"+revision))
+    size=sum(f.stat().st_size for _,f,_ in entries)
+    need(available()>size*4+(10 if server else 2)*1024**3,"disk space")
+    current=tags()
+    for k,f,tag in entries:
+        entry=data[k]
+        need(archive(f,tag,revision)==entry,"archive approval")
+        for target in [tag]+(aliases if k=="backend" else []):
+            if target in current:check(inspect(target),entry)
+    if server:
+        for ref,alias in EXTERNAL.items():
+            if alias in current:
+                need(external(ref)==inspect(alias)["Id"],"existing official tag differs")
+        for ref,alias in EXTERNAL.items():
+            docker("pull","--platform","linux/amd64",ref)
+            ident=external(ref)
+            if alias:link(ref,alias)
+            print("OFFICIAL_IMAGE",ref,ident,flush=True)
+    for k,f,tag in entries:
+        entry=data[k]
+        regular(f)
+        need(filehash(f)==entry["archive"],"file changed before load")
+        if tag not in tags():docker("image","load","-i",str(f))
+        ident=check(inspect(tag),entry)
+        need(filehash(f)==entry["archive"],"file changed after load")
+        if k=="backend":
+            unused(project)
+            for name in aliases:
+                link(tag,name)
+                need(check(inspect(name),entry)==ident,"compose tag")
+                print("SERVICE_IMAGE",name,ident,flush=True)
+        print("APPROVED_IMAGE",k,ident,flush=True)
+    need(filehash(path)==pin,"approval changed")
+    print("IMAGES_READY",pc,revision,pin)
+if __name__=="__main__":
+    try:
+        pc,root,pin,revision,tree=sys.argv[1:]
+        receive(pc,Path(root),pin,revision,tree)
+    except Exception as e:
+        print("IMAGE_STOP",type(e).__name__,e.args[0] if type(e)==ValueError else "-",file=sys.stderr)
+        sys.exit(2)
