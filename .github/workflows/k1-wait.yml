@@ -1,0 +1,27 @@
+name: K1 synthetic wait
+on:
+  push:
+    branches: [ci/codex/k1-wait]
+permissions:
+  contents: read
+jobs:
+  wait-contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product
+          persist-credentials: false
+      - run: |
+          python3 -m venv env
+          env/bin/pip install cryptography==46.0.3
+          sudo env PYTHONPATH=product/tools env/bin/python -B wait_test.py
