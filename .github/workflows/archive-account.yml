@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - run: |
-          sudo systemctl start ssh
+          sudo systemctl start ssh; command -v setfacl >/dev/null || sudo apt-get install -yqq acl >/dev/null
           docker build -q -f trial/Dockerfile.pc4 --build-arg BASE=ubuntu:${{ matrix.os }} -t pc4 trial
           docker run -d --name pc4 pc4 >/dev/null
           sleep 2

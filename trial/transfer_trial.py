@@ -3,10 +3,11 @@ import hashlib, os, pwd, signal
 from term import *
 root = lambda *a, **k: sh("sudo", *a, **k); on4 = lambda text, user="keeper", **k: sh("docker", "exec", "-u", user, "pc4", "bash", "-c", text, **k)
 IP = sh("docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", "pc4").stdout.strip()
+print(sh("getfacl", "-p", "/home").stdout, flush=True); root("setfacl", "-b", "-k", "/home")  # the runner image gives /home a default ACL, a real PC does not
 for u in ("owner3", "export3"): root("adduser", "--quiet", "--disabled-password", "--gecos", "", u)
 def backup(name, stage, size):
     top = f"/root/b/{name}"; doc = f"import hashlib,json,os;os.umask(0o77);os.makedirs('{top}');raw=os.urandom({size});open('{top}/snapshot.dump','wb').write(raw);open('{top}/manifest.json','w').write(json.dumps(dict(archiveSha256=hashlib.sha256(raw).hexdigest(),archiveBytes=len(raw))))"
-    root("python3", "-c", doc); root("chmod", "700", "/root/b", top); return top, root("sha256sum", top + "/manifest.json").stdout.split()[0], root("sha256sum", top + "/snapshot.dump").stdout.split()[0]
+    root("python3", "-c", doc); root("chmod", "700", "/root/b", top); root("sync"); return top, root("sha256sum", top + "/manifest.json").stdout.split()[0], root("sha256sum", top + "/snapshot.dump").stdout.split()[0]
 def answer(pin, archive, stage, **k):
     return json.dumps({"manifestSha256": pin, "archiveSha256": archive, "revision": {"S4": "0074_device_withdrawal", "S8": "0091_single_operator_approval"}[stage], "rebind": stage == "S8", "network": "none",
                        **{n: True for n in ("pinConfirmed", "contentMatched", "databasePropertiesMatched", "rowCountsMatched", "ownerAclMatched", "sequencesMatched", "removed")}, **k})
@@ -37,7 +38,7 @@ check("the copy is the user's alone", root("stat", "-c", "%U %a", copy, copy + "
 # the user's real transfer from PC5
 pc5 = Path(os.environ["RUNNER_TEMP"]) / "pc5"; (pc5 / "SvSsh").mkdir(parents=True, mode=0o700); phrase = "trial " + os.urandom(6).hex()
 sh("ssh-keygen", "-q", "-t", "ed25519", "-N", phrase, "-f", pc5 / "SvSsh/owner"); pub = (pc5 / "SvSsh/owner.pub").read_text().strip()
-root("bash", "-c", f"install -d -o owner3 -g owner3 -m 700 {home}/.ssh; echo '{pub}' >{home}/.ssh/authorized_keys; chown owner3: {home}/.ssh/authorized_keys"); on4(f"mkdir -m 700 ~/.ssh ~/saintvision-share; echo '{pub}' >~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys")
+root("bash", "-c", f"install -d -o owner3 -g owner3 -m 700 {home}/.ssh; echo '{pub}' >{home}/.ssh/authorized_keys; chown owner3:owner3 {home}/.ssh/authorized_keys"); on4(f"mkdir -m 700 ~/.ssh ~/saintvision-share; echo '{pub}' >~/.ssh/authorized_keys; chmod 600 ~/.ssh/authorized_keys")
 (pc5 / "SvSsh/known_hosts").write_text("".join(f"{h} " + sh("ssh-keyscan", "-t", "ed25519", h).stdout.split(" ", 1)[1] for h in ("127.0.0.1", IP)))
 listing = pc5 / "sites.json"; listing.write_text(json.dumps([dict(slot="node3", host="127.0.0.1", user="owner3", owner=True), dict(slot="node4", host=IP, user="keeper", owner=True)]))
 import pty, select
@@ -66,7 +67,7 @@ check("the user's transfer and the result", code == 0 and "RESULT RETURNED" in g
 block(r3, "257a clear refused when a result is there", a("clear"), 1, "done을", answers=sure); result = copy + ".pc4-restore.json"
 root("cp", "-p", result, "/root/good"); root("-u", "owner3", "bash", "-c", f"sed -i 's/\"contentMatched\": true/\"contentMatched\": false/' {result}"); block(r3, "257a done refuses a failed result", a("done"), 1, "통과가 아닙니다"); check("the copy is still there", root("ls", copy).stdout.split() == ["manifest.json", "snapshot.dump"]); root("cp", "-p", "/root/good", result)
 out = block(r3, "257a done", a("done"), 0, "PC3_COPY_REMOVED"); check("the hash shown is the returned one", shown and shown[1] in out); block(r3, "257a done again", a("done"), 0, "PC3_COPY_REMOVED"); block(r3, "257a look at the end", a("look"), 0, "NEXT 없음"); block(r3, "257a make after the end", a("make"), 1, "이미 쓰고 지웠습니다")
-check("the user's home is clean and root's originals are untouched", root("test", "!", "-e", top).returncode == 0 and untouched() == first)
+check("the user's home is clean and root's originals are untouched", root("test", "!", "-e", top).returncode == 0 and untouched() == first, first + untouched())
 src, pin, arch = backup("eight", "S8", 1_000_000); copy = f"{top}/S8-{pin[:16]}"; e = lambda step: a(step, STAGE="S8", SRC=src, PIN=pin)
 block(r3, "257a S8 make", e("make"), 0, "PC4_COPY_READY"); put = lambda text: root("-u", "owner3", "bash", "-c", f"umask 077; cat >{copy}.pc4-restore.json", input=text)
 put(answer(pin, arch, "S4")); print(root("bash", "-c", f"ls -lanR {top}; id owner3; sudo -u owner3 bash -c umask").stdout, flush=True); block(r3, "257a S8 refuses the S4 revision", e("done"), 1, "통과가 아닙니다"); put(answer(pin, arch, "S8")); block(r3, "257a S8 done", e("done"), 0, "PC3_COPY_REMOVED")
