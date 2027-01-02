@@ -16,6 +16,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           sudo swapoff -a
           cd synthetic330
+          sudo python3 -IB input_test.py
           CGO_ENABLED=0 go build -trimpath -o clone clone.go
           for ver in 26.4.7 26.8.4; do
             mkdir "$ver"

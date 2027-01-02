@@ -110,7 +110,7 @@ func extract(pin string) {
 	must(e)
 	need(info.Mode().IsRegular() && info.Size() > 0)
 	must(f.Close())
-	must(os.Remove(dir + "/plain"))
+
 }
 
 var client = http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -143,7 +143,48 @@ type row struct {
 	Latest                int64
 }
 
-func check(realm string, cut int64) {
+func dbhash() string {
+	f, e := os.Open(home + "/data/h2/keycloakdb.mv.db")
+	must(e)
+	defer f.Close()
+	h := sha256.New()
+	_, e = io.Copy(h, f)
+	must(e)
+	return hex.EncodeToString(h.Sum(nil))
+}
+func exported(realm string) map[string]row {
+	const exportFile = dir + "/export.json"
+	must(exec.Command(home+"/bin/kc.sh", "export", "--db=dev-file", "--file", exportFile).Run())
+	f, e := os.Open(exportFile)
+	must(e)
+	var all []struct {
+		Realm                        string
+		Users                        []struct{ ServiceAccountClientId string }
+		Clients, AuthenticationFlows []json.RawMessage
+	}
+	must(json.NewDecoder(f).Decode(&all))
+	must(f.Close())
+	must(os.Remove(exportFile))
+	out := map[string]row{}
+	for _, v := range all {
+		label := "site"
+		if v.Realm == "master" {
+			label = "master"
+		} else {
+			need(v.Realm == realm)
+		}
+		r := row{Clients: len(v.Clients), Flows: len(v.AuthenticationFlows)}
+		for _, u := range v.Users {
+			if u.ServiceAccountClientId == "" {
+				r.Users++
+			}
+		}
+		out[label] = r
+	}
+	need(len(all) == 2 && len(out) == 2)
+	return out
+}
+func check(realm string, cut int64, expected map[string]row) {
 	user, pw := "offline-"+random(), random()
 	cmd := exec.Command(home+"/bin/kc.sh", "bootstrap-admin", "user", "--username", user, "--password:env", "ONCE", "--no-prompt", "--db=dev-file")
 	cmd.Env = append(os.Environ(), "ONCE="+pw)
@@ -219,6 +260,8 @@ func check(realm string, cut int64) {
 				}
 			}
 		}
+		want := expected[label]
+		need(want.Users == r.Users && want.Clients == r.Clients && want.Flows == r.Flows)
 		out[label] = r
 	}
 	need(len(out) == 2)
@@ -250,7 +293,14 @@ func main() {
 		fmt.Println("PLAIN_OK")
 		must(os.Setenv("HOME", dir))
 		must(os.Setenv("JAVA_OPTS_KC_HEAP", "-Xms96m -Xmx512m"))
-		check(os.Args[3], cut)
+		first := dbhash()
+		expected := exported(os.Args[3])
+		fmt.Println("EXPORT_OK", first)
+		must(os.RemoveAll(home))
+		extract(os.Args[2])
+		need(first == dbhash())
+		must(os.Remove(dir + "/plain"))
+		check(os.Args[3], cut, expected)
 	default:
 		panic(0)
 	}
