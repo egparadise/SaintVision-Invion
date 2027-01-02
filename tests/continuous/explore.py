@@ -100,6 +100,14 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get install -yqq --no-install-recommends 
             phase("NB-242")
             return True
         ctx["pc5_surrogate"]=surrogate
+        user=ctx["user_prompt"]
+        def trace(pc,body,steps=()):
+            rc,txt=user(pc,body,steps)
+            if step=="NB-242":
+                flags=["== nft","== iptables-save","== iptables-legacy-save","RULES_SHA256 ","PC1_FIREWALL_OK ","sudo:","중단:","종료 코드 3","종료 코드 0","Warning","DROP","ACCEPT","exit"]
+                print("EXPLORE_WALL",rc,len(txt.splitlines()),"".join(str(int(k in txt)) for k in flags),flush=True)
+            return rc,txt
+        ctx["user_prompt"]=trace
         class Inputs(dict):
             def __missing__(self,k):
                 if k=="setup" and step=="NB-242":
