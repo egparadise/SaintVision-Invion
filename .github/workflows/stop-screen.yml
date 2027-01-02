@@ -1,0 +1,47 @@
+name: Emergency stop is pressed again on the real screen
+on:
+  push:
+    branches: [ci/claude/stop-screen]
+permissions:
+  contents: read
+jobs:
+  screen:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install disposable test dependencies
+        run: |
+          python -m pip install . ./services/control-plane pytest httpx uvicorn -r requirements-test.txt -r requirements-browser.txt
+          python -m playwright install --with-deps chromium
+          cd apps/web && npm ci
+      - name: Start a disposable database
+        run: |
+          set -euo pipefail
+          python tools/ci_images.py postgres:16
+          export POSTGRES_PASSWORD=$(openssl rand -hex 20)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run --name screen-postgres -d -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD postgres:16
+          for n in {1..60}; do docker exec screen-postgres pg_isready -h 127.0.0.1 -U postgres && break; sleep 1; done
+          echo "INV_TEST_ADMIN_DSN=host=127.0.0.1 port=5432 dbname=postgres user=postgres password=$POSTGRES_PASSWORD" >> "$GITHUB_ENV"
+      - name: Press the stop while its row is held
+        env:
+          INV_BROWSER_TEST: '1'
+        run: |
+          export PYTHONPATH="$PWD:$PWD/services/control-plane/src:$PWD/tests:$PWD/src"
+          mkdir -p .work
+          python -m pytest -q -s -rA tests/integration/test_stop_screen_retry.py --junitxml=.work/stop-screen.xml
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stop-screen
+          path: .work/stop-screen*
+          include-hidden-files: true
