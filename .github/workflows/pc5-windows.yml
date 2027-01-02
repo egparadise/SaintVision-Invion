@@ -1,0 +1,39 @@
+name: PC5 blocks in Windows PowerShell
+on:
+  push:
+    branches: [ci/claude/pc5-windows]
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 80fd561f9e2d33ee4403a7ddead01c40c2893c9c
+          path: clean
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        id: field
+        with:
+          python-version: '3.14.7'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Wheels for the offline installation
+        shell: bash
+        env:
+          FIELD: ${{ steps.field.outputs.python-path }}
+        run: |
+          "$FIELD" -m pip -q download --only-binary=:all: -d "$RUNNER_TEMP/wheels" -r clean/requirements-backend.txt 'setuptools>=77' wheel
+          python -m pip -q install pywinpty==2.0.15
+      - name: Paste the blocks
+        shell: powershell
+        run: python -u -B tests/pc5_windows/trial.py
