@@ -24,11 +24,16 @@ journal = json.loads((state / "leaf-rotation-batch.json").read_bytes()); raw = (
 need(hashlib.sha256(raw).hexdigest() == journal["batchDigest"], "이번 갱신의 묶음이 아닙니다. BUNDLE을 고칩니다")
 spec = [n for n in json.loads(raw)["nodes"] if n["nodeId"] == node]
 need(len(spec) == 1, "이번 묶음에 없는 노드입니다")
+# 옛 인증서의 지문은 묶음 목록이 아니라 그 노드의 갱신 안에 있다. 목록이 적은 해시로 갱신 안부터 확인한다
+text = (bundle / "nodes" / node / "rotation.json").read_bytes()
+need(hashlib.sha256(text).hexdigest() == spec[0]["proposalDigest"], "이 노드의 갱신 안이 묶음 목록과 다릅니다")
+plan = json.loads(text)
+need(plan["nodeId"] == node and plan["nextNodeCertificateSHA256"] == spec[0]["nextNodeCertificateSHA256"], "갱신 안의 노드나 새 인증서가 묶음 목록과 다릅니다")
 add = []
 for name, key in (("previous-node-cert.pem", "currentNodeCertificateSHA256"), ("node-cert.pem", "nextNodeCertificateSHA256")):
     cert = x509.load_pem_x509_certificate((bundle / "nodes" / node / name).read_bytes())
     pin = cert.fingerprint(hashes.SHA256()).hex()
-    need(pin == spec[0][key], "묶음의 인증서가 묶음 목록과 다릅니다")
+    need(pin == plan[key], "묶음의 인증서가 갱신 안과 다릅니다")
     add.append(dict(certificateSHA256=pin, serialNumber=str(cert.serial_number), reason=reason, revokedAt=when))
 before = reg.read_bytes(); rows = json.loads(before)
 need(type(rows) is list and all(type(r) is dict and re.fullmatch("[a-f0-9]{64}", str(r.get("certificateSHA256", "")))

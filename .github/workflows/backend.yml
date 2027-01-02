@@ -88,7 +88,7 @@ jobs:
           fetch-depth: 0
       # Two tests start nginx. Without this, the first of them downloads it while it is being timed.
       - name: Fetch digest-locked CI images
-        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" nginx:1.27-alpine
+        run: python3 "$GITHUB_WORKSPACE/tools/ci_images.py" nginx:1.30.9-alpine
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}

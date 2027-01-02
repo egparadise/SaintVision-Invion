@@ -263,12 +263,12 @@ def test_role_gateway_real_uvicorn_nginx_signed_tokens_and_release_tools(api, tm
     # the real backend, worker, observer and data services.
     inventory = {name: "saintvision-" + name for name in sorted(release.CANDIDATE)}
     fixtures = {name: {
-        "container_name": instance, "image": "nginx:1.27-alpine",
+        "container_name": instance, "image": "nginx:1.30.9-alpine",
         "network_mode": "none", "entrypoint": ["sleep", "600"],
         "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
     } for name, instance in inventory.items()}
     manifest_path.write_text(json.dumps({"services": {**fixtures, "gateway": {
-        "container_name": container, "image": "nginx:1.27-alpine", "restart": "unless-stopped",
+        "container_name": container, "image": "nginx:1.30.9-alpine", "restart": "unless-stopped",
         "extra_hosts": ["host.docker.internal:host-gateway"],
         "labels": {"org.opencontainers.image.revision": SOURCE_SHA},
         "ports": [f"127.0.0.1:{gateway_port}:{internal_port}"],
