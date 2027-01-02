@@ -33,7 +33,7 @@ own_files()
 if len(sys.argv)>1:
     if sys.argv[1]=="enable":
         w.TRUST=w.TRUST/"approval-mode"
-    phrase=secrets.token_hex(24)
+    phrase=secrets.token_hex(24).encode("ascii")
     writer.password=lambda: phrase
     if sys.argv[2]=="cut":
         def trace(frame,event,a):
