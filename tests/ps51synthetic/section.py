@@ -39,6 +39,8 @@ def founding(trust,py):
     verify((trust/'issuance/regular'/fixture.TENANT/'ca.pem').read_bytes()==fixture.CHAIN,'CA handover')
 
 
+verify(len(sys.argv)==3 and sys.argv[1]=='true' and sys.argv[2]==os.environ['USERNAME'] and re.fullmatch('trial[a-f0-9]{10}',sys.argv[2]),'CI identity')
+os.environ['GITHUB_ACTIONS']=sys.argv[1]
 with tempfile.TemporaryDirectory(dir=Path('C:/'),prefix='sv51-') as name:
     home=c.home=Path(name)
     env=c.env=dict(os.environ,USERPROFILE=name,LOCALAPPDATA=name,PYTHONUTF8='1',PYTHONDONTWRITEBYTECODE='1')

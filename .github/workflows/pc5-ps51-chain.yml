@@ -26,6 +26,7 @@ jobs:
           python -B -X utf8 tests/ps51synthetic/test261.py
           $rc=$LASTEXITCODE
           if ($rc){throw 'look and back'}
+          if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_OS -cne 'Windows'){throw 'CI only'}
           $user='trial'+[guid]::NewGuid().ToString('N').Substring(0,10)
           $pw=ConvertTo-SecureString ('T!5a'+[guid]::NewGuid().ToString('N')) -AsPlainText -Force
           $account=New-LocalUser -Name $user -Password $pw -AccountExpires (Get-Date).AddHours(1)
@@ -35,7 +36,7 @@ jobs:
             $cred=[PSCredential]::new("$env:COMPUTERNAME\$user",$pw)
             $output=Join-Path $env:RUNNER_TEMP 'isolated.out'
             $errors=Join-Path $env:RUNNER_TEMP 'isolated.err'
-            $p=Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList '-B -X utf8 -u tests/ps51synthetic/section.py' -WorkingDirectory $PWD.Path -Credential $cred -LoadUserProfile -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError $errors -Wait -PassThru
+            $p=Start-Process -FilePath (Get-Command python.exe).Source -ArgumentList "-B -X utf8 -u tests/ps51synthetic/section.py $env:GITHUB_ACTIONS $user" -WorkingDirectory $PWD.Path -Credential $cred -LoadUserProfile -WindowStyle Hidden -RedirectStandardOutput $output -RedirectStandardError $errors -Wait -PassThru
             Get-Content $output,$errors -Encoding UTF8
             if($p.ExitCode -ne 0){throw 'handover'}
           } finally {
