@@ -19,7 +19,8 @@ def numbered(full):
 def boot_screen(status, lines, slot, grant):
     require(type(status) is int and status==0 and re.fullmatch("node[1-4]",slot),"boot status")
     rows=lines.splitlines()
-    require(rows and rows[-1]=="종료 코드 0","boot trailer")
+    require(rows and rows[-1]=="종료 코드 0" and sum(row.startswith("종료 코드") for row in rows)==1,"boot trailer")
+    require([row for row in rows if row.startswith("BOOT_KEPT")]==["BOOT_KEPT grant "+slot+" "+digest(grant)],"boot kept")
     rows=rows[:-1]
     hashes=[row for row in rows if row.startswith("BOOT_GRANT_SHA")]
     require(len(hashes)==1 and rows[-1]==hashes[0] and

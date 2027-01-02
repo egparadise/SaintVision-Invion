@@ -1,0 +1,16 @@
+& {
+$ErrorActionPreference = 'Stop'
+$python = '<승인된 Python의 절대 경로>'
+$copy = '<fieldtrial이 든 배포 사본 폴더의 절대 경로>'
+$slot = '<node1부터 node5 가운데 이번 한 자리>'
+$batch = '<따로 적어 둔 batch.json의 SHA-256 64자>'
+$request = '<PC4 화면에서 읽은 이번 요청의 SHA-256 64자>'
+if (($python + $copy) -match '[<>]' -or $slot -cnotmatch '^node[1-5]$' -or $batch -cnotmatch '^[0-9a-f]{64}$' -or $request -cnotmatch '^[0-9a-f]{64}$') { throw '중단: 빈칸을 확인하세요' }
+if (Test-Path -LiteralPath (Join-Path $copy '.git')) { throw '중단: Git 저장소가 아니라 배포 사본 폴더를 적으세요' }
+$tool = Join-Path $copy 'fieldtrial\s14.py'
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $tool).Hash -ne 'e245f42ec656e30d15a346313ff6b35145ed51aa0e5b888cabd01f2d97ced5cf') { throw '중단: s14.py가 검토된 파일과 다릅니다' }
+Push-Location $copy
+try { & $python -B $tool sign $slot $batch $request } finally { Pop-Location }
+if ($LASTEXITCODE) { throw '중단: PC4의 발급 상태와 요청의 만료를 확인하세요' }
+"SIGNED $slot"
+}

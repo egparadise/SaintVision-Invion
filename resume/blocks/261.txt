@@ -1,0 +1,37 @@
+& {
+$ErrorActionPreference = 'Stop'
+$step = '<look 또는 back>'
+$node = '<따로 적어 둔 node5의 노드 ID>'
+$line = '<back이면 look의 마지막 줄 전체. look이면 none>'
+if ($step -cnotmatch '^(look|back)$' -or $node -cnotmatch '^nod_[0-9A-HJKMNP-TV-Z]{26}$') { throw '중단: 빈칸을 확인하세요' }
+if (($step -eq 'look' -and $line -cne 'none') -or ($step -eq 'back' -and $line -cnotmatch '^PC5_OTHERS( [0-9a-f]{64})+$')) { throw '중단: look에는 none, back에는 look의 마지막 줄 전체를 적습니다' }
+$docker = Join-Path $env:ProgramFiles 'Docker\Docker\resources\bin\docker.exe'
+function Invoke-Engine { $got = & $docker '--host=npipe:////./pipe/dockerDesktopLinuxEngine' @args; if ($LASTEXITCODE) { throw '중단: Docker Desktop을 읽지 못했습니다' }; $got }
+function Test-Running($row) { $s = $row.State; $null -ne $s -and $s.Status -ceq 'running' -and $s.Running -eq $true -and $s.Paused -eq $false -and $s.Restarting -eq $false }
+$others = @{}; $own = 0
+foreach ($id in @(Invoke-Engine ps -q --no-trunc)) {
+  $row = (Invoke-Engine inspect $id | Out-String | ConvertFrom-Json)[0]
+  if ($row.Id -cne $id -or -not $row.Name) { throw '중단: 켜진 컨테이너를 읽지 못했습니다' }
+  if ((Split-Path -Leaf $row.Path) -eq 'inv-node') {
+    if (@($row.Args) -cnotcontains $node) { throw '중단: 다른 노드 프로그램이 켜져 있습니다. 멈추지 말고 알립니다' }
+    $own++; continue
+  }
+  $others[$id] = $row
+}
+if ($own -gt 1) { throw '중단: node5가 둘 이상 켜져 있습니다. 멈추지 말고 알립니다' }
+if ($step -eq 'look') {
+  $odd = @($others.Keys | Sort-Object | Where-Object { -not (Test-Running $others[$_]) })
+  if ($odd.Count) { throw ('중단: 정상으로 돌고 있지 않은 컨테이너가 있습니다. 아무것도 멈추지 말고 알립니다. 번호 ' + (@($odd | ForEach-Object { $_.Substring(0, 12) }) -join ', ')) }
+  foreach ($id in @($others.Keys | Sort-Object)) { '직접 멈출 것: ' + $others[$id].Name.TrimStart('/') + '  이미지 ' + $others[$id].Config.Image + '  번호 ' + $id.Substring(0, 12) }
+  if ($others.Count) { 'PC5_OTHERS ' + (@($others.Keys | Sort-Object) -join ' ') } else { 'PC5_OTHERS_NONE' }
+  return
+}
+$want = @($line.Split(' ') | Select-Object -Skip 1); $bad = @()
+if (@($want | Sort-Object -Unique).Count -ne $want.Count) { throw '중단: 같은 번호가 두 번 있습니다. look의 줄을 그대로 붙입니다' }
+foreach ($id in $want) {
+  if (-not $others.ContainsKey($id) -or -not (Test-Running $others[$id])) { $bad += $id.Substring(0, 12) }
+}
+if ($bad.Count) { throw ('중단: 아직 켜지지 않았습니다. 번호 ' + ($bad -join ', ')) }
+foreach ($id in @($others.Keys | Sort-Object)) { if ($want -cnotcontains $id) { '그사이 새로 켜진 것: ' + $others[$id].Name.TrimStart('/') } }
+'PC5_OTHERS_BACK ' + $want.Count
+}

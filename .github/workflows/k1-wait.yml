@@ -40,3 +40,5 @@ jobs:
           persist-credentials: false
       - run: python -m pip install cryptography==46.0.3
       - run: python -B -c "import sys; sys.path.insert(0,'product/tools'); import pc5_match,wait_contract; print('PC5 IMPORT PASS')"
+      - shell: powershell
+        run: .\resume\test.ps1

@@ -164,10 +164,10 @@ for output,code in ((ok,0),(bad,0),(b"{}\n",0),(b"{}\n"+ok+ok,0),(b"{}\n"+bad,1)
     except ValueError: pass
     else: raise AssertionError("unexpected terminal result")
 print("RUNNER T0 exit trailer OK")
-line="BOOT_GRANT_SHA "+digest(body)+"\n종료 코드 0\n"
+line="BOOT_KEPT grant "+slot+" "+digest(body)+"\nBOOT_GRANT_SHA "+digest(body)+"\n종료 코드 0\n"
 screen=boot_screen(0,line,slot,body)
 full=notice(screen)
-for status,lines in ((1,line),(0,line+line),(0,line[:-3]+"xx"),(0,"")):
+for status,lines in ((1,line),(0,"종료 코드 0\n"+line),(0,"종료 코드 1\n"+line),(0,line.replace("grant node2","grant node3")),(0,line+line),(0,line[:-3]+"xx"),(0,"")):
     try: boot_screen(status,lines,slot,body)
     except ValueError: pass
     else: raise AssertionError("bad boot display")
