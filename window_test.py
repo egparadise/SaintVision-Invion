@@ -371,7 +371,7 @@ def case_questions():
     w = window()
     assert raw(dict(good, at=time.time()))["ok"] is False and raw(question())["ok"] is False
     j.write_text(j.read_text().replace('"staging"', '"switched"'))
-    w.expect("DEPARTURE_WINDOW_CLOSED this renewal is no longer")
+    w.expect("중단: this renewal is no longer")
     w.expect(pexpect.EOF)
 
 
