@@ -1,0 +1,51 @@
+( start || exit
+umask 077
+stop() { echo "중단: $*" >&2; exit 2; }
+[[ $EUID == 0 ]] || stop 'root 창을 확인하세요'
+filled "$REPO" "$PYTHON_BIN" "$APPROVED_SHA"
+[[ $APPROVED_SHA = 825de23c349467ee959921bf426ded0194bdb7a8 && $PYTHON_BIN = /opt/saintvision/venv/bin/python && -x $PYTHON_BIN ]] || stop 'NB-T1의 제품과 Python을 확인하세요'
+tooldir "$REPO"
+check() {
+  files "$1"
+  [[ $(realpath -e -- "$1") = "$1" && $(stat -c %u:%h -- "$1") = 0:1 && $2 =~ ^[0-9a-f]{64}$ && $(sha256sum <"$1") = "$2  -" ]] || stop "$1 소유자, 링크, 지문을 확인하세요"
+}
+folder() { [[ -d $1 && $(realpath -e -- "$1") = "$1" && $(stat -c %u:%a -- "$1") = 0:700 ]] || stop "$1 보호 폴더를 확인하세요"; }
+fresh() { local parent; parent=$(dirname -- "$1"); if [[ $parent = /etc/saintvision ]]; then [[ -d $parent && $(realpath -e -- "$parent") = "$parent" && $(stat -c %u -- "$parent") = 0 && $((8#$(stat -c %a -- "$parent") & 022)) = 0 ]] || stop "신뢰 폴더의 상위 권한을 확인하세요"; else folder "$parent"; fi; [[ ! -e $1 && ! -L $1 ]] || stop "$1 이미 있습니다. 그대로 보존하세요"; }
+TOOL="$REPO/tools/founding_prepare.py"
+check "$TOOL" 95ba70e877f0e1b4111f14713291fb47cbd035d078b989f9681ce840b64ea871
+B=/etc/saintvision
+H=$B/handover
+TENANT='<설치 조직 UUID>'
+INSTALL_SHA='<NB-281에서 대조한 installation.json 지문>'
+[[ $TENANT =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || stop '조직 번호를 확인하세요'
+I=$B/node-transition-approval/issuance/bootstrap/$TENANT/installation.json
+OUT=$H/history-temporary
+check "$I" "$INSTALL_SHA"
+ROOT_PEM='<PC2에서 발급한 루트 한 장의 절대 경로>'
+CHAIN=$H/installation/chain.pem
+files "$ROOT_PEM" "$CHAIN"
+for cert in "$ROOT_PEM" "$CHAIN"; do
+  [[ $(realpath -e -- "$cert") = "$cert" && $(stat -c %u:%h -- "$cert") = 0:1 ]] || stop '인증서 소유자와 링크를 확인하세요'
+done
+[[ $(grep -c 'BEGIN CERTIFICATE' "$ROOT_PEM") == 1 && $(grep -c 'BEGIN CERTIFICATE' "$CHAIN") == 2 ]] || stop '루트 한 장과 체인 두 장을 확인하세요'
+openssl verify -check_ss_sig -no-CAfile -no-CApath -no-CAstore -trusted "$ROOT_PEM" "$ROOT_PEM" "$CHAIN" >/dev/null || stop '루트 자체 서명과 체인 검증에 실패했습니다'
+cmp -s "$ROOT_PEM" <(sed -n '/^-----END CERTIFICATE-----$/,$p' "$CHAIN" | tail -n +2) || stop '체인의 루트가 원본과 다릅니다'
+sha256sum -- "$ROOT_PEM" "$CHAIN"
+fresh "$OUT"
+"$PYTHON_BIN" -IB -c 'import json,sys
+if json.load(open(sys.argv[1]))["tenant"]!=sys.argv[2]: raise SystemExit("조직 번호가 다릅니다")' "$I" "$TENANT"
+sure '발급 이력 보관' PC2 'temporary 이력 2건 확인' "$PYTHON_BIN" -B "$TOOL" history --installation "$I" --out "$OUT"
+"$PYTHON_BIN" -IB -c 'import json,sys
+if len(json.load(open(sys.argv[1]))["history"])!=2: raise SystemExit("발급 이력 수가 다릅니다. 전달을 중단하세요")' "$OUT/history.json"
+ "$PYTHON_BIN" -IB - "$REPO" "$B/node-transition-approval" "$TENANT" "$OUT/history.json" "$CHAIN" <<'PY' || stop '설치 이력의 발급자와 루트가 체인과 다릅니다. 전달하지 마세요'
+import sys
+from pathlib import Path
+sys.path[:0]=[sys.argv[1]+'/tools',sys.argv[1]+'/deploy/lan']
+import founding_prepare as f
+_,grant,_=f.bootstrap.installation(Path(sys.argv[2]),sys.argv[3])
+certs,_=f.exchange.replay(Path(sys.argv[2]),grant,f.parse(f.read(Path(sys.argv[4])))['history'])
+if f.read(Path(sys.argv[5]))!=b''.join(certs[k].public_bytes(f.ser.Encoding.PEM) for k in ('issuer','root')): raise SystemExit(2)
+PY
+sha256sum -- "$OUT/history.json"
+echo "HISTORY_WRITTEN temporary 2"
+)

@@ -1,0 +1,32 @@
+( start || exit
+umask 077
+stop() { echo "중단: $*" >&2; exit 2; }
+[[ $EUID == 0 ]] || stop 'root 창을 확인하세요'
+filled "$REPO" "$PYTHON_BIN" "$APPROVED_SHA"
+[[ $APPROVED_SHA = 825de23c349467ee959921bf426ded0194bdb7a8 && $PYTHON_BIN = /opt/saintvision/venv/bin/python && -x $PYTHON_BIN ]] || stop 'NB-T1의 제품과 Python을 확인하세요'
+tooldir "$REPO"
+check() {
+  files "$1"
+  [[ $(realpath -e -- "$1") = "$1" && $(stat -c %u:%h -- "$1") = 0:1 && $2 =~ ^[0-9a-f]{64}$ && $(sha256sum <"$1") = "$2  -" ]] || stop "$1 소유자, 링크, 지문을 확인하세요"
+}
+folder() { [[ -d $1 && $(realpath -e -- "$1") = "$1" && $(stat -c %u:%a -- "$1") = 0:700 ]] || stop "$1 보호 폴더를 확인하세요"; }
+fresh() { local parent; parent=$(dirname -- "$1"); if [[ $parent = /etc/saintvision ]]; then [[ -d $parent && $(realpath -e -- "$parent") = "$parent" && $(stat -c %u -- "$parent") = 0 && $((8#$(stat -c %a -- "$parent") & 022)) = 0 ]] || stop "신뢰 폴더의 상위 권한을 확인하세요"; else folder "$parent"; fi; [[ ! -e $1 && ! -L $1 ]] || stop "$1 이미 있습니다. 그대로 보존하세요"; }
+TOOL="$REPO/tools/founding_prepare.py"
+check "$TOOL" 95ba70e877f0e1b4111f14713291fb47cbd035d078b989f9681ce840b64ea871
+B=/etc/saintvision
+H=$B/handover
+TENANT='<설치 조직 UUID>'
+INSTALL_SHA='<NB-281에서 대조한 installation.json 지문>'
+[[ $TENANT =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || stop '조직 번호를 확인하세요'
+I=$B/node-transition-approval/issuance/bootstrap/$TENANT/installation.json
+OUT=$H/history-issued
+check "$I" "$INSTALL_SHA"
+fresh "$OUT"
+"$PYTHON_BIN" -IB -c 'import json,sys
+if json.load(open(sys.argv[1]))["tenant"]!=sys.argv[2]: raise SystemExit("조직 번호가 다릅니다")' "$I" "$TENANT"
+sure '발급 이력 보관' PC2 'issued 이력 3건 확인' "$PYTHON_BIN" -B "$TOOL" history --installation "$I" --out "$OUT"
+"$PYTHON_BIN" -IB -c 'import json,sys
+if len(json.load(open(sys.argv[1]))["history"])!=3: raise SystemExit("발급 이력 수가 다릅니다. 전달을 중단하세요")' "$OUT/history.json"
+sha256sum -- "$OUT/history.json"
+echo "HISTORY_WRITTEN issued 3"
+)

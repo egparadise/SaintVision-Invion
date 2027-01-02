@@ -1,0 +1,29 @@
+name: PG16 workspace record
+on:
+  push:
+    branches: [ci/codex/record-366]
+permissions:
+  contents: read
+jobs:
+  record:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          sudo mkdir /opt/saintvision
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install --no-cache-dir -q 'psycopg[binary]==3.2.13' pexpect==4.9.0
+          sudo /opt/saintvision/venv/bin/pip install --no-cache-dir -q -r requirements-backend.txt
+          sudo cp -a . /opt/saintvision/repo
+          sudo chown -R root:root /opt/saintvision/repo
+          sudo git -C /opt/saintvision/repo checkout --detach 825de23c349467ee959921bf426ded0194bdb7a8
+          cd tests/record366
+          sha256sum *.1 *.py
+          sudo --preserve-env=RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -IB host_record.py
+          sudo --preserve-env=RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -IB history_trial.py
