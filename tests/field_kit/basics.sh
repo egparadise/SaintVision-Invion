@@ -4,7 +4,7 @@ set -uo pipefail; [ "$TRIAL" = disposable ] && [ "$(id -u)" = 0 ] || exit 2; uns
 echo "STAT $(readlink -f "$(command -v stat)") | MV $(readlink -f "$(command -v mv)") | SUDO $(readlink -f "$(command -v sudo)") | VISUDO $(readlink -f "$(command -v visudo)")"
 [[ $(readlink -f "$(command -v stat)") = */cargo/* ]] || { echo 'FAIL this system does not use the rewritten commands'; exit 1; }
 pair() { local name="$1" code="$2" a b ra rb; rm -rf x y; mkdir x y; b="$(cd y && bash -c "$(sed -E 's/\b(stat|date|sync|install|cp|chown|chmod|mktemp|od|sort|uniq|cut|head|tail|df|ln|rm|mkdir|readlink|realpath|base64|timeout|env|id|fold|ls|nproc|wc|paste|tr|touch|cat|du|sha256sum)@/gnu\1 /g' <<<"$code")" 2>/dev/null)"; rb=$?
-  a2="$(cd x && bash -c "$(sed 's/@/ /g' <<<"$code")" 2>"$W/err")"; ra=$?
+  a2="$(cd x && bash -c "$(sed -E 's/\b(stat|date|sync|install|cp|chown|chmod|mktemp|od|sort|uniq|cut|head|tail|df|ln|rm|mkdir|readlink|realpath|base64|timeout|env|id|fold|ls|nproc|wc|paste|tr|touch|cat|du|sha256sum)@/\1 /g' <<<"$code")" 2>"$W/err")"; ra=$?
   if [ "$a2" = "$b" ] && [ $ra = $rb ]; then echo "OK $name rc=$ra"; else echo "FAIL $name new=[$ra:${a2:0:300}] gnu=[$rb:${b:0:300}] $(head -c 200 "$W/err")"; BAD=1; fi; }
 # in the code, "name@" is the rewritten command in the first run and the GNU one in the second
 pair 'base64 round trip' 'printf "%s" abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop | base64@-w0 | tee k; echo; base64@-d <k | sha256sum@; printf "%s" 0123456789012345678901234567890123456789 | base64@-w 16'
