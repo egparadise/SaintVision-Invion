@@ -100,13 +100,14 @@ def test_begin_stops_after_three_with_the_first_words_kept(step, capsys):
 
 
 def test_begin_asks_again_when_the_place_was_taken(step, capsys):
+    before = [rows(step.e, t) for t in TABLES]
     busy = Busy(step.proof[2], 99)
     step.use(busy)
     with pytest.raises(DomainError) as seen:
         step.begin()
     assert busy.calls == 3 and app.overtaken(seen.value, True) and not app.overtaken(seen.value, False)
     assert step.r.status()["phase"] is None
-    assert [rows(step.e, t) for t in TABLES] == [0, 0, 0]
+    assert [rows(step.e, t) for t in TABLES] == before
     busy = Busy(step.proof[2], 2)
     step.use(busy)
     capsys.readouterr()
