@@ -301,8 +301,44 @@ def key(folder):
     read("a key that is not registered", False, "PC1을 읽지 못했습니다", **{"PC5 접속 열쇠(개인키) 파일의 절대 경로": folder / "other2"})
     out = read("read", True, "PC1_FIRST_READ_DONE")
     assert all(f"{n}번 " in out for n in range(11, 23)), out
+    assert "16번 맞음" in out and "12번 읽지 못함" in out and "18번 읽지 못함" in out and "22번 다름 또는 읽지 못함" in out, out
+    out = read("a port in use", True, "PC1_FIRST_READ_DONE", **{"PC1 노드와 탐색에 쓸 포트. 쉼표로 나눔": "18443,22"})
+    assert "16번 다름" in out, out
     assert tree_of(home) == before
     note("key PASS")
+
+
+def gate():
+    """NB-242 and NB-243 at the PC itself: real ufw, nft and iptables rules. The account needs no password here."""
+    assert os.geteuid()
+    with Terminal(cwd=str(Path.home())) as t:
+        def turn(name, label, good, words, values=(), code=None):
+            got, out, _ = t.paste(block(name, values))
+            if (got == 0) != good or words not in out or (code is not None and got != code):
+                note("FAIL", name, label, got, out[-700:])
+                raise AssertionError(label)
+            note("OK" if good else "REFUSED", name, label, got)
+            return out
+        rules = lambda pin="read", ports="18443,18447", pc="127.0.0.3": {"PC3의 내부망 IPv4 주소": pc, "NB-225b에 적은 포트. 쉼표로 나눔": ports, "read 또는 관리자가 승인한 64자": pin}
+        t.paste("export SSH_CONNECTION=synthetic")
+        turn("NB-242", "an SSH window", False, "SSH 창입니다", rules(), 2)
+        t.paste("unset SSH_CONNECTION")
+        out = turn("NB-242", "read is not a pass", False, "아직 통과가 아닙니다", rules(), 3)
+        pin = re.search(r"RULES_SHA256 ([0-9a-f]{64})", out)[1]
+        assert "== nft" in out and "PC1_FIREWALL_OK" not in out
+        turn("NB-242", "approved", True, "PC1_FIREWALL_OK " + pin, rules(pin))
+        turn("NB-242", "other ports than approved", False, "승인한 값과 다릅니다", rules(pin, ports="18443"), 2)
+        turn("NB-242", "another PC3 than approved", False, "승인한 값과 다릅니다", rules(pin, pc="127.0.0.4"), 2)
+        rule = ["-p", "tcp", "--dport", "18443", "-j", "DROP"]
+        subprocess.run(["sudo", "-n", "iptables", "-I", "INPUT", *rule], check=True)
+        turn("NB-242", "a rule that came later", False, "승인한 값과 다릅니다", rules(pin), 2)
+        subprocess.run(["sudo", "-n", "iptables", "-D", "INPUT", *rule], check=True)
+        turn("NB-242", "the approved rules again", True, "PC1_FIREWALL_OK", rules(pin))
+        note("FACT compose", subprocess.run(["docker", "compose", "version", "--short"], capture_output=True, text=True).stdout.strip())
+        turn("NB-243", "age is not installed", False, "아직 없는 프로그램: age age-keygen", code=2)
+        subprocess.run(["sudo", "-n", "apt-get", "install", "-qq", "-y", "age"], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        turn("NB-243", "installed", True, "PC1_TOOLS_READY")
+    note("gate PASS")
 
 
 def tree_of(folder):
@@ -313,6 +349,8 @@ if __name__ == "__main__":
     with where():
         if sys.argv[1] == "key":
             key(sys.argv[2])
+        elif sys.argv[1] == "gate":
+            gate()
         else:
             assert os.environ["GITHUB_ACTIONS"] == "true" and os.geteuid() == 0
             dsn = database()

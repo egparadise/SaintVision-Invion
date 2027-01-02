@@ -41,6 +41,16 @@ jobs:
             /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/tests/field_c19/plans.py key /srv/first-key > "$RUNNER_TEMP/log" 2>&1 || { cat /var/tmp/field-steps; exit 1; }
           cat /var/tmp/field-steps
           test "$(grep -c '^key PASS$' /var/tmp/field-steps)" = 1
+      - name: The firewall and the installed programs, pasted at the PC
+        if: always()
+        run: |
+          set -euo pipefail
+          sudo apt-get remove -qq -y age >/dev/null 2>&1 || true
+          sudo usermod -aG docker site
+          echo 'site ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/site >/dev/null && sudo chmod 440 /etc/sudoers.d/site
+          sudo -H -u site env PYTHONPATH=/opt/saintvision/repo/tests/field_c19 /opt/saintvision/venv/bin/python -B /opt/saintvision/repo/tests/field_c19/plans.py gate > "$RUNNER_TEMP/gate" 2>&1 || { cat /var/tmp/field-steps; grep -oE '^[A-Za-z.]*(Error|Exception)' "$RUNNER_TEMP/gate" | tail -3; exit 1; }
+          cat /var/tmp/field-steps
+          grep -qx 'gate PASS' /var/tmp/field-steps
       - name: A disposable database
         if: always()
         run: |
