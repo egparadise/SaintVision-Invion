@@ -163,7 +163,7 @@ echo 'PUBLIC_READY 361'
 
 ### NB-362
 
-PC5에서 두 키를 만든 본인 계정의 Windows PowerShell 5.1 창에서 실행한다. 폴더를 만든 직후 권한 설정이 끝나기 전에 끊겨 다시 거절되면 폴더를 지우거나 권한을 임의로 바꾸지 말고 총괄에게 알린다. NB-136c와 NB-146의 지문을 바꾸지 않는다. Invoke-SvRound carry 뒤 PC1~4의 NB-147a는 ROLE=operator, SRC=/etc/saintvision/handover/stop-key/operator.pub로 한다. PC3에서만 한 번 더 ROLE=owner, SRC=/etc/saintvision/handover/mode-key/operator.pub로 한다. PIN은 각각 PC5의 stop-key와 mode-key 줄의 SPKI다.
+PC5에서 두 키를 만든 본인 계정의 Windows PowerShell 5.1 창에서 실행한다. 폴더 권한 검사에서 거절되면 폴더를 지우거나 권한을 임의로 바꾸지 말고 총괄에게 알린다. NB-136c와 NB-146의 지문을 바꾸지 않는다. Invoke-SvRound carry 뒤 PC1~4의 NB-147a는 ROLE=operator, SRC=/etc/saintvision/handover/stop-key/operator.pub로 한다. PC3에서만 한 번 더 ROLE=owner, SRC=/etc/saintvision/handover/mode-key/operator.pub로 한다. PIN은 각각 PC5의 stop-key와 mode-key 줄의 SPKI다.
 
 ```powershell
 & {
@@ -173,7 +173,6 @@ $repo = '<후보 저장소 폴더의 절대 경로>'
 $stopPin = '<NB-136c 지문>'
 $modePin = '<NB-146 ENABLE_KEY_READY 지문>'
 if (($python+$repo) -match '[<>]' -or $stopPin -cnotmatch '^[0-9a-f]{64}$' -or $modePin -cnotmatch '^[0-9a-f]{64}$' -or $stopPin -eq $modePin) { throw '중단: 경로와 두 지문을 확인하세요' }
-$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $code = @'
 import os, sys, subprocess, hashlib
 from pathlib import Path
@@ -205,10 +204,18 @@ need(secure(home).is_dir())
 for path, raw, pin in items:
     folder = path.parent
     if not os.path.lexists(folder):
-        folder.mkdir()
-        secure(folder)
-        exe = Path(os.environ['SystemRoot']) / 'System32/icacls.exe'
-        subprocess.run([str(exe), str(folder), '/inheritance:r', '/grant:r', '*' + sys.argv[4] + ':(OI)(CI)F'], check=True, stdout=subprocess.DEVNULL)
+        shell = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+        create = r'''
+$ErrorActionPreference = 'Stop'
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$acl = [Security.AccessControl.DirectorySecurity]::new()
+$acl.SetAccessRuleProtection($true, $false)
+$acl.SetOwner($sid)
+$acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($sid, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+[IO.Directory]::CreateDirectory($env:SV_PUBLIC_FOLDER, $acl) | Out-Null
+'''
+        subprocess.run([str(shell), '-NoProfile', '-NonInteractive', '-Command', create],
+                       env=dict(os.environ, SV_PUBLIC_FOLDER=str(folder)), check=True)
     need(secure(folder, owner_only=True).is_dir())
     if os.path.lexists(path):
         need(read(path) == raw)
@@ -220,7 +227,7 @@ for path, raw, pin in items:
     need(read(path) == raw)
     print('PUBLIC_FILE', path.parent.name, sha(raw), 'SPKI', pin)
 '@
-& $python -I -B -c $code (Join-Path $repo 'tools') $stopPin $modePin $me
+& $python -I -B -c $code (Join-Path $repo 'tools') $stopPin $modePin
 if ($LASTEXITCODE -ne 0) { throw '중단: 두 역할의 공개키, 지문과 폴더 권한을 확인하세요' }
 'PUBLIC_READY 362'
 }
