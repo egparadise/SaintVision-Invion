@@ -145,6 +145,32 @@ def publication(case):
     nonce=grant["nonce"]
     request=release.canonical(dict(purpose=REQUEST,grant=raw.decode(),replyKey=reply))
     folder=exchange/nonce
+    if case in ("manual","no_confirm","too_early","has_response"):
+        def unsigned(out):
+            ident=str(uuid4())
+            when=utc()-timedelta(seconds=2)
+            terms=dict(grant,nonce=ident,verifiedAt=when.isoformat(),
+                       expires=(when+timedelta(seconds=60 if case=="too_early" else 1)).isoformat())
+            msg=release.canonical(dict(purpose=REQUEST,grant=release.canonical(terms).decode(),replyKey=reply))
+            path=exchange/ident/"request.json"
+            put(path,msg)
+            if case=="has_response": put(path.with_name("response.json"),b"pending")
+            return 1,"",dict(stderr=publisher.TIMEOUT_TEXT,request=dict(request=str(path),
+                requestSHA256=digest(msg),expires=terms["expires"]))
+        confirmed=lambda node,sha,ident:"UNSIGNED UNEXECUTED "+ident
+        try: publish(base,scope,pem,pin,unsigned,history=(),confirm=None if case=="no_confirm" else confirmed)
+        except ValueError as ex:
+            assert str(ex)=={"manual":"expired attempt retained","no_confirm":"manual check required",
+                             "too_early":"timeout not expired","has_response":"possible signature"}[case]
+        else: raise AssertionError("timeout returned normally")
+        def forbidden(out): raise AssertionError("unexpected issue")
+        try: publish(base,scope,pem,pin,forbidden,history=())
+        except ValueError as ex:
+            assert str(ex)==("incomplete history" if case=="manual" else "unfinished staging")
+        else: raise AssertionError("unconfirmed retry")
+        if case!="manual":
+            print("PUBLICATION",case,"OK")
+            return
     if case=="reuse": put(folder/"request.json",request)
     if case=="other": put(visible/"prior"/"permit.json",raw)
     if case=="collision":
@@ -176,7 +202,7 @@ def publication(case):
     if case in ("before_sync","after_sync"):
         publisher.sync_dir=fault
     try:
-        history={"fourth":("unsigned-unexecuted",)*3,"unclear":("unknown",)}.get(case,())
+        history={"manual":("unsigned-unexecuted",),"fourth":("unsigned-unexecuted",)*3,"unclear":("unknown",)}.get(case,())
         dst=publish(base,scope,pem,pin,issue,history=history)
     except publisher.DurabilityUnknown:
         assert case=="after_sync"
@@ -192,14 +218,16 @@ def publication(case):
                  "bad_sig":"","expired":"invalid release time","parallel":"issue busy",
                  "fourth":"stop and report","unclear":"stop and report"}
         assert (exc.strerror if case=="collision" else str(exc))==reasons[case],(case,exc)
-        if case=="interrupted":
-            try: publish(base,scope,pem,pin,issue,history=())
+        if case in ("interrupted","failed","before_sync"):
+            def unexpected(out):
+                raise AssertionError("issue called twice")
+            try: publish(base,scope,pem,pin,unexpected,history=())
             except ValueError as replay: assert str(replay)=="unfinished staging"
             else: raise AssertionError("interrupted request replayed")
         assert case not in ("ok","after_sync")
         assert {p:p.read_bytes() for p in visible.rglob("*") if p.is_file()}==prior
     else:
-        assert case=="ok" and dst==visible/nonce
+        assert case in ("ok","manual") and dst==visible/nonce
         pair=[(dst/name).read_bytes() for name in ("permit.json","permit.sig")]
         assert match(request,digest(request),scope,*pair,pem,pin)==nonce
         try: match(request,"0"*64,scope,*pair,pem,pin)
@@ -210,7 +238,7 @@ def publication(case):
     print("PUBLICATION",case,"OK")
 
 
-for case in ("ok","parallel","arrived","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
+for case in ("ok","manual","no_confirm","too_early","has_response","parallel","arrived","before_sync","after_sync","fourth","unclear","failed","interrupted","reuse","different","path","other","collision","bad_sig","expired"):
     publication(case)
 for controller,prefix,suffix in [(True,"received","json"),(True,"grant","json"),(False,"request","json"),
                                  (False,"grant","json"),(False,"grant","sig")]:
@@ -225,4 +253,4 @@ for history in [("unsigned-unexecuted",)*3,("unknown",),("signed",),("executed",
     try: before_request(base,"node2",controller=True,history=history)
     except ValueError as exc: assert str(exc)=="stop and report"
     else: raise AssertionError("attempts")
-print("PASS publication=16 capacity=5 attempts=4")
+print("PASS publication=20 capacity=5 attempts=4")

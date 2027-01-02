@@ -22,7 +22,49 @@ class DurabilityUnknown(RuntimeError):
     """Publication is visible. Never reissue automatically."""
 
 
-def publish(base, scope, pem, pin, issue, *, history):
+TIMEOUT_TEXT = "No operator signature arrived before the permit deadline. Nothing was issued; run issue again."
+
+
+class ExpiredUnsigned(ValueError):
+    """The operator must initiate the next attempt separately."""
+
+
+def archive_timeout(pending,exchange,past,scope,started,report,confirm):
+    # Only reached after the child returns the product's specific unsigned timeout.
+    from node_first_release_signing import parse, REQUEST
+    from uuid import UUID
+    def expired():
+        fresh=set(exchange.iterdir())-past
+        require(len(fresh)==1, "unknown timeout request")
+        folder=fresh.pop()
+        require(set(folder.iterdir())=={folder/"request.json"} and not any((pending/"permits").iterdir()),
+                "possible signature")
+        data=snapshot(folder/"request.json")[0]
+        doc=parse(data,REQUEST,{"grant","replyKey"})
+        grant=document(doc["grant"].encode("ascii"),b"")
+        nonce=grant["nonce"]
+        require(str(UUID(nonce))==nonce and UUID(nonce).version==4 and folder.name==nonce and
+                report==dict(request=str(folder/"request.json"),requestSHA256=digest(data),expires=grant["expires"]),
+                "timeout report")
+        require(grant["purpose"]==release.PURPOSE and set(grant)==release.FIELDS and
+                all(grant[k]==v for k,v in scope.items()), "timeout scope")
+        begin,end=stamp(grant["verifiedAt"]),stamp(grant["expires"])
+        require(started-timedelta(seconds=5)<=begin<end<=utc() and end-begin<=release.MAX_AGE,
+                "timeout not expired")
+        return nonce,digest(data)
+    nonce,sha=expired()
+    require(confirm is not None and confirm(scope["node"],sha,nonce)=="UNSIGNED UNEXECUTED "+nonce,
+            "manual check required")
+    require(expired()==(nonce,sha),"timeout changed")
+    dest=pending.parent/(".expired-"+nonce)
+    move=ctypes.CDLL(None,use_errno=True).renameat2
+    if move(-100,os.fsencode(pending),-100,os.fsencode(dest),1)!=0:
+        raise OSError(ctypes.get_errno(),"archive refused")
+    sync_dir(dest.parent)
+    raise ExpiredUnsigned("expired attempt retained")
+
+
+def publish(base, scope, pem, pin, issue, *, history, confirm=None):
     release.validate_scope(scope)
     top=secure(base/"s14-files"/scope["batch"])
     exchange=secure(base/"first-release-exchange")
@@ -41,6 +83,13 @@ def publish(base, scope, pem, pin, issue, *, history):
             raise ValueError("issue busy") from None
         require(not any(top.glob(".staging-*")), "unfinished staging")
         check_history(history)
+        count=0
+        for archived in top.glob(".expired-*"):
+            req=exchange/archived.name[len(".expired-"):]/"request.json"
+            data=document(snapshot(req)[0],b"")
+            if json.loads(data["grant"],object_pairs_hook=unique)["node"]==scope["node"]:
+                count+=1
+        require(count<=len(history),"incomplete history")
         unused()
         past=set(exchange.iterdir())
         pending=top/(".staging-"+str(uuid4()))
@@ -52,6 +101,8 @@ def publish(base, scope, pem, pin, issue, *, history):
         check_history(history)
         sync_dir(top)
         status,stdout,report=issue(out)
+        if type(status) is int and status==1 and stdout=="" and set(report)=={"request","stderr"} and report["stderr"]==TIMEOUT_TEXT:
+            archive_timeout(pending,exchange,past,scope,started,report["request"],confirm)
         require(type(status) is int and status==0, "not completed")
         paths=json.loads(stdout,object_pairs_hook=unique)
         fresh=set(exchange.iterdir())-past
