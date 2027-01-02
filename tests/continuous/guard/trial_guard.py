@@ -344,9 +344,10 @@ def reach():
     inside("pc4", later % "/srv/far/aside")
     includes("a program left on the other machine", "pc4", ("process", "sh"))
     far("second", lambda: time.sleep(40))
-    expect("another file beside it", *given, ("file", "pc4", "/srv/far/aside", "made"), ("file", "pc4", "/srv/far/second", "made+shared"))
+    expect("another file beside it", given[1],     # the folder was typed before, so it has a source now
+           ("file", "pc4", "/srv/far/aside", "made"), ("file", "pc4", "/srv/far/second", "made+shared"))
     far("third")
-    expect("the left program has ended", *given)
+    expect("the left program has ended", given[1])
     inside("pc2", later % "/srv/aside")
     includes("a program left on the block's own machine", "pc2", ("process", "sh"))
     block("pc2", ASK, [(mark, lambda _: (time.sleep(40), "GO")[1])], OUT="/srv/one")

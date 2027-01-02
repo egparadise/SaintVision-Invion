@@ -83,6 +83,7 @@
   {"path": "/run/systemd/quotacheck", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
   {"path": "/run/systemd/system-state", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
   {"path": "/run/systemd/varlink", "reason": "the system manager's own running state. unit files, scopes and lingering users beside it are read"},
+  {"path": "/run/agetty.reload", "reason": "an empty file the login prompt of a screen nobody has makes for itself, sooner or later after the start"},
   {"path": "/run/udev", "reason": "device list kept by the system"},
   {"path": "/run/user", "reason": "login sessions"},
   {"path": "/run/log", "reason": "system log"},
