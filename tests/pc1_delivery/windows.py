@@ -39,6 +39,9 @@ with tempfile.TemporaryDirectory() as d,socket.socket() as srv:
     key.write_private_key_file(str(p/'trial'))
     account=subprocess.check_output(['whoami'],text=True).strip()
     subprocess.run(['icacls.exe',str(p/'trial'),'/inheritance:r','/grant:r',account+':F'],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['icacls.exe',str(p/'trial'),'/remove:g','*S-1-3-4'],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['icacls.exe',str(p/'trial'),'/setowner',account],check=True,stdout=subprocess.DEVNULL)
+    subprocess.run(['icacls.exe',str(p/'trial')],check=True)
     (p/'host').write_text(f'[127.0.0.1]:{port} ssh-rsa {host.get_base64()}\n',encoding='ascii')
     request='/usr/bin/python3 -ISB -c '+shlex.quote(x.RECEIVER)
     exe=Path(os.environ['SystemRoot'])/'System32/OpenSSH/ssh.exe'
