@@ -95,3 +95,20 @@ with tempfile.TemporaryDirectory() as temp:
         assert not (d/'lab-pc3/68.done').exists()
         print('T2_UNSET_STOP_OK')
     finally:c.close()
+# Only enter the guarded subshell with a failing start. Do not execute product operations.
+import verify_extended as ve
+seen=set();stages=set()
+with tempfile.TemporaryDirectory() as temp:
+    for r in ve.rows:
+        if r['kind']!='code' or r['manual']:continue
+        b=ve.reg[r['key']]
+        if b['shell']!='bash' or not b['raw'].startswith('( start || exit'):continue
+        stages.add(r['stage'])
+        if r['key'] in seen:continue
+        seen.add(r['key'])
+        v={t['name']:ve.fixture(t) for t in z.fields(r,b) if t['name'] not in r['fixed']}
+        raw=z.fill(r,b,{**v,**r['fixed']})
+        assert raw.startswith(b'( start || exit')
+        out,status=compare(Path(temp),raw,'start(){ return 17; }')
+        assert b'rc=17' in status,(r['key'],status)
+print('GUIDED_PTY_REFUSED',len(seen),sorted(stages))

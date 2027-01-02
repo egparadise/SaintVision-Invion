@@ -83,7 +83,7 @@ def fill(r,b,values):
         if r['key']==k:require(digest(base64.b64decode(values[data],validate=True))==values[h])
     if r['key']=='272' and r['mode']=='import':require(re.fullmatch(JOB,values['JOB']))
     if r['key']=='174' and r['mode']!='observe':
-        require(values['BATCH']=='-' if r['mode']=='gather' else re.fullmatch(HEX,values['BATCH']))
+        require(values['BATCH']=='-' if r['mode'] in ('gather','seal') else re.fullmatch(HEX,values['BATCH']))
     if r['key']=='179' and r['mode']=='after':require(values['BUNDLE']!='none')
     return out
 def say(*a):print(*a,file=sys.stderr,flush=True)
