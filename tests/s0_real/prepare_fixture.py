@@ -6,7 +6,7 @@ import json, os, re, secrets, shlex, subprocess as sp, time
 from concurrent.futures import ThreadPoolExecutor
 
 HERE=Path(__file__).resolve().parent
-PRODUCT="2402cb031e076f8f1cdc21ba8532cfa478646402"
+PRODUCT="80fd561f9e2d33ee4403a7ddead01c40c2893c9c"
 USERS={"pc1":"trialuser","pc3":"trialcopy","pc4":"trialrestore"}
 BASE="systemd systemd-sysv dbus docker.io openssh-server openssh-client sudo procps iproute2 git jq curl openssl ca-certificates gnupg tar gzip findutils util-linux passwd adduser python3"
 EXTRA={"pc1":"docker-compose-v2 nftables","pc2":"python3-cryptography","pc4":"perl","pc5":"python3-venv","ubuntu24":""}
@@ -99,7 +99,7 @@ def host():
 def wheels(m,repo):
     """One approved folder per Python. Built where that Python is, listed once, copied by stream."""
     def build(run,put,version):
-        for f in ("requirements-backend.txt","requirements-test.txt"): put(f)
+        for f in ("requirements-backend.txt","requirements-test.txt","requirements-core.txt"): put(f)
         run("python3 -m venv /var/wheel-maker && mkdir -p /srv/wheels && cd /srv/wheel-source && /var/wheel-maker/bin/python -Im pip -q download --only-binary=:all: -d /srv/wheels -r requirements-backend.txt 'setuptools>=77' wheel"
             " && cd /srv/wheels && export LC_ALL=C && sha256sum -- *.whl >SHA256SUMS && chown -R root:root . && chmod 755 . && chmod 644 *")
         return run("sha256sum </srv/wheels/SHA256SUMS").split()[0]

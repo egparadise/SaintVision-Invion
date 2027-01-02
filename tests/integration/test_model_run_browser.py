@@ -41,6 +41,7 @@ from test_node_delivery import remote  # noqa: F401
 from test_snapshots import storage  # noqa: F401
 from test_start_browser import approve, served, sign_in, watched
 from test_studio_browser import synthetic_idp
+from browser_routing import stop_routing
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Node model execution")]
 WEIGHTS = b"[2,1]"
@@ -251,7 +252,7 @@ def test_two_people_approve_a_model_run_and_again_its_repeat_after_a_failure(scr
     page.route("**/model-runs/prepare", lose)
     page.get_by_test_id("model-run-prepare").click()
     expect(page.get_by_test_id("model-run-refusal")).to_have_attribute("data-kind", "unknown")
-    page.unroute("**/model-runs/prepare")
+    stop_routing(page, "**/model-runs/prepare")
     open_run(a, run)
     expect(page.get_by_test_id("model-run-recheck-note")).to_be_visible()
     shot(a, "repeat-answer-lost")

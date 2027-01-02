@@ -10,6 +10,7 @@ start=time.monotonic()
 def at(name):
     global start
     say("DONE",name,round(time.monotonic()-start,1)); start=time.monotonic()
+ran=[]
 def watched(ctx):
     """Name each block as it ends. Values stay out of the log; a stop shows only the block's own refusal line."""
     names={re.sub(r"\s+","",v)[-120:]:k for k,v in {**ctx.get("preparation",{}),**ctx.get("s0",{})}.items() if k[0] not in ("T0","T1")}
@@ -18,6 +19,7 @@ def watched(ctx):
         rc,text=real(pc,script,steps)
         flat=re.sub(r"\s+","",script)
         label=[k for part,k in names.items() if part in flat]
+        ran.append((script,rc,text.replace("\r","").splitlines()))
         say("BLOCK",pc,"+".join(k[0]+"."+str(k[1]) for k in label) or "helper","code",rc)
         if rc:
             for line in text.splitlines()[-25:]:
@@ -68,6 +70,9 @@ def main(mode):
     try: s0.run(ctx)
     except RuntimeError as e: assert "S0 terminal pc3" in str(e),e
     else: raise AssertionError("another person's waiting registration was accepted")
+    # Counted only if NB-200t itself read one waiting person, and NB-166 then signed the administrator out.
+    (_,_,seen),(_,rc166,last)=ran[-2:]
+    assert "PORTAL_MATCH 1 OTHER_OTP_PENDING 1" in seen and "OK S0_LOGIN" not in seen and rc166==0 and "ADMIN_SESSION_CLEARED" in last,"stopped elsewhere"
     assert "s0_result" not in ctx and sp.run(["docker","exec","sv-idp","test","-e","/opt/keycloak/.keycloak/kcadm.config"]).returncode==1
     say("REFUSED another person waiting, administrator signed out"); other(False)
     for n in ("read","checked"): ctx["s0_inputs"]["old_db"][n]+="2"

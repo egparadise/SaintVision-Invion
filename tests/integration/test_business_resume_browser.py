@@ -31,6 +31,7 @@ from test_snapshots import storage  # noqa: F401
 from test_start_browser import served, sign_in, watched
 from test_studio_browser import synthetic_idp
 from test_workspace_start import first  # noqa: F401
+from browser_routing import stop_routing
 
 pytestmark = [*browser_marks, pytest.mark.skipif(sys.platform != "linux", reason="Linux Workspace Node")]
 
@@ -240,8 +241,8 @@ def test_a_stopped_business_run_continues_from_its_last_savepoint(portal, tmp_pa
         mine = [key for who, key, _ in sent if who == "requester"]
         assert len(mine) == 2 and len(set(mine)) == 1
         assert mine[0] not in [key for who, key, _ in sent if who == "alice"]
-        page.unroute("**/v1/workspaces/*/edit-lock")
-        page.unroute("**/v1/runs/*/bindings")
+        stop_routing(page, "**/v1/workspaces/*/edit-lock")
+        stop_routing(page, "**/v1/runs/*/bindings")
         forget_session(a)
 
     # The binding exists although its answer was lost, and a new browser session goes on with it.
@@ -320,7 +321,7 @@ def test_only_the_holder_releases_a_lock_and_only_after_the_resume_has_ended(por
         page.get_by_test_id("resume-prepare").click()
         expect(page.get_by_text("재개 준비 실패")).to_be_visible()
         assert held_locks(a, run) == (1, 1)
-        page.unroute("**/v1/workspaces/*/edit-lock")
+        stop_routing(page, "**/v1/workspaces/*/edit-lock")
         forget_session(a)
     with person(a, "requester"):
         open_run(a, run)
@@ -393,7 +394,7 @@ def test_another_member_ends_a_run_whose_holder_left_an_edit_lock(portal, tmp_pa
         lose_answer(a, "**/v1/workspaces/*/edit-lock")
         page.get_by_test_id("resume-prepare").click()
         expect(page.get_by_text("재개 준비 실패")).to_be_visible()
-        page.unroute("**/v1/workspaces/*/edit-lock")
+        stop_routing(page, "**/v1/workspaces/*/edit-lock")
     assert held_locks(a, run) == (1, 1)
 
     # Bob may now request work here, but did not take the lock.

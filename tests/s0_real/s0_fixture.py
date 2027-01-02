@@ -28,10 +28,11 @@ def login(repo,address):
     home=Path("/srv/trial-idp"); home.mkdir(mode=0o700); cert=home/"cert"; cert.mkdir()
     at=ROOT/"ca"; at.mkdir()
     def ssl_(*a): cmd("openssl",*a,cwd=at)
-    ssl_("req","-x509","-newkey","rsa:3072","-nodes","-days","3","-subj","/CN=Trial login root","-keyout","root.key","-out","ca.pem")
+    ssl_("req","-x509","-newkey","rsa:3072","-nodes","-days","3","-subj","/CN=Trial login root","-addext","keyUsage=critical,keyCertSign,cRLSign","-keyout","root.key","-out","ca.pem")
     ssl_("req","-new","-newkey","rsa:3072","-nodes","-subj","/CN="+HOST,"-keyout",cert/"server-key.pem","-out","req")
-    (at/"ext").write_text("subjectAltName=DNS:"+HOST+"\nbasicConstraints=CA:FALSE\n")
+    (at/"ext").write_text("subjectAltName=DNS:"+HOST+"\nbasicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
     ssl_("x509","-req","-in","req","-CA","ca.pem","-CAkey","root.key","-CAcreateserial","-days","2","-extfile","ext","-out",cert/"server-chain.pem")
+    ssl_("verify","-x509_strict","-purpose","sslserver","-verify_hostname",HOST,"-CAfile","ca.pem",cert/"server-chain.pem")   # Python 3.13 and later check this strictly
     (at/"root.key").unlink()
     with open("/etc/hosts","a") as f: f.write("\n"+address+" "+HOST+"\n")
     (home/"env-users").write_text("SV_USER1=trial.owner\nSV_USER1_PASSWORD="+secrets.token_hex(24)+"\nSV_USER2=trial.other\nSV_USER2_PASSWORD="+secrets.token_hex(24)+"\n")
@@ -76,21 +77,21 @@ def node_image(m,repo):
         found[pc]=m.on(pc,"docker","image","inspect","-f","{{.Id}}","trial-node")
     return found
 
-def inputs(m,repo,legacy,python,address):
-    """Everything s0.run reads, and the answers a person gives."""
+def inputs(m,repo,legacy,python,address,old_db=None,login_result=None):
+    """Everything s0.run reads, and the answers a person gives. An assembled run passes its own old DB and the one login() result."""
     ROOT.mkdir(mode=0o700); Path("/root/s0/private").mkdir(mode=0o700,parents=True)
     probe=HERE/"node_record_trial.py"; at="/root/field/node_record_trial.py"
     for pc in ("pc1","pc2","pc4"): m.give(pc,probe,at)
     Path(at).parent.mkdir(mode=0o700,exist_ok=True); Path(at).write_bytes(probe.read_bytes()); os.chmod(at,0o600)
     images=node_image(m,repo)
-    values,admin,password,other=login(repo,address)
+    values,admin,password,other=login_result or login(repo,address)
     originals={}
     for name in ("search","ca.pem","devices.pem","signer.pub"):
         p=ROOT/("old-"+name); p.write_bytes(b"synthetic "+name.encode() if name!="signer.pub" else secrets.token_bytes(32)); p.chmod(0o600); originals[name]=(p,pin(p))
     originals["login-ca"]=(values["S0_CA"],values["S0_CA_SHA256"])
     m.sh("pc4","install -d -m 0700 /srv/keep")
     tool=ROOT/"login_keys.py"; tool.write_bytes((HERE/"login_keys.py").read_bytes()); tool.chmod(0o600)
-    cfg=dict(private="/root/s0/private",old_db=old_database(legacy,python),originals=originals,backup_folder="/srv/keep/founding",
+    cfg=dict(private="/root/s0/private",old_db=old_db or old_database(legacy,python),originals=originals,backup_folder="/srv/keep/founding",
              record={pc:dict(python="/usr/bin/python3",probe=at,image=images[pc]) for pc in ("pc1","pc2","pc3","pc4")},
              login_keys=dict(TOOL=tool,ISSUER=ISSUER,CA=values["S0_CA"]),login=values,admin=admin)
     return cfg,password,other
