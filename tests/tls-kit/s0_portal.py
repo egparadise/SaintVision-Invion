@@ -93,7 +93,13 @@ def default_only(main, configs):
 
 def expect_close(server):
     server.sendall(b"GET /callback HTTP/1.1\r\nHost: portal.sv.lan\r\nConnection: close\r\n\r\n")
-    need(server.recv(1) == b"")
+    try:
+        first = server.recv(1)
+    except ssl.SSLEOFError as error:
+        need(getattr(error, "reason", None) == "UNEXPECTED_EOF_WHILE_READING")
+        return error.reason
+    need(first == b"")
+    return "CLOSE_NOTIFY"
 
 
 def collect():
@@ -119,12 +125,15 @@ def collect():
         # Keep CA validation and SNI. No HTTP bytes go out before the exact pin matches.
         tls.check_hostname = False
         need(tls.verify_mode == ssl.CERT_REQUIRED)
-    with socket.create_connection((address,443),timeout=6) as conn:
-        with tls.wrap_socket(conn,server_hostname=NAME,suppress_ragged_eofs=False) as server:
-            leaf = sha(server.getpeercert(binary_form=True))
-            need(leaf == os.environ["S0_LEAF_SHA256"])
-            if absent:
-                expect_close(server)
+    endings = []
+    for _ in range(3 if absent else 1):
+        with socket.create_connection((address,443),timeout=6) as conn:
+            with tls.wrap_socket(conn,server_hostname=NAME,suppress_ragged_eofs=False) as server:
+                leaf = sha(server.getpeercert(binary_form=True))
+                need(leaf == os.environ["S0_LEAF_SHA256"])
+                if absent:
+                    endings.append(expect_close(server))
+                    need(endings[-1] == endings[0])
     nginx = Path("/etc/nginx/nginx.conf")
     if info["manager"].startswith("container:"):
         name = info["manager"].split(":",1)[1]
@@ -136,7 +145,8 @@ def collect():
     if absent:
         need(not os.path.lexists(root) and not os.path.lexists(live/"portal-gateway.conf"))
         result = default_only(file(nginx),configs)
-        result.update(ca=sha(ca),leaf=leaf,localDns=True,tlsNoHttp=True)
+        result.update(ca=sha(ca),leaf=leaf,localDns=True,tlsNoHttp=True,
+                      tlsEndings=endings, loadedConfigReviewRequired=True)
         print(json.dumps(result,sort_keys=True))
         return sha(json.dumps([info,result],sort_keys=True).encode())
     assets = {}
