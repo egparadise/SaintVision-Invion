@@ -33,13 +33,12 @@ def put(path, text):
     path.write_text(text)
 
 
-FILES = ("state, open, close 가운데 하나", "NB-231의 새 자료 폴더. close면 none", "NB-231의 data-services.json 승인 SHA256. close면 none", "NB-138이 끝난 뒤 open을 다시 붙일 때만 NB-138의 창설 표 계정 이름. 나머지는 none")
+FILES = ("state, open, close 가운데 하나", "NB-231의 새 자료 폴더", "NB-231의 data-services.json 승인 SHA256", "NB-138이 끝난 뒤 open을 다시 붙일 때만 NB-138의 창설 표 계정 이름. 나머지는 none")
 DATA = Path("/root/new-data")
 
 
 def placed(step, ledger="none", **change):
-    pin = digest(DATA / "data-services.json") if step != "close" else "none"
-    return {**dict(zip(FILES, (step, DATA if step != "close" else "none", pin, ledger))), **change}
+    return {**dict(zip(FILES, (step, DATA, digest(DATA / "data-services.json"), ledger))), **change}
 
 
 def installer_files(dsn, secret, state):
@@ -58,7 +57,7 @@ def installer_files(dsn, secret, state):
         assert not live.exists() and not home.exists()
     state.parent.mkdir(mode=0o755, exist_ok=True)
     with Site(pc3=True, hide=[secret]) as t:
-        for label, values in (("an unknown step", placed("drop")), ("an account for the folder", placed("state", OWNER)), ("not a name", placed("open", "A b")), ("a list when closing", placed("close", **{FILES[1]: DATA}))):
+        for label, values in (("an unknown step", placed("drop")), ("an account for the folder", placed("state", OWNER)), ("not a name", placed("open", "A b")), ("no list when closing", placed("close", **{FILES[2]: "none"})), ("an account when closing", placed("close", OWNER))):
             t.no(label, nb, values, "STEP에 맞는 칸만", 2)
         t.no("the server's keys are not there yet", nb, placed("state"), "파일이나 Docker를 읽지 못했습니다")
         assert not state.exists()
@@ -130,7 +129,19 @@ def installer_files(dsn, secret, state):
         t.no("another file is there", nb, placed("open"), "내용이 다른 파일")
         t.no("another file, and closing", nb, placed("close"), "이 블록이 놓은 내용이 아닙니다")
         assert (home / "pass").read_text() == "other\n"
+        put(home / "pass", kept[1].decode().replace(secret, "0" * 64))
+        t.no("another password of the same form, and closing", nb, placed("close"), "이 블록이 놓은 내용이 아닙니다")
+        assert (home / "pass").read_text() == kept[1].decode().replace(secret, "0" * 64) and (home / "service.conf").read_bytes() == kept[0]
         put(home / "pass", kept[1].decode())
+        put(home / "service.conf", kept[0].decode() + "#")
+        t.no("another service file, and closing", nb, placed("close"), "이 블록이 놓은 내용이 아닙니다")
+        assert (home / "service.conf").read_bytes() == kept[0] + b"#" and (home / "pass").read_bytes() == kept[1]
+        put(home / "service.conf", kept[0].decode())
+        t.no("another list than approved, and closing", nb, placed("close", **{FILES[2]: "0" * 64}), "승인한 것이 아닙니다")
+        put(DATA / "server.env", env.replace(secret, "0" * 64))
+        t.no("the settings hold another password, and closing", nb, placed("close"), "이 블록이 놓은 내용이 아닙니다")
+        put(DATA / "server.env", env)
+        assert kept == [Path(p).read_bytes() for p in opened[1:]]
         put(home / "notes", "x")
         t.no("a file nobody knows", nb, placed("close"), "모르는 파일")
         assert len(list(home.iterdir())) == 3

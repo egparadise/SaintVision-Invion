@@ -3,6 +3,7 @@
 Synthetic containers, database and names on a disposable runner. Docker, PostgreSQL 16 and the product's commands are real.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -242,8 +243,41 @@ def back_on(t, raw, stop, ids, secret):
     run("docker", "start", "saintvision-minio")
     t.no("the person does not agree", nb, who, "대상이나 번호가 다릅니다", 2, target="PC3")
     assert running() == set()
+
+    def arrives(name):
+        """Someone connects while the block waits for this server; only then does the server become healthy."""
+        sick = CONTROL / (name + "-sick")
+        sick.touch()
+
+        def come():
+            for _ in range(300):
+                if name in running():
+                    return psycopg.connect(dsn)
+                time.sleep(0.2)
+            raise AssertionError("not started: " + name)
+        with ThreadPoolExecutor(1) as pool:
+            there = pool.submit(come)
+            there.add_done_callback(lambda _: sick.unlink())
+            t.no("a stranger comes while the block waits for " + name, nb, who, "DB 접속이 1개", 3, **yes)
+            there.result().close()
+    arrives("control-plane")
+    assert running() == {"control-plane"}, "a server was started beside the stranger"
+    run("docker", "stop", "saintvision-control-plane")
     (CONTROL / "control-plane-sick").touch()
     t.no("the API does not become healthy", nb, who, "90초 안에 정상이 되지", 1, limit=200, **yes)
+    assert running() == {"control-plane"}
+    run("docker", "stop", "saintvision-control-plane")
+    slow = Path("/root/slow-bin")  # Docker answers, but each look at the containers takes seven seconds once a server was started
+    slow.mkdir(mode=0o700)
+    (slow / "docker").write_text('#!/bin/sh\n[ "$1" != start ] || touch /root/slow-bin/on\n[ "$1" != inspect ] || [ ! -e /root/slow-bin/on ] || sleep 7\nexec /usr/bin/docker "$@"\n')
+    (slow / "docker").chmod(0o700)
+    t.paste("PATH=/root/slow-bin:$PATH; hash -r")
+    began = time.monotonic()
+    t.no("the API does not become healthy and Docker is slow", nb, who, "90초 안에 정상이 되지", 1, limit=300, **yes)
+    took = time.monotonic() - began
+    t.paste("PATH=${PATH#/root/slow-bin:}; hash -r")
+    assert (slow / "on").exists() and 88 < took < 105, took
+    note("FACT the wait ends after 90 seconds also with a slow Docker")
     assert running() == {"control-plane"}
     begun(True)
     t.no("only the API is back, and a founding has begun", nb, who, "begin이 이미 기록", 4)
@@ -253,6 +287,9 @@ def back_on(t, raw, stop, ids, secret):
         conn.execute("SELECT 1")
         t.no("only the API is back, and a stranger is there", nb, who, "DB 접속이 1개", 3)
     assert running() == {"control-plane"}
+    arrives("observer")
+    assert running() == set(SERVERS)
+    run("docker", "stop", "saintvision-worker", "saintvision-observer")
     home = json.loads(run("docker", "inspect", "saintvision-postgres"))[0]["NetworkSettings"]["Networks"]["bridge"]["IPAddress"]
     run("docker", "exec", "-d", "-e", "PGPASSWORD=" + secret, "saintvision-control-plane", "psql", "-h", home, "-U", "postgres", "-d", "saintvision", "-c", "SELECT pg_sleep(600)")
     for _ in range(50):
