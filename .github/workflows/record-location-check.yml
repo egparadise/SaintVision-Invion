@@ -5,18 +5,45 @@ on:
 permissions:
   contents: read
 jobs:
-  packages:
+  compatibility:
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: '26.04', role: pc2}
-          - {os: '26.04', role: pc3}
-          - {os: '24.04', role: pc4}
+        os: ['26.04', '24.04']
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: docker run --rm -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} bash /src/tests/ubuntu_package_trial.sh ${{ matrix.role }}
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: previous
+          persist-credentials: false
+      - name: Prepare distribution and wheels
+        run: |
+          set -euo pipefail
+          docker run --name lab -d -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} sleep infinity
+          docker exec lab bash -ec '
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get -qq update
+            apt-get -qq install --no-install-recommends -y ca-certificates python3 python3-cryptography git sudo > /dev/null
+            python3 -IB -c "import sys,cryptography; print(sys.version,cryptography.__version__)"
+            apt-cache policy python3-venv postgresql-client-16 docker-compose-v2
+            apt-get -qq install --no-install-recommends -y python3-venv >/dev/null
+            cp -r /src /lab
+            cd /lab
+            echo /lab/previous/.git/objects > /lab/.git/objects/info/alternates
+            git rev-parse --verify 1efea494f026e932360c35ae811b6423d874a2e7^{commit}
+            python3 -Im venv /v
+            /v/bin/python -Im pip download --only-binary=:all: -d /wheels -r requirements-backend.txt "setuptools>=77" wheel -q
+          '
+      - name: Offline checks
+        run: |
+          set -euo pipefail
+          docker network disconnect bridge lab
+          docker exec -w /lab lab bash tests/ubuntu_tool_trial.sh
+      - name: Repeated external inventory comparison
+        if: always() && matrix.os == '26.04'
+        run: docker exec -w /lab lab bash tests/pc2_code_trial.sh
