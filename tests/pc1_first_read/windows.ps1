@@ -4,6 +4,8 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion.Major 
 $here=Split-Path -Parent $MyInvocation.MyCommand.Path
 $ssh=Join-Path $env:SystemRoot 'System32\OpenSSH'
 "WINDOWS $($PSVersionTable.PSVersion) ssh $((Get-Item "$ssh\ssh.exe").VersionInfo.FileVersion)"
+"CONSOLE input $([Console]::InputEncoding.CodePage) marker bytes $([Console]::InputEncoding.GetPreamble().Length)"
+[Console]::InputEncoding=New-Object Text.UTF8Encoding $false   # PowerShell 5.1 puts that marker before piped text, which spoils the first line of authorized_keys
 function Invoke-Machine { param([string]$Step,[string]$Text)
   Push-Location $here
   try { if ($Text) { $out=$Text | wsl.exe -d pc1 -u root -- bash windows-pc1.sh $Step } else { $out=wsl.exe -d pc1 -u root -- bash windows-pc1.sh $Step } ; if ($LASTEXITCODE) { throw "machine $Step" }; $out } finally { Pop-Location }
@@ -22,6 +24,14 @@ $known=Join-Path $w 'known_hosts'; [IO.File]::WriteAllText($known,"$address "+((
 $block=([IO.File]::ReadAllText((Join-Path $here 'blocks.json'),[Text.Encoding]::UTF8) | ConvertFrom-Json).blocks.'NB-225b'
 $sha=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($block.text))).Replace('-','').ToLower()
 if ($sha -ne $block.sha256) { throw 'block' }
+# Only after a failure: did ssh.exe offer the key, and why did PC1 refuse it. Addresses, prints and paths are hidden.
+function Show-Reason {
+  $ErrorActionPreference='Continue'
+  $seen=@(& "$ssh\ssh.exe" -v -F none -i $key -l pc1user -T -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o GlobalKnownHostsFile=none -o "UserKnownHostsFile=`"`"`"$known`"`"`"" $address true 2>&1 | ForEach-Object { "$_" })
+  $seen | Where-Object { $_ -match 'identity file|Offering|Load key|Authentications|Server accepts|Permission|passphrase|bad perm|Next auth' } | Select-Object -First 12 | ForEach-Object { 'CLIENT '+($_ -replace '(\d{1,3}\.){3}\d{1,3}|SHA256:\S+|[A-Za-z]:\\.*(?=\\)','#') }
+  $mine=(& "$ssh\ssh-keygen.exe" -lf "$key.pub") -split ' '
+  Invoke-Machine why $mine[1]
+}
 function Read-First { param([string]$Label,[hashtable]$Want,[string]$Print=$fp,[switch]$Refused)
   $values=@{Address=$address;Account='pc1user';KeyFile=$key;Pinned=$known;HostFp=$Print;Ports='34501,34502'}
   $text=$block.text
@@ -39,7 +49,7 @@ function Read-First { param([string]$Label,[hashtable]$Want,[string]$Print=$fp,[
   $bad=@($full.Keys | Sort-Object | Where-Object { $full[$_] -in 'DIFF','UNREAD' })
   $end=if ($bad.Count) { '22번 다름 또는 읽지 못함: '+($bad -join ', ')+'번.' } else { '첫 읽기에서 막는 것 없음' }
   if ($code -or $wrong.Count -or !($out -contains 'PC1_FIRST_READ_DONE') -or !(@($out | Where-Object { $_.StartsWith($end) }).Count)) {
-    "WRONG NB-225b $Label code $code $($wrong -join '; ')"; $out | Where-Object { $_ -match '중단|rror|denied|refused|verification|UNPROTECTED|timed out|No .* host key' } | Select-Object -First 6 | ForEach-Object { $_ -replace '(\d{1,3}\.){3}\d{1,3}|SHA256:\S+','#' }; throw 'stop' }
+    "WRONG NB-225b $Label code $code $($wrong -join '; ')"; $out | Where-Object { $_ -match '중단|rror|denied|refused|verification|UNPROTECTED|timed out|No .* host key' } | Select-Object -First 6 | ForEach-Object { $_ -replace '(\d{1,3}\.){3}\d{1,3}|SHA256:\S+','#' }; Show-Reason; throw 'stop' }
   $kept=@(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'SaintVisionFirstRead') -Filter 'pc1-*.txt' | Sort-Object LastWriteTime)[-1]
   if (@(Get-Content -LiteralPath $kept.FullName -Encoding UTF8)[-1] -cne 'END') { throw 'record' }
   "OK NB-225b $Label"
