@@ -7,7 +7,7 @@
 #
 # Images are pinned by digest, not tag: a tag is a moving target, and an identity
 # provider is the last place to accept one. The tags the digests resolved to on
-# 2026-09-30 are recorded beside them so a human can tell what they are looking at.
+# 2027-01-02 are recorded beside them so a human can tell what they are looking at.
 #
 # SECRETS NEVER APPEAR IN ARGV OR IN THE CONTAINER CONFIG.
 # "docker run -e PASSWORD=$SECRET" leaks twice: once into the host process list
@@ -39,8 +39,8 @@
 # server stays plaintext and is bound to loopback only -- see BIND_ADDRESS.
 set -euo pipefail
 
-KEYCLOAK_IMAGE="${SV_IDP_IMAGE:-quay.io/keycloak/keycloak@sha256:4ee8200b0fd00de0e3743b48220f4feadbdb52deb29730ed804f9364bc2be23f}"  # 26.4.7
-POSTGRES_IMAGE="${SV_IDP_DB_IMAGE:-postgres@sha256:ab8380566c3ea09690a9ecaa85a59d82bfc6eb86744151a2a54335866c83a3e9}"          # 16.10
+KEYCLOAK_IMAGE="${SV_IDP_IMAGE:-quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165}"  # 26.8.4
+POSTGRES_IMAGE="${SV_IDP_DB_IMAGE:-postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93}"          # 16.16-alpine
 SV_IDP_HOME="${SV_IDP_HOME:-$HOME/.sv-idp}"
 NETWORK="${SV_IDP_NETWORK:-sv-idp-net}"
 VOLUME="${SV_IDP_VOLUME:-sv-idp-db-data}"

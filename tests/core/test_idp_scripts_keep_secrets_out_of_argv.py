@@ -399,3 +399,12 @@ def test_the_keycloak_container_mounts_its_own_files_not_the_directory():
 def test_no_container_mounts_the_secrets_directory_wholesale():
     for line in logical_lines("idp-up.sh"):
         assert '"$SECRETS:/run/secrets' not in line, line
+
+
+def test_idp_image_and_approval_version_are_aligned():
+    launch = script("idp-up.sh")
+    assert "quay.io/keycloak/keycloak@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165" in launch
+    assert "postgres@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93" in launch
+    approval = script("idp-approval-client.sh")
+    assert r"Keycloak 26\.8\.4(?:\s|$)" in approval
+    assert "PC3" in approval and "26.8.4" in approval

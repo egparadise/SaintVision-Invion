@@ -67,7 +67,8 @@ def pending():
         offset+=len(batch)
 def inspect():
     version=subprocess.run(['docker','exec',cid,'/opt/keycloak/bin/kc.sh','--version'],capture_output=True,timeout=45)
-    require(version.returncode==0 and re.search(rb'\bKeycloak 26\.4\.7(?:\s|$)',version.stdout))
+    if version.returncode or not re.search(rb'\bKeycloak 26\.8\.4(?:\s|$)',version.stdout):
+        raise SystemExit('중단: PC3의 Keycloak 26.8.4를 확인하지 못했습니다. PC3를 먼저 26.8.4로 올리고 확인한 뒤 이번 판 설치를 시작하세요.')
     policy=get('realms/'+realm,'--fields','id,realm,browserFlow,otpPolicyType,otpPolicyCodeReusable')
     require(policy['id']==rid and policy['realm']==realm)
     require(policy['otpPolicyType']=='totp' and policy.get('otpPolicyCodeReusable') is False)
