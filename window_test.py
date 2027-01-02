@@ -70,13 +70,16 @@ if __name__ == "__main__":
         print(json.dumps(dict(confirm=hashlib.sha256(Path(at("--departure"), "approval.json").read_bytes()).hexdigest(),
                               remaining=json.loads((T / "rest").read_text()), applied=False)))
     elif kind.startswith("stage"):
-        if (T / "slow-before").exists(): time.sleep(60)
+        for _ in range(600):
+            if not (T / "slow-before").exists(): break
+            time.sleep(.1)
         p = state / "leaf-rotation-batch.json"
         j = json.loads(p.read_bytes())
         j["stagedNodeIds"] = sorted({*j["stagedNodeIds"], json.loads(Path(at("--node-receipt")).read_bytes())["nodeId"]})
         j["phase"] = "staged" if len(j["stagedNodeIds"]) == 5 else "staging"
         q = p.with_suffix(".part"); q.write_text(json.dumps(j)); q.chmod(0o600); q.replace(p)
         if (T / "slow-after").exists(): time.sleep(60)
+        if (T / "fail-after").exists(): sys.exit("secret detail of the database\\nlan command failed (ValueError)")
         print("{}")
     else:
         if (T / "slow-before").exists(): time.sleep(60)
@@ -558,6 +561,58 @@ def case_unseen():
     w.expect(pexpect.EOF)
     assert [r["event"] for r in log()[-2:]] == ["begin", "close"] and "secret detail" not in w.before
     (T / "db-down").unlink()
+    secret_free()
+
+
+def case_record():
+    """What the product's own record says counts, and a line that could not be written ends the window."""
+    note()
+    path = d.HOME / (BATCH + ".log")
+    staged = lambda: json.loads((STATE / "leaf-rotation-batch.json").read_bytes())["stagedNodeIds"]
+    limit = lambda size: subprocess.run(["prlimit", "--pid", str(inner()), f"--fsize={size}:"], check=True)
+    w = window()
+    (T / "fail-after").touch()                          # recorded, and then the command failed
+    assert tool("stage", "node1", receipt("node1")).returncode == 0 and IDS["node1"] in staged()
+    w.expect("SETTLED stage node1 반영됨")
+    w.expect("stage node1 OK")
+    assert "REFUSED" not in w.before and log()[-1]["event"] == "done"
+    (T / "fail-after").unlink()
+    (T / "deny").touch()                                # failed and not recorded
+    assert tool("stage", "node2", receipt("node2")).returncode and IDS["node2"] not in staged()
+    w.expect("SETTLED stage node2 반영되지 않음")
+    w.expect("REFUSED product")
+    (T / "deny").unlink()
+    (T / "slow-before").touch()                         # the disk takes only a part of the line of the end
+    n = len(calls())
+    client = subprocess.Popen([sys.executable, "-B", TOOL, "stage", "node2", receipt("node2")], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    until = time.time() + 20
+    while len(calls()) == n:
+        assert time.time() < until and client.poll() is None, client.stderr.read()
+        time.sleep(0.1)
+    number = log()[-1]["number"]
+    assert log()[-1]["event"] == "begin"
+    limit(path.stat().st_size + 20)
+    (T / "slow-before").unlink()
+    assert client.wait(30) and "Open it again" in client.stderr.read()
+    w.expect("중단: 창은 닫혔지만[^\r\n]*기록을 쓰지 못했습니다")
+    w.expect(pexpect.EOF)
+    assert IDS["node2"] in staged() and not path.read_bytes().endswith(b"\n")
+    w = window(ready=False)                             # the torn line hides nothing: the number is still open
+    w.expect("SETTLED stage node2 반영됨")
+    w.expect("DEPARTURE_WINDOW_OPEN")
+    rows = [json.loads(x) for x in path.read_bytes().splitlines() if x.endswith(b"}")]
+    assert [r["event"] for r in rows if r.get("number") == number] == ["begin", "done"] and rows[-2]["settled"]
+    n = calls()
+    limit(path.stat().st_size + 20)                     # not even the begin can be written: nothing starts
+    assert tool("stage", "node3", receipt("node3")).returncode
+    w.expect("중단: 창은 닫혔지만[^\r\n]*기록을 쓰지 못했습니다")
+    w.expect(pexpect.EOF)
+    assert calls() == n and IDS["node3"] not in staged()
+    w = window()
+    assert tool("stage", "node3", receipt("node3")).returncode == 0 and IDS["node3"] in staged()
+    w.sendline("")
+    w.expect("DEPARTURE_WINDOW_CLOSED")
+    w.expect(pexpect.EOF)
     secret_free()
 
 

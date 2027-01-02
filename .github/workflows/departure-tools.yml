@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-26.04]
-        cases: [notes normal questions killed_before killed_after dump, limits roster measure measure_killed, end unseen]
+        cases: [notes normal questions killed_before killed_after dump, limits roster measure measure_killed, end unseen record]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

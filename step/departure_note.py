@@ -434,12 +434,12 @@ class Journal:
     """What was asked and how it ended. A number is on the disk before its command starts."""
 
     def __init__(self, batch):
-        self.path, self.seen, self.open, self.last = HOME / (batch + ".log"), set(), None, {}
+        self.path, self.seen, self.open, self.last, self.broken = HOME / (batch + ".log"), set(), None, {}, False
         if os.path.lexists(self.path):
             info = secure(self.path).lstat()
             require(info.st_uid == 0 and info.st_mode & 0o777 == 0o600 and info.st_nlink == 1, "window record is not private")
             rows = self.path.read_bytes().split(b"\n")
-            if rows.pop():      # the power went while this line was written; its command had not started
+            if rows.pop():      # the writing of this line was cut. A begin had not started its command; any other leaves its begin open
                 with open(self.path, "ab") as out:
                     out.write(b"\n")
             for raw in rows:
@@ -459,10 +459,15 @@ class Journal:
 
     def add(self, event, **more):
         row = dict(more, event=event, at=int(time.time()))
-        with open(self.path, "ab") as out:
-            out.write(canonical(row) + b"\n")
-            out.flush()
-            os.fsync(out.fileno())
+        try:
+            require(not self.broken, "")            # never a second line behind a torn one
+            with open(self.path, "ab") as out:
+                out.write(canonical(row) + b"\n")
+                out.flush()
+                os.fsync(out.fileno())
+        except (OSError, Told):
+            self.broken = True
+            raise Stop("the record of this window could not be written. Nothing more is done here") from None
         self.take(row)
 
 
@@ -559,7 +564,9 @@ class Window:
         keep = {k: row[k] for k in ("number", "kind", "value", "receipt")}
         # A permit or a fleet check changes nothing in the ledger. It may have been signed, so it counts as given.
         self.log.add("done" if done or row["kind"] != "stage" else "not-done", **keep, settled=True)
-        print("SETTLED", row["kind"], row["value"][:8], "반영됨" if done else "반영되지 않음" if row["kind"] == "stage" else "", flush=True)
+        print("SETTLED", row["kind"], row["value"][:8], "반영됨" if done else "반영되지 않음" if row["kind"] == "stage" else
+              "나갔을 수 있으므로 나간 것으로 셈", flush=True)
+        return done
 
     def words(self, kind, value, receipt):
         """The only three commands that go through --installation-login. Nothing of the question reaches them except a checked slot or nonce."""
@@ -626,8 +633,12 @@ class Window:
         self.quiet()
         good = code == 0 and self.expected(kind, value, out)
         if not good:
-            # A refusal leaves nothing behind, but only the product's record can say so for a receipt.
-            self.settle() if kind == "stage" else self.log.add("refused", **mark, why=reason(err) if code else "unexpected answer")
+            # A failed command may have recorded the receipt all the same. Only the product's record says so, not its exit.
+            if kind == "stage":
+                if self.settle():
+                    return b"{}", True
+            else:                   # an answer that came but is not as expected may have been signed: it counts as given
+                self.log.add("refused" if code else "done", **mark, why=reason(err) if code else "unexpected answer")
             raise Told("product: " + reason(err) if code else "unexpected answer")
         self.log.add("done", **mark)
         if kind in LIVE:
@@ -731,6 +742,8 @@ class Window:
         except Stop:
             raise
         except Exception as error:
+            if self.log.open is not None:       # something began and its end is not in the record
+                raise Stop("the result of the last command is not known. Open the window again") from None
             # Our own short sentences or the name of an error. Never a text of the product or the database.
             text = str(error) if type(error) in (Told, Missing) else type(error).__name__
             print(time.strftime("%H:%M:%S"), "REFUSED", text, flush=True)
@@ -805,8 +818,12 @@ class Window:
                         time.sleep(0.5)
                 except Exception:
                     rest = True         # not seen is not gone
-                self.log.add("close")
+                try:
+                    self.log.add("close")
+                except Stop:
+                    pass                # said below, after the sessions
             require(not rest, f"창은 닫혔지만({why}) DB 접속이 끝난 것을 확인하지 못했습니다. 알려 주세요")
+            require(not self.log.broken, f"창은 닫혔지만({why}) 기록을 쓰지 못했습니다. 디스크를 확인하고 알려 주세요")
         print("DEPARTURE_WINDOW_CLOSED", why)
 
 
