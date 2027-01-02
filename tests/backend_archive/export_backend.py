@@ -53,7 +53,9 @@ def audit(path,ref,base):
     members=0
     def header(m):
         return json.dumps([m.name,m.linkname,m.uname,m.gname,m.pax_headers],ensure_ascii=False).encode()
-    def compressed(data):return data.startswith((b"\x1f\x8b",b"PK\x03\x04",b"BZh",b"\xfd7zXZ",b"\x28\xb5\x2f\xfd",b"7z\xbc\xaf")) or data[257:262]==b"ustar"
+    from installation import detector
+    compressed=detector()
+    totals=Counter()
     exempt={}
     counts=Counter()
     def review(group,data):
@@ -81,6 +83,9 @@ def audit(path,ref,base):
                     parts=Path(m.name).parts
                     need(not Path(m.name).is_absolute() and not {"..",".git",".env",".work"}.intersection(parts),"unapproved path")
                     members+=1
+                    if stage!="application":
+                        totals[stage]+=1
+                        need(not (parts and parts[0]=="app" and m.isfile()),"unexpected installation output")
                     review("name",header(m))
                     if not m.isfile() and stage!="application":
                         rows.append(snapshot(stage,i,m,header(m),b"",[],None))
@@ -90,7 +95,7 @@ def audit(path,ref,base):
                         need(not m.issym() and not m.islnk(),"nonpublic application path")
                         if m.isfile():
                             data=content.extractfile(m).read()
-                            if compressed(data):counts["app-compressed"]+=1
+                            if compressed(m.name,data):counts["app-compressed"]+=1
                             source=Path(*parts[1:])
                             need(source.is_file() and source.read_bytes()==data,"untracked app data")
                             blob=run("git","rev-parse","HEAD:"+source.as_posix()).decode()
@@ -111,11 +116,11 @@ def audit(path,ref,base):
                             unpack=lzma.LZMADecompressor(format=lzma.FORMAT_XZ,memlimit=256<<20)
                             payload=unpack.decompress(data,max_length=64<<20)
                             need(unpack.eof and not unpack.unused_data,"incomplete xz")
-                            need(not compressed(payload) and not environment(payload),"nested xz or builder")
+                            need(not compressed("inner",payload) and not environment(payload),"nested xz or builder")
                             compression="xz-complete"
                             labels.update(inspect_bytes(payload))
                             print("APT_INNER",sorted(labels),flush=True)
-                        elif compressed(data):
+                        elif compressed(m.name,data):
                             labels.add("compressed")
                             compression="package"
                         rows.append(snapshot(stage,i,m,header(m),data,labels,compression))
@@ -176,7 +181,9 @@ print(json.dumps(data))"""
         if not n.endswith(".pyc"):
             print("REVIEW_GROUP",n if n in paths else ("RECORD" if n.endswith(".dist-info/RECORD") else "other"),findings[n],sha(n.encode())[:16])
     print("ORIGIN_COUNTS",len(known),len(proofs),dict(sorted(types.items())),flush=True)
+    need(Counter(r["stage"] for r in rows)==totals,"installation count mismatch")
     report=complete(rows,proofs,counts)
+    report["expectedByStage"]=totals
     record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs,installation=report,
         archive=filehash(path),imageId="sha256:"+Path(entry["Config"]).name,engineId=inspect(ref)["Id"]))
     need(set(exempt)==set(allow),"public exceptions")
@@ -248,6 +255,8 @@ def verify(out,revision):
     need(audit["archive"]==meta["archive"] and audit["distributions"]==filehash(out/"distributions.json")
          and audit["publicBlobs"]==filehash(out/"public-blobs.json")
          and audit["allowlist"]==filehash(Path(__file__).with_name("allow.json")),"review binding")
+    from installation import binding
+    binding(json.loads((out/"distributions.json").read_bytes()),meta,filehash(tar))
     need(bool(audit["findings"])==(out/"DO-NOT-PUBLISH").exists(),"unclear publication hold")
     record(out/"verified.json",dict(publishable=False,audit=filehash(out/"audit.json"),archive=meta["archive"],revision=revision,tree=tree,image=ident,executable=cp,
         packages=filehash(inventory),evidence=filehash(out/"evidence.json"),run=meta["run"],attempt=1,kind=meta["kind"]))

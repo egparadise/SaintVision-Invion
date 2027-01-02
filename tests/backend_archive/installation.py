@@ -34,7 +34,10 @@ def complete(rows,proofs,counts):
     totals=Counter()
     for row in rows:
         totals[row["stage"]+"/"+row["category"]]+=1
-        if row["buildEnvironment"]:counts["builder-value"]+=1
+        if row["buildEnvironment"]:
+            counts["builder-value"]+=1
+            print("ENVIRONMENT_HOLD",row["stage"],row["category"],sha(row["path"].encode()),row["file"],
+                  sorted(set(proofs.get(row["path"],{}))&{"base","wheel","deb","source"}),flush=True)
         if row["matches"]:
             proof=proofs.get(row["path"],{})
             if proof.get("file")!=row["file"]:counts["missing-layer-proof"]+=1
@@ -42,3 +45,27 @@ def complete(rows,proofs,counts):
     need({"apt-dpkg","pip"}=={r["stage"] for r in rows},"installation coverage")
     print("INSTALL_CHECKED",len(rows),dict(sorted(totals.items())),flush=True)
     return dict(totals=totals,entries=rows)
+
+def detector():
+    import ctypes as c
+    lib=c.CDLL("libmagic.so.1")
+    lib.magic_open.argtypes=[c.c_int]
+    lib.magic_open.restype=c.c_void_p
+    lib.magic_load.argtypes=[c.c_void_p,c.c_char_p]
+    lib.magic_buffer.argtypes=[c.c_void_p,c.c_char_p,c.c_size_t]
+    lib.magic_buffer.restype=c.c_char_p
+    cookie=lib.magic_open(0x10)
+    need(cookie and lib.magic_load(cookie,None)==0,"type database")
+    def archive(name,data):
+        mime=lib.magic_buffer(cookie,data,min(len(data),262144))
+        need(mime,"unclassified data")
+        ext=Path(name.lower()).suffix
+        return (ext in {".gz",".tgz",".zip",".whl",".jar",".xz",".bz2",".zst",".tar",".lz4",".7z",".rar",".lzma",".z",".cab",".deb",".br",".lzo",".lz",".cpio",".rpm",".war",".ear",".tbz2",".txz"}
+            or data.startswith((b"\x1f\x8b",b"PK\x03\x04",b"PK\x05\x06",b"BZh",b"\xfd7zXZ",b"\x28\xb5\x2f\xfd",b"7z\xbc\xaf",b"\x04\x22\x4d\x18",b"Rar!",b"\x1f\x9d",b"!<arch>\n"))
+            or data[257:262]==b"ustar" or bool(re.search(rb"zip|compressed|archive|gzip|lzma|rar-compressed|x-tar|x-xz|zstd|x-cpio|x-lz4|x-rpm|x-debian-package|x-iso9660",mime)))
+    return archive
+
+def binding(d,e,h):
+    need(d["archive"]==e["archive"]==h and d["imageId"]==e["imageId"] and d["engineId"]==e["dockerImageId"],"inventory mismatch")
+    report=d["installation"]
+    need(Counter(r["stage"] for r in report["entries"])==report["expectedByStage"],"stage mismatch")
