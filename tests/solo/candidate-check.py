@@ -17,7 +17,7 @@ def config(home, origin, issuer):
     need(api.get("business") is True, "business")
     space=api.get("workspace")
     mode=os.environ["SPACE"]
-    need((mode=="keep" and isinstance(space,dict) and space) or (mode=="later" and "workspace" not in api), "workspace")
+    need((mode=="keep" and isinstance(space,dict) and space) or (mode in ("later","replace") and "workspace" not in api), "workspace")
     need(worker["renewal"]["keyFiles"] and worker["renewal"]["profileVersions"] and worker["renewal"]["policyVersions"],"worker renewal")
     need(identity["tenant_id"]==worker["tenantId"],"tenant")
     need(identity["audience"]=="sv-api" and isinstance(identity["client_ids"],list)

@@ -20,6 +20,7 @@ export TEMP_OPERATION INSTALL_PIN TEMP_PIN HISTORY_FILE HISTORY_PIN CP_FILE CP_P
 readonly FROZEN_DIR FROZEN_PIN
 export FROZEN_DIR FROZEN_PIN
 export S4_PHASE SPACE RECEIPT MOVE_TENANT
+readonly SPACE_RECORD SPACE_PIN OLD_API OLD_API_PIN OLD_FOLDERS_SHA NEW_FOLDERS_SHA MOVE_SYSTEM MOVE_OID
 readonly APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 REPO PYTHON_BIN CANDIDATE NEW_ENV DIR ORIGIN ISSUER RECEIPT
 export APPROVED_SHA CONTROL_PLANE_ID WORKER_ID OBSERVER_ID MANIFEST_SHA256 CANDIDATE DIR ORIGIN ISSUER
 cd -P -- "$REPO"
@@ -31,7 +32,7 @@ set -a
 set +a
 set -euo pipefail
 set +x
-if [[ $step != start ]]; then
+if [[ $step != start || $SPACE = replace ]]; then
   for f in "${MIGRATION_FILE:?}" "${AUDIT_FILE:?}"; do
     [[ $f = /* && -f $f && -O $f && ! -L $f && $(stat -c %a "$f") = 600 ]]
   done
@@ -51,7 +52,12 @@ inspect() (
   test -n "$INV_RELEASE_INSPECTION_DSN"
   python tools/role_release_manifest.py inspect --expect "$1" --manifest "$2"
 )
-test "$SPACE" = keep
+[[ $SPACE = keep || $SPACE = later || $SPACE = replace ]]
+if [[ $SPACE = replace ]]; then
+  export SPACE_RECORD SPACE_PIN OLD_API OLD_API_PIN OLD_FOLDERS_SHA NEW_FOLDERS_SHA MOVE_SYSTEM MOVE_OID
+  echo 'a5627c2f95515ea7961562bfb075007e3ba6cd025d35e08a0bdf7c035190a192  '"$here/replace_guard.py" | sha256sum -c --status
+  "$PYTHON_BIN" -IB "$here/replace_guard.py" guard
+fi
 test "$CANDIDATE" = /root/c19-inputs/candidate/candidate.json
 if [[ $step = ready || $step = upgrade ]]; then
   "$PYTHON_BIN" -IB "$here/candidate-check.py" pins
@@ -172,6 +178,8 @@ for dsn in json.loads(sys.stdin.readline()):
         proof=[row,expected,obj['Id'],obj['Image'],obj['State']['StartedAt'],mount,vol['CreatedAt'],
                read('exec',obj['Id'],'stat','-c','%d:%i',row[4]),
                {k:os.environ[k] for k in ('FROZEN_PIN','INSTALL_PIN','TEMP_PIN','HISTORY_PIN','CP_PIN','CP_COUNT','MANIFEST_SHA256','INV_RECOVERY_EPOCH')}]
+        if os.environ['SPACE']=='replace':
+            proof.append([os.environ[k] for k in ('SPACE_PIN','OLD_FOLDERS_SHA','NEW_FOLDERS_SHA','OLD_API_PIN')])
         print(hashlib.sha256(json.dumps(proof,sort_keys=True).encode()).hexdigest())
 try: prove()
 except Exception as e: raise SystemExit("STOP target "+type(e).__name__) from None

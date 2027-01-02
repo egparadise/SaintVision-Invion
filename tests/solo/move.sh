@@ -18,11 +18,15 @@ export PYTHONDONTWRITEBYTECODE=1
 call() {
   "$PYTHON_BIN" -IB -c 'import runpy,sys,pathlib; p=sys.argv.pop(1); sys.path[:0]=[str(pathlib.Path.cwd()/x) for x in ("tools","src","services/control-plane/src")];runpy.run_path(p,run_name="__main__")' "$here/move68.py" "$1" "$BUNDLE" "$REF_FILE" "$REF_PIN" "${@:2}"
 }
+echo 'a5627c2f95515ea7961562bfb075007e3ba6cd025d35e08a0bdf7c035190a192  '"$here/replace_guard.py" | sha256sum -c --status
+rows() { "$PYTHON_BIN" -IB "$here/replace_guard.py" move; }
 case "$action" in
-  backup|precheck) call "$action" ;;
+  backup|precheck) rows; call "$action" ;;
   empty) call empty --manifest "${MANIFEST:?}" ;;
-  restore|check|apply|verify) call "$action" --target "${TARGET:?}" --manifest "${MANIFEST:?}" "$@" ;;
+  restore) call restore --target "${TARGET:?}" --manifest "${MANIFEST:?}" "$@"; rows ;;
+  check|apply|verify) rows; call "$action" --target "${TARGET:?}" --manifest "${MANIFEST:?}" "$@" ;;
   base)
+    rows
     test "${1-}" = APPROVE_72_TO_74
     call verify --target "${TARGET:?}" --manifest "${MANIFEST:?}" --expect 0072_slo_reader
     export INV_MIGRATION_DSN='postgresql+psycopg:///?service=move' INV_MIGRATION_CHECK_ROLES=1

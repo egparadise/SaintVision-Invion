@@ -34,7 +34,7 @@ def trial():
  tenant=os.environ['FIXTURE_TENANT'];epoch=os.environ['INV_RECOVERY_EPOCH']
  dsn=os.environ['INV_MIGRATION_DSN'].replace('+psycopg','')
  with psycopg.connect(dsn) as db:
-  assert set(db.execute("select rolname from pg_roles where rolcanlogin").fetchall())=={('postgres',),('fixture_kernel',),('fixture_business',)}
+  assert set(db.execute("select rolname from pg_roles where rolcanlogin").fetchall())=={('postgres',),('sv_runtime',),('sv_business',)}
  print('S3_SERVICE_LOGINS',file=os.fdopen(3,'w',closefd=False),flush=True)
  dfile=private/'dsn';append(dfile,dsn.encode())
  public=private/'public';public.mkdir()
