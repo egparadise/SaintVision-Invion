@@ -4,6 +4,9 @@ name: Deployed dependency record
 # A record, not a gate. AC-11's inputs, severity rule and allowlist are unchanged.
 on:
   workflow_dispatch:
+  # GitHub refuses to dispatch a workflow that is not on main and has never run.
+  push:
+    branches: ['ci/deployed-dependency-scan/**']
 
 permissions:
   contents: read
