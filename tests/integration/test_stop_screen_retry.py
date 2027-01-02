@@ -112,7 +112,7 @@ def test_lost_answer_is_looked_up_by_the_same_button(studio_business, tmp_path):
     a = studio_business
     with screen(a, tmp_path) as (page, _held, _answers, expect):
         def lose(route):
-            assert route.fetch().status == 202
+            assert route.fetch().ok         # 200 with no work to cancel, 202 with some
             route.abort()
         page.route('**/kill-switch', lose)
         page.get_by_test_id('containment-propose').click()
