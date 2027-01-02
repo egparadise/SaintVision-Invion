@@ -53,6 +53,9 @@ server)
   D=/etc/saintvision/founding-server
   if [[ -e $D || -L $D ]]; then
     safe_dir "$D"; safe_dir "$D/public"
+    for f in "$D"/{control-key.pem,signer-key.pem,signer.pub} "$D"/public/{CP.json,CP.csr,signer.pub}; do
+      [[ -f $f && ! -L $f && $(stat -c '%u:%g:%a:%h' -- "$f") == 0:0:600:1 ]]
+    done
     [[ $CP_REVIEW =~ ^[a-f0-9]{64}$ ]]
     "$PYTHON_BIN" -IB - "$REPO" "$D" "$CP_REVIEW" "$CP_SHA" "$CP_IP" <<'PY'
 import sys, socket

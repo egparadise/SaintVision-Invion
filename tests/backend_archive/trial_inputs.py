@@ -60,6 +60,25 @@ def images():
         need(text.count("SERVICE_IMAGE ")==3 and text.count("IMAGES_READY PC3 ")==1,"receipt")
         need(inspect(doc["node"]["tag"])["Id"]==node,"existing node changed")
     log("RESUME_AND_REPEAT_OK")
+    # Existing executable after an interrupted copy, synthetic image and bytes.
+    home=Path("/etc/saintvision")
+    executable=home/"node-transition-approval/executables/cp"
+    executable.write_bytes(b"synthetic cp")
+    ip=sp.check_output(["hostname","-I"]).decode().split()[0]
+    v=dict(STEP="server",CP_ID=inspect(doc["backend"]["tag"])["Id"],CP_SHA=filehash(executable),CP_IP=ip)
+    first=run("195",**v)
+    pin,=re.findall(r"^Review CP ([a-f0-9]{64})$",first,re.M)
+    run("195",False,**v)
+    run("195",False,CP_REVIEW="0"*64,**v)
+    for role in ("control","signer"):
+        key=home/"founding-server"/(role+"-key.pem")
+        ino=key.stat().st_ino
+        key.chmod(0o400)
+        run("195",False,CP_REVIEW=pin,**v)
+        need(key.stat().st_ino==ino and key.stat().st_mode&0o777==0o400,"unexpected overwrite")
+        key.chmod(0o600)
+    need("Review CP "+pin in run("195",CP_REVIEW=pin,**v),"key replay")
+    log("195_KEY_MODES_REFUSED_REPEAT_OK")
     docker("image","save","-o",str(D/"postgres.tar"),"postgres:16-alpine")
 def digest_gate():
     docker("image","load","-i",str(D/"postgres.tar"))

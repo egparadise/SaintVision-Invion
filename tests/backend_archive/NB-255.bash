@@ -9,7 +9,7 @@ TOOL=$D/receive_images.py
 files "$TOOL" "$D/approval.json"
 [[ $(realpath -e "$D") == "$D" && $(stat -c '%u:%a' "$D") == 0:700 ]]
 [[ $(stat -c '%u:%a:%h' "$TOOL") == 0:600:1 ]]
-[[ $(sha256sum < "$TOOL") == '7d91ed414cbec91d44f5de71625361f6ac6267c9508fefbc6d5a79e72624df17  -' ]]
+[[ $(sha256sum < "$TOOL") == 'c03769ca1b0a134caf2ad2852144108ee1c2fb48143807565c41686e556fb625  -' ]]
 [[ $(git -C /opt/saintvision/repo rev-parse HEAD) == "$SHA" && $(git -C /opt/saintvision/repo rev-parse 'HEAD^{tree}') == "$TREE" ]]
 python3 -IB "$TOOL" "$PC" "$D" "$PIN" "$SHA" "$TREE"
 )

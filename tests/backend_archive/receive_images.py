@@ -22,9 +22,20 @@ def filehash(path):
 def regular(path):
     s=path.lstat()
     need(path.resolve(strict=True)==path and stat.S_ISREG(s.st_mode) and s.st_nlink==1,"file type")
-    if os.name!="nt":need(s.st_uid==os.geteuid() and not s.st_mode&0o022,"file owner")
+    if os.name!="nt":need(s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o600,"file owner")
+ENGINE=["docker"]
+def local_engine():
+    if os.name=="nt":
+        binary=Path(os.environ["ProgramFiles"])/"Docker/Docker/resources/bin/docker.exe"
+        need(binary.is_absolute() and binary.resolve(strict=True)==binary and binary.is_file(),"Desktop executable")
+        ENGINE[:]=[str(binary),"--host=npipe:////./pipe/dockerDesktopLinuxEngine"]
+    else:
+        sock=Path("/run/docker.sock")
+        need(sock.resolve(strict=True)==sock and sock.is_socket() and sock.stat().st_uid==0,"local socket")
+        ENGINE[:]=["/usr/bin/docker","--host=unix:///run/docker.sock"]
+    need(docker("info","--format","{{.OSType}}")=="linux","Linux engine")
 def docker(*args):
-    return subprocess.run(["docker",*args],capture_output=True,timeout=1800,check=True).stdout.decode().strip()
+    return subprocess.run([*ENGINE,*args],capture_output=True,timeout=1800,check=True).stdout.decode().strip()
 def inspect(ref):
     row,=parse(docker("image","inspect",ref))
     need(row["Os"]=="linux" and row["Architecture"]=="amd64","platform")
@@ -79,8 +90,11 @@ def available():
     if os.name=="nt":
         result=docker("system","df","--format","json")
         need(result,"Docker Desktop disk check")
-        return shutil.disk_usage(Path.cwd()).free
+        approved=os.environ.get("SV_DESKTOP_FREE","")
+        need(re.fullmatch("[1-9][0-9]{0,14}",approved),"confirmed Desktop bytes")
+        return int(approved)
     root=Path(docker("info","--format","{{.DockerRootDir}}"))
+    need(root.is_absolute() and root.is_dir() and root.resolve(strict=True)==root,"Docker data root")
     return min(shutil.disk_usage(p).free for p in (root,Path("/var/lib/containerd")) if p.is_dir())
 def unused(project):
     for args in (("ps","-aq"),("volume","ls","-q"),("network","ls","-q")):
@@ -104,6 +118,7 @@ def receive(pc,root,pin,revision,tree):
     regular(path)
     raw=path.read_bytes()
     need(sha(raw)==pin,"approval hash")
+    local_engine()
     data=parse(raw)
     server=pc=="PC3"
     need(set(data)==({"revision","tree","node","backend","project"} if server else {"revision","tree","node"}) and
