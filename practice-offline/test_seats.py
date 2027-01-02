@@ -23,6 +23,7 @@ class Trial(unittest.TestCase):
             later(1)
             if fault=='timeout' and len(self.keys)==1:later(299)
             if fault=='margin' and label.startswith('SIGN'):later(235 if r.boot else 178)
+            if 'AGENTS STOPPED' in label and fault=='k1':return 'STOP'
             if label.startswith('원본 1'):return '0'*16 if fault=='typo' else r.ref[:8]+r.ref[-8:]
             if label.startswith('PC4 원본'):
                 return '0'*64 if fault in ('typo','correct') and '전체 입력 1' not in r.marks else r.ref
@@ -55,6 +56,14 @@ class Trial(unittest.TestCase):
                 self.assertEqual(len(lines),8)
                 self.assertEqual(''.join(x[3:] for x in lines),r.ref)
                 if m=='3':self.assertLess(r.marks['전체 입력 1'],r.marks['눈 대조'])
+    def test_before_approval(self):
+        for mode in '23':
+            with self.assertRaisesRegex(Stop,'K1 확인 오입력'):self.make(mode,'1','k1')
+            self.assertFalse(any('원본 1번' in k or 'PC4 원본' in k or 'SIGN' in k for k in self.keys))
+            self.assertFalse(any('여덟 줄' in k for k in self.notes))
+        with self.assertRaisesRegex(Stop,'발행 전 중단'),patch.object(seats,'new_code') as issue:
+            try: seats.series('3','4','1',60,12,lambda *args:'STOP')
+            finally: issue.assert_not_called()
     def test_linux(self):
         for mode in '23':
             for node in '1234':
@@ -108,9 +117,9 @@ class Trial(unittest.TestCase):
             ref=origin.ref
             delivered=next(l.split()[-1] for l in linux if l.startswith('대상 결과 번호'))
             if mode=='2':
-                inputs=[(3,''),(1,''),(4,''),(2,ref[:8]+ref[-8:]),(1,''),(1,'SIGN node1'),(5,'DEMO-ONLY!7x')]
+                inputs=[(3,''),(1,''),(1,''),(4,''),(2,ref[:8]+ref[-8:]),(1,'SIGN node1'),(5,'DEMO-ONLY!7x')]
             else:
-                inputs=[(3,''),(8,ref),(4,''),(1,''),(1,'node1'),(1,'SIGN'),(5,'DEMO-ONLY!7x')]
+                inputs=[(3,''),(1,''),(8,ref),(4,''),(1,'node1'),(1,'SIGN'),(5,'DEMO-ONLY!7x')]
             inputs.extend([(1,''),(32,''),(1,''),(400,delivered)])
             if mode=='3':
                 inputs.append((20,next(l.split()[-1] for l in issuer if l.startswith('PC4 결과 번호'))))

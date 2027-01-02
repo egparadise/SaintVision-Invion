@@ -62,7 +62,8 @@ class Round:
         self.origin=now()
         self.delay=self.start-self.initial
         need(0<self.delay<=600*UNIT,'시작 시각이 지났거나 시계 차이')
-        self.ref=hashlib.sha256(('OFFLINE-'+code).encode()).hexdigest()
+        self.raw=('OFFLINE-'+code).encode()
+        self.ref=hashlib.sha256(self.raw).hexdigest()
         self.marks={}
         self.events=[]
         self.limit=min(300*UNIT,900*UNIT-self.delay) if self.boot else 300*UNIT
@@ -140,7 +141,11 @@ class Round:
         self.start_at('PC5')
         self.step('PC5 도착','발행 화면 확인 후 PC5에 도착하면 Enter')
         if self.boot:
-            self.step('운반 종료','10a 요청·10b 폴더 일치 · 지정 지점 운반 종료와 SSH 없음 확인 Enter')
+            self.step('운반 종료','노드5 꺼짐 · 10a 요청과 10b 폴더 일치 · 운반과 SSH 자식 모두 종료 확인 Enter')
+        self.process('261 및 K1')
+        margin=60 if self.boot else 120
+        self.step('K1 확인','PC5_OTHERS_NONE · AGENTS STOPPED · 종료 0 확인 Enter',margin=margin)
+        if self.boot:
             self.process('원문 검사',True)
             self.show(self.slot+' · TEST 세대 7 · 여덟 줄 모두 발행 화면과 비교\n'+rows(self.ref))
             self.step('눈 대조','여덟 줄이 모두 같을 때만 Enter')
@@ -150,16 +155,14 @@ class Round:
             for attempt in range(2):
                 entered=self.ask('PC4 원본 64자 · 여덟 묶음을 공백 없이 한 줄로 입력',False)
                 self.mark('전체 입력 '+str(attempt+1))
-                if entered==self.ref:
+                if entered==hashlib.sha256(self.raw).hexdigest():
                     break
                 need(attempt==0 and self.ask('서명 호출 전 단순 오타만 1회 정정 · 오타면 TYPO, 불일치면 중단',False)=='TYPO','원문 불일치')
                 self.mark('오타 정정')
             self.process('원문 검사',True)
             self.show(self.slot+' · TEST 세대 7 · 여덟 줄 모두 발행 화면과 비교\n'+rows(self.ref))
             self.step('눈 대조','여덟 줄이 모두 같을 때만 Enter')
-        self.process('261 및 K1')
-        margin=60 if self.boot else 120
-        self.step('K1 확인','PC5_OTHERS_NONE · AGENTS STOPPED · 종료 0 확인 Enter',margin=margin)
+        need(hashlib.sha256(self.raw).hexdigest()==self.ref,'원문 변경')
         self.show(f'{self.slot} · 남은 {(self.limit-self.elapsed())//UNIT}초 · 대상과 기한을 확인하세요')
         if not self.boot:
             self.step('대상','대상 이름 '+self.slot,self.slot,margin)
@@ -196,6 +199,8 @@ class Round:
 def series(mode,node,budget,lead,length,ask=read,show=say,record=None):
     scores=[]
     while len(scores)<3:
+        if mode=='3':
+            need(ask('142a 발행 전 · 노드5만 켜짐 · 운반과 SSH 자식 모두 종료 · 같은 콘솔 유지 확인 Enter',False)=='','발행 전 중단')
         code=new_code(mode,node,budget,lead)
         show('새 회차 '+code+' · 발행 PC와 대상 본체의 Linux 창에 같은 번호를 넣으세요.')
         trial=Round(code,ask,show)
