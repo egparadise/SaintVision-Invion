@@ -105,16 +105,38 @@ def main():
             pins[role] = hashlib.sha256(subprocess.run(["openssl", "pkey", "-in", str(key), "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout).hexdigest()
             put(T / folder / (role + ".pub"), pub)
             put(T / folder / (role + ".spki-sha256"), (pins[role] + "\n").encode())
-        k = lambda p: {"이 PC에 있어야 할 키와 종이에 적은 지문. 예: operator=64자 product=64자": " ".join(f"{a}={b}" for a, b in p)}
-        paste("NB-432", "five keys", k(pins.items()), 0, "PUBLIC_KEYS_SAME 5 ")
-        paste("NB-432", "another fingerprint on the paper", k([("operator", "0" * 64)]), 3, "종이와 다릅니다: operator")
-        paste("NB-432", "two keys changed over", k([("operator", pins["owner"])]), 3, "종이와 다릅니다")
-        paste("NB-432", "one fingerprint twice", k([("operator", pins["operator"]), ("owner", pins["operator"])]), 2, "두 번 적었습니다")
-        paste("NB-432", "an unknown name", k([("other", "0" * 64)]), 2, "고치세요")
-        (T / "operator.pub").write_bytes((T / "approval-mode/owner.pub").read_bytes())
-        paste("NB-432", "the key changed and its written fingerprint not", k([("operator", pins["operator"])]), 3, "종이와 다릅니다")
+        k = lambda pc, *roles, **other: {"이 PC의 자리. PC1, PC2, PC3, PC4 가운데 하나": pc, "이 PC에 있어야 할 키와 종이에 적은 지문. 예: operator=64자 product=64자": " ".join(f"{r}={other.get(r) or pins[r]}" for r in roles)}
+        four, five = ("operator", "product", "bootstrap", "transfer"), tuple(pins)
+        gone = lambda role: [p.unlink() for p in T.rglob(role + ".*")]
+        paste("NB-432", "PC3 five keys", k("PC3", *five), 0, "PUBLIC_KEYS_SAME 5 PC3 ")
+        paste("NB-432", "PC3 operator alone", k("PC3", "operator"), 2, "PC3에 적을 키는")
+        for role in five:
+            paste("NB-432", "PC3 without " + role, k("PC3", *(r for r in five if r != role)), 2, "PC3에 적을 키는")
+        paste("NB-432", "PC2 with owner written", k("PC2", *five), 2, "PC2에 적을 키는")
+        paste("NB-432", "PC3 taken for PC2", k("PC2", *four), 3, "PC2에 없어야 할 공개키가 있습니다: owner")
+        paste("NB-432", "PC3 taken for PC1", k("PC1", "operator"), 3, "PC1에 없어야 할 공개키가 있습니다")
+        paste("NB-432", "another fingerprint on the paper", k("PC3", *five, operator="0" * 64), 3, "종이와 다릅니다: operator")
+        paste("NB-432", "two keys changed over", k("PC3", *five, operator=pins["owner"], owner=pins["operator"]), 3, "종이와 다릅니다")
+        paste("NB-432", "one fingerprint twice", k("PC3", *five, owner=pins["operator"]), 2, "두 번 적었습니다")
+        paste("NB-432", "an unknown name", k("PC3", *five, "other", other="0" * 64), 2, "키 이름과 지문을 고치세요")
+        paste("NB-432", "an unknown seat", k("PC5", "operator"), 2, "PC를 고치세요")
+        gone("owner")
+        paste("NB-432", "PC3 owner not installed", k("PC3", *five), 3, "공개키가 없거나", "owner")
+        paste("NB-432", "PC2 four keys", k("PC2", *four), 0, "PUBLIC_KEYS_SAME 4 PC2 ")
+        for role in four:
+            paste("NB-432", "PC2 without " + role, k("PC2", *(r for r in four if r != role)), 2, "PC2에 적을 키는")
+        for role in four[1:]:
+            gone(role)
+        for pc in ("PC1", "PC4"):
+            paste("NB-432", pc + " operator", k(pc, "operator"), 0, f"PUBLIC_KEYS_SAME 1 {pc} ")
+            paste("NB-432", pc + " with product written", k(pc, "operator", "product"), 2, pc + "에 적을 키는")
+            paste("NB-432", pc + " with another key only", k(pc, "product"), 2, pc + "에 적을 키는")
+        other = Path("/root/key.pem")
+        run("openssl", "genpkey", "-algorithm", "ed25519", "-out", other)
+        (T / "operator.pub").write_text(run("openssl", "pkey", "-in", other, "-pubout"))
+        paste("NB-432", "the key changed and its written fingerprint not", k("PC1", "operator"), 3, "종이와 다릅니다")
         (T / "operator.pub").unlink()
-        paste("NB-432", "no key here", k([("operator", pins["operator"])]), 3, "공개키가 없거나")
+        paste("NB-432", "no key here", k("PC1", "operator"), 3, "공개키가 없거나")
     for nb in ("NB-430", "NB-431", "NB-432"):
         print(nb, BLOCKS[nb]["sha256"])
     print("material PASS")
