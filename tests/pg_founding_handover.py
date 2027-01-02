@@ -254,7 +254,7 @@ class Handover:
 
         mode("close-bootstrap")
         measurement, _ = auth.measure_login(db, r.tenant, actor)
-        key = Ed25519PrivateKey.generate()
+        key = r.enable_key = Ed25519PrivateKey.generate()
         folder = r.trust / "approval-mode"
         r.put(
             folder / "owner.pub",
@@ -444,13 +444,13 @@ def test_read_only_to_founding_first_renewal(tmp_path, monkeypatch, request):
     dsn = os.environ["INV_TEST_ADMIN_DSN"]
     d = conninfo_to_dict(dsn)
     assert d["host"] == "127.0.0.1" and d["dbname"] == "postgres"
-    name = "inv_test_" + uuid4().hex[:28]
+    name = "saintvision"  # NB-137a literal. CREATE below must succeed on a fresh runner.
     epoch = str(uuid4())
     role = "inv_lan_runtime"
     password = uuid4().hex
     with psycopg.connect(dsn, autocommit=True) as admin:
         assert admin.info.server_version // 10000 == 16
-        admin.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+        assert sorted(admin.execute("SELECT datname FROM pg_database WHERE NOT datistemplate").fetchall()) == sorted([("postgres",),(name,)])
     installer = make_conninfo(dsn, dbname=name)
     upgrade(installer, "0074_device_withdrawal")
     with psycopg.connect(installer, autocommit=True) as db:
