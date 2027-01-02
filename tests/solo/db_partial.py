@@ -86,7 +86,7 @@ def main():
         if tag==source:assert info['Id']!=pg and any(ref.endswith('@'+source.split('@')[1]) for ref in info['RepoDigests'])
         else:assert any(ref.endswith('@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93') for ref in info['RepoDigests'])
     log('SOURCE_16_10_TARGET_16_16_VERIFIED')
-    login=docker('run','-d','--name','trial-login','--network','none','--entrypoint','sleep',source,'infinity')
+    login=__import__('old_programs').login('trial-login',source,'192.0.2.5:443','127.0.0.1:8443')
     project='pc3fixture'
     store=env.get('MINIO_IMAGE') or 'docker.io/coollabsio/minio@sha256:72b4794d7faa001823364f8ee239717141327fc450a3264414f573a6abf3c629'
     digests=json.loads(docker('image','inspect','-f','{{json .RepoDigests}}',store))

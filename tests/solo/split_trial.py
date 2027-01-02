@@ -14,10 +14,13 @@ def initialize(c,log):
     base=c['private']
     kit=c['kit']
     c['db_blocks']['158']=(kit/'NB-158.bash').read_text()
-    with c['connect']['old']() as db:
-        identity=dict(runs=db.execute("select tenant_id::text,project_id,run_id,state,version,attempt,(extract(epoch from created_at)*1000000)::bigint,(extract(epoch from updated_at)*1000000)::bigint from inv.runs order by tenant_id,run_id").fetchall(),approvals=db.execute("select tenant_id::text,run_id,approval_id,requester_id,action_digest,bound_run_version,status,(extract(epoch from created_at)*1000000)::bigint,(extract(epoch from expires_at)*1000000)::bigint from inv.approval_requests order by tenant_id,approval_id").fetchall())
-    home.mkdir(mode=0o700)
-    write(home/'decision-0001.json',json.dumps(dict(answer='CANCEL_OK',identity=hashlib.sha256(json.dumps(identity,sort_keys=True,separators=(',',':')).encode()).hexdigest())))
+    from old_show import show
+    assert not home.exists()
+    fields=dict(STEP='show',WHEN='none',PG='fixture-old-db',DB='sample')
+    from db_stages import fill
+    show('\n'.join([c['db_blocks']['T0'],fill(c['db_blocks']['T1'],dict(REPO=c['repo'],APPROVED_SHA=c['product'],PRIVATE=base)),fill(c['db_blocks']['158'],fields)]))
+    assert [x.name for x in home.iterdir()]==['decision-0001.json'] and not any(home.glob('archive*'))
+    log('158 OLD_RUNS_ANSWER CANCEL_OK typed in the block')
     def old(step,when,marker):
         return block(c,'158',dict(STEP=step,WHEN=when,PG='fixture-old-db',DB='sample'),marker)
     saved=old('save','none','OLD_RUNS_SAVED')

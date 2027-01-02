@@ -137,9 +137,12 @@ def prepare68(c):
     def dummy(name,*mount):
         return docker('run','-d','--name','fixture-old-'+name,'--network','none','--restart','unless-stopped','--stop-signal','SIGKILL',*mount,'--entrypoint','sleep',image,'infinity')
     c.update(legacy_root=root,legacy_folders=folders,legacy_db=box)
-    api=c['start_legacy_api'](c) if 'start_legacy_api' in c else dummy('api','-v',str(root)+':/old:ro')
+    import old_programs
+    api=old_programs.api('fixture-old-api',image,'-v',str(root)+':/old:ro',port=25434,database='sample',password=pw)
+    with c['connect']['old']() as db:old_programs.connected(lambda q:db.execute(q).fetchone()[0])
+    log(c,'OLD_API_CONNECTED_AND_HOLDS_8080')
     require(re.fullmatch('[0-9a-f]{64}',api) and docker('inspect','-f','{{.State.Running}}',api)=='true','old API')
-    c['old_args']=dict(API=api,OBSERVER=dummy('observer'),SCREENS=' '.join(dummy('screen'+str(i)) for i in range(4)),DB=box,LOGIN=c['login_id'],DB_NAME='sample',DB_USER='postgres',FOLDERS=' '.join(map(str,folders)))
+    c['old_args']=dict(API=api,OBSERVER=dummy('observer'),SCREENS=' '.join(old_programs.screen('fixture-old-screen'+str(i),image,'unless-stopped' if i else 'no') for i in range(4)),DB=box,LOGIN=c['login_id'],DB_NAME='sample',DB_USER='postgres',FOLDERS=' '.join(map(str,folders)))
     log(c,'SOURCE_68_PREPARED')
 def approve(c,role):
     old=role=='old';p=c['private']
