@@ -7,7 +7,7 @@ D='<이번 폴더 또는 none>' SET='<이번 SET 해시 또는 none>' REMOTE='<P
 test "$(id -u)" = 0; cd "${REPO:?}"; test "$(git rev-parse HEAD)" = "$APPROVED_SHA"
 files "$ENV_FILE" "$NB193"; filled "$STEP" "$STAGE" "$SERVICE" "$RECIPIENT" "$D" "$SET" "$REMOTE"
 for f in "$ENV_FILE" "$NB193"; do test "$(stat -c %u:%a "$f")" = 0:600; done
-printf '%s  %s\n' aa638dae98d524dda8ab7e97635e947bcc2dfdb7837c3819a9eb1f491206bbf7 "$NB193" | sha256sum -c -
+printf '%s  %s\n' 6462141b4c6362ff32ea45c9ab17884340b03786404dba26fb60fcbcc755736e "$NB193" | sha256sum -c -
 if [ "$STAGE" = S4-api ] && [ "$STEP" != recover ]; then
   filled "$API_CARD" "$API_CARD_SHA" "$API_ENV_SHA" "$API_CONTAINER"
   [[ $API_CARD_SHA =~ ^[0-9a-f]{64}$ && $API_CONTAINER =~ ^[0-9a-f]{64}$ ]]
