@@ -109,7 +109,7 @@ def main():
         paste("NB-432", "five keys", k(pins.items()), 0, "PUBLIC_KEYS_SAME 5 ")
         paste("NB-432", "another fingerprint on the paper", k([("operator", "0" * 64)]), 3, "종이와 다릅니다: operator")
         paste("NB-432", "two keys changed over", k([("operator", pins["owner"])]), 3, "종이와 다릅니다")
-        paste("NB-432", "one fingerprint twice", k([("operator", pins["owner"]), ("owner", pins["owner"])]), 2, "두 번 적었습니다")
+        paste("NB-432", "one fingerprint twice", k([("operator", pins["operator"]), ("owner", pins["operator"])]), 2, "두 번 적었습니다")
         paste("NB-432", "an unknown name", k([("other", "0" * 64)]), 2, "고치세요")
         (T / "operator.pub").write_bytes((T / "approval-mode/owner.pub").read_bytes())
         paste("NB-432", "the key changed and its written fingerprint not", k([("operator", pins["operator"])]), 3, "종이와 다릅니다")
