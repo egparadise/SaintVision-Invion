@@ -1,0 +1,95 @@
+name: The real files of each field PC on disposable machines
+# Test branch only. Product code is unchanged; the blocks are pasted as written. Nothing here is a site value.
+on:
+  push:
+    branches: [ci/claude/field-kit]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: field-kit
+env:
+  PRODUCT: 825de23c349467ee959921bf426ded0194bdb7a8
+  PRODUCT_TREE: 74f674f16e04755f0efb6d9ed4965bee320fd149
+  DELIVERY: d630cc4a49f0bf2ff8296a0771c15102075bbfa702e5b16472a38f7735e2ce2d
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {pc: '1', release: '26.04'}
+          - {pc: '2', release: '26.04'}
+          - {pc: '3', release: '26.04'}
+          - {pc: '4', release: '24.04'}
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Real files of earlier runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          get() { mkdir -p "in/$2"; gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D "in/$2"; }
+          get 53341384878 wheels-${{ matrix.release }}; get 53341384878 renewal; get 53294722340 reviewed-node-linux-amd64
+          if [ ${{ matrix.pc }} = 3 ]; then
+            get 53341384878 database-client; get 53294696110 approved-backend
+            curl -fsSL --proto =https -o compose https://github.com/docker/compose/releases/download/v5.7.0/docker-compose-linux-x86_64
+            echo '7758048ad38e580f22559603312874fec8bb638d021a9e64182385fc17cc12a2  compose' | sha256sum -c -
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc; df -h /
+          fi
+      - name: A PC of its own
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          cat >Dockerfile <<'END'
+          FROM ubuntu:${{ matrix.release }}
+          ENV container=docker DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 openssh-server openssh-client sudo procps iproute2 git jq curl openssl ca-certificates tar gzip findutils util-linux python3 python3-venv age apt-utils ${{ matrix.pc == '4' && 'python3-pip-whl' || '' }} && apt-get -yqq upgrade && useradd -m -s /bin/bash owner1 && mkdir -p /etc/docker && echo '{"storage-driver":"overlay2","iptables":false,"bridge":"none"}' >/etc/docker/daemon.json && systemctl enable docker ssh && systemctl mask apt-daily.timer apt-daily-upgrade.timer sleep.target
+          END
+          docker build -q -t pc - <Dockerfile
+          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/docker pc /sbin/init
+          docker exec pc mkdir -p /srv/made /srv/test
+          docker cp tests/field_kit/. pc:/srv/test; docker cp in pc:/srv/in
+          if [ -f compose ]; then docker exec pc mkdir -p /usr/local/lib/docker/cli-plugins; docker cp compose pc:/usr/local/lib/docker/cli-plugins/docker-compose; docker exec pc chmod 755 /usr/local/lib/docker/cli-plugins/docker-compose; fi
+          docker exec pc chown -R root:root /srv/test /srv/in
+          docker exec pc bash -c 'for i in $(seq 60); do docker info >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
+      - name: Place everything and check before CUT
+        run: |
+          set -euo pipefail
+          docker exec -e PRODUCT -e PRODUCT_TREE -e DELIVERY -e TRIAL=disposable -e PYTHONUTF8=1 -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/srv/test pc python3 -B /srv/test/linux.py ${{ matrix.pc }} 2>&1 | tee result
+          grep -q '^FIELD_FOLDER_PASSED PC${{ matrix.pc }} ' result
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      NGINX: db2abd0f1a9fcee92a07ecaeb929a721fe40efe1171ea8cecb3317297791559a
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        id: field
+        with: {python-version: '3.14.7'}
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - name: Real files of earlier runs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FIELD: ${{ steps.field.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          get() { mkdir -p "in/$2"; gh run download "$1" -R "$GITHUB_REPOSITORY" -n "$2" -D "in/$2"; }
+          get 53341384878 windows; get 53341384878 wheels-26.04; get 53341384878 renewal; get 53294722340 reviewed-node-linux-amd64; get 53306850968 pc5-manager-test-only-until-both-loads-pass
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/18464188496/zip" > in/18464188496.zip
+          curl -fsSL --proto =https -o nginx.zip https://nginx.org/download/nginx-1.30.9.zip
+          echo "FIELD_BASE=$FIELD" >> "$GITHUB_ENV"
+          python -m pip -q install pywinpty==2.0.15
+      - name: Place everything
+        shell: powershell
+        run: python -u -B tests/field_kit/windows.py

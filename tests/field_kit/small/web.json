@@ -1,0 +1,30 @@
+{
+ "schemaVersion": "1.0.0",
+ "codeSHA": "825de23c349467ee959921bf426ded0194bdb7a8",
+ "workflow": "frontend.yml",
+ "runId": 53295275052,
+ "runAttempt": 1,
+ "artifactId": 18464188496,
+ "artifactName": "saintvision-web-dist",
+ "zipFile": "18464188496.zip",
+ "zipSHA256": "c14c10941a97bf9c472cacfd5bcd8113593fea8ebe1d6a148445dba90bca5898",
+ "zipBytes": 1412396,
+ "expiresAt": "2027-01-16T12:19:15Z",
+ "fileCount": 14,
+ "files": {
+  "assets/icons-DVYUNEhE.js": "94f3f917fa843a4e312937688a83f400ea3d5617d1f1e1f36d6bc643f78ffa9e",
+  "assets/icons-DVYUNEhE.js.map": "bdc634b37b1574e46b91990a227c6ecf862e6364ec9219a524c88741ee294ea3",
+  "assets/index-C2I_ifUj.css": "d14a4cd090a1e4a22a4204714066700bf3c82012af4562b90c035740a02d7483",
+  "assets/index-sDAWpa2u.js": "6691e10a3790c90e83db75b8c5deed2b98c1cf3ada14fbb29c8cbbb80abeed2e",
+  "assets/index-sDAWpa2u.js.map": "dc8c50751a39a8cd8b0ffc2f778353009144470795f00c79c9042f30d993e64a",
+  "assets/query-DtERyQJL.js": "3a24ebe459ff24b83ef333288347529de609b65f1c25d5c5b74f2f8b20e2904d",
+  "assets/query-DtERyQJL.js.map": "d584967ed9a938c701324896050b1db23187d2a79840fe5fac55791a2eafc500",
+  "assets/vendor-CYSfZuHu.js": "d967cddbe86b7822415ceafb696d97dea5a491621955cb4127e0f3f96e5497eb",
+  "assets/vendor-CYSfZuHu.js.map": "037070c1858eff839f466f2431a724493a80f81c8f47484c4c6c21698885d15e",
+  "auth-config.js": "5b9a14cc56ea56e4ae58359adbc17de4a1ee2d9ca3da04973fb4f144f42a60e1",
+  "favicon.svg": "14f298462f0d041e104739b5aa6b398c49314d9b77f46ac50592afcbbe226b44",
+  "index.html": "aeeed0d8925f979845f1bfea16fe06642e844bd695676d872bfb93061fedfc15",
+  "manifest.json": "90e83cf461169b000c259e58baf7ef5f602673a99ce380371e447d1307cba79c",
+  "sw.js": "3c2c7947e41f2164744d1186a8b8eea79c9749e97be4f463c09bf06f2686efaf"
+ }
+}

@@ -1,0 +1,16 @@
+#!/bin/bash
+# 설치: /usr/local/bin/sv-read-gate root:root 0755. 조회 계정의 SSH 접속은 이 목록의 낱말 하나만 받는다.
+set -euf
+PATH=/usr/bin:/bin; LC_ALL=C; export PATH LC_ALL
+case "${SSH_ORIGINAL_COMMAND-}" in
+  host)     date -u +%Y-%m-%dT%H:%M:%SZ; hostname; uname -rm; uptime; timedatectl show -p NTPSynchronized ;;
+  disk)     df -B1 --output=target,size,used,avail,pcent / ;;
+  memory)   free -b ;;
+  gpu)      timeout 15 nvidia-smi --query-gpu=name,memory.total,memory.used,driver_version --format=csv,noheader ;;
+  services) systemctl list-units --type=service --state=running,failed --no-legend --plain --no-pager
+            systemctl list-timers --no-legend --no-pager ;;
+  sessions) loginctl list-sessions --no-legend --no-pager ;;
+  containers|health|images|runs) exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-read-docker "$SSH_ORIGINAL_COMMAND" ;;
+  boundary) exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C sudo -n /usr/local/sbin/sv-read-boundary ;;
+  *) echo 'refused' >&2; exit 64 ;;
+esac
