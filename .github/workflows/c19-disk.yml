@@ -1,0 +1,16 @@
+name: Read trial disk free space
+on:
+  push:
+    branches: [ci/codex/c19-disk-1]
+permissions: {}
+jobs:
+  disk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          df -BM --output=avail /srv /home /var/lib/docker
+          echo DISK_READ_DONE
