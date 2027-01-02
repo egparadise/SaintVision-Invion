@@ -32,10 +32,15 @@ def run(label, fine, wants, step, key="C:\\keys\\read", do=None, short=False, ne
     global count; was = saved()
     def act(w, at): w.until("기다리는 중", 60, at); do()
     ok, out = W.paste(BLOCK, list(zip(holes, (f"'{step}'", f"'{key}'"))) + (SHORT if short else []), act if do else None, 300); shown = [l for l in out.split("\n") if not l.startswith((">>", "PS "))]; text = "\n".join(shown)
-    if ok != fine or not all(re.search(w, text) for w in wants) or any(re.search(n, text) for n in never) or not fine and saved() != was: print("FAIL", label, ok, text[-2500:], flush=True); sys.exit(1)
+    if ok != fine or not all(re.search(w, text) for w in wants) or any(re.search(n, text) for n in never) or not fine and saved() != was: print("FAIL", label, ok, text[-2500:], flush=True); raw("after failure"); sys.exit(1)
     count += 1; print("OK" if fine else "REFUSED", label, flush=True); return text
 T = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"; B1, B2, SEEN = rf"(?m)^CHECK1_SSH_BACK 본시각 {T}", rf"(?m)^CHECK2_NODE_BACK 켜진시각 {T} 본시각 {T}", "(?m)^PC1_RESTART_SEEN"; B3 = (B2, SEEN)
 def before(): time.sleep(1.1); say(); run("before", True, [rf"(?m)^PC1_BEFORE 본시각 {T}"], "before")
+def raw(label):
+    t = time.monotonic(); q = sp.run(["C:/Windows/System32/OpenSSH/ssh.exe", "-F", "none", "-n", "-v", "-i", "C:/keys/read", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", "HostKeyAlias=node1", "-o", f"UserKnownHostsFile={pin.as_posix()}", f"sv-read@{IP}", "boundary"], capture_output=True, text=True, errors="replace")
+    print("RAW", label, "exit", q.returncode, f"{time.monotonic() - t:.1f}s", "lines", len(q.stdout.splitlines()), flush=True)
+    if q.returncode: print(q.stderr[-1500:], flush=True)
+ps("$PSVersionTable.PSVersion"); raw("first"); raw("second")
 run("wrong word", False, ["빈칸과"], "start"); run("no key file", False, ["빈칸과"], "before", "C:\\keys\\none"); run("wait before before", False, ["before를 먼저"], "wait"); run("before with a key that is not accepted", False, ["읽지 못했습니다"], "before", "C:\\keys\\other")
 pin.write_text(wrong); run("before with another host key", False, ["접속 지문이 다릅니다"], "before"); pin.write_text(f"node1 {host}\n"); say(node="nod_" + "9" * 26); run("before with another node", False, ["그 자리의 노드 것이"], "before"); say(fail=1); run("before while the node is off", False, ["읽지 못했습니다"], "before")
 before()

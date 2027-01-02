@@ -20,14 +20,14 @@ function Get-Pc1 { # down: 이어지지 않음, up: 이어졌으나 노드의 �
     return @{ state = 'down'; why = $(if ($said -match 'Permission denied') { '조회 열쇠를 거절함' } else { '답이 없거나 끊김' }) }
   }
   $out = @($all | Where-Object { $_ -isnot [Management.Automation.ErrorRecord] })
-  if ($code -or $out.Count -ne 1) { return @{ state = 'up' } }
+  if ($code -or $out.Count -ne 1) { return @{ state = 'up'; why = '이어졌으나 노드의 상태가 나오지 않음' } }
   $row = $out[0] | ConvertFrom-Json
   if ((@($row.PSObject.Properties | ForEach-Object Name | Sort-Object) -join ' ') -cne 'at boot certificate container epoch node policy started tenant' -or $row.node -cne $node) { throw '중단: PC1이 낸 상태가 그 자리의 노드 것이 아닙니다' }
   @{ state = 'row'; row = $row; text = [string]$out[0] }
 }
 $null = New-Item -ItemType Directory -Path $keep -Force
 if ($step -ceq 'before') {
-  $seen = Get-Pc1; if ($seen.state -cne 'row') { throw '중단: PC1의 상태를 읽지 못했습니다. 다시 시작하지 않습니다' }
+  $seen = Get-Pc1; if ($seen.state -cne 'row') { throw "중단: PC1의 상태를 읽지 못했습니다($($seen.why)). 다시 시작하지 않습니다" }
   Write-Whole (Join-Path $keep "before-$([DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')).json") ($seen.text + "`n")
   "PC1_BEFORE 본시각 $(Get-Now). 30분 안에 wait를 붙이고 PC1을 다시 시작합니다"; return
 }
