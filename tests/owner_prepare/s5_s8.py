@@ -79,6 +79,17 @@ def db(c, sql, *args):
         con.execute("SET LOCAL statement_timeout='10s'")
         return con.execute(sql, args).fetchall()
 
+def grants_pin(c):
+    rows=db(c,"""SELECT system_identifier::text,current_database(),d.oid::text,
+        (SELECT jsonb_agg(to_jsonb(g) ORDER BY g.subject_id)::text
+           FROM inv.operator_grants g WHERE g.tenant_id=%s)
+        FROM pg_control_system(),pg_database d WHERE d.datname=current_database()""",c["tenant"])
+    need(len(rows)==1 and rows[0][1]==c["database"] and rows[0][3],"operator list missing")
+    return sha256(json.dumps([c["tenant"],*rows[0]],separators=(",",":")).encode()).digest()
+
+def same_grants(c):
+    need(grants_pin(c)==c["s6_grants"],"operator list changed")
+
 def registered(c, reg):
     (raw,), = db(c, """SELECT d.document FROM inv.single_documents d JOIN inv.single_requests r
       ON r.tenant_id=d.tenant_id AND r.kind='document' AND r.ref=d.purpose||'/'||d.operation::text
@@ -304,6 +315,8 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
              and last["operatorPersonId"]==data["operatorPersonId"] and status["firstCertificatePathClosedAt"],"enable status")
         c.update(requester=str(UUID(data["operatorPersonId"])),mode_version=status["version"],enable_pin=digest)
 
+        c["s6_grants"]=grants_pin(c)
+
     def api_only(self):
         active=set(self.call("pc3","docker ps --format '{{.Names}}'").splitlines())
         need("saintvision-control-plane" in active and not active.intersection(
@@ -351,6 +364,7 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
             need(self.old_check("worker")==identity and self.pending()==before,"changed runs")
             need(db(c,"SELECT kill_switch,approval_mode_version FROM inv.tenant_controls WHERE tenant_id=%s",
                     c["tenant"])==[(True,c["mode_version"])],"kill not committed")
+            same_grants(c)
             checked=True
             return True
         c.update(kill_202=True,check_pending=check_pending)
@@ -381,6 +395,7 @@ with screen.active(home,site,Path('/usr/bin/ssh'),home/'nginx.exe'):
             self.api_only()
             identity=self.old_check("stop")
             before=self.pending()
+            same_grants(c)
             end=time.monotonic()+300
             with page.expect_response(lambda r:r.request.method=="POST" and r.url.endswith("/operations/kill-switch"),timeout=295000) as reply:
                 page.get_by_test_id("containment-propose").click()

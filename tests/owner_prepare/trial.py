@@ -35,7 +35,12 @@ def main():
     local=Path("/root/product"); sp.run(["cp","-r",str(REPO),str(local)],check=True); sp.run("chown -R root:root /root/product; chmod -R go-w /root/product",shell=True,check=True)
     for p in ("pc1","pc2","pc4","pc5"):m.sh(p,"mkdir -p /opt/saintvision/venv/bin; ln -s /usr/bin/python3 /opt/saintvision/venv/bin/python")
     for d in ("/opt","/etc"):os.chmod(d,0o755)
-    Path("/opt/saintvision/venv/bin").mkdir(parents=True); Path("/opt/saintvision/venv/bin/python").symlink_to("/usr/bin/python3")
+    probe=os.umask(0); os.umask(probe)
+    Path("/opt/saintvision/venv/bin").mkdir(parents=True)
+    print("SEEN pc3 umask %03o, tool folder %o"%(probe,os.stat("/opt/saintvision").st_mode&0o7777),flush=True)
+    # The field folder is root-owned and not writable by others; the block itself refuses anything else.
+    for d in ("/opt/saintvision","/opt/saintvision/venv","/opt/saintvision/venv/bin"):os.chmod(d,0o755)
+    Path("/opt/saintvision/venv/bin/python").symlink_to("/usr/bin/python3")
     sp.run("/usr/bin/python3 -c 'import cryptography' || { apt-get -qq update; apt-get install -yqq python3-cryptography; }",shell=True,check=True)
     os.umask(0o077); TRUST.mkdir(parents=True); os.chmod("/etc/saintvision",0o755)
     m.sh("pc2","umask 077; mkdir -p "+str(TRUST))
