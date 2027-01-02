@@ -33,8 +33,12 @@ def inventory(read, owner_id):
 
 
 def portal(read):
-    return read("clients", "-q", "clientId=" + PORTAL, "--fields",
-                "id,clientId,protocol,publicClient,standardFlowEnabled,enabled,redirectUris,webOrigins,attributes")
+    # Use the same JSON representation as S2, including nested attributes.
+    rows = read("clients", "-q", "clientId=" + PORTAL)
+    require(type(rows) is list and all(type(row) is dict for row in rows))
+    fields = ("id", "clientId", "protocol", "publicClient", "standardFlowEnabled",
+              "enabled", "redirectUris", "webOrigins", "attributes")
+    return [{k: row[k] for k in fields if k in row} for row in rows]
 
 
 def check(read, owner_id):

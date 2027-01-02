@@ -16,7 +16,7 @@ s2_checked() (
   sha256sum -c --quiet - <<'SUM'
 3b9522aab015017a8ae0360e98c2241e8397eba2bb6f19d5e56c4e009533a648  s0_portal.py
 6e9cb3c432fa56c7627a8ae19fad589dc9a20d6e4d8671d9ebf7bdaa55c58e7f  s2_loopback.py
-ba5b6852cc2f06570449051ba237ed6a4036da5ba342e95197c735b99f8f81d5  s0_login.py
+cff7d17b10e47c8df8c88efaa46c8811ec1f0229654212b56549af97ae40bb6a  s0_login.py
 SUM
   if [ "$1" = evidence ]; then
     "$PYTHON_BIN" -I -B "$S2_KIT/s0_portal.py"

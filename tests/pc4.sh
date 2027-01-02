@@ -46,3 +46,39 @@ cd - >/dev/null
 git branch replay-source "$PRODUCT"
 git clone --single-branch -b replay-source --depth 1 --no-local --no-checkout . /root/export-tree
 tar -C /root/export-tree -cf - .git | docker exec -i -u restore -w /home/restore pc4 bash -ec 'mkdir product; cd product; tar xf -; git checkout --quiet replay-source'
+# Before S0, hosted Ubuntu only. All state is local to this job.
+set -Eeuo pipefail
+[[ "${GITHUB_ACTIONS-}" = true && "${RUNNER_ENVIRONMENT-}" = github-hosted && $EUID = 0 && "${GITHUB_REF-}" = refs/heads/ci/codex/field-linkage ]] || exit 1
+bridge=$(docker network inspect replay-private --format '{{(index .IPAM.Config 0).Gateway}}')
+[[ -n "$bridge" ]]
+install -d -m 0755 /run/sshd
+ssh-keygen -A
+/usr/sbin/sshd -o "ListenAddress=$bridge" -p 2243 -o PidFile=/run/lab-sshd.pid -o AllowUsers=sender -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no
+test ! -e /home/sender/.ssh/authorized_keys
+install -o sender -g sender -m 600 /home/sender/.ssh/id_ed25519.pub /home/sender/.ssh/authorized_keys
+for node in pc1 pc2; do
+  docker run -d --name "$node" --hostname "$node" --network replay-private local-restore bash -ec '
+    ssh-keygen -q -t ed25519 -N "" -f /run/lab-host
+    exec /usr/sbin/sshd -D -h /run/lab-host -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o PermitRootLogin=no'
+  docker exec -i -u restore "$node" bash -ec 'umask 077; mkdir /home/restore/.ssh; cat >/home/restore/.ssh/authorized_keys' </home/sender/.ssh/id_ed25519.pub
+done
+for node in pc1 pc2 pc3; do
+  port=22
+  if [[ "$node" = pc3 ]]; then
+    address="$bridge"
+    port=2243
+    account=sender
+    host=$(cat /etc/ssh/ssh_host_ed25519_key.pub)
+  else
+    address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$node")
+    account=restore
+    host=$(docker exec "$node" cat /run/lab-host.pub)
+  fi
+  printf 'Host %s\n HostName %s\n Port %s\n User %s\n IdentityFile /home/sender/.ssh/id_ed25519\n IdentitiesOnly yes\n HostKeyAlias %s\n' "$node" "$address" "$port" "$account" "$node" >>/home/sender/.ssh/config
+  printf '%s %s\n' "$node" "$host" >>/home/sender/.ssh/known_hosts
+done
+test "$(awk '{print $3}' /home/sender/.ssh/known_hosts | sort -u | wc -l)" = 4
+for node in pc1 pc2 pc3 pc4; do
+  runuser -u sender -- ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no "$node" 'test "$(id -u)" != 0 && test "$(id -u root)" = 0 && test -O "$HOME"'
+done
+echo pc4-four-isolated-ssh-ok >&3
