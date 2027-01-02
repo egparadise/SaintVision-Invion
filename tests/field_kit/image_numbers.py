@@ -48,6 +48,8 @@ if N == "3":
          "새 DB 볼륨 이름": "trial-pg", "새 저장소 볼륨 이름": "trial-minio", "S4에서 만들 API 설정 볼륨 이름": "trial-api", "S4에서 만들 worker 설정 볼륨 이름": "trial-worker"}
     go("NB-231", 2, "승인된 이미지가 아니거나 없습니다", values=dict(a, **{"check 또는 up": "check", "승인된 postgres:16-alpine 이미지의 sha256: ID": "sha256:" + "12" * 32}), t1=True)
     go("NB-231", 0, "NEW_DATA_CAN_START", values=dict(a, **{"check 또는 up": "check"}), t1=True); go("NB-231", 0, "NEW_DATA_READY", values=dict(a, **{"check 또는 up": "up"}), t1=True)
+    # what pc3-services.sh compares before NB-155 starts the servers
+    box = ask("docker", "ps", "-q", "--filter", f"label=com.docker.compose.project={P}", "--filter", "label=com.docker.compose.service=minio"); assert ask("docker", "inspect", "-f", "{{.Image}}", box) == ident(minio) == ident("docker.io/" + minio); say("OK the running store carries the number of its repository digest, with and without docker.io")
     D = Path("/root/c19-inputs"); (D / "candidate").mkdir(parents=True, mode=0o700); D.chmod(0o700); (D / "site_inputs.py").write_bytes(Path("/srv/test/site_inputs.py").read_bytes()); (D / "site_inputs.py").chmod(0o600)
     env, data, compose = Path("/root/data/new/server.env"), Path("/root/data/new/data-services.json"), REPO / "docker-compose.prod.yml"; rows = json.loads(data.read_text()); images = {k: ident(f"{P}-{k}") for k in ("control-plane", "worker", "observer")}
     want = json.loads(Path("/srv/test/small/verdict/approved-backend/evidence.json").read_text("utf-8"))["manifest" if new else "imageId"]; assert set(images.values()) == {want}; say("OK the three server names carry the number of their", "manifest" if new else "config")
@@ -62,11 +64,17 @@ if N == "3":
     isolated(pg)
 else:
     digest = "sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93"; k = ("NB-222의 DIGEST", "NB-222의 PACKAGE", "no 또는 yes")
-    go("NB-223", 3, "PULL=yes", values=dict(zip(k, (digest, "16", "no")))); go("NB-223", 2, "PACKAGE", values=dict(zip(k, (digest, "16", "yes"))))
-    pg = ident("postgres@" + digest); package = next(e[11:] for e in json.loads(ask("docker", "image", "inspect", "-f", "{{json .Config.Env}}", pg)) if e.startswith("PG_VERSION=")); out = go("NB-223", 0, "DB_IMAGE_READY", "POSTGRES " + pg, values=dict(zip(k, (digest, package, "no")))); isolated(pg)
+    go("NB-223", 3, "PULL=yes", values=dict(zip(k, (digest, "16", "no")))); go("NB-223", 2, "PACKAGE" if new else "이미지를 하나로 정하지 못했습니다", values=dict(zip(k, (digest, "16", "yes"))))
+    say("DIGEST_LIST", ask("docker", "image", "ls", "--digests", "--no-trunc", "--format", "{{.Digest}} {{.ID}}").count(digest), "with -a", ask("docker", "image", "ls", "-a", "--digests", "--no-trunc", "--format", "{{.Digest}} {{.ID}}").count(digest))
+    pg = ident("postgres@" + digest); package = next(e[11:] for e in json.loads(ask("docker", "image", "inspect", "-f", "{{json .Config.Env}}", pg)) if e.startswith("PG_VERSION="))
+    if new: out = go("NB-223", 0, "DB_IMAGE_READY", "POSTGRES " + pg, values=dict(zip(k, (digest, package, "no"))))
+    isolated(pg)
     assert "@" + digest in ask("docker", "image", "inspect", "-f", "{{json .RepoDigests}}", pg)
-    made = json.loads(Path("/srv/in/tools/made.json").read_text()); was = set(ask("docker", "image", "ls", "-q", "--no-trunc").split()); ask("docker", "load", "-i", "/srv/in/tools/verify.tar"); got, = set(ask("docker", "image", "ls", "-q", "--no-trunc").split()) - was
-    same = ask("docker", "image", "inspect", "-f", "{{.Id}}", made["id"], good=False).stdout.strip() == made["id"]
-    say("TOOLS_IMAGE built on", made["store"], "loaded on", "containerd" if new else "classic", "same number", same); assert same == (got == made["id"])
-    assert "pg_restore (PostgreSQL) 16" in ask("docker", "run", "--rm", "--network=none", "--pull=never", "--entrypoint", "/bin/sh", got, "-ec", "pg_restore --version"); say("OK the loaded tool image itself runs by the number this PC gives it")
+    # as NB-164a, NB-164b and NB-178 do it: load the file, then ask for the approved number
+    made = json.loads(Path("/srv/in/tools/made.json").read_text()); ids = lambda *a: set(ask("docker", "image", "ls", "-q", "--no-trunc", *a).split()); was, all_was = ids(), ids("-a")
+    say("LOAD", ask("docker", "load", "-i", "/srv/in/tools/verify.tar")); r = ask("docker", "image", "inspect", "-f", "{{.Id}}", made["id"], good=False); same = r.stdout.strip() == made["id"]
+    say("TOOLS_IMAGE built on", made["store"], "loaded on", "containerd" if new else "classic", "same number", same, "listed", len(ids() - was), "listed with -a", len(ids("-a") - all_was))
+    assert same == (made["new"] == new)
+    if same:
+        assert "pg_restore (PostgreSQL) 16" in ask("docker", "run", "--rm", "--network=none", "--pull=never", "--entrypoint", "/bin/sh", made["id"], "-ec", "pg_restore --version"); say("OK the loaded tool image runs by the approved number")
 say("NUMBERS_PASSED", "PC" + N, "containerd" if new else "classic")
