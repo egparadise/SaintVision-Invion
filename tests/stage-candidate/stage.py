@@ -88,6 +88,7 @@ def validate(s,v):
     require(not any(x in ('.','..') for x in re.split(r'[/\\]',v)))
     if s['pattern']==B64:
         require(base64.b64encode(base64.b64decode(v,validate=True)).decode()==v)
+    if s['pattern']==WIN:require(not any(x.endswith('.') for x in v.split('\\')))
     if s['name']=='CP_PORT':require(int(v)<=65535)
 
 def restore(raw,done,edits):
@@ -110,7 +111,7 @@ def fill(rec,values):
         edits.append((len(out),len(out)+len(token),a,b))
         out+=token;pos=b
     out+=raw[pos:]
-    require(not HOLE.search(out) and b'{{C19' not in out)
+    require(not re.search(rb'<[A-Za-z0-9_.\x80-\xff][^<>\n]*>',out) and b'{{C19' not in out)
     restore(raw,out,edits)
     return out
 
@@ -218,6 +219,10 @@ def render(row,rec,public,ask,show):
     if rec['id'] in ('10b','10c','235a'):
         field,check={'10b':('REQUEST','REQUEST_SHA'),'10c':('GRANT','GRANT_SHA'),'235a':('GRANT','SHA')}[rec['id']]
         require(digest(base64.b64decode(values[field],validate=True))==values[check])
+    if row['key']=='272':
+        require(re.fullmatch(HEX,values['NONCE']) and (row['mode']=='new' or re.fullmatch(JOB,values['JOB'])))
+    if row['key']=='174' and row['mode']!='observe':require(re.fullmatch(HEX,values['BATCH']))
+    if row['key']=='179' and row['mode']=='after':require(values['BUNDLE']!='none')
     return fill(rec,values),values
 
 # The adapter must retain the same terminal and independently prove host and stage.
@@ -293,6 +298,23 @@ def mark(root,row,state):
         try:os.fsync(fd)
         finally:os.close(fd)
 
+# Pinned to the first five-node route. A waiting receipt never substitutes for closure.
+WAITS={9:'SCREEN_READY',57:'PC2_READY',71:'FIRST_READY'}
+def prerequisites(row):
+    i=row['seq']
+    if i==10:return ['SCREEN_READY','FIVE_BLOCKED']
+    if i==11:return ['SCREEN_OFF']
+    if i==12:return ['SCREEN_LOCAL_CLOSED']
+    if i==58:return ['PC2_READY']
+    if 59<=i<=61:return ['RENEWAL_SIGNED','GET_DONE','ISSUE_RETURNED']
+    if 72<=i<=110:return ['FIRST_READY','FIRST_ALIVE']
+    if 111<=i<=114:return ['FIRST_FILES_DONE','FIRST_RETURNED']
+    return []
+
+def checkpoint(host,row):
+    require(host.recheck(row) is True)
+    for name in prerequisites(row):require(host.evidence(row,name) is True)
+
 def session(phase,pc,root,host):
     """One local lane. Caller provides a trusted foreground terminal, never a command string."""
     D=registry()
@@ -303,7 +325,7 @@ def session(phase,pc,root,host):
     except FileExistsError:
         require(lane.is_dir() and not lane.is_symlink())
         for r in rows:
-            state='DONE' if (lane/('%03d.done'%r['seq'])).is_file() else 'UNKNOWN'
+            state='DONE' if (lane/('%03d.done'%r['seq'])).is_file() else ('WAITING' if (lane/('%03d.waiting'%r['seq'])).is_file() else 'UNKNOWN')
             print(r['seq'],r['key'],state)
             if state=='UNKNOWN':break
         raise RuntimeError('STOP inspect only')
@@ -313,6 +335,8 @@ def session(phase,pc,root,host):
         try:
             require(host.boundary(row) is True) # preceding PC, clock, deadline and role
             if rec['manual']:
+                require(host.permit(row) is True)
+                checkpoint(host,row)
                 mark(lane,row,'started')
                 require(host.manual(row,None) is True)
             else:
@@ -325,6 +349,7 @@ def session(phase,pc,root,host):
                         public.update(data)
                 raw,v=render(row,rec,public,host.ask,host.show)
                 require(host.permit(row) is True)
+                checkpoint(host,row)
                 require(raw==fill(rec,v))
                 mark(lane,row,'started')
                 if contract(row):
@@ -332,7 +357,91 @@ def session(phase,pc,root,host):
                     host.present(row,lines)
                 else:require(host.manual(row,raw) is True)
             require(host.proof(row) is True)
-            mark(lane,row,'done')
+            state='waiting' if row['seq'] in WAITS else 'done'
+            if state=='waiting':require(host.evidence(row,WAITS[row['seq']]) is True)
+            mark(lane,row,state)
         except (Exception,KeyboardInterrupt,SystemExit):
             raise RuntimeError('STOP '+label+'; no retry; check closure and evidence') from None
     return len(rows)
+
+# Only the rehearsal integrator supplies a transport. This module never opens a connection.
+NOTICES={
+ '155':'새 서버를 켭니다. 옛 서버로 돌아가지 않습니다. 배정 차단을 확인하세요.',
+ '10c':'이 노드의 자동 부팅을 등록합니다. 만료와 노드 자리를 확인하세요.',
+ '235c':'PC5 노드 상태를 바꿉니다. 원래 컨테이너 목록과 새 신호를 확인하세요.',
+ '235b':'노드 감독 또는 전원을 변경합니다. 전원 중단 시 자동 복귀하지 않을 수 있습니다.',
+ '235a':'PC5에서 해당 자리의 부팅 허가를 직접 서명하세요. 60초 미만이면 중단하세요.',
+ '272':'현재 작업을 먼저 확인하세요. 기존 요청을 다시 만들지 마세요.',
+ '274':'PC3에서 적은 작업 번호와 두 해시를 직접 대조하세요. 확인과 GET은 원래 창에서 합니다.',
+ '275':'PC2에서 인증서를 발급합니다. 작업 번호와 현재 구성을 확인하고 직접 서명하세요.',
+ '139':'이 노드에 새 인증서를 설치합니다. ROUND READY와 기한을 확인하세요.',
+ '141':'서버 인증서를 전환합니다. 다섯 설치 기록이 모두 있어야 합니다.',
+ '142a':'노드 마감 허가를 요청합니다. 여기서부터 5분입니다.',
+ '142b':'해당 노드의 마감에 직접 서명하세요. PC4 요청과 일치해야 합니다.',
+ '142c':'기존 인증서의 사용을 끝냅니다. 이 자리의 허가가 도착했는지 확인하세요.',
+ '173':'PC5 노드의 기존 인증서 사용을 끝냅니다. 허가를 확인하세요.',
+ '144':'갱신을 마감합니다. 남은 증명 전부와 임시 접속 제거를 먼저 확인하세요.',
+ '175c':'임시 접속을 허용합니다. 그만두더라도 175d와 175e로 닫고 175f를 확인하세요.',
+ '261':'목록의 컨테이너만 본인이 조작하세요. 복귀 전 새 신호를 확인하세요.'}
+class Foreground:
+    """Production-shaped console interface. Requires verified local host bindings."""
+    def __init__(self,adapter):
+        require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty())
+        self.adapter=adapter
+    def boundary(self,row):
+        print(row['stage'],'PC',row['pc'],'#',row['seq'],'NB-'+row['key'],row['mode'],'node',row['target'] or '-')
+        return self.adapter.ready(row)
+    def recheck(self,row):return self.adapter.ready(row)
+    def evidence(self,row,name):return self.adapter.evidence(row,name)
+    def origin(self,row,src):return self.adapter.pinned_origin(row,src)
+    def ask(self,name):
+        print(name,'원본 화면 또는 별도 기록에서 직접 입력하세요. 암호와 일회용 번호를 넣지 마세요.')
+        return input()
+    def show(self,name,src,value):print(src,name,value)
+    def permit(self,row):
+        k=row['key']
+        if k in NOTICES:
+            print(NOTICES[k])
+            if input('진행하려면 해당 NB 번호만 입력하세요. 취소는 Enter입니다. ')!=k:return False
+        return True
+    def execute(self,row,body):return self.adapter.terminal(row,body)
+    def present(self,row,lines):
+        for line in lines:print(line)
+    def manual(self,row,body):
+        print('여기서 수동으로 붙이기. 원래 창에서만 암호·서명·동의를 입력하세요.')
+        if body is None:print('정본에서 해당 PC와 모드를 선택하세요.')
+        else:print(body.decode('utf8'),end='')
+        return self.adapter.manual_result(row)
+    def proof(self,row):return self.adapter.after(row)
+
+def report():
+    import collections
+    d=registry()
+    for phase in dict.fromkeys(r['stage'] for r in route()):
+        tally=collections.Counter()
+        for r in route():
+            if r['stage']!=phase:continue
+            k=r['key'];rec=d[k]
+            tally['calls']+=1
+            tally['confirm']+=int(k in NOTICES)
+            if rec['manual']:tally['original']+=1
+            else:
+                tally['checked' if contract(r) else 'manual-filled']+=1
+                tally.update(sources(r,rec).values())
+        print(phase,dict(tally))
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('action',choices=['report','inspect','check'])
+    parser.add_argument('--pin')
+    args=parser.parse_args()
+    if args.action=='check':
+        package(Path(__file__).parent,args.pin)
+        registry()
+        print('PACKAGE_OK')
+    elif args.action=='report':report()
+    else:
+        D=registry()
+        for row in route():
+            rec=D[row['key']]
+            print(row,rec['manual'] or sources(row,rec))

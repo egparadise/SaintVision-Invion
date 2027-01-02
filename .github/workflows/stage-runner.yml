@@ -23,5 +23,6 @@ jobs:
           cd tests/stage-candidate
           for f in blocks.json *.py; do git show "HEAD:tests/stage-candidate/$f" > "$f"; done
           sha256sum blocks.json *.py
+          python -X utf8 -IB systemd_check.py
           python -X utf8 -IB verify.py
           python -X utf8 -IB trial.py

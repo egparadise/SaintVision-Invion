@@ -55,6 +55,8 @@ class Mock:
         if not self.rec['manual']:
             self.pub,self.human=verify.inputs(row,self.rec)
         return True
+    def recheck(self,row):return True
+    def evidence(self,row,name):return True
     def origin(self,row,src):
         p=self.root/'synthetic.json'
         raw=z.encode(dict(registry=z.PIN,seq=row['seq'],pc=row['pc'],source=src,
@@ -109,6 +111,28 @@ def run():
     assert sorted(seen)==list(range(1,len(z.route())+1))
     assert shellruns==(3 if os.name=='nt' else 9)
     print('NATIVE_BODY_WITH_MOCKS',shellruns)
+    for phase,pc,seq,signal in [('S13',5,9,'SCREEN_READY'),('S13',5,11,'SCREEN_OFF'),
+                                ('request',2,58,'PC2_READY'),('request',2,59,'ISSUE_RETURNED'),
+                                ('install',5,71,'FIRST_READY'),('install',1,72,'FIRST_ALIVE'),
+                                ('close',3,111,'FIRST_FILES_DONE')]:
+        with tempfile.TemporaryDirectory() as tmp:
+            h=Mock(Path(tmp))
+            h.evidence=lambda row,name:name!=signal
+            try:z.session(phase,pc,Path(tmp),h)
+            except RuntimeError:pass
+            else:raise AssertionError(signal)
+            assert h.order[-1]==seq and not list(Path(tmp).rglob('%03d.done'%seq))
+            print('WAIT_STOP',signal)
+    for phase,pc in [('S13',5),('install',1)]:
+        with tempfile.TemporaryDirectory() as tmp:
+            h=Mock(Path(tmp))
+            h.recheck=lambda row:False
+            try:z.session(phase,pc,Path(tmp),h)
+            except RuntimeError:pass
+            else:raise AssertionError('deadline')
+            assert h.count['mock_gate']==1 and not list(Path(tmp).rglob('*.started'))
+            assert not sum(h.count[i] for i in ('contract','original','filled'))
+            print('EXPIRED_ZERO',phase)
     for fault in ('missing','unknown','stderr','early','nonzero','repeat','cancel','card','proof'):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);h=Mock(root)
