@@ -1,0 +1,36 @@
+name: PC1 programs on a disposable machine
+on:
+  push:
+    branches: [ci/claude/pc1-install]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [normal, older]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: A PC1 of its own
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          then=true
+          # An older PC: its Python is the first release of 24.04, and the list has a newer one.
+          if [ "${{ matrix.mode }}" = older ]; then then='apt-get install -yqq --no-install-recommends --allow-downgrades python3.12=3.12.3-1 python3.12-minimal=3.12.3-1 libpython3.12-stdlib=3.12.3-1 libpython3.12-minimal=3.12.3-1'; fi
+          cat >Dockerfile <<END
+          FROM ubuntu:24.04
+          ENV container=docker DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends systemd systemd-sysv dbus docker.io docker-compose-v2 openssh-server openssh-client sudo procps iproute2 git jq curl openssl ca-certificates tar gzip findutils util-linux python3 needrestart unattended-upgrades apt-utils && apt-get -yqq upgrade && $then && useradd -m -s /bin/bash -G docker pc1user && mkdir -p /etc/docker && echo '{"storage-driver":"vfs","iptables":false,"bridge":"none"}' >/etc/docker/daemon.json && systemctl enable docker ssh && systemctl mask apt-daily.timer apt-daily-upgrade.timer sleep.target
+          END
+          docker build -q -t pc1 - <Dockerfile
+          docker run -d --name pc1 --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v /var/lib/docker pc1 /sbin/init
+          docker cp tests/pc1_install pc1:/root/field
+          docker exec pc1 chown -R root:root /root/field
+      - name: Paste NB-248
+        run: docker exec -e TRIAL=disposable -e PYTHONUTF8=1 pc1 python3 -B /root/field/trial.py ${{ matrix.mode }}
