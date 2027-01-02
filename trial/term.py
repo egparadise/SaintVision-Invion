@@ -34,7 +34,7 @@ class Shell:
         self.n = 0; time.sleep(1)
         self.paste("PS1='$ '; bind 'set enable-bracketed-paste on'"); self.paste(B["T0"])
 
-    def paste(self, text, answers=(), limit=180, during=None):
+    def paste(self, text, answers=(), limit=180, during=None, ask=None):
         """answers: each is typed at the next question; %N stands for the number on the screen."""
         self.n += 1; mark = f"END{self.n}"
         data = ("\x1b[200~" + text.rstrip("\n") + "\x1b[201~\r").encode()
@@ -50,6 +50,7 @@ class Shell:
                 over = re.search("종료 코드 \\d+[\r\n](?!.*번호 \\d{4}: $)".encode(), got[pos:]) or "종료 코드" not in text and "start ||" not in text
                 q = re.search("(?:번호 (\\d{4})|않음\\)|적으세요): $".encode(), got[pos:])
                 if q and left:
+                    if ask: ask(); ask = None  # something happens while the question stands
                     data, pos = (left.pop(0).replace("%N", (q[1] or b"").decode()) + "\r").encode(), len(got)
                 elif over: data, sent = f"printf '\\n{mark}=%s=\\n' \"$?\"\r".encode(), True
             m = re.search(rf"\n{mark}=(\d+)=".encode(), got)

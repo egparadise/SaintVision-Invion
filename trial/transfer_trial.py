@@ -59,7 +59,9 @@ wait4("aaaaaaaa"); code, got = copied(src); check("copy_backup.py refuses root's
 print(root("bash", "-c", f"journalctl -u ssh -n 15 --no-pager -o cat; namei -l {home}/.ssh/authorized_keys; passwd -S owner3; sshd -T | grep -E '^(allow|deny|authorizedkeys|strict|usepam)'", ok=False).stdout, flush=True)
 d = lambda step, n: fill("257d", STEP=step, WORK=f"/home/keeper/saintvision-share/pc4-check.{n}")
 root("mkdir", "-p", "/root/sv-trial"); code = block(r3, "257a big copy again", b("make"), 0, "PC4_COPY_READY"); code, got = copied(f"{top}/S4-{bigpin[:16]}", kill=True); check("a transfer killed on the way", code == 9, got)
-time.sleep(3); block(k4, "257d look", d("look", "aaaaaaaa"), 0, "PC4_COPY_PRESENT"); on4("echo pc4-verify-0 >/tmp/docker-left"); block(k4, "257d waits for a restore that runs", d("clear", "aaaaaaaa"), 3, "복원이 도는 중"); on4("rm /tmp/docker-left")
+time.sleep(3); block(k4, "257d look", d("look", "aaaaaaaa"), 0, "PC4_COPY_PRESENT"); on4("echo pc4-verify-0 >/tmp/docker-left"); block(k4, "257d waits for a restore that runs", d("clear", "aaaaaaaa"), 3, "복원이 도는 중"); on4("rm /tmp/docker-left; touch /tmp/docker-dead"); block(k4, "257d stops when docker ps cannot be read", d("clear", "aaaaaaaa"), 3, "Docker를 읽지 못했습니다"); on4("rm /tmp/docker-dead")
+late = lambda what, text, code, mark, undo: (block(k4, "257d " + what, d("clear", "aaaaaaaa"), code, mark, answers=["aaaaaaaa %N"], ask=lambda: on4("cd ~/saintvision-share/pc4-check.aaaaaaaa; " + text)), check("and kept the copy", "snapshot.dump" in on4("ls ~/saintvision-share/pc4-check.aaaaaaaa/copy").stdout), on4("cd ~/saintvision-share/pc4-check.aaaaaaaa; " + undo))
+late("a result that comes while it asks", "echo x >pc4-restore.json", 2, "복원 결과가 있습니다", "rm pc4-restore.json"); late("a copy that changes while it asks", "echo x >>copy/snapshot.dump", 3, "폴더가 바뀌었습니다", "true"); late("a file it does not know", "echo x >copy/mine", 2, "모르는 파일", "rm copy/mine"); late("a restore that starts while it asks", "echo pc4-verify-1 >/tmp/docker-left", 3, "복원이 도는 중", "rm /tmp/docker-left")
 block(k4, "257d clear", d("clear", "aaaaaaaa"), 0, "PC4_COPY_REMOVED", answers=["aaaaaaaa %N"]); block(k4, "257d again", d("clear", "aaaaaaaa"), 0, "PC4_COPY_ABSENT"); block(r3, "257a clear the big copy", b("clear"), 0, "PC3_COPY_REMOVED", answers=["S4-" + bigpin[:16] + " %N"])
 wait4("bbbbbbbb"); W = "~/saintvision-share/pc4-check.bbbbbbbb"
 code, got = copied(copy, when=lambda: on4(f"umask 077; cat >{W}/r <<'E'\n{answer(pin, arch, 'S4')}\nE\nmv {W}/r {W}/pc4-restore.json"))
@@ -70,7 +72,14 @@ out = block(r3, "257a done", a("done"), 0, "PC3_COPY_REMOVED"); check("the hash 
 check("the user's home is clean and root's originals are untouched", root("test", "!", "-e", top).returncode == 0 and untouched() == first, first + untouched())
 src, pin, arch = backup("eight", "S8", 1_000_000); copy = f"{top}/S8-{pin[:16]}"; e = lambda step: a(step, STAGE="S8", SRC=src, PIN=pin)
 block(r3, "257a S8 make", e("make"), 0, "PC4_COPY_READY"); put = lambda text: root("-u", "owner3", "bash", "-c", f"umask 077; cat >{copy}.pc4-restore.json", input=text)
-put(answer(pin, arch, "S4")); print(root("bash", "-c", f"ls -lanR {top}; id owner3; sudo -u owner3 bash -c umask").stdout, flush=True); block(r3, "257a S8 refuses the S4 revision", e("done"), 1, "통과가 아닙니다"); put(answer(pin, arch, "S8")); block(r3, "257a S8 done", e("done"), 0, "PC3_COPY_REMOVED")
+put(answer(pin, arch, "S4")); print(root("bash", "-c", f"ls -lanR {top}; id owner3; sudo -u owner3 bash -c umask").stdout, flush=True); block(r3, "257a S8 refuses the S4 revision", e("done"), 1, "통과가 아닙니다"); put(answer(pin, arch, "S8")); kept = f"/root/sv-pc4-copy/S8-{pin[:16]}"
+root("bash", "-c", f"cp {copy}.pc4-restore.json {kept}.pc4-restore.json"); root("-u", "owner3", "bash", "-c", f"echo >>{copy}.pc4-restore.json")
+block(r3, "257a S8 with another result than the kept one", e("done"), 1, "지우지 않았습니다"); check("nothing was removed", root("ls", top, copy).stdout.split() == [top + ":", f"S8-{pin[:16]}", f"S8-{pin[:16]}.pc4-restore.json", copy + ":", "manifest.json", "snapshot.dump"], root("ls", top, copy).stdout)
+put(answer(pin, arch, "S8")); block(r3, "257a S8 done", e("done"), 0, "PC3_COPY_REMOVED"); check("the folder is gone", root("test", "!", "-e", top).returncode == 0)
+root("sed", "-i", 's/"phase": "removed"/"phase": "removing"/', kept + ".json"); block(r3, "257a cut after the last removal, before the record", e("look"), 0, "NEXT done"); block(r3, "257a goes on from there", e("done"), 0, "PC3_COPY_REMOVED")
+src, pin, arch = backup("nine", "S8", 1_000_000); copy, kept = f"{top}/S8-{pin[:16]}", f"/root/sv-pc4-copy/S8-{pin[:16]}"; e = lambda step: a(step, STAGE="S8", SRC=src, PIN=pin)
+block(r3, "257a make for a cut clear", e("make"), 0, "PC4_COPY_READY"); root("sed", "-i", 's/"phase": "copied"/"phase": "removing"/', kept + ".json"); root("rm", "-r", top)
+block(r3, "257a clear goes on from there", e("clear"), 0, "PC3_COPY_REMOVED", answers=["S8-" + pin[:16] + " %N"]); check("the originals are still there", root("ls", src).stdout.split() == ["manifest.json", "snapshot.dump"])
 
 # the export key
 root("-u", "export3", "-H", "bash", "-c", f"umask 077; mkdir -p ~/.ssh; ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/to-pc4; ssh-keyscan -t ed25519 {IP} >~/.ssh/known4 2>/dev/null; printf 'Host pc4\\n  HostName {IP}\\n  User keeper\\n' >~/.ssh/config")
@@ -80,10 +89,10 @@ print(root("bash", "-c", "ls -lan /home/export3/.ssh; id export3").stdout, flush
 fp = re.search(r"KEY_WORKS (SHA256:\S+)", block(e3, "257c show", c("show"), 0, "KEY_WORKS"))[1]; block(e3, "257c refused is not said while it works", c("refused"), 3, "확인하지 못했습니다"); block(e3, "257c discard neither", c("discard"), 3)
 kb = lambda step, mark=fp: fill("257b", STEP=step, FP=mark); block(k4, "257b look", kb("look"), 0, "KEY_LINE 1"); block(k4, "257b another key", kb("remove", "SHA256:" + "A" * 43), 0, "KEY_LINE_ABSENT")
 on4(f"mkdir -p /root/.ssh; echo '{xpub}' >/root/.ssh/authorized_keys", "root"); block(k4, "257b finds the key at root too", kb("remove"), 1, "다른 곳에도"); on4("rm /root/.ssh/authorized_keys", "root")
-on4(f"mkdir -p /root/sv-access-backup; echo '{xpub}' >/root/sv-access-backup/authorized_keys", "root"); rows = on4("cat ~/.ssh/authorized_keys").stdout
+on4(f"mkdir -p /root/sv-access-backup; echo '{xpub}' >/root/sv-access-backup/authorized_keys", "root"); rows = on4("echo mine >~/.ssh/authorized_keys.sv-new; cat ~/.ssh/authorized_keys").stdout
 hold = subprocess.Popen(["sudo", "-u", "export3", "-H", "ssh", "-i", "/home/export3/.ssh/to-pc4", "-o", "UserKnownHostsFile=/home/export3/.ssh/known4", "pc4", "sleep 300"], stdin=subprocess.DEVNULL); time.sleep(3)
 block(k4, "257b removes the line and waits for the open session", kb("remove"), 3, "KEY_LINE_REMOVED"); root("pkill", "-u", "export3", "ssh", ok=False); hold.wait(20); time.sleep(2)
-out = block(k4, "257b after it closed", kb("remove"), 0, "NO_SSH_SESSION"); check("it says that undo brings the key back", "되살아납니다" in out)
+out = block(k4, "257b after it closed", kb("remove"), 0, "NO_SSH_SESSION"); check("it says that undo brings the key back", "되살아납니다" in out); check("a temporary file it did not make stays", on4("cat ~/.ssh/authorized_keys.sv-new; ls ~/.ssh | grep -c sv-new").stdout == "mine\n1\n")
 check("only that line went", on4("cat ~/.ssh/authorized_keys; stat -c %a ~/.ssh/authorized_keys").stdout == "".join(r for r in rows.splitlines(True) if xpub not in r) + "600\n")
 sh("docker", "pause", "pc4"); block(e3, "257c a dead network is not a refusal", c("refused"), 3, limit=60); sh("docker", "unpause", "pc4"); time.sleep(2)
 block(e3, "257c refused", c("refused"), 0, "KEY_REFUSED"); block(e3, "257c discard", c("discard"), 0, "KEY_FILES_REMOVED"); check("the key files are gone", root("ls", "/home/export3/.ssh").stdout.split() == ["config", "known4"])

@@ -51,9 +51,11 @@ wal = fill("90a", TOP=TOP); connect = fill("90b", CONFIG=settings, FAR_HOST=f"sv
 block(pc4, "90a", wal, 0, "FAR_WAL_OK")
 for what, spoil, mend in (("a docker group", ("usermod", "-aG", "docker", "sv-archive"), ("gpasswd", "-d", "sv-archive", "docker")),
                           ("an open folder", ("chmod", "2770", TOP + "/base"), ("chmod", "2750", TOP + "/base")),
+                          ("another reading group", ("chgrp", "daemon", TOP + "/base"), ("bash", "-c", f"chgrp $(id -g {ME}) {TOP}/base; chmod 2750 {TOP}/base")),
                           ("another folder owner", ("chown", ME, TOP + "/wal/wal"), ("chown", "sv-archive", TOP + "/wal/wal")),
                           ("a second key", ("bash", "-c", f"echo '{pub} x' >>/var/lib/sv-archive-login/.ssh/authorized_keys"), ("sed", "-i", "2d", "/var/lib/sv-archive-login/.ssh/authorized_keys"))):
-    root(*spoil); block(pc3, "90b refuses with " + what, connect, 2, "예상과 다릅니다"); root(*mend)
+    root(*spoil); block(pc3, "90b refuses with " + what, connect, 2, "예상과 다릅니다")
+    got = sh("bash", "-c", f"echo pwd | sftp -q -o BatchMode=yes -b - sv-archive@{HOST}; ssh -n -o BatchMode=yes sv-archive@{HOST} list", ok=False); check("neither SFTP nor the list opens with " + what, got.stderr.count("ARCHIVE_REFUSED") == 2 and "Remote working" not in got.stdout, got.stdout + got.stderr); root(*mend)
 block(pc3, "90b refuses a folder outside /mnt", fill("90b", CONFIG=settings, FAR_HOST=f"sv-archive@{HOST}", FAR_WAL=TOP + "/wal", SEEN=wrong), 2, "offsite가 SEEN")
 tried = sh("sshfs", "-o", "BatchMode=yes", f"sv-archive@{HOST}:{TOP}/wal", wrong, ok=False); print("sshfs under /srv:", tried.returncode, tried.stderr.strip()[-200:]); sh("fusermount3", "-u", wrong, ok=False)
 print(root("bash", "-c", "dmesg | grep -i 'apparmor.*fusermount3' | tail -2", ok=False).stdout[-500:])
@@ -66,6 +68,7 @@ block(pc3, "92", fill("92", CONTAINER=lab.CONTAINER, RESTART="no"), 0, "ENABLE_D
 place.compose("up", "-d", "--pull=never", "--no-deps", "--force-recreate", "postgres"); lab.answering()
 block(pc3, "93", B["93"], 0, "ARCHIVING_OK", limit=430)
 state = fill("94", FAR_HOST=f"sv-archive@{HOST}", TOP=TOP)
+block(pc3, "94 with another TOP", fill("94", FAR_HOST=f"sv-archive@{HOST}", TOP=TOP + "2"), 2, "BASE_COPY_UNREAD")
 block(pc3, "94 before the first base backup", state, 1, "BASE_COPIES 0 / 0", absent="NO_ALARM\n")
 
 name = "base-trial.tar.age"; domains = private / "map.json"
@@ -107,7 +110,12 @@ check("nothing stays connected or behind in the home", not list(Path.home().glob
 asarch(f"mv {where} {where}.x; ln -s /etc/shadow {where}"); block(pc4root, "the custodian does not follow a link", take, 1); asarch(f"rm {where}; mv {where}.x {where}; ln {where} {where}.y")
 block(pc4root, "nor take a file with a second name", take, 1, "보통 파일이 아닙니다"); asarch(f"rm {where}.y; cp {where} {where}.ok; echo x >>{where}")
 block(pc4root, "nor a changed file", take, 1, "해시가 다릅니다"); asarch(f"mv {where}.ok {where}")
-block(pc4root, "the custodian takes it", take, 0, pin); block(pc4root, "and again", take, 0, pin)
+root("bash", "-c", "echo mine >/root/store/release.tar.age.part-old; cp -p /root/identity /root/identity.ok; age-keygen 2>/dev/null >/root/identity")
+block(pc4root, "the custodian cannot open it", take, 1); check("then the sent copy stays", root("sha256sum", where).stdout.startswith(pin)); root("cp", "-p", "/root/identity.ok", "/root/identity")
+asarch(f"mv {where} {where}.ok; echo other >{where}"); block(pc4root, "a kept copy and another sent one", take, 1, "지우지 않았습니다"); check("the other one stays", root("cat", where).stdout == "other\n"); asarch(f"mv {where}.ok {where}")
+root("chmod", "644", "/root/store/release.tar.age"); block(pc4root, "a kept copy open to others", take, 1, "권한이 다릅니다"); check("then too", root("sha256sum", where).stdout.startswith(pin)); root("chmod", "600", "/root/store/release.tar.age")
+block(pc4root, "another folder than the account's", fill("36take", FROM=where.replace(TOP, "/mnt/pc4/other"), STORE="/root/store", IDENTITY="/root/identity", PIN=pin), 2, "보관 폴더가 아닙니다")
+block(pc4root, "the custodian takes it", take, 0, pin); block(pc4root, "and again", take, 0, pin); check("a part it did not make stays", root("cat", "/root/store/release.tar.age.part-old").stdout == "mine\n"); root("rm", "/root/store/release.tar.age.part-old")
 check("only the custodian's copy is left", root("ls", TOP + "/release").stdout == "" and root("ls", "-A", "/root/store").stdout.split() == ["release.tar.age"])
 
 asarch(f"ln -s /root/identity {TOP}/base/trap"); block(pc4root, "259b undo", acct("undo"), 0, "ARCHIVE_ACCOUNT_REMOVED", answers=["sv-archive %N"]); owners = set(root("find", TOP, "-printf", "%U\n").stdout.split())
