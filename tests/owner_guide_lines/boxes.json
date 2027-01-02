@@ -1,0 +1,11 @@
+{
+ "guide": "be159c5e2b49849d37bcc80ede883a6e24d31734393ce47ab87c612d01848bd2",
+ "boxes": [
+  "$F = '<New-SvSsh.ps1의 경로>'; if ((Get-FileHash -LiteralPath $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $F -Owner\n",
+  "$F = '<Test-NewLogin.ps1의 경로>'; if ((Get-FileHash -LiteralPath $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $F -List '<접속 목록 파일>' -ReadKey '<조회 열쇠 파일>'\n",
+  "& {\n$Names = 'SvStandA','SvStandMissingA','SvStandB','SvStand.With.Dots','SvStandMissingB'\nGet-Service -Name $Names -ErrorAction SilentlyContinue | Stop-Service -Force\nGet-Service -Name $Names -ErrorAction SilentlyContinue | Format-Table Name, Status\n}\n",
+  "$F = '<Test-AgentsStopped.ps1의 경로>'; if ((Get-FileHash -LiteralPath $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; powershell.exe -NoProfile -ExecutionPolicy Bypass -File $F\n",
+  "function Invoke-SvRound { $F = '<배포 사본>\\fieldtrial\\sv_round.py'; if ((Get-FileHash -LiteralPath $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; & '<PC5의 python>' -B $F @args }\n",
+  "$F = '<배포 사본>\\fieldtrial\\copy_backup.py'; if ((Get-FileHash -LiteralPath $F).Hash -ne '<승인 해시>') { throw '중단: 승인된 파일이 아닙니다' }; & '<PC5의 python>' -B $F '<접속 목록 파일>' '<PC3의 백업 폴더>'\n"
+ ]
+}
