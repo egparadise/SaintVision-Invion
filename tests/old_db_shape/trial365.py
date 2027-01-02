@@ -10,7 +10,9 @@ def run(pc="PC3", user=None, path=None):
     if path: text = text.replace("PATH=/usr/sbin", f"PATH={path}:/usr/sbin")
     before = state(); done = subprocess.run((["sudo", "-u", user] if user else []) + ["bash", "-c", text], capture_output=True, text=True, timeout=60)
     assert state() == before, "changed files"
-    return done.stdout + done.stderr
+    out = done.stdout + done.stderr
+    assert f"종료 코드 {done.returncode}\n" in out, ("exit code shown is not the real one", done.returncode, out)
+    return out
 def see(name, out, *want, without=()):
     assert all(w in out for w in want) and not any(w in out for w in without), (name, out)
     print("PASS", name, flush=True)
@@ -20,10 +22,30 @@ Path("/run/sshd").mkdir(exist_ok=True)
 out = run(); print(out); see("whole", out, "SITE_READ_OK PC3", "종료 코드 0", "runner 3 2", "pubkeyauthentication", "== 6", without=("못 읽음", "AAAA", "192.0.2.1"))
 see("placeholder", run("<PC>"), "PC를 고치세요", "종료 코드 2"); see("not root", run(user="runner"), "root 창", "종료 코드 2", without=("== 1",))
 fake = Path("/tmp/fake"); fake.mkdir()
-def broken(name, *want, without=()):
-    p = fake / name; p.write_text("#!/bin/sh\necho private-detail >&2\nexit 2\n"); p.chmod(0o755)
+def broken(name, *want, without=(), body="echo private-detail >&2\nexit 2\n"):
+    p = fake / name; p.write_text("#!/bin/sh\n" + body); p.chmod(0o755)
     see(name + " fails", run(path=str(fake)), *want, "SITE_READ_PARTIAL PC3", "종료 코드 3", without=(*without, "private-detail", "SITE_READ_OK")); p.unlink()
 broken("sshd", "못 읽음: SSH 설정"); broken("ufw", "못 읽음: 방화벽"); broken("lsblk", "못 읽음: 디스크"); broken("docker", "못 읽음: Docker", without=("Compose 없음",))
 broken("python3", "못 읽음: python3"); broken("df", "못 읽음: 빈 공간")
+real = "/usr/bin/docker"
+broken("docker", "못 읽음: Compose의 판", without=("Compose 없음",), body=f'[ "$1" != compose ] || {{ echo private-detail >&2; exit 1; }}\nexec {real} "$@"\n')
+broken("visudo", "못 읽음: sudo 설정", without=("  정상",))
+broken("getent", "못 읽음: 계정 목록", without=("runner 3 2", "그 파일이 있는 계정이 없음"), body="echo root:x:0:0::/root:/bin/sh\necho private-detail >&2\nexit 2\n")
+broken("getent", "못 읽음: 계정 목록", without=("그 파일이 있는 계정이 없음",), body="exit 0\n")
+p = fake / "docker"; p.write_text('#!/bin/sh\ncase "$1" in info) echo "buildx ";; *) exit 1;; esac\n'); p.chmod(0o755)
+see("no Compose", run(path=str(fake)), "Compose 없음", "SITE_READ_OK", "종료 코드 0"); p.unlink()
+calls = fake / "calls"  # a stopped service: the socket would start it, so nobody may ask
+subprocess.run(["systemctl", "stop", "docker.service"], check=True, capture_output=True)
+broken("docker", "Docker 서비스가 켜져 있지 않아 묻지 않음", body=f'echo x >>{calls}\nexec {real} "$@"\n')
+assert not calls.exists() and subprocess.run(["systemctl", "is-active", "--quiet", "docker.service"]).returncode, "Docker was asked or started"
+print("PASS stopped Docker was asked 0 times and stayed stopped")
+subprocess.run(["systemctl", "start", "docker.service"], check=True)
+aside = keys / "aside"; f.rename(aside)  # root follows no link of another account and waits for no pipe
+for name, make in (("dangling link", lambda: f.symlink_to("/nowhere")), ("link", lambda: f.symlink_to(aside)), ("pipe", lambda: os.mkfifo(f))):
+    make(); see("keys are a " + name, run(), "못 읽음: runner의 열쇠", "SITE_READ_PARTIAL PC3", "종료 코드 3", without=("runner 3 2",)); f.unlink()
+aside.rename(f); moved = keys.with_name("ssh-aside"); keys.rename(moved); keys.symlink_to(moved)
+see("the folder is a link", run(), "못 읽음: runner의 열쇠", "종료 코드 3", without=("runner 3 2",)); keys.unlink(); moved.rename(keys)
+conf = Path("/etc/ssh/sshd_config.d/00-trial.conf"); conf.write_text("ForceCommand /bin/echo hidden-word\nAuthorizedKeysCommand /bin/echo hidden-word\nAuthorizedKeysCommandUser nobody\n")
+see("commands are not shown", run(), "forcecommand 있음", "authorizedkeyscommand 있음", without=("hidden-word",)); conf.unlink()
 p = Path("/etc/cron.d/trial"); p.write_text("0 4 * * * root /sbin/reboot\n"); see("planned restart", run(), "있음: /etc/cron.d/trial"); p.unlink()
 print("NB365_PASS")

@@ -10,7 +10,7 @@ import old_db_shape as shape
 LEGACY, PY = Path("/opt/saintvision/legacy"), "/opt/saintvision/venv/bin/python"
 T0 = (HERE / "before/NB-T0.bash").read_bytes()
 TENANT, EPOCH = "11111111-2222-4333-8444-555555555555", "11111111-2222-4333-8444-555555555555"
-NODE, WORD = "nod_" + "1" * 26, os.urandom(16).hex()
+NODE, WORD = "nod_" + "1" * 26, os.urandom(32).hex()
 HOST = os.uname().nodename
 IMAGE, BASE = shape.IMAGE, "saintvision" if SHAPE == "new" else "sample"
 NAME = "saintvision-postgres" if SHAPE == "new" else "trial-old-db"
@@ -138,6 +138,17 @@ def links(side, box, stops=False):
     ok(side, "323", f, f"^MOVE_DB_OPEN old {BASE}")
     ok(side, "323", dict(none, STEP="close-old"), "^MOVE_DB_CLOSED old")
 
+def new_links(side, box):
+    """NB-323 for the new database: the password comes from NB-231's folder and nobody is asked."""
+    out = Path("/root/new-data"); top = Path("/run/sv-move-db"); none = dict(DB="none", DB_NAME="none", OUT="none", PIN="none")
+    if not out.exists():
+        out.mkdir(mode=0o700)
+        raw = json.dumps(dict(postgres=dict(container=box, image=sh("docker", "inspect", "-f", "{{.Image}}", box), volume="trial-data"))).encode()
+        for n, d in (("data-services.json", raw), ("server.env", f"POSTGRES_PASSWORD={WORD}\n".encode())): (out / n).write_bytes(d); (out / n).chmod(0o600)
+    f = dict(none, STEP="new", OUT=out, PIN=hashlib.sha256((out / "data-services.json").read_bytes()).hexdigest())
+    no(side, "323", dict(f, PIN="ab" * 32), "승인한 것이 아닙니다"); ok(side, "323", f, "^MOVE_DB_OPEN new saintvision"); made = {p.name: p.read_bytes() for p in (top / "new").iterdir()}
+    ok(side, "323", dict(none, STEP="close-new"), "^MOVE_DB_CLOSED new"); return made
+
 def old_stack(side, fields, stops=False):
     if stops: return no(side, "230", dict(fields, STEP="look"), "중단|psql: error")
     pin = re.search("^OLD_STACK_PIN ([0-9a-f]{64})$", ok(side, "230", dict(fields, STEP="look"), "^OLD_STACK_PIN"), re.M)[1]
@@ -178,12 +189,12 @@ for _ in range(60):
 box = build(); shapes(box)
 if SHAPE == "new":
     sh("docker", "exec", NAME, "psql", "-U", "postgres", "-d", BASE, "-c", "UPDATE public.alembic_version SET version_num='0074_device_withdrawal'")
-    for side in ("before", "after"):
-        for nb in ("253b", "276a"): pass  # these two are for the old database only
+    made = []
+    for side in ("before", "after"):  # NB-253b, NB-276a and NB-230 are for the old database only
         for nb in ("222", "213", "267a", "228b", "239a"):
             f, marker, status = readers(box)[nb]; ok(side, nb, dict(f, OUT=f"/root/base-{side}.json") if nb == "222" else f, marker, status)
-        old_runs(side)
-    assert Path("/root/base-before.json").read_bytes() == Path("/root/base-after.json").read_bytes()
+        old_runs(side); made.append(new_links(side, box))
+    assert made[0] == made[1] and Path("/root/base-before.json").read_bytes() == Path("/root/base-after.json").read_bytes()
 else:
     wrong = SHAPE != "plain"
     read_all("before", box, wrong); old_runs("before", wrong); links("before", box, wrong)
