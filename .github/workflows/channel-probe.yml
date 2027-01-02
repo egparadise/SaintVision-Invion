@@ -1,0 +1,43 @@
+name: Isolated backup channel
+on:
+  push:
+    branches: [ci/codex/backup-channel]
+permissions:
+  contents: read
+jobs:
+  channel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: e1ebf2d3355664127bc302bb8b9af1fc41992948
+          path: fixtures
+          sparse-checkout: |
+            tests/founding_blocks
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: dca871957820459cd44da94148fcdc9c63ebb218
+          path: term
+          sparse-checkout: |
+            tests/field_c19
+          persist-credentials: false
+      - name: Run original terminal blocks with disposable identities
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y age acl openssh-server postgresql-client-16 python3-venv >/dev/null
+          sudo install -d -m755 /opt/saintvision/repo
+          sudo setfacl -b -k /opt /opt/saintvision /opt/saintvision/repo
+          sudo chmod 755 /opt /opt/saintvision /opt/saintvision/repo
+          git archive HEAD | sudo tar --no-same-permissions -x -C /opt/saintvision/repo
+          sudo chmod -R go-w /opt/saintvision/repo
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/pip install -q -r requirements-backend.txt >/dev/null 2>&1
+          mkdir tests/record_round/public
+          cp -r fixtures/tests/founding_blocks term/tests/field_c19 tests/record_round/public/
+          sudo --preserve-env=RUNNER_ENVIRONMENT bash tests/record_round/run.sh
