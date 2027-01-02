@@ -33,6 +33,83 @@ def put(path, text):
     path.write_text(text)
 
 
+FILES = ("state, open, close 가운데 하나", "NB-231의 새 자료 폴더. close면 none", "NB-231의 data-services.json 승인 SHA256. close면 none", "state면 창설 상태 폴더의 절대 경로. 나머지는 none")
+DATA = Path("/root/new-data")
+
+
+def placed(step, state="none", **change):
+    pin = digest(DATA / "data-services.json") if step != "close" else "none"
+    return {**dict(zip(FILES, (step, DATA if step != "close" else "none", pin, state))), **change}
+
+
+def installer_files(dsn, secret, state):
+    """NB-256 makes the installer's files from what NB-231 leaves: the approved list of the two data services and server.env."""
+    nb, home = "NB-256", Path("/run/sv-install-db")
+    box = json.loads(run("docker", "inspect", "saintvision-postgres"))[0]
+    volume = next(m["Name"] for m in box["Mounts"] if m["Destination"] == "/var/lib/postgresql/data")
+    DATA.mkdir(mode=0o700)
+    doc = dict(project="sv-new", postgres=dict(container=box["Id"], image=box["Image"], volume=volume))
+    put(DATA / "data-services.json", json.dumps(doc))
+    env = f"INV_RELEASE_COMPOSE_PROJECT=sv-new\nINV_POSTGRES_VOLUME={volume}\nPOSTGRES_PASSWORD={secret}\n"
+    put(DATA / "server.env", env)
+    live = state / "admin.dsn"
+
+    def nothing():
+        assert not state.exists() and not home.exists()
+    with Site(pc3=True, hide=[secret]) as t:
+        for label, values in (("an unknown step", placed("drop")), ("a folder when only opening", placed("open", state)), ("no folder", placed("state")), ("a list when closing", placed("close", **{FILES[1]: DATA}))):
+            t.no(label, nb, values, "STEP에 맞는 칸만", 2)
+        t.no("a login nobody decided on", nb, placed("state", state), "정하지 않은 로그인 계정")
+        nothing()
+        with psycopg.connect(dsn, autocommit=True) as c:
+            c.execute(f"ALTER ROLE {READER} NOLOGIN")
+        t.no("another list than approved", nb, placed("state", state, **{FILES[2]: "0" * 64}), "승인한 것이 아닙니다")
+        put(DATA / "server.env", env.replace("sv-new", "sv-old"))
+        t.no("the settings of other data", nb, placed("state", state), "같은 자료의 것이 아닙니다")
+        put(DATA / "server.env", env.replace(secret, "0" * 64))
+        t.no("a wrong password", nb, placed("open"), "접속하거나 읽지 못했습니다")
+        put(DATA / "server.env", env)
+        (DATA / "server.env").chmod(0o640)
+        t.no("settings others can read", nb, placed("open"), "root만 여는 것이 아닙니다")
+        (DATA / "server.env").chmod(0o600)
+        put(DATA / "data-services.json", json.dumps({**doc, "postgres": {**doc["postgres"], "container": "0" * 64}}))
+        t.no("another container", nb, placed("open"), "승인한 새 DB가 아닙니다")
+        put(DATA / "data-services.json", json.dumps(doc))
+        nothing()
+        for at in (1, 2):
+            t.cut(nb, placed("open"), at=at)
+            assert not (home / "service.conf").exists()
+        out = t.ok(nb, placed("open"), "INSTALL_DB_OPEN PGSERVICE=sv_install")
+        opened = re.search(r"PGSERVICE=(\S+) SERVICE_FILE=(\S+) PASS_FILE=(\S+)", out).groups()
+        kept = [Path(p).read_bytes() for p in opened[1:]]
+        t.ok(nb, placed("open"), "INSTALL_DB_OPEN")
+        assert kept == [Path(p).read_bytes() for p in opened[1:]] and sorted(p.name for p in home.iterdir()) == ["pass", "service.conf"]
+        assert home.stat().st_mode & 0o777 == 0o700 and all(Path(p).stat().st_mode & 0o777 == 0o600 for p in opened[1:])
+        put(home / "pass", "other\n")
+        t.no("another file is there", nb, placed("open"), "내용이 다른 파일")
+        put(home / "pass", kept[1].decode())
+        put(home / "notes", "x")
+        t.no("a file nobody knows", nb, placed("close"), "모르는 파일")
+        assert len(list(home.iterdir())) == 3
+        (home / "notes").unlink()
+        t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
+        t.ok(nb, placed("close"), "INSTALL_DB_CLOSED")
+        assert not home.exists()
+        t.cut(nb, placed("state", state))
+        assert not live.exists()
+        out = t.ok(nb, placed("state", state), "ADMIN_DSN_PLACED")
+        assert digest(live) in out and state.stat().st_mode & 0o777 == 0o700 and live.stat().st_mode & 0o777 == 0o600 and [p.name for p in state.iterdir()] == ["admin.dsn"]
+        t.ok(nb, placed("state", state), digest(live))
+        t.ok(nb, placed("open"), "INSTALL_DB_OPEN")
+        # The read-only files of the backup cannot do this work, which is why the block exists.
+        got = subprocess.run(["psql", "-XqAt", "-c", "CREATE ROLE never"], env={**os.environ, "PGSERVICE": opened[0], "PGSERVICEFILE": opened[1], "PGPASSFILE": opened[2], "PGOPTIONS": "-c default_transaction_read_only=on"}, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        assert got.returncode and "read-only" in got.stderr
+        note("FACT the same login, read-only as the backup files are, cannot make a role")
+    with psycopg.connect(dsn, autocommit=True) as c:
+        c.execute(f"ALTER ROLE {READER} LOGIN")
+    return opened
+
+
 KIND, WHO = "create, check, revoke 중 하나", "직접 접속할 DBA 계정 이름"
 
 
@@ -277,11 +354,14 @@ def main():
     from inv.ids import new_id
     PRIVATE.mkdir(mode=0o700)
     admin = os.environ["INV_TEST_ADMIN_DSN"]
-    secret, reader_secret = conninfo_to_dict(admin)["password"], uuid4().hex
+    secret, reader_secret = os.urandom(32).hex(), uuid4().hex  # the site's own shape: 64 hex digits
     with psycopg.connect(admin, autocommit=True) as c:
+        c.execute("SELECT set_config('log_statement','none',false), set_config('log_min_error_statement','panic',false)")
+        c.execute(sql.SQL("ALTER ROLE postgres PASSWORD {}").format(sql.Literal(secret)))
         c.execute("CREATE DATABASE saintvision")
         c.execute("ALTER SYSTEM SET log_statement='all'")
         c.execute("SELECT pg_reload_conf()")
+    admin = make_conninfo(admin, password=secret)
     dsn = make_conninfo(admin, dbname="saintvision")
     upgrade(dsn, "0091_single_operator_approval")
     tenant, epoch = str(uuid4()), str(uuid4())
@@ -295,15 +375,14 @@ def main():
     service, passwords, state = PRIVATE / "service", PRIVATE / "password", PRIVATE / "state"
     put(service, "[fixture]\nhost=127.0.0.1\nport=5432\nuser=postgres\ndbname=saintvision\n")
     put(passwords, f"127.0.0.1:5432:*:postgres:{secret}\n")
-    state.mkdir(mode=0o700)
     live, new, old = (state / n for n in ("admin.dsn", "admin.dsn.new", "admin.dsn.before-founding"))
-    put(live, make_conninfo(dsn, user=READER, password=reader_secret) + "\n")
+    opened = installer_files(dsn, secret, state)
     first = digest(live)
 
     def values(step, **change):
         row = {STEP: step, STATE: state, "조직 UUID": tenant, "복구 세대 UUID": epoch, NAME: "none" if step == "read" else OWNER,
                BEFORE: digest(live) if step in ("swap", "restore") else "none",
-               **dict(zip(DBA, ("fixture", service, passwords) if step == "swap" else ("none",) * 3))}
+               **dict(zip(DBA, opened if step == "swap" else ("none",) * 3))}
         return {**row, **change}
 
     def unchanged():
@@ -311,10 +390,10 @@ def main():
 
     with Site(pc3=True, hide=[secret, reader_secret]) as t:
         def install():
-            text = block("NB-138", {"원본 DB의 PGSERVICE": "fixture", "서비스 파일": service, "암호 파일": passwords, "창설 표 계정 이름": OWNER},
+            text = block("NB-138", {"원본 DB의 PGSERVICE": opened[0], "서비스 파일": opened[1], "암호 파일": opened[2], "창설 표 계정 이름": OWNER},
                          bare={"{{C19_INSTALL_GUARDS_SHA256}}": digest(REPO / "tools/install_transition_guards.py")})
             return t.paste(text, target="saintvision", limit=180)
-        out = t.ok("NB-180", values("read"), "ADMIN_DSN 계정=" + READER)
+        out = t.ok("NB-180", values("read"), "ADMIN_DSN 계정=postgres")
         assert "sha256=" + first in out
         t.no("no founding login yet", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
         t.no("before the tables", "NB-180", values("swap"), "창설 표 계정이 없습니다", target=OWNER)
@@ -398,11 +477,14 @@ def main():
         assert not new.exists() and digest(live) == second
         t.cut("NB-180", values("restore"), at=2, target=OWNER)
         assert digest(new) == digest(live) == second
-        out = t.ok("NB-180", values("restore"), "ADMIN_DSN_RESTORED 계정=" + READER, target=OWNER)
+        out = t.ok("NB-180", values("restore"), "ADMIN_DSN_RESTORED 계정=postgres", target=OWNER)
         assert digest(live) == first and digest(new) == second
         t.no("the old login", "NB-180", values("check"), "창설 표 계정의 접속이 아닙니다")
         t.ok("NB-180", values("swap"), "FOUNDING_LOGIN_OK", target=OWNER)
         assert digest(live) == second
+        t.no("the founding login is there already", "NB-256", placed("state", state), "이미 시작됐습니다")
+        t.ok("NB-256", placed("close"), "INSTALL_DB_CLOSED")
+        assert not Path("/run/sv-install-db").exists() and digest(live) == second
     logs = subprocess.run(["docker", "logs", "saintvision-postgres"], capture_output=True, stdin=subprocess.DEVNULL)
     text = (logs.stdout + logs.stderr).decode()
     assert "CREATE ROLE" in text and made["password"] not in text and "SCRAM-SHA-256$" not in text
