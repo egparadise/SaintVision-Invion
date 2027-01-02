@@ -1,0 +1,56 @@
+( start || exit; umask 077
+STEP='<look 또는 remove>' FP='<PC3에서 NB-257c의 show가 낸 SHA256: 지문>'
+filled "$STEP" "$FP"; [[ $EUID != 0 && $STEP =~ ^(look|remove)$ && $FP =~ ^SHA256:[A-Za-z0-9+/]{43}$ ]] || { echo '중단: PC4의 평소 계정으로, 두 값을 바로 적으세요' >&2; exit 2; }
+[ -z "${SSH_CONNECTION-}" ] || { echo '중단: SSH 창입니다. PC4의 본체 창에서 하세요' >&2; exit 2; }
+CODE="$(cat <<'PY'
+import base64, hashlib, os, pwd, re, stat, sys
+step, mark = sys.argv[1:3]
+def stop(why): sys.exit("중단: " + why)
+def held(line):
+    for blob in re.findall(rb"(?:^|\s)(AAAA[A-Za-z0-9+/]+=*)", line if not line.lstrip().startswith(b"#") else b""):
+        try: raw = base64.b64decode(blob, validate=True)
+        except ValueError: continue
+        if "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode().rstrip("=") == mark: return True
+    return False
+def lines(path):
+    try: fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError: return None, []
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode): stop(path + ": 보통 파일이 아닙니다")
+        return info, f.read().splitlines(keepends=True)
+if step == "others":  # root, and only to look
+    me, bad = sys.argv[3], []
+    for who in pwd.getpwall():
+        for n in ("authorized_keys", "authorized_keys2"):
+            path = os.path.join(who.pw_dir, ".ssh", n)
+            if (who.pw_name, n) != (me, "authorized_keys") and os.path.lexists(path) and any(map(held, lines(os.path.realpath(path))[1])): bad.append(path)
+    if bad: stop("같은 열쇠가 다른 곳에도 있습니다: " + " ".join(sorted(set(bad))))
+    saved = "/root/sv-access-backup/authorized_keys"
+    if any(map(held, lines(saved)[1])): print("주의: 접속을 되돌리는 명령(undo, restore)을 쓰면 이 열쇠가 되살아납니다. 쓴 뒤에는 이 블록을 다시 붙입니다")
+    sys.exit()
+folder = os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".ssh"); path = os.path.join(folder, "authorized_keys"); info, rows = lines(path); mine = [r for r in rows if held(r)]
+if len(mine) > 1: stop("같은 열쇠가 여러 줄입니다. 바꾸지 않았습니다")
+for n in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+    if n.startswith("authorized_keys.sv-new"): print("주의: 앞서 끊긴 임시 파일로 보입니다. 지우지 않았습니다:", os.path.join(folder, n))
+if step == "look": print("KEY_LINE", len(mine), "전체 줄", len(rows)); sys.exit()
+if not mine: print("KEY_LINE_ABSENT 이미 없습니다"); sys.exit()
+if info.st_uid != os.getuid() or info.st_nlink != 1: stop("열쇠 목록의 소유자나 링크 수가 다릅니다")
+part = path + ".sv-new-" + os.urandom(6).hex(); left = b"".join(r for r in rows if r is not mine[0])
+fd = os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+try:
+    with os.fdopen(fd, "wb") as out: out.write(left); out.flush(); os.fchmod(fd, stat.S_IMODE(info.st_mode)); os.fsync(fd)
+    if lines(path)[1] != rows: stop("그 사이에 열쇠 목록이 바뀌었습니다. 바꾸지 않았습니다")
+    os.replace(part, path)
+except BaseException: os.path.lexists(part) and os.unlink(part); raise
+d = os.open(folder, os.O_RDONLY | os.O_DIRECTORY); os.fsync(d)
+if lines(path)[1] != [r for r in rows if r is not mine[0]]: stop("목록을 다시 읽으니 다릅니다")
+print("KEY_LINE_REMOVED 남은 줄", len(rows) - 1)
+PY
+)"
+me="$(id -un)"; sudo -v </dev/tty; sudo /usr/bin/python3 -I -B -c "$CODE" others "$FP" "$me"
+/usr/bin/python3 -I -B -c "$CODE" "$STEP" "$FP"; [ "$STEP" = remove ] || exit 0
+open="$(ps -eo pid=,lstart=,args= | grep -E "sshd(-session)?: $me(@| |\$)" || true)"
+[ -z "$open" ] || { echo "$open"; echo '중단: 이 계정으로 열린 SSH가 남아 있습니다. 그 창을 닫고 같은 블록을 다시 붙이세요' >&2; exit 3; }
+echo 'NO_SSH_SESSION. 이제 PC3에서 NB-257c를 refused로 붙입니다'
+)

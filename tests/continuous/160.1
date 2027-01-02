@@ -1,0 +1,79 @@
+( start || exit
+[ "$(id -u)" = 0 ] || { echo '중단: root 셸에서 NB-T0과 NB-T1부터 다시 붙입니다' >&2; exit 2; }
+[ ! -e /opt/saintvision/s14-measure ] && [ ! -e /etc/saintvision/s14-access/open ] || { echo '중단: S14의 임시 접속이 남아 있습니다. NB-175d부터 합니다' >&2; exit 2; }
+STATE='<창설에 쓴 상태 폴더의 절대 경로>'
+IMAGES='<정식 이미지 기록 폴더의 절대 경로>'
+IMAGES_SHA='<따로 적어 둔 images.json의 SHA-256 64자>'
+LIMITS='<node1.json부터 node5.json까지 있는 폴더의 절대 경로>'
+CONFIG='<지금 서버에 넣은 api.json 원본의 절대 경로>'
+PROJECT='<프로젝트 번호 prj_>'
+CPU='<프로젝트의 총 밀리코어>'
+MEMORY='<프로젝트의 총 바이트>'
+QUOTA='<결과 저장 한도 바이트. 바꾸지 않으면 none>'
+REASON='<기록에 남길 사유>'
+files "$STATE/private-state.json" "$IMAGES/images.json" "$CONFIG" "$LIMITS"/node{1,2,3,4,5}.json; filled "$QUOTA" "$REASON"
+[[ $IMAGES_SHA =~ ^[0-9a-f]{64}$ && $PROJECT =~ ^prj_[0-9A-HJKMNP-TV-Z]{26}$ && $CPU =~ ^[1-9][0-9]*$ && $MEMORY =~ ^[1-9][0-9]*$ && $QUOTA =~ ^(none|[1-9][0-9]*)$ ]] || { echo '중단: 해시, 프로젝트 번호, 숫자를 고치세요' >&2; exit 2; }
+usedb install
+"$PYTHON_BIN" -B - "${REPO:?}/tools" "$STATE" "$IMAGES" "${APPROVED_SHA:?}" "$IMAGES_SHA" "$LIMITS" "$CONFIG" "$PROJECT" "$CPU" "$MEMORY" "$QUOTA" "$REASON" <<'PY'
+import hashlib, json, os, subprocess, sys
+tools, state, images, revision, pin, limits, config, project, cpu, memory, quota, reason = sys.argv[1:]
+env = dict(os.environ, INV_API_CONFIG=config)
+def call(tool, *args, ok=(0,)):
+    got = subprocess.run([sys.executable, "-B", tools + "/" + tool, *args], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=180)
+    text = got.stdout.decode().strip()
+    if got.returncode not in ok: raise RuntimeError((text or got.stderr.decode().strip())[-400:])
+    return json.loads(text)
+def founding(*args): return call("founding_execution.py", "--state", state, "--images", images, "--revision", revision, "--images-sha256", pin, *args)
+def limit(slot, *args): return call("provision_node_execution.py", "--tenant", tenant, "--node", given[slot]["nodeId"], "--ca", state + "/ca.pem", "--cert", state + "/control-cert.pem", "--key", state + "/control-key.pem", "--limits", limits + "/" + slot + ".json", *args)
+def assign(what, *args): return call("provision_project_execution.py", "--tenant", tenant, "--project", project, *what, *args, ok=(0, 1) if args == ("--check",) else (0,))
+try:
+    found = founding("--bindings"); given, tenant = found["bindings"], found["tenant"]; slots = sorted(given); rows = []
+    for slot in slots:
+        plan = limit(slot, "--check")
+        rows.append(["실행 한도", slot, plan["before"] and {k: plan["before"][k] for k in ("protocol_max", "max_concurrent")}, plan["after"], bool(plan["confirm"])])
+    for slot in slots:
+        p = given[slot]["profile"]
+        rows.append(["자원", slot, None, {"cpu": [given[slot]["resources"]["cpu"], p["max_cpu_millis"]], "memory": [given[slot]["resources"]["memory"], p["max_memory_bytes"]]}, None])
+    jobs = [(slot, ["--assign-node", given[slot]["nodeId"]]) for slot in slots]
+    jobs.append(("총량", ["--cpu-millis", cpu, "--memory-bytes", memory, *([] if quota == "none" else ["--quota-bytes", quota])]))
+    for name, what in jobs:
+        plan = assign(what, "--check")
+        rows.append(["프로젝트", name, None, plan["changes"], bool(plan["changes"])])
+except (RuntimeError, KeyError, ValueError, subprocess.TimeoutExpired) as exc:
+    raise SystemExit("중단: 표를 만들지 못했습니다. 아무것도 바꾸지 않았습니다\n" + str(exc))
+def show(value): return json.dumps(value, ensure_ascii=False, sort_keys=True)
+print("조직", tenant, "프로젝트", project)
+for n, (kind, name, before, after, change) in enumerate(rows, 1):
+    print("%2d  %s  %s  %s%s" % (n, kind, name, "" if before is None else "지금 " + show(before) + " → ", show(after)), "" if change or change is None else "(이미 같음)")
+code = hashlib.sha256(show([tenant, project, given, rows]).encode()).hexdigest()[:8]
+print("확인 코드:", code, flush=True)
+with open("/dev/tty", "r+b", buffering=0) as tty:
+    tty.write("표를 끝까지 읽었으면 확인 코드를 적으세요: ".encode()); answer = tty.readline().decode().strip()
+if answer != code: raise SystemExit("중단: 확인 코드가 다릅니다. 아무것도 바꾸지 않았습니다")
+done = []
+def step(number, action):
+    try: action()
+    except Exception as exc:
+        print("적용한 줄:", " ".join(map(str, done)) or "없음"); print("멈춘 줄:", number, "결과를 확인하지 못함"); print("하지 않은 줄:", " ".join(str(n) for n in range(number + 1, len(rows) + 1)) or "없음")
+        raise SystemExit("중단: 차단을 유지하고 같은 값으로 이 블록을 다시 붙입니다. 이미 적용한 줄은 그대로 둡니다\n" + str(exc))
+    done.append(number); print("적용", number, flush=True)
+def put_limit(slot, row):
+    plan = limit(slot, "--check")
+    if plan["after"] != row[3]: raise RuntimeError("표와 다름")
+    if plan["confirm"]: limit(slot, "--apply", "--confirm", plan["confirm"], "--reason", reason)
+def put_project(what, row):
+    plan = assign(what, "--check")
+    if plan["changes"] and plan["changes"] != row[3]: raise RuntimeError("표와 다름")
+    if plan["changes"]: assign(what, "--apply", "--confirm", plan["confirm"], "--reason", reason)
+    if assign(what, "--check")["changes"]: raise RuntimeError("적용한 뒤에도 바뀔 것이 남음")
+def put_resources():
+    if founding("--bindings")["bindings"] != given: raise RuntimeError("표와 다름")
+    plan = founding("--check", "--limits-dir", limits)
+    if not plan["ready"]: founding("--apply", "--confirm", plan["confirm"], "--limits-dir", limits)
+    if founding("--check", "--limits-dir", limits)["ready"] is not True: raise RuntimeError("자원 등록이 끝나지 않음")
+for n, slot in enumerate(slots, 1): step(n, lambda: put_limit(slot, rows[n - 1]))
+step(6, put_resources); done.extend(range(7, 11))
+for n, (name, what) in enumerate(jobs, 11): step(n, lambda: put_project(what, rows[n - 1]))
+print("EXECUTION_READY", len(rows))
+PY
+)

@@ -1,0 +1,8 @@
+( start || exit
+SLOT='<node1, node2, node3, node4 중 이 PC의 자리>'
+[ "$(id -u)" = 0 ] && [[ $SLOT =~ ^node[1-4]$ ]] || { echo '중단: root 셸에서 자리를 고쳐 다시 붙입니다' >&2; exit 2; }
+CPU="$(nproc --all)"; MEMORY="$(awk '$1=="MemTotal:"{printf "%.0f\n",$2*1024}' /proc/meminfo)"
+read -r DCPU DMEM < <(docker info --format '{{.NCPU}} {{.MemTotal}}')
+[[ $CPU =~ ^[1-9][0-9]*$ && $MEMORY =~ ^[1-9][0-9]*$ && $DCPU = "$CPU" && $DMEM = "$MEMORY" ]] || { echo "중단: 이 PC와 Docker가 보는 자원이 다릅니다: $CPU $MEMORY / ${DCPU-} ${DMEM-}" >&2; exit 3; }
+echo "RESOURCE $SLOT $CPU:$MEMORY"
+)

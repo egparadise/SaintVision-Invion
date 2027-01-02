@@ -1,0 +1,73 @@
+name: TEST ONLY S0 to S4 reviewed capacity
+on:
+  push:
+    branches: [ci/codex/new-inputs-s04]
+permissions:
+  contents: read
+  actions: read
+env:
+  PACKAGE_KIND: rehearsal
+  REVISION: 825de23c349467ee959921bf426ded0194bdb7a8
+jobs:
+  explore:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 825de23c349467ee959921bf426ded0194bdb7a8
+          path: product-source
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 96afd799d49717fd40e4ddabd538d82accbe1958
+          path: legacy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 1efea494f026e932360c35ae811b6423d874a2e7
+          path: normal-base
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Receive immutable images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          for pair in node:18466226239 backend:18464617386 manager:18469378161; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${pair#*:}/zip" > "$RUNNER_TEMP/${pair%:*}.zip"
+          done
+          sudo python3 -IB tests/continuous/unpack.py "$RUNNER_TEMP"
+      - name: Build the trial portal from the pinned product
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/trial-source"
+          git -C product-source archive HEAD | tar -x -C "$RUNNER_TEMP/trial-source"
+          cd "$RUNNER_TEMP/trial-source/apps/web"
+          npm ci
+          npm run build
+          test -s dist/index.html
+          sudo test ! -e /root/trial-web
+          sudo cp -a dist /root/trial-web
+      - name: Run until first unmet condition
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/ci/codex/new-inputs-s04
+          python3 -m venv "$RUNNER_TEMP/tty"
+          "$RUNNER_TEMP/tty/bin/pip" -q install pexpect==4.9.0 playwright
+          export PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/browser"
+          "$RUNNER_TEMP/tty/bin/python" -m playwright install --with-deps chromium
+          cd tests/continuous
+          sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS,GITHUB_REF,GITHUB_RUN_ATTEMPT bash sparse_wal.sh
+          "$RUNNER_TEMP/tty/bin/python" -B test_trial_firewall.py
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT env PATH="$PATH" PLAYWRIGHT_BROWSERS_PATH="$PLAYWRIGHT_BROWSERS_PATH" "$RUNNER_TEMP/tty/bin/python" -B explore.py

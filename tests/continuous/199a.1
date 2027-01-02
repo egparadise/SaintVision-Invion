@@ -1,0 +1,28 @@
+& {
+$ErrorActionPreference='Stop'
+$H=Join-Path $env:LOCALAPPDATA SaintVisionScreen
+$Py=Join-Path $env:LOCALAPPDATA SaintVisionFieldVenv\Scripts\python.exe
+$Src=''
+if (!$Src) {throw '경로와 기존 설치 확인'}
+$id=[Security.Principal.WindowsIdentity]::GetCurrent(); $sid=$id.User.Value
+if ($id.Owner.Value -ne $sid -or (New-Object Security.Principal.WindowsPrincipal $id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {throw '관리자 창이 아닌 일반 창에서 하세요'}
+$own=New-Object Security.AccessControl.DirectorySecurity
+$own.SetSecurityDescriptorSddlForm("D:P(A;OICI;FA;;;$sid)",'Access')
+if (!(Test-Path -LiteralPath $H)) {[IO.Directory]::CreateDirectory($H,$own) | Out-Null}
+$acl=Get-Acl -LiteralPath $H
+if ($acl.GetSecurityDescriptorSddlForm('Access').Replace('D:PAI(','D:P(') -cne $own.GetSecurityDescriptorSddlForm('Access') -or $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $sid -or ((Get-Item -LiteralPath $H -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {throw '보호 폴더 확인'}
+if (@(Get-ChildItem -LiteralPath $H -Force).Count) {throw '경로와 기존 설치 확인'}
+$kit=@{
+ 'screen_setup.py'='e90ad26fd82e4e2559372b2f0ed57d39928ef38695111c178e80d0bf69454346'
+ 'screen.py'='dd000a45296dc7f83cd3988d95a1d65208970612f3941f3f10c316061096cdd2'
+ 'portal_bundle.py'='28ebd4c7dad1bcad2615c6efe249e0dd2b392d8d7826d379582502fc07209421'
+ 'portal_pc5.py'='81a849de4e44c6f2c0ff5d96694bf4a389e1c87c4f7ca4304d707a30c0fc7ebe'
+}
+foreach ($n in $kit.Keys) {
+ Copy-Item -LiteralPath (Join-Path $Src $n) -Destination $H
+ if ((Get-FileHash -LiteralPath (Join-Path $H $n)).Hash -ne $kit[$n]) {throw $n}
+}
+& $Py -IB "$H\screen_setup.py" init
+$rc=$LASTEXITCODE
+if ($rc -ne 0) {throw '중단. 부분 설치를 덮지 않습니다'}
+}
