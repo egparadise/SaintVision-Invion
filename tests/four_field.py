@@ -11,9 +11,11 @@ def field(cycle, step, value):
     block,n=re.subn(name+"='<[^']+>'",name+"="+shlex.quote(str(value)),source)
     if step=="144":
         from four_live import REMOVED
-        items=iter(value)
-        block,n=re.subn(r"'<노드 ([1-5])의 [^']+>'",lambda m: "-" if "node"+m[1]==REMOVED else shlex.quote(str(next(items))),source)
-        assert n==5 and next(items,None) is None
+        proofs=Path("/etc/saintvision/renewal-relay")/sha(cycle.bundle/"batch.json")/"finalize"
+        assert not (proofs/REMOVED).exists()
+        assert len(value)==4 and set(value)==set(proofs.glob("node*/issue/accepted.json"))
+        block,n=re.subn(r"PROOFS='<[^']+>'","PROOFS="+shlex.quote(str(proofs)),source)
+        assert n==1
     else:
         assert n==1
     body=(BLOCKS/"NB-T0.bash").read_text()+block
@@ -22,6 +24,9 @@ def field(cycle, step, value):
     answer=sp.run(["bash","-c",body],env=env,capture_output=True,timeout=120)
     if answer.returncode:raise RuntimeError("NB-"+step+" failed",answer.returncode)
     if step=="144":
+        assert re.findall(r"묶음에 없던 자리로 봅니다: (node[1-5])",answer.stdout.decode())==[REMOVED]
+        assert all((sha(f)+"  "+str(f)).encode() in answer.stdout for f in value)
+        print("RESTART_PROOFS_MATCHED",len(value),"excluded",REMOVED,flush=True)
         assert b"RECOVERY ON HOLD" in answer.stderr and b"Traceback" not in answer.stderr
         assert json.loads((cycle.state/"leaf-rotation-batch.json").read_bytes())["phase"]=="finalized"
     print("FIELD_BLOCK_OK",step,flush=True)
