@@ -39,7 +39,7 @@ jobs:
           path: custody-trial
       - name: Prepare isolated relay
         run: |
-          echo '098f804a0e4cd160fb4ab016b792eb84c91328346696094cdf60d42a03cc2512  tests/site_renewal_step.py' | sha256sum -c
+          echo 'eb58f986082584d02e682a8bde429f87f765aea22a6ba947eb53e94969306c26  tests/site_renewal_step.py' | sha256sum -c
           sudo --preserve-env=RUNNER_ENVIRONMENT,GITHUB_ACTIONS env PATH="$PATH" bash tests/handover_relay_setup.sh init
       - name: Build deployment recipes and prepare isolated services
         run: |
@@ -119,7 +119,7 @@ jobs:
           tar xf "$RUNNER_TEMP/n.tar" -C "$RUNNER_TEMP/n"
           docker buildx build --load --build-context renewal="$RUNNER_TEMP/n" -f deploy/Dockerfile.pc5-manager -t layout-manager:trial .
           sudo --preserve-env=S9_PRODUCT,RUNNER_ENVIRONMENT,INV_INITIAL_WINDOW,INV_TEST_ADMIN_DSN,GITHUB_ACTIONS,GITHUB_REF,INV_FOUNDING_CONTAINERS,INV_FOUNDING_REAL_WAIT,PYTHONPATH env PATH="$PATH" unshare --mount --propagation private bash tests/handover_host.sh "$(command -v python)" -m pytest --import-mode=importlib --basetemp=/root/window-trial -q -s --tb=short --no-showlocals --junitxml=/root/hosted.xml tests/pg_founding_handover.py | tee "$RUNNER_TEMP/founding.log"
-          for event in EMPTY_TO_0091_VERIFIED S5_0091_START_SYNTHETIC_LOGIN S5_BOOTSTRAP_CLOSED S7_RUNTIME_KILL_OK S13_RUNTIME_OBSERVED_FIVE; do
+          for event in EMPTY_TO_0091_VERIFIED S5_0091_START_SYNTHETIC_LOGIN S5_BOOTSTRAP_CLOSED S7_RUNTIME_KILL_OK S5_S6_INSTALLER_OK; do
             grep -F "$event" "$RUNNER_TEMP/founding.log"
           done
           grep -F S9_ORIGINAL_AND_SIX_VERIFIED "$RUNNER_TEMP/founding.log"
