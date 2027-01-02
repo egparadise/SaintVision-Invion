@@ -20,7 +20,7 @@ jobs:
           test "${{ runner.environment }}" = github-hosted
           python -m pip install -q -r requirements-test.txt
           sudo mkdir -p /opt/saintvision/repo
-          sudo cp -r tests tools src services deploy /opt/saintvision/repo/
+          sudo cp -r contracts tests tools src services deploy /opt/saintvision/repo/
           sudo chown -R root:root /opt/saintvision/repo
           sudo chmod -R go-w /opt/saintvision/repo
       - name: S3 interruption

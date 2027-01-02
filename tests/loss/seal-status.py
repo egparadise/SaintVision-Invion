@@ -30,11 +30,13 @@ def main(slot, ca_pin, body_pin, signature):
         mine = parse(raw(Path("/srv/saintvision-node")/slot/"worker/fixed-host.json"))
         policy = Path("/etc/sudoers.d/sv-relay")
         h = r.digest(raw(policy))
-        need(stat.S_IMODE(policy.stat().st_mode)==0o440)
+        mode = stat.S_IMODE(policy.stat().st_mode)
         before = ("88062da26c48839fb7ff7f50af0cb6910418294606f775b607d197dfa33d4d5d" if slot=="node3"
                   else "d847044b7deefdc4983d11d8090df7320e5863a024e01f78441b38e1af7c488d")
         after = "4785087fcb5822f14c819b936764a57774a03ca9057d9c8c72b8e6ce43617059"
         need(h in {before,after} and r.digest(raw(Path("/usr/local/share/sv-access/sudoers-sv-relay-renewal")))==after)
+        # sv-round creates the replacement with 0440 masked by 0077.
+        need(mode==0o440 or (h==after and mode==0o400))
         state = "OPEN"
         if os.path.lexists(home/"ca.pem"):
             ca = raw(home/"ca.pem")

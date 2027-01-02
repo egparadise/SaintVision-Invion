@@ -48,11 +48,23 @@ if len(sys.argv)>1:
 def folder(p):
     p.mkdir()
     sp.run(["powershell.exe","-NoProfile","-Command",r"""
-    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-    icacls $env:TEST_FOLDER /inheritance:r /grant:r ("*"+$me+":(OI)(CI)F") | Out-Null
-    exit $LASTEXITCODE
-    """],env=dict(os.environ,TEST_FOLDER=str(p)),check=True)
-    w.secure(p,owner_only=True)
+    $ErrorActionPreference='Stop'
+    $me=[Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl=[Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($me)
+    $acl.SetAccessRuleProtection($true,$false)
+    $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($me,'FullControl','ObjectInherit,ContainerInherit','None','Allow'))
+    [IO.Directory]::SetAccessControl($env:TRIAL_DIR,$acl)
+    $check=Get-Acl -LiteralPath $env:TRIAL_DIR
+    if ($check.GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $me.Value) {throw 'trial owner'}
+    if (!$check.AreAccessRulesProtected -or $check.Access.Count -ne 1) {throw 'trial ACL'}
+    """],check=True,env=dict(os.environ,TRIAL_DIR=str(p)))
+    try:w.secure(p,owner_only=True)
+    except ValueError:
+        err=sp.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",w.CHECK],
+             env=dict(os.environ,SV_CHECK_PATH=str(p),SV_OWNER_ONLY="1"),capture_output=True).stderr
+        print("TRIAL_CHECK",p.name,[s for s in ("parent owner","owner only","owner","ACL","NTFS","point","Get-Acl","SecurityDescriptor","denied") if s.encode() in err])
+        raise
 
 base=w.TRUST
 assert not base.exists()

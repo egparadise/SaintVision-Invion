@@ -82,7 +82,13 @@ def seals():
     command=[*python,here/"sv-round","seal"]
     def status(slot,expected):
         cmd=[*python,here/"seal-status.py",slot,body["ca"],r.digest(r.canonical(body)),sig]
-        assert call(cmd).decode().strip()=="SEAL_STATUS "+slot+" "+expected
+        try:
+            assert call(cmd).decode().strip()=="SEAL_STATUS "+slot+" "+expected
+        except AssertionError:
+            import runpy
+            print("STATUS_DIAG",slot,expected,oct(policy.stat().st_mode & 0o777),flush=True)
+            runpy.run_path(str(cmd[2]))["main"](*cmd[3:])
+            raise
         if expected=="SEALED":
             call(cmd[:-2]+["0"*64,sig],rc=1)
     def switch(slot,save):
