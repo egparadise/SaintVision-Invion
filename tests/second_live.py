@@ -267,7 +267,9 @@ class Servers:
         self.online(3)
         run("docker","stop",*WRITERS)
         with psycopg.connect(self.r.owner) as db:
-            assert db.execute("DELETE FROM inv.runs WHERE run_id=%s",(trial,)).rowcount==1
+            assert db.execute("""UPDATE inv.runs SET state='cancelled',version=version+1
+                               WHERE tenant_id=%s AND run_id=%s AND state='draft' AND version=1""",
+                              (self.r.tenant,trial)).rowcount==1
         journal=self.l.state/"leaf-rotation-batch.json"
         saved=journal.read_bytes()
         for label,reason in (("expired","the overlap has ended"),("missing","the first renewal keeps the closed gate")):
