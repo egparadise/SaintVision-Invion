@@ -120,6 +120,10 @@ else for c in '' bash 'sudo -n docker ps' "sudo -n /opt/saintvision/issuance-tra
   for c in 'sudo -n /opt/saintvision/renewal-endpoint' "sudo -n /opt/saintvision/issuance-transfer-$SLOT x" 'sudo -n bash -c id' 'docker ps'; do sudo -u sv-issue bash -c "$c" >/dev/null 2>&1; [ $? != 0 ] && pass "sv-issue 불가: $c" || fail "sv-issue 가능: $c"; done
   has '중계 열쇠로 sv-issue 거절' "$(r relay sv-issue x)" 'Permission denied'; fi
 
+# Separate intentional denials from the cut/restore checks on the same disposable host.
+# Keep sshd defaults and every first response. Do not retry a failed check.
+echo '== SSH test group interval 25s'
+sleep 25
 echo '== 끊기'
 has '사용자 열쇠 없이는 cut 거절' "$(acc cut)" '사용자 전용 열쇠'
 has '사용자 열쇠' "$(r owner owner 'echo IN')" IN
