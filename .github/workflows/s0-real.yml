@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: clean/services/node-agent/go.mod
+          go-version: '1.25.6'
           cache: false
       - name: Paste the blocks
         run: |
