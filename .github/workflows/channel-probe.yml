@@ -26,6 +26,13 @@ jobs:
           sparse-checkout: |
             tests/field_c19
           persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 300e630dd2186dca70f71d08bb2c1b7bcb3e2224
+          path: relay
+          sparse-checkout: |
+            access
+          persist-credentials: false
       - name: Run original terminal blocks with disposable identities
         run: |
           set -euo pipefail

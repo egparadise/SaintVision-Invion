@@ -19,7 +19,16 @@ install -m600 -o roundreceiver -g roundreceiver "$a/.ssh/key.pub" "$b/.ssh/autho
 printf 'Host roundtarget\n HostName 127.0.0.1\n Port 22442\n User roundreceiver\n PasswordAuthentication no\n ForwardAgent no\n' >"$a/.ssh/config"
 printf '[127.0.0.1]:22442 %s\n' "$(cat "$d/host.pub")" >"$a/.ssh/known_hosts"
 chown roundsender:roundsender "$a/.ssh/"{known_hosts,config}
-printf 'ListenAddress 127.0.0.1\nPort 22442\nHostKey %s/host\nPidFile %s/pid\nPermitRootLogin no\nUsePAM yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers roundreceiver\nDisableForwarding yes\nSubsystem sftp internal-sftp\n' "$d" "$d" >"$d/sshd"
+printf 'ListenAddress 127.0.0.1\nPort 22442\nHostKey %s/host\nPidFile %s/pid\nPermitRootLogin no\nUsePAM yes\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nAllowUsers roundreceiver sv-relay\nDisableForwarding yes\nSubsystem sftp internal-sftp\n' "$d" "$d" >"$d/sshd"
+useradd -m -s /bin/bash sv-relay
+home=$(getent passwd sv-relay | cut -d: -f6)
+install -d -m755 -o root -g root "$home" "$home/.ssh"
+printf 'restrict,from="127.0.0.1",command="/usr/local/bin/sv-relay-gate node3" %s\n' "$(cat "$a/.ssh/key.pub")" >"$home/.ssh/authorized_keys"
+chmod 644 "$home/.ssh/authorized_keys"
+install -m755 relay/access/sv-relay-gate /usr/local/bin/
+install -m755 relay/access/sv-founding-backup /usr/local/sbin/
+visudo -cqf relay/access/sudoers-sv-relay-control
+install -m440 relay/access/sudoers-sv-relay-control /etc/sudoers.d/sv-relay
 /usr/sbin/sshd -f "$d/sshd"
 trap 'kill "$(cat "$d/pid")"' EXIT
 export POSTGRES_PASSWORD=$(openssl rand -hex 32)

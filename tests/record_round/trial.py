@@ -54,6 +54,14 @@ def channel():
     answer = work / "pc4-restore.json"
     answer.write_bytes(os.urandom(96))
     os.chown(answer, pwd.getpwnam("roundreceiver").pw_uid, -1)
+    extra = dest / "share/pc4-check.abcd1234"
+    for folder in [extra, extra / "copy", extra / "verified"]:
+        folder.mkdir()
+        os.chown(folder, pwd.getpwnam("roundreceiver").pw_uid, -1)
+    for filename in ("result.json", "witness.json"):
+        path = extra / "verified" / filename
+        path.write_bytes(os.urandom(96))
+        os.chown(path, pwd.getpwnam("roundreceiver").pw_uid, -1)
     account = pwd.getpwnam("roundsender")
     pid = os.fork()
     if not pid:
@@ -64,17 +72,32 @@ def channel():
             os.chdir(ssh)
             os.environ.clear()
             os.environ.update(PATH="/usr/bin:/bin", HOME=str(ssh))
+            wrong = ssh / ".ssh/incorrect"
+            wrong.write_text(known.read_text().split()[0] + " " + keyfile.with_suffix(".pub").read_text())
+            paste(round_text, "BACKUP_ROUNDTRIP_OK", False,
+                  P4="roundtarget", KEY=keyfile, KNOWN=wrong, OUT=ssh / "export", DEST=dest / "share")
             paste(round_text, "BACKUP_ROUNDTRIP_OK",
                   P4="roundtarget", KEY=keyfile, KNOWN=known, OUT=ssh / "export", DEST=dest / "share")
-            assert set(x.name for x in (ssh / "export").iterdir()) == set(sample)
+            assert set(x.name for x in (ssh / "export").iterdir() if x.is_file()) == set(sample)
             common = dict(P4="roundtarget", KEY=keyfile, KNOWN=known, WORK=work)
             paste(out_text, None, OUT=ssh / "export", MODE="178", **common)
             paste(back_text, None, STAGE="S1", **common)
+            common["WORK"] = extra
+            (ssh / "export/pc4_founding_restore.py").write_bytes(os.urandom(96))
+            paste(out_text, None, OUT=ssh / "export", MODE="163b", **common)
+            paste(back_text, None, STAGE="S3", **common)
         except BaseException:
             os._exit(1)
         os._exit(0)
     assert os.waitpid(pid, 0)[1] == 0
-    assert list((dest / "share").iterdir()) == [work]
+    assert set((dest / "share").iterdir()) == {work, extra}
+    for name in (*sample, "pc4_founding_restore.py"):
+        remote = extra / ("copy" if name in sample[2:] else "") / name
+        assert remote.read_bytes() == (ssh / "export" / name).read_bytes()
+    for filename in ("result.json", "witness.json"):
+        result, = ssh.glob("pc4-return.*/" + filename)
+        assert result.read_bytes() == (extra / "verified" / filename).read_bytes()
+    print("verified additional outbound and return bytes", flush=True)
     for name in sample:
         remote = work / ("copy" if name in sample[2:] else "") / name
         assert remote.read_bytes() == (ssh / "export" / name).read_bytes()
@@ -86,20 +109,34 @@ def channel():
 def endpoint(sha, password_file):
     paste(BLOCKS["NB-151a"]["text"], "LAYOUT_COMMAND_READY backup",
           ROLE="backup", TOOLS="/opt/saintvision/repo/tools", PY=sys.executable,
-          SSH_USER="roundreceiver", STATE="none")
+          SSH_USER="none", STATE="none")
     cmd = ["runuser", "-u", "roundsender", "--", "ssh", "-n", "-T", "-o", "BatchMode=yes",
            "-o", "ControlPath=none", "-o", "StrictHostKeyChecking=yes", "-o", "IdentitiesOnly=yes",
-           "-i", str(keyfile), "roundtarget", "sudo", "-n", "/opt/saintvision/founding-backup-endpoint",
+           "-i", str(keyfile), "sv-relay@roundtarget", "sudo", "-n", "/opt/saintvision/founding-backup-endpoint",
            "send", sha, "node3", "db"]
+    good = subprocess.run(cmd, capture_output=True, check=True, timeout=180)
+    assert good.stdout.startswith(b"age-encryption.org/v1\n")
+    print("verified restricted relay succeeded before rejection", flush=True)
     hidden = password_file.with_suffix(".held")
     assert not hidden.exists()
     password_file.rename(hidden)
     try:
-        assert subprocess.run(cmd, capture_output=True, timeout=60).returncode != 0
+        refused = subprocess.run(cmd, capture_output=True, timeout=60)
+        assert refused.returncode == 1 and b"Backup stopped: " in refused.stderr
+        if refused.stdout:
+            assert refused.stdout.startswith(b"age-encryption.org/v1\n")
+            plain = subprocess.run(["age", "-d", "-i", str(root / "age")], input=refused.stdout,
+                                   capture_output=True, timeout=30)
+            assert not plain.stdout
+            print("NOTICE rejected command emitted ciphertext without plaintext", flush=True)
+        else:
+            print("verified rejected command stdout empty", flush=True)
     finally:
         hidden.rename(password_file)
     print("verified missing dedicated password refused", flush=True)
-    return subprocess.run(cmd, capture_output=True, check=True, timeout=180).stdout
+    again = subprocess.run(cmd, capture_output=True, check=True, timeout=180)
+    assert again.stdout.startswith(b"age-encryption.org/v1\n")
+    return good.stdout
 
 
 import psycopg
