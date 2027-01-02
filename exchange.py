@@ -87,7 +87,22 @@ def main(step):
     run=env['GITHUB_RUN_ID']
     base=tag(run,env['GITHUB_RUN_ATTEMPT'])
     pin=env.get('INPUT_PIN','')
-    if step=='ready':
+    if step in ('product-check','verify-product','owner-check','owner-verify'):
+        from public_keys import public
+        owner=step.startswith('owner')
+        name='owner.pub' if owner else 'product.pub'
+        folder=Path('C:/synthetic/owner146' if step=='owner-check' else 'owner146') if owner else Path('public145')
+        plain(folder,{name})
+        data=(folder/name).read_bytes()
+        public(data)
+        if step=='verify-product':require(sha(data)==env['PRODUCT_SHA'])
+        if step=='owner-verify':require(sha(data)==env['OWNER_SHA'])
+        print('digest='+sha(data))
+    elif step=='await-product':print('digest='+wait(base+'product-',run))
+    elif step=='await-owner':
+        require(re.fullmatch('[a-f0-9]{64}',env['PRODUCT_SHA']))
+        print('digest='+wait(base+'owner-'+env['PRODUCT_SHA']+'-',run))
+    elif step=='ready':
         Path('ready.txt').write_text(base,encoding='ascii')
         print('name='+base+'ready-'+sha(base.encode()))
     elif step=='await-ready':

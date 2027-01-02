@@ -77,9 +77,15 @@ $id.Name
     root=Path.home()/'SaintVisionIssuance'
     keys=root/'writer-operator'
     exchange=root/'exchange'
-    for p in [root,keys,exchange]:
+    from public_keys import public
+    src=Path('public145/product.pub').resolve()
+    fingerprint=public(src.read_bytes())
+    for p in [root,keys,exchange,root/'issuance']:
         p.mkdir()
         subprocess.run(['powershell','-NoProfile','-Command',"$me=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value; icacls '"+str(p)+"' /inheritance:r /grant:r \"*${me}:(OI)(CI)F\"; exit $LASTEXITCODE"],check=True,stdout=subprocess.DEVNULL)
+    from node_bootstrap_windows import secure
+    secure(keys,owner_only=True)
+    secure(exchange)
     raw=Path('input/stopped.json').read_bytes()
     pin=Path('pin.txt').read_text('ascii').strip()
     require(sha(raw)==pin)
@@ -89,24 +95,34 @@ $id.Name
         Path('stage.txt').write_text(file,encoding='ascii')
         script=Path(file).read_text('utf8').replace('<전송 폴더의 절대 경로>',str(exchange)).replace('<NB-136b가 낸 해시>',pin)
         script=script.replace('<승인된 Python의 절대 경로>',sys.executable).replace('<후보 저장소 폴더의 절대 경로>',str(Path.cwd()))
+        script=script.replace('<옮겨 온 product.pub의 절대 경로>',str(src)).replace('<PC3 화면에서 적은 지문 64자>',fingerprint)
         ps=root/'prompt.ps1'
         ps.write_text("$ErrorActionPreference='Stop'\n"+script+"\nif ($LASTEXITCODE) {exit 1}\n'FINISHED_OK'\n",encoding='utf-8-sig')
-        proc=PtyProcess.spawn(['powershell.exe','-NoProfile','-File',str(ps)],dimensions=(75,230))
+        proc=PtyProcess.spawn(['powershell.exe','-NoProfile','-File',str(ps)],dimensions=(75,230),cwd=str(Path.cwd()),env=dict(os.environ))
         stream=[]
         def pump():
             try:
                 while True:stream.append(proc.read(4096))
             except (EOFError,OSError):pass
-        threading.Thread(target=pump,daemon=True).start()
+        thread=threading.Thread(target=pump,daemon=True)
+        thread.start()
         pos=0
         try:
-            for match,answer in [*answers,(marker,None),('FINISHED_OK',None)]:
+            for step,(match,answer) in enumerate([*answers,(marker,None),('FINISHED_OK',None)]):
                 until=time.monotonic()+110
                 while time.monotonic()<until:
                     text=re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]','',''.join(stream))
                     idx=text.find(match,pos)
                     if idx>=0:break
-                    if not proc.isalive():raise ValueError('stage '+file)
+                    if not proc.isalive():
+                        thread.join(timeout=2)
+                        text=re.sub(r'\x1b\[[0-9;?]*[a-zA-Z]','',''.join(stream))
+                        idx=text.find(match,pos)
+                        if idx>=0:break
+                        tags=('Writer window refused','ModuleNotFoundError','UnauthorizedAccess','CommandNotFoundException','PSSecurityException','PermissionError','No such file','SyntaxError','Traceback')
+                        flags=''.join('1' if t in text else '0' for t in tags)
+                        Path('diag.txt').write_text(f'PROMPT {step} FLAGS {flags}',encoding='ascii')
+                        raise ValueError('stage '+file)
                     time.sleep(.1)
                 else:raise TimeoutError(file)
                 pos=idx+len(match)
@@ -133,6 +149,12 @@ $id.Name
     ev.exclusive(Path('answered/response.json'),response)
     other=secrets.token_hex(20)
     execute('mode.ps1',[(prompt,other)]*2,'ENABLE_KEY_READY')
+    execute('scope-147b.ps1',[],'PUBLIC_KEY_INSTALLED product '+fingerprint)
+    require((root/'issuance/product.pub').read_bytes()==src.read_bytes())
+    owner=(root/'approval-mode/writer-operator/operator.pub').read_bytes()
+    require(public(owner)==(root/'approval-mode/writer-operator/operator.spki-sha256').read_text('ascii').strip())
+    Path('owner146').mkdir()
+    ev.exclusive(Path('owner146/owner.pub'),owner)
     out=Path('returned')
     out.mkdir()
     for name in NAMES:

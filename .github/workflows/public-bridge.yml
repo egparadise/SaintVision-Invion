@@ -25,6 +25,31 @@ jobs:
       - run: python -m pip install -q cryptography==46.0.3
       - if: runner.os == 'Windows'
         run: python -m pip install -q pywinpty==2.0.15
+      - id: make145
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo python3 -m venv /opt/saintvision/venv
+          sudo /opt/saintvision/venv/bin/python -m pip install -q . ./services/control-plane
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_REF,GITHUB_SHA,RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -B public_keys.py create >> "$GITHUB_OUTPUT"
+          python exchange.py product-check
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ${{ env.PREFIX }}-product-${{ steps.make145.outputs.digest }}
+          path: public145/product.pub
+          if-no-files-found: error
+          retention-days: 1
+      - id: see145
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python exchange.py await-product >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: ${{ env.PREFIX }}-product-${{ steps.see145.outputs.digest }}
+          path: public145
       - id: ready
         if: runner.os == 'Windows'
         run: python exchange.py ready >> $env:GITHUB_OUTPUT
@@ -98,6 +123,9 @@ jobs:
           INPUT_PIN: ${{ steps.request.outputs.digest }}
           REQUEST_PIN: ${{ steps.grant_request.outputs.digest }}
         run: |
+          $env:PRODUCT_SHA='${{ steps.see145.outputs.digest }}'
+          python exchange.py verify-product
+          if ($LASTEXITCODE) {throw 'product'}
           python exchange.py review-grant
           if ($LASTEXITCODE) {throw 'request'}
           python exchange.py input
@@ -160,3 +188,33 @@ jobs:
           REQUEST_PIN: ${{ steps.grant.outputs.digest }}
           ANSWER_PIN: ${{ steps.reply.outputs.digest }}
         run: sudo --preserve-env=REQUEST_PIN,ANSWER_PIN,GITHUB_ACTIONS,RUNNER_ENVIRONMENT,GITHUB_REF "$(command -v python)" -B public_release.py deliver
+      - id: owner
+        if: runner.os == 'Windows'
+        env:
+          PRODUCT_SHA: ${{ steps.see145.outputs.digest }}
+        run: python exchange.py owner-check >> $env:GITHUB_OUTPUT
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: ${{ env.PREFIX }}-owner-${{ steps.see145.outputs.digest }}-${{ steps.owner.outputs.digest }}
+          path: C:/synthetic/owner146/owner.pub
+          if-no-files-found: error
+          retention-days: 1
+      - id: see146
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRODUCT_SHA: ${{ steps.make145.outputs.digest }}
+        run: python exchange.py await-owner >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: ${{ env.PREFIX }}-owner-${{ steps.make145.outputs.digest }}-${{ steps.see146.outputs.digest }}
+          path: owner146
+      - if: runner.os == 'Linux'
+        env:
+          OWNER_SHA: ${{ steps.see146.outputs.digest }}
+        run: |
+          set -euo pipefail
+          python exchange.py owner-verify
+          sudo --preserve-env=GITHUB_ACTIONS,GITHUB_REF,GITHUB_SHA,RUNNER_ENVIRONMENT /opt/saintvision/venv/bin/python -B public_keys.py install

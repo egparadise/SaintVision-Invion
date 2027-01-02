@@ -11,7 +11,7 @@ $user=New-LocalUser -Name $name -Password $pw
 $cred=[PSCredential]::new("$env:COMPUTERNAME\$name",$pw)
 $folder='C:\synthetic'
 New-Item -Type Directory $folder | Out-Null
-Copy-Item tools,input,outgoing,public_release.py,bridge.py,mode.ps1,key.ps1,sign.ps1 $folder -Recurse
+Copy-Item public145,scope-147b.ps1,public_keys.py,tools,input,outgoing,public_release.py,bridge.py,mode.ps1,key.ps1,sign.ps1 $folder -Recurse
 Set-Content "$folder\identity.txt" $user.SID.Value -Encoding ascii
 Set-Content "$folder\grant.txt" $env:REQUEST_PIN -Encoding ascii
 Set-Content "$folder\pin.txt" $env:INPUT_PIN -Encoding ascii
@@ -39,6 +39,10 @@ if ($p.ExitCode -ne 0) {
   if (Test-Path "$folder\failure.txt") {
     $kind=Get-Content "$folder\failure.txt" -Raw
     if ($kind -cmatch '^[a-zA-Z]{1,36} [0-9,]{0,50}$') {Write-Output $kind}
+  }
+  if (Test-Path "$folder\diag.txt") {
+    $diag=Get-Content "$folder\diag.txt" -Raw
+    if ($diag -cmatch '\APROMPT [0-9] FLAGS [01]{9}\z') {Write-Output $diag}
   }
   throw 'signing failed'
 }
