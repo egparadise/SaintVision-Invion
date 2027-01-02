@@ -1,0 +1,93 @@
+name: PC5 record prepare diagnostic
+on:
+  push:
+    branches: [ci/codex/late-stage-6]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  move:
+    if: "!contains(github.event.head_commit.message, '[reference]')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [normal]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18466226239'
+          run-id: '53294722340'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/node
+      - run: |
+          set -eu
+          cd reviewed/node
+          echo '519abae540669fec059a707c9c8777c157b38ee14f60ea33806451bc0f43c0f9  node-image.tar' | sha256sum -c -
+          sudo install -D -m600 node-image.tar /root/approved-images/node/node-image.tar
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18464879936'
+          run-id: '53296404540'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/workload
+      - run: |
+          set -eu
+          cd reviewed/workload
+          echo 'addd4ad798f79ec2a81171b91943d2b773ef6f5cb5e16f36b27d813305e2ffa9  workload-image.tar' | sha256sum -c -
+          sudo install -D -m600 workload-image.tar /root/approved-images/workload/workload-image.tar
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: '18469378161'
+          run-id: '53307381366'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: reviewed/manager
+      - working-directory: reviewed/manager
+        env:
+          APPROVED_MANAGER_TAR: '113948879394997f061da56be45e63748c0d4ddc52eb63213bc834f5f87b8dd6'
+          APPROVED_MANAGER_ID: 'sha256:ddc634dda84b19d7f945b16643894a08925f548b627a71bda9c5e45d083fca54'
+        run: |
+          set -eu
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          echo 'd4315a0b53bee5262a55e4e3eb9081726ec341d7a0507205ce155c11247b86ac  evidence.json' | sha256sum -c -
+          test -f pc5-manager.tar
+          test ! -L pc5-manager.tar
+          printf '%s  pc5-manager.tar\n' "$APPROVED_MANAGER_TAR" | sha256sum -c -
+          python - <<'PY'
+          import hashlib,tarfile,json,os,re
+          expected=os.environ['APPROVED_MANAGER_ID']
+          assert re.fullmatch(r"sha256:[0-9a-f]{64}",expected)
+          with tarfile.open('pc5-manager.tar') as t:
+              row,=json.load(t.extractfile('manifest.json'))
+              assert 'sha256:'+hashlib.sha256(t.extractfile(row['Config']).read()).hexdigest()==expected
+          PY
+          sudo install -m600 pc5-manager.tar /root/approved-images/
+      - run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          docker build -q -t staged-pc5 - <<'EOF'
+          FROM ubuntu:24.04
+          ENV container=docker DEBIAN_FRONTEND=noninteractive
+          RUN apt-get update -qq && apt-get install -yqq --no-install-recommends openssh-client openssl git ca-certificates python3 python3-venv procps
+          RUN apt-get update && apt-get install -y libicu74 libssl3t64 docker.io && mkdir -p /opt/microsoft/powershell && (command -v docker || apt-get install -y docker-cli)
+          RUN python3 -m venv /opt/saintvision/venv && /opt/saintvision/venv/bin/python -m pip install --no-cache-dir cryptography==50.0.1 psycopg[binary]==3.3.5 pydantic==2.13.5
+          EOF
+          docker network create --internal trial-private
+          docker run -d --name pc5 --privileged --cgroupns=private --network trial-private -v /var/lib/docker -v staged-home:/etc/saintvision -v staged-home:/root/SaintVisionIssuance staged-pc5 dockerd --storage-driver=vfs --iptables=false --ip6tables=false --bip=172.28.5.1/24 --ip-forward=false --ip-masq=false
+          for i in $(seq 90); do if docker exec pc5 docker info >/dev/null 2>&1; then break; fi; sleep 1; done
+          docker exec pc5 docker version --format '{{.Client.Version}} {{.Server.Version}}'
+          for name in node/node-image pc5-manager; do sudo cat /root/approved-images/$name.tar | docker exec -i pc5 docker load -q; done
+          node=$(docker exec pc5 docker image inspect -f '{{.Id}}' localhost/sv-node-candidate:825de23c349467ee959921bf426ded0194bdb7a8)
+          manager=$(docker exec pc5 docker image inspect -f '{{.Id}}' sv-pc5-manager:825de23c)
+          case "$node" in sha256:942ac125d978ecdc059846770f4aa938a822bacc00988b19478d6f729e57da24|sha256:d5c8091c68557c102431a649c1ec8565f37bad741f4e832ab4f61c1829fbec74) :;; *) exit 1;; esac
+          case "$manager" in sha256:ddc634dda84b19d7f945b16643894a08925f548b627a71bda9c5e45d083fca54|sha256:31d0bd7b872b72db26a8da14a1e02dffd0f1ac8dff2faf6fbbafa50941c925a3) :;; *) exit 1;; esac
+          docker cp tests/solo/fieldtrial/node_record_trial.py pc5:/root/
+          docker cp tests/solo/trace_record.py pc5:/root/
+          docker exec pc5 /opt/saintvision/venv/bin/python -I -B /root/trace_record.py --slot node5 --node "$node" --manager "$manager" --check prepare
