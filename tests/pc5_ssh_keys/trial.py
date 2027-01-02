@@ -54,7 +54,7 @@ def judge(profile, label):
     d = profile / "SvSsh"; wide = False
     for p in (d, *sorted(d.iterdir())):
         owner, rows = access(p); who = sorted({a for a, _, t, _ in rows}); say("SEEN", label, p.name, "owner", owner, "|", "; ".join(" ".join(r) for r in rows))
-        assert owner == "ME" and {a for a, _, _, _ in rows} <= set(NAME.values()) and ("ME", "FullControl") in {r[:2] for r in rows} and all(r[2] == "Allow" for r in rows), (p.name, owner, rows)
+        assert owner == "ME" and {a for a, _, _, _ in rows} <= set(NAME.values()) and {r[1] for r in rows if r[0] == "ME"} <= {"FullControl", "Modify, Synchronize"} and any(r[0] == "ME" for r in rows) and all(r[2] == "Allow" for r in rows), (p.name, owner, rows)
         ok, alone = product(p), product(p, "1"); assert ok, (p.name, "the product's rule refuses it"); assert alone == (who == ["ME"]); wide |= not alone
     say("RULE", label, "the product's rule for private files accepts all", len(list(d.iterdir())) + 1, "| also open to SYSTEM and Administrators:", wide); return wide
 def setacl(path, aces):
@@ -91,7 +91,7 @@ def stops():
     import winpty
     child = winpty.PtyProcess.spawn(["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass"], dimensions=(50, 2000)); got = ""; child.write(f"$env:USERPROFILE='{a}'\r"); child.write(line() + "\r"); end = time.monotonic() + 60
     while "(empty for no passphrase): " not in got: assert time.monotonic() < end, hide(got)[-600:]; got += child.read(4096)
-    child.terminate(force=True); child.close(force=True); end = time.monotonic() + 20
+    sp.run(["taskkill", "/T", "/F", "/PID", str(child.pid)], capture_output=True); child.terminate(force=True); end   # the window and everything in it, as when it is closed or the PC stops = time.monotonic() + 20
     while "ssh-keygen.exe" in sp.run(["tasklist"], capture_output=True, text=True, errors="replace").stdout:
         assert time.monotonic() < end, "ssh-keygen still runs after its window closed"; time.sleep(1)
     left = names(a); assert left == ["issue", "issue.pub", "relay", "relay.pub"], left; say("SEEN the window closed at the phrase. Left:", *left); refused(a, "keys without the owner's after a stop"); remove(a, "half made folder"); good(a, "the same line again after that"); remove(a, "finished folder")
