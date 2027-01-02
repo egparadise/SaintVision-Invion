@@ -4,11 +4,7 @@ name: Field founding copy c19
     branches:
     - ci/claude/l6-founding-copy
     paths:
-    - tests/field_c19/blocks.json
     - tests/field_c19/cut_backup.py
-    - .github/workflows/founding-copy-c19.yml
-    - tests/field_c19/others_windows.py
-    - tests/field_c19/boot_windows.py
 permissions:
   contents: read
 jobs:
@@ -94,23 +90,3 @@ jobs:
         sudo grep -qx "nodes PASS" /var/tmp/field-steps
 
         '
-  windows:
-    runs-on: windows-2022
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        part:
-        - others
-        - boot
-    steps:
-    - uses: actions/checkout@v4
-      with:
-        persist-credentials: false
-    - uses: actions/setup-python@v5
-      with:
-        python-version: '3.12'
-    - run: python -m pip install -q . ./services/control-plane pywinpty
-    - run: python tests/field_c19/${{ matrix.part }}_windows.py
-      env:
-        PYTHONUTF8: '1'

@@ -48,6 +48,12 @@ def main():
     code, out = five("stop")
     assert code and "아무것도 멈추지" in out and " stop " not in log(), out[-600:]
     print("REFUSED NB-235c stop while the others run", flush=True)
+    for label, state in (("paused", dict(Status="paused", Paused=True)), ("restarting", dict(Status="restarting", Restarting=True)), ("no word about the state", dict(Running=None))):
+        about(ONE, "/usr/bin/app", name="/first-app", **state)
+        code, out = others("look")
+        assert code and ONE[:12] in out and "PC5_OTHERS " not in out, (label, out[-800:])
+        print("REFUSED look", label, flush=True)
+    about(ONE, "/usr/bin/app", name="/first-app")
     on(OWN)  # the owner's own hand in Docker Desktop
     code, out = others("look")
     assert code == 0 and "PC5_OTHERS_NONE" in out, out[-600:]
@@ -74,6 +80,7 @@ def main():
     code, out = others("back", line)
     assert code == 0 and "PC5_OTHERS_BACK 2" in out and "later" in out, out[-600:]
     no("the line of look is missing", others("back"), "look의 마지막 줄")
+    no("one number twice", others("back", "PC5_OTHERS " + ONE + " " + ONE), "같은 번호가 두 번")
     no("a line for look", others("look", line), "look의 마지막 줄")
     no("another node program", others("look", node=NODE), "다른 노드 프로그램")
     (here / "down").touch()
