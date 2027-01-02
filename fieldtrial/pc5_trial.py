@@ -65,6 +65,8 @@ def generate(node_image, manager, port, token, ROOT):
                  .add_extension(x509.ExtendedKeyUsage([role]),False)
                  .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(uri+identity+"/epoch/"+epoch),
                                                             x509.IPAddress(ip_address("127.0.0.1"))]),False))
+        else:
+            c = c.add_extension(x509.KeyUsage(False,False,False,False,False,True,True,None,None),True)
         return c.sign(authority,None)
 
     anchor = cert("probe root",root,root,depth=1)
@@ -180,7 +182,7 @@ validate(token,int(action!="first"),action=="rotate")
 
 def heartbeat(pin,phase,root,port):
     peer = str(root/"peer")+os.sep
-    prefix = peer+"next-" if phase=="second" else peer+""
+    prefix = peer+"next-" if phase=="second" else peer
     if phase=="second":
         previous=ssl.create_default_context(cafile=peer+"ca.pem")
         previous.load_cert_chain(peer+"cert.pem",peer+"key.pem")
@@ -199,7 +201,7 @@ def heartbeat(pin,phase,root,port):
             require(denied.getresponse().status in (401,403), "retired client accepted")
         except ssl.SSLError as error:
             require(error.reason in ("TLSV1_ALERT_UNKNOWN_CA","SSLV3_ALERT_BAD_CERTIFICATE",
-                                     "TLSV13_ALERT_CERTIFICATE_REQUIRED","SSLV3_ALERT_HANDSHAKE_FAILURE",
+                                     "TLSV13_ALERT_CERTIFICATE_REQUIRED",
                                      "TLSV1_ALERT_CERTIFICATE_UNKNOWN"),"unexpected TLS failure")
         finally:
             denied.close()
@@ -237,6 +239,7 @@ def exercise(docker, manager, image, port, existing, root):
         sock.bind(("127.0.0.1",0))
         local = sock.getsockname()[1]
     require(local!=port, "choose a different trial port")
+    creating = None
     volume = False
     network = cid = None
 
@@ -332,42 +335,59 @@ def exercise(docker, manager, image, port, existing, root):
                 "trial stop failed")
 
     try:
+        creating = "volume"
         require(docker("volume","create","--driver","local","--label",label,name)==name,"trial volume")
         volume = True
+        creating = "network"
         network = docker("network","create","--driver=bridge","--opt",BRIDGE[0]+"=false",
                          "--opt",BRIDGE[1]+"=false","--label",label,name)
         require(HEX.fullmatch(network),"trial network")
+        creating = None
         check_network()
         record = generate(image,manager,str(local),token,root)
         require(record["token"]==token and len(set(record["pins"]))==2,"trial identity")
         helper(PREFIX+"import-node5",*record["args"],source="input",entry=True)
         helper(PREFIX+"trust-operator",record["operator"],record["node"],"-",source="operator",entry=True)
         check_volume()
+        creating = "container"
         cid = docker("create",*common,"--name",name,"--restart=no","--network",network,
                      "--user=1000:1000","--memory=128m","--cpus=0.5",*mount("/config","config",True),
                      *mount("/state","config/state"),"-p",f"127.0.0.1:{local}:8443",image,*record["command"])
         require(HEX.fullmatch(cid),"trial creation")
+        creating = None
         boot("first",0)
         boot("first",0)
         require(helper("rotate",token)=="verified","trial replacement failed")
         boot("second",1)
     finally:
+        # A create response can be lost after the daemon committed. Recover by
+        # name, then re-inspect by immutable ID and enforce the original label.
         try:
+            if creating == "volume":
+                volume = True
+            elif creating == "network":
+                item, = json.loads(docker("network","inspect",name))
+                network = item["Id"]
+                require(HEX.fullmatch(network),"missing network ID")
+            elif creating == "container":
+                item, = json.loads(docker("inspect","--type=container",name))
+                cid = item["Id"]
+                require(HEX.fullmatch(cid),"missing container ID")
             try:
                 clean_helpers()
             finally:
                 if cid and HEX.fullmatch(cid):
                     container()
                     require(docker("rm","-f",cid)==cid,"trial cleanup")
-        finally:
-            try:
-                if network and HEX.fullmatch(network):
-                    check_network()
-                    require(docker("network","rm",network)==network,"network cleanup")
-            finally:
-                if volume:
-                    check_volume()
-                    require(docker("volume","rm",name)==name,"volume cleanup")
+            if network and HEX.fullmatch(network):
+                check_network()
+                require(docker("network","rm",network)==network,"network cleanup")
+            if volume:
+                check_volume()
+                require(docker("volume","rm",name)==name,"volume cleanup")
+        except (Exception,KeyboardInterrupt):
+            print("PC5_NODE_CLEANUP_UNCONFIRMED",name,file=sys.stderr)
+            raise
     require(not docker("ps","-aq","--no-trunc","--filter","label="+label)
             and inventory(docker,port)==existing and name not in docker("volume","ls","-q").splitlines()
             and VOLUME not in docker("volume","ls","-q").splitlines()
@@ -396,8 +416,8 @@ def main():
     parser.add_argument("--image",required=True)
     parser.add_argument("--node-image",required=True)
     parser.add_argument("--port",required=True,type=int)
-    args=parser.parse_args()
-    require(os.name=="nt" and args.image!=args.node_image,"Windows Desktop and two approved images required")
+    args=parser.parse_args(sys.argv[1:])
+    require(sys.platform=="win32" and args.image!=args.node_image,"Windows Desktop and two approved images required")
 
     def docker(*args):
         return subprocess.run([*engine(),*args],capture_output=True,check=True,timeout=45,
@@ -408,7 +428,9 @@ def main():
         require(re.fullmatch("sha256:[0-9a-f]{64}",image)
                 and docker("image","inspect","-f","{{.Id}}",image)==image,"approved local image required")
     print("RESTART also approves a disposable local node trial after Desktop returns.",flush=True)
-    subprocess.run([sys.executable,"-B",str(Path.cwd()/"tools/pc5_volume_check.py"),"ready",
+    launch = ("import sys,runpy; from pathlib import Path; sys.path.insert(0,str(Path.cwd()/'tools')); "
+              "runpy.run_path(str(Path.cwd()/'tools/pc5_volume_check.py'),run_name='__main__')")
+    subprocess.run([sys.executable,"-I","-B","-c",launch,"ready",
                     "--image",args.image,"--port",str(args.port)],check=True)
     elapsed=prove(docker,args.image,args.node_image,args.port,existing)
     print("PC5_NODE_PROBE_OK",f"seconds={elapsed:.2f}","mtls=ok restart=manual rotation=ok cleanup=ok")
