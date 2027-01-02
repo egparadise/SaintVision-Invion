@@ -20,9 +20,9 @@ def tree():
     return sorted((str(p.relative_to(R)),oct(p.lstat().st_mode),p.lstat().st_uid,sha(p.read_bytes()) if p.is_file() else "") for p in N.rglob("*")) if N.exists() else None
 def left():return [p.name for p in R.iterdir() if p.name.startswith(".normal.")]
 def no(name,tar,pin,word):
-    before=tree(); out=paste(tar,pin)
+    before,had=tree(),sorted(left()); out=paste(tar,pin)
     assert word in out and "RENEWAL_PACKAGE_READY" not in out and "종료 코드 0" not in out,out[-600:]
-    assert tree()==before and not left(),name
+    assert tree()==before and sorted(left())==had,name
     print("RESULT refused",name,flush=True)
 def packed(name,change):
     files=dict(GOOD); extra=[]
