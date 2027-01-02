@@ -50,6 +50,9 @@ def pg_versions():
 local=None
 if role=="pc3pg":
     need(not any(p.parent.parent.name!="16" for p in Path("/usr/lib/postgresql").glob("*/bin/pg_dump")),"other PG client")
+    need(not any(Path("/usr/lib/postgresql").glob("*/bin/postgres")) and not any(
+        re.fullmatch(r"postgresql(?:-\d+)? installed",line)
+        for line in run("dpkg-query","-W","-f="+chr(36)+"{Package} "+chr(36)+"{db:Status-Status}\\n").splitlines()),"host PG server")
     if installed("postgresql-client-16"):
         pg_versions()
         need(False,"existing PG16 requires separate provenance review")
@@ -88,9 +91,15 @@ def check_tools():
                 if not installed("python3-pip-whl"): return
                 wheels=list(Path("/usr/share/python-wheels").glob("pip-*.whl"))
                 need(len(wheels)==1 and not wheels[0].is_symlink(),"pip wheel")
-                w=str(wheels[0])
+                wheel=wheels[0]
+                need(wheel.is_file() and wheel.resolve(strict=True)==wheel and
+                     all(x.stat().st_uid==0 and not x.stat().st_mode & 0o022 for x in [wheel,*wheel.parents])
+                     and run("dpkg-query","-S",str(wheel)).strip()=="python3-pip-whl: "+str(wheel),
+                     "pip wheel ownership")
+                w=str(wheel)
                 run(py,"-IB","-c",'import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module("pip",run_name="__main__")',w,
                     "--isolated","install","--no-index","--no-deps",w)
+                need(run(py,"-IB","-c","import pip;print(pip.__version__)").strip()=="24.0","pip release")
             run(py,"-IB","-m","pip","check")
             print("VENV_PIP_OK",role,run(py,"-IB","-m","pip","--version").split()[1],flush=True)
 check_tools()

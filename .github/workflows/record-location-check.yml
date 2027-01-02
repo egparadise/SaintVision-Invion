@@ -5,33 +5,29 @@ on:
 permissions:
   contents: read
 jobs:
-  coexist:
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: '26.04', role: pc2}
+          - {os: '26.04', role: pc3}
+          - {os: '24.04', role: pc4}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Verify coexistence without removing preinstalled clients
-        run: |
+      - run: docker run --rm -v "$PWD:/src:ro" ubuntu:${{ matrix.os }} bash /src/tests/ubuntu_package_trial.sh ${{ matrix.role }}
+  client:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
           set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          grep -Fx 'VERSION_ID="26.04"' /etc/os-release
           d=$(mktemp -d)
           docker run --rm -v "$PWD:/src:ro" -v "$d:/out" ubuntu:24.04 bash /src/tests/ubuntu_native.sh download
-          if python3 -B tests/site_release_receipt.py copy "$d" 2>"$d/denied"; then exit 2; fi
-          grep -Fx 'root only' "$d/denied"
-          test -x /usr/lib/postgresql/18/bin/pg_dump
-          ( cd "$d"
-            sha256sum -c SHA256SUMS
-            sudo apt-get -s --no-install-recommends --no-remove install ./postgresql-client-16_*_amd64.deb | tee sim
-            if grep -Eq '^Remv |^Inst [^ ]+ \[' sim; then exit 1; fi
-            sudo apt-get --no-upgrade --no-remove --no-install-recommends -y install ./postgresql-client-16_*_amd64.deb >/dev/null
-          )
-          for p in /usr/lib/postgresql/16/bin/pg_dump /usr/bin/{psql,pg_dump,pg_dumpall,pg_restore,pg_isready}; do
-             "$p" --version
-             sudo "$p" --version
-          done
-          if bash tests/version_gate.sh; then exit 3; else test "$?" = 2; fi
-          if sudo bash tests/version_gate.sh; then exit 4; else test "$?" = 2; fi
-          echo 'PG18 coexistence refused twice'
+          docker run --rm -v "$PWD:/src:ro" -v "$d:/in:ro" ubuntu:26.04 bash /src/tests/pg_package_trial.sh
