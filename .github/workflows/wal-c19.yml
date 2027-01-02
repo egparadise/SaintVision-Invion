@@ -22,7 +22,7 @@ jobs:
           sudo sh -c "umask 022; git -c safe.directory='*' clone -q --no-hardlinks '$PWD' /opt/saintvision/repo"
           loose=$(sudo find /opt/saintvision/repo -perm /022 ! -type l -printf '%m %P\n' -quit); test -z "$loose" || { echo "LOOSE $loose"; exit 1; }
           test "$(sudo git -C /opt/saintvision/repo rev-parse HEAD)" = "$GITHUB_SHA"
-          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age >/dev/null
+          sudo apt-get update -qq && sudo apt-get install -qq -y python3-venv age bindfs >/dev/null
           sudo sh -c 'umask 022; python3 -m venv /opt/saintvision/venv'
           sudo sh -c 'umask 022; exec "$@"' sh /opt/saintvision/venv/bin/pip install -q "$PWD" "$PWD/services/control-plane" pytest httpx uvicorn
           /opt/saintvision/venv/bin/python -V

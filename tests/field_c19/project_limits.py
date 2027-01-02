@@ -6,8 +6,10 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
+import time
 
-from common import PRIVATE, REPO, note, run
+from common import PRIVATE, REPO, block, note, run
 
 GIB, WHO = 1 << 30, "sv-wal-test"
 CONF = Path("/etc/systemd/system/sv-pitr-offsite.service.d/account.conf")
@@ -133,6 +135,7 @@ def trial(t, *, base, config, disk, seen, tool, container, image):
         run("umount", str(away))
         no("the restore PC is gone", "읽지 못했습니다", 2)
         run("mount", "-o", "loop", str(base / "away.img"), str(away))
+        lost(t, away, values)
         filler = wal / "filler"
         run("fallocate", "-l", str(shutil.disk_usage(wal).free - (3 << 30)), str(filler))
         no("the archive has too little room", "enough가 true가 아닙니다", 2)
@@ -153,6 +156,96 @@ def trial(t, *, base, config, disk, seen, tool, container, image):
             run("chown", "-R", "root:root", str(path))
         base.chmod(0o700)
     note("project limits PASS")
+
+
+HOOK = """import os, sys, time
+AT = {at!r}
+def wait():
+    open("/var/tmp/sv-cut/asked", "w").close()
+    while not os.path.exists("/var/tmp/sv-cut/done"): time.sleep(0.05)
+if any("offsite_folder" in word for word in sys.orig_argv):
+    if AT == "checked":  # the last look of the product's own check of the folder
+        import shutil
+        real = shutil.which
+        def which(name, *args, **kw):
+            found = real(name, *args, **kw)
+            if name == "age": wait()
+            return found
+        shutil.which = which
+    else:  # the free room is read, the files are not
+        real = os.fstatvfs
+        def fstatvfs(handle):
+            found = real(handle); wait(); return found
+        os.fstatvfs = fstatvfs
+"""
+OLD = ("with p.offsite_folder(site) as away: far = os.fstatvfs(away.handle); there = held(away.handle)", "with p.offsite_folder(site): far = os.statvfs(site.offsite); there = held(site.offsite)")
+
+
+def lost(t, away, values):
+    """The connection to the restore PC goes between the check and the reading. A FUSE mount stands in for sshfs: its server is killed and the
+    dead mount is taken away, so the same path names a plain folder of this PC again."""
+    hooks = [Path(p) for p in run("/opt/saintvision/venv/bin/python", "-I", "-c", "import site; print(*site.getsitepackages())").split()]
+    hook, start, real, cut = hooks[0] / "sv_cut.py", hooks[0] / "sv_cut.pth", away.with_name("away-real"), Path("/var/tmp/sv-cut")
+    assert not hook.exists() and not start.exists()
+    run("umount", str(away))
+    (away / "wal").mkdir()
+    (away / "wal" / ".here").write_text("a plain folder of this PC")
+    run("chown", "-R", WHO, str(away / "wal"))
+    real.mkdir()
+    run("mount", "-o", "loop", str(away.with_name("away.img")), str(real))
+
+    def once(at, old=False):
+        shutil.rmtree(cut, ignore_errors=True)
+        cut.mkdir()
+        cut.chmod(0o777)
+        hook.write_text(HOOK.format(at=at))
+        start.write_text("import sv_cut\n")
+        hook.chmod(0o644)
+        start.chmod(0o644)
+        run("bindfs", str(real), str(away))
+        assert os.path.ismount(away)
+        did = []
+
+        def cutter():
+            for _ in range(2400):
+                if (cut / "asked").exists():
+                    subprocess.run(["pkill", "-KILL", "-x", "bindfs"], check=True)
+                    run("umount", "-l", str(away))
+                    did.append((away / "wal" / ".here").exists())
+                    (cut / "done").touch()
+                    return
+                time.sleep(0.05)
+        thread = threading.Thread(target=cutter)
+        thread.start()
+        try:
+            text = block("NB-249", values)
+            if old:
+                assert text.count(OLD[0]) == 1
+                text = text.replace(*OLD)
+            got, out, _ = t.paste(text)
+        finally:
+            (cut / "done").touch()
+            thread.join(130)
+            start.unlink()
+            hook.unlink()
+            if os.path.ismount(away):
+                run("umount", "-l", str(away))
+        assert did == [True], "the connection was not cut in between"
+        return got, out
+    try:
+        for at, label in (("checked", "the restore PC goes away after the check"), ("room", "the restore PC goes away before its files are counted")):
+            got, out = once(at)
+            assert got == 2 and "읽지 못했습니다" in out and "PROJECT_" not in out and "GiB" not in out, (got, out[-600:])
+            note("REFUSED NB-249", label, got)
+        got, out = once("checked", old=True)
+        assert got == 0 and "PROJECT_QUOTA" in out, (got, out[-600:])
+        note("OK the earlier text gave numbers of this PC in the same case, so the test does see it")
+    finally:
+        run("umount", str(real))
+        real.rmdir()
+        shutil.rmtree(away / "wal")
+        shutil.rmtree(cut, ignore_errors=True)
+        run("mount", "-o", "loop", str(away.with_name("away.img")), str(away))
 
 
 def refuse(t, label, values, said, code):
