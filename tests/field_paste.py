@@ -101,6 +101,7 @@ def resume(linux, cycle, slot, step, more=()):
     code, text = paste([*terminal, filled(TEXT["237a"], STEP=step, BATCH=batch)])
     assert code == 0 and re.search("(?m)^RESUMED " + step + "$", text), (code, text[-900:])
     say("BLOCK NB-237a", step, slot, "exit", code, "cache folders it left", *caches())
+    assert "PYTHONDONTWRITEBYTECODE=1" in TEXT["T4"] and not caches(), "NB-227 would stop on PC2 after this block"
 
 
 def resume_refused(linux, cycle, slot, why, more):
