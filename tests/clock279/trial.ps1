@@ -1,4 +1,5 @@
 ﻿$ErrorActionPreference='Stop'
+$trialRoot = $PSScriptRoot
 $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'NB-279.ps1'))
 $dir = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $old = $env:USERPROFILE
@@ -39,7 +40,7 @@ function Invoke-TestGate {
     $env:FIX_STAMP=$stamp
     $env:FIX_SYNC=$sync
     $env:FIX_FAIL="$fail"
-    $result=@(& /bin/bash (Join-Path $PSScriptRoot 'gate-test.sh'))
+    $result=@(& /bin/bash (Join-Path $trialRoot 'gate-test.sh'))
     $script:status=$LASTEXITCODE
     $result
   } else {
