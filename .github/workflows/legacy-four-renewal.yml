@@ -1,7 +1,7 @@
 name: Disposable four-node renewal after interruption
 on:
   push:
-    branches: [ci/codex/legacy-four-jan01, agent/claude/final-release, 'trial/next-final-*']
+    branches: [ci/claude/c19-rehearsal-31]
 permissions:
   contents: read
 jobs:
