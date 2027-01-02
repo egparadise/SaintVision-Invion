@@ -97,6 +97,21 @@ def check(c, context, log):
                 if '/v1/' in resp.url and resp.request.method in ('PUT','PATCH','POST'):
                     mutations.append(resp.status)
             page.on('response',capture)
+            def editor_tab(i):
+                t('studio-stepper-step-2').click()
+                forward=button('다음: 코드 편집 & 실행 설정 →')
+                expect(forward).to_be_visible()
+                page.wait_for_timeout(1500)
+                if forward.is_disabled():
+                    notice=t('studio-placement-notice').inner_text()
+                    reason=('no_nodes' if notice=='이 프로젝트에서 쓸 수 있는 노드가 없습니다.' else
+                            'stopped' if notice.startswith('비상 정지') else
+                            'unusable' if notice.startswith('쓸 수 있는 노드가 없습니다') else 'unknown')
+                    log('PLACEMENT_STOP',i,reason)
+                    assert reason!='unknown'
+                tab=t('studio-stepper-step-3')
+                expect(tab).to_contain_text('3. 코드 편집 & 실행 설정')
+                tab.click()
             for i,(wid,name,_,_) in enumerate(rows,1):
                 button('Workspaces (S03)').click()
                 card=t('workspace-card-'+wid)
@@ -111,8 +126,7 @@ def check(c, context, log):
                 card.get_by_role('button',name='Studio에서 열기').click()
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
                 log('STUDIO',i)
-                button('다음: 자원 배치 & 노드 검토 →').click()
-                button('다음: 코드 편집 & 실행 설정 →').click()
+                editor_tab(i)
                 path=f'scripts/reopen{i}.py'
                 t('studio-new-file-path').fill(path)
                 button('파일 만들기').click()
@@ -135,8 +149,7 @@ def check(c, context, log):
                 expect(t('workspace-card-'+wid)).to_be_visible(timeout=25000)
                 t('workspace-card-'+wid).get_by_role('button',name='Studio에서 열기').click()
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
-                button('다음: 자원 배치 & 노드 검토 →').click()
-                button('다음: 코드 편집 & 실행 설정 →').click()
+                editor_tab(i)
                 expect(t('studio-new-file-path')).to_be_visible()
                 expect(t('studio-workspace-chip')).to_contain_text(wid)
                 count=tab.count()
