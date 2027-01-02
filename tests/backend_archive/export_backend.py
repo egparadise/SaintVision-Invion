@@ -95,8 +95,14 @@ def audit(path,ref,base):
                             installed[name]=data
                         labels=set(inspect_bytes(data))
                         if restricted:labels.add("restricted-name")
-                        if compressed(data):
-                            labels.add("compressed")
+                        if name=="var/log/apt/eipp.log.xz":
+                            import lzma
+                            unpack=lzma.LZMADecompressor(format=lzma.FORMAT_XZ,memlimit=256<<20)
+                            payload=unpack.decompress(data,max_length=64<<20)
+                            need(unpack.eof and not unpack.unused_data,"incomplete xz")
+                            labels.update(inspect_bytes(payload))
+                            print("APT_INNER",sorted(labels),flush=True)
+                        elif compressed(data):labels.add("compressed")
                         if labels:
                             if name in flagged and flagged[name]!=sha(data):counts["overwritten-match"]+=1
                             flagged[name]=sha(data)
@@ -145,7 +151,7 @@ print(json.dumps(data))"""
         types[ext if ext in (".pyc",".py",".pem",".zip",".gz",".so",".ini",".sh",".txt",".json",".cfg",".log") else "other"]+=1
         for category in findings[name]:counts["unverified-"+category]+=1
     paths=("var/lib/dpkg/status","var/lib/dpkg/status-old","var/cache/ldconfig/aux-cache",
-           "var/log/apt/history.log","var/log/apt/term.log","var/log/dpkg.log","etc/ld.so.cache",
+           "var/log/apt/eipp.log.xz","var/log/apt/history.log","var/log/apt/term.log","var/log/dpkg.log","etc/ld.so.cache",
            "var/cache/debconf/templates.dat","var/cache/debconf/config.dat","etc/ssl/certs/ca-certificates.crt",
            "usr/share/ca-certificates/mozilla","var/cache/debconf/templates.dat-old")
     for n in sorted(set(flagged)-set(proofs)):
@@ -155,7 +161,8 @@ print(json.dumps(data))"""
     record(path.parent/"distributions.json",dict(base=base,diffIds=known,files=proofs))
     need(set(exempt)==set(allow),"public exceptions")
     record(path.parent/"public-blobs.json",exempt)
-    record(path.parent/"audit.json",dict(archive=filehash(path),allowlist=sha(raw),members=members,
+    unresolved={n:dict(categories=findings[n],sha256=flagged[n]) for n in sorted(set(flagged)-set(proofs))}
+    record(path.parent/"audit.json",dict(unresolved=unresolved,archive=filehash(path),allowlist=sha(raw),members=members,
         distributions=filehash(path.parent/"distributions.json"),layers=len(entry["Layers"]),findings=dict(counts),publicBlobs=filehash(path.parent/"public-blobs.json")))
     print("LAYER_REVIEW",dict(sorted(counts.items())),flush=True)
     if counts:
